@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>undertale-3ds: an unofficial UNDERTALE fan port for Nintendo 3DS</title>
-<meta name="description" content="undertale-3ds is an unofficial fan port of UNDERTALE to the Nintendo 3DS, 2DS and New 3DS. You build it from your own copy of UNDERTALE for PC (Steam or GOG).">
+<meta name="description" content="undertale-3ds is an unofficial fan port of UNDERTALE to the Nintendo 3DS, 2DS and New 3DS. It plays with your own copy of UNDERTALE for PC (Steam or GOG).">
 <link rel="canonical" href="https://ethancawse.github.io/undertale-3ds/">
 <meta property="og:type" content="website">
 <meta property="og:title" content="undertale-3ds: UNDERTALE on the Nintendo 3DS">
-<meta property="og:description" content="An unofficial fan port of UNDERTALE to the Nintendo 3DS. You build it from your own copy of the game.">
+<meta property="og:description" content="An unofficial fan port of UNDERTALE to the Nintendo 3DS. It plays with your own copy of the game.">
 <meta property="og:url" content="https://ethancawse.github.io/undertale-3ds/">
 <meta name="twitter:card" content="summary">
 <style>
@@ -35,23 +35,23 @@
 <main>
   <h1>undertale-3ds</h1>
   <p class="lede">An unofficial fan port of UNDERTALE to the Nintendo 3DS.</p>
+  <p><strong>LOOKING FOR PLAYTESTERS: If you are interested in playing the port early and own a copy of the game, please reach out to 3lit3hax on Discord.</strong></p>
   <blockquote>
-    <p><strong>Not released yet. There is nothing to download or install at the moment.</strong></p>
-    <p><strong>The first release (UNDERTALE 1.0 beta) is planned for early November.</strong> It will come with a builder, a program that builds the port from your game files.</p>
+    <p><strong>Not released yet. There is nothing to download and play at the moment.</strong></p>
+    <p><strong>The first release (UNDERTALE beta 1.0) is close, but it doesn't have a date yet.</strong></p>
   </blockquote>
-  <p>You build it from your own UNDERTALE copy.</p>
   <p><a class="button" href="https://github.com/ethancawse/undertale-3ds">View the project on GitHub</a></p>
   <p class="note">Contributions welcome.</p>
 
   <h2>Status</h2>
-  <p>UNDERTALE beta 1.0: 99% there. Squashing the very last few bugs.</p>
-  <p>DELTARUNE: In progress, chapters 1-5 will be prioritized after UNDERTALE releases.</p>
+  <p>UNDERTALE beta 1.0: The last few weeks have been very busy. Asriel and Asgore didn't run well enough (not at 30fps), so the renderer needed to be rewritten for dual-screen battles. The base version of the game has been ready for several weeks; these additions only affect optional 3DS features, like 3DS mode (a toggle that contains adapted fights built specifically for the 3DS).</p>
+  <p>That renderer is finished, and Asriel, Asgore and Omega Flowey now have their full dual-screen versions. What's left is bug fixes, some speed work on the Old models and final testing.</p>
+  <p>DELTARUNE: In progress. Chapters 1-5 will be prioritized after UNDERTALE releases.</p>
 
   <h2>Known issues</h2>
   <ul>
-    <li>When the game is open for a long time, audio caches accumulate which can cause slight stutter in heavy fights (e.g. Omega Flowey).</li>
-    <li>Special Thanks drops a single frame at a single scene.</li>
-    <li>A couple of other bugs that have been caught and are being fixed.</li>
+    <li>A few of the heaviest boss fights can still drop a few frames on Old models in 3DS mode.</li>
+    <li>Small visual bugs in some 3DS mode fights.</li>
   </ul>
 
   <h2>Supported consoles (Every model)</h2>
@@ -62,20 +62,21 @@
   <h2>Requirements</h2>
   <ul>
     <li>UNDERTALE 1.08 for PC, from Steam or GOG</li>
-    <li>A Windows, Linux or Mac computer</li>
     <li>A 3DS that can run homebrew, and an SD card</li>
   </ul>
 
-  <h2>How it works</h2>
-  <p>A builder app (not available for download yet, will launch with beta 1.0) on your computer locates an UNDERTALE copy and builds a .3dsx or .cia. It also gives you the option to copy your PC saves over.</p>
+  <h2>How to install</h2>
+  <p>Installation instructions will be added when beta 1.0 releases.</p>
 
   <h2>FAQ</h2>
   <h3>Is this piracy?</h3>
-  <p>No. There is no game code or assets in <a href="https://github.com/ethancawse/undertale-3ds">this repo</a>. The builder constructs all parts of the game from the game files directly.</p>
+  <p>No. There are no game assets in <a href="https://github.com/ethancawse/undertale-3ds">this repo</a>.</p>
+
   <h3>What about DELTARUNE?</h3>
-  <p>Coming after beta 1.0's release, with initial New 3DS/New 2DS support (older console support will require a significant amount of work, so it will take some time, especially chapters 3-5).</p>
+  <p>Coming after beta 1.0's release, with initial n3ds/n2ds support (older console support will require a significant amount of work, so it will take some time, especially chapters 3-5).</p>
+
   <h3>Something looks or plays differently from the PC version.</h3>
-  <p>Please open an issue. This port was designed to be 1:1 to the original game. If there are any inconsistencies, please let me know (or open a <a href="https://github.com/ethancawse/undertale-3ds/issues">GitHub issue</a>)!</p>
+  <p>Please <a href="https://github.com/ethancawse/undertale-3ds/issues">open an issue</a>. This port was designed to be 1:1 to the original game. If there are any inconsistencies, please let me know!</p>
 
   <h2>How it was made</h2>
   <p>Most of the code was written with AI models (mainly Claude) under my supervision and direction.</p>
@@ -83,9 +84,9 @@
   <h2>Who am I?</h2>
   <p>I'm Ethan. I'm 21 and in my 4th year of Computer Science at UWO (the University of Western Ontario).</p>
   <p>I've always loved UNDERTALE and DELTARUNE, and other ports that exist are less performance-oriented, so I figured "why not build the definitive way of playing the game?"</p>
-  <p>My goals and values for this port were relatively straightforward: keep the game 1:1 pixel identical with the PC version where possible, have high performance (30fps in every fight with 0 visible stuttering or frame drops), offer unique 3DS QOL features, and just generally have it be an amazing, uncompromising experience.</p>
+  <p>My goals and values for this port were relatively straightforward: keep the game 1:1 pixel identical with the PC version where possible, have high performance (30fps in every fight with 0 visible stuttering or frame drops), offer unique 3DS quality-of-life features, and just generally have it be an amazing, uncompromising experience.</p>
   <p>Yes, AI wrote most of the code in this port, and I cannot (and will not try to) change how you might feel about this. All that I will say is I have poured countless hours of my own time into this, and I wouldn't let the fact that it's largely AI-assisted taint your view on the overall experience that the port offers.</p>
-  <p>If you give it a go and it doesn't live up to your expectations, please pass on any suggestions/improvements you might have, I always appreciate feedback in any form. My Discord is 3lit3hax.</p>
+  <p>If you give it a go and it doesn't live up to your expectations, please pass on any suggestions/improvements you might have. I always appreciate feedback in any form. My Discord is 3lit3hax.</p>
   <p>This genuinely was a blast to make, and I am extremely proud of how the game runs and feels on both new and old consoles.</p>
 
   <h2>Credits</h2>
