@@ -1012,7 +1012,7 @@ static const char vrFmtBand[] VR_RO = "Renderer: drew tower face %d rows %d-%d f
 static const char vrFmtRest[] VR_RO = "Renderer: drew the other rows of tower face %d when it was used otherwise (logged once)\n";
 
 #if defined(CTRPORT_FLOWERHW_TPROF)
-/* change flowerhw's tower CPU profile (build.sh ... towerprof; test builds only, never a release). Per frame: the tower
+/* The tower CPU profile (build.sh ... towerprof; test builds only, never a release). Per frame: the tower
  * draws (drawTowerStrips through vrTowerDraw, every one: at once, deferred and drawn later, band rows and the rest),
  * the time in them, in their first flushBatch (the batch before) and their second (the strips, with the shared-texture
  * remap), the strip quads handed to the GPU, and flushLazy's whole time (it holds the draws it replays). Every 150
@@ -1918,7 +1918,7 @@ VR_CODE bool Vine_wrap_reclaimVram(CtrRenderer* r, size_t need) {
  *    table this one replaced is brought along here: the stubs and wrappers look at the skip state on every call.
  *  - The sprites and the shader are found by their names' FNV-1a hashes, at each renderer's first tower draw. The
  *    renderer's destroy (game_change, exit) forgets it, so the next renderer, at whatever address, looks again. */
-#define DQ_NV 82
+#define DQ_NV 83
 #define DQ_CAP 96
 #define DQ_SPAN 1024
 #define DQ_PAD_PX 4.0f
@@ -2376,14 +2376,14 @@ static VR_CODE void dqInstall(CtrRenderer* r) {
 }
 
 #ifndef CTRPORT_FLOWERGPU_VRAMPROBE
-/* tshare (flowerhw, 2026-11-01): cut 3's shared depth texture comes first and waits for VRAM.
+/* tshare: the shared depth texture comes first and waits for VRAM.
  *
  * Whether the 20 depth layers got their one VRAM texture was a race with the room's VRAM layout. Step 0 wanted
  * MIRROR_RESERVE (512 KB) free beyond the texture's 368 KB; when that was short it gave up, dropped the noted layers
- * and waited 4, 8, 16 ... s. Meanwhile the plain copies (cut 4b), which want only 256 KB beyond theirs, took the VRAM
- * that would have held it. Console rows (n3ds, knightgpu fc3, 11-01): ch5_climb got it at 4.3 s on stage75zk and never
- * with FC's layout (GPU 26.6 vs 39.6 ms a frame); ch5_flower never on 75zk (229, 541, 413 KB free at the tries) but at
- * 13.6 s on 75zh and FC (GPU 35.4 vs 22.7 ms); ch5_flowcut at 40.7 s, ch5_flowerbg at 67 s. It stands in for twenty
+ * and waited 4, 8, 16 ... s. Meanwhile the plain copies, which want only 256 KB beyond theirs, took the VRAM
+ * that would have held it. On a New 3DS, by VRAM layout: ch5_climb got it at 4.3 s with one layout and never
+ * with another (GPU 26.6 vs 39.6 ms a frame); ch5_flower never with one (229, 541, 413 KB free at the tries) but at
+ * 13.6 s with others (GPU 35.4 vs 22.7 ms); ch5_flowcut at 40.7 s, ch5_flowerbg at 67 s. It stands in for twenty
  * 736 KB layers sampled from FCRAM, so nothing else in these rooms buys as much GPU time per KB of VRAM.
  *
  * Now step 0 waits instead: the build stays at step 0 (VD_BUILD, so pcFrame starts no plain copy, as it never did
@@ -2483,13 +2483,13 @@ static TS_CODE void tsFrame(CtrRenderer* r) {
 }
 #endif
 
-/* vrgen (flowerhw, 2026-11-03): the renderer goes (game_change, exit), and everything here that names it forgets it.
+/* vrgen: the renderer goes (game_change, exit), and everything here that names it forgets it.
  *
  * The tower code told a new renderer from the old one by its address: vrFind (vrOwner), vdOwn (vd.owner, with its
  * content serial), the vertex ring (vrRing.r) and dqInstall (dq.r). After a game_change the next renderer can be
  * allocated where the last one was (heap layout decides; runs of one binary differ), so vrFind took it for the old one,
  * found its content serial (starting again at about 1) below vrSerial and switched retention off for the rest of the run
- * (vrDisabled is never cleared): Flowery's tower then drew whole, about 70 ms of GPU a frame (knightgpu, DR44 11-03:
+ * (vrDisabled is never cleared): Flowery's tower then drew whole, about 70 ms of GPU a frame (retention went
  * off at ch2_berdly, ch5_flowcut 221 draws / 22,352 vertices against 175 / 1,564). dqInstall's early return (a
  * data.win without the decorations' sprites) leaves dq.r on a renderer with no destroy hook to forget it, so a later
  * renderer at that address would never get the decorations' table.
@@ -2500,7 +2500,7 @@ static TS_CODE void tsFrame(CtrRenderer* r) {
  * vrSerial, vdOwn drops the layers and plain copies and starts again, the ring has no last frame, dqInstall looks
  * again. Retention starts on again with each renderer. In its own section, last in late text (late_reserve.ld).
  *
- * rev 2 (c26rev R160 F1): a slot's stash (a face's band list put off while its repeated clear waits) holds references
+ * The stashes: a slot's stash (a face's band list put off while its repeated clear waits) holds references
  * on the going renderer's layers. vrFind's reset for a new owner leaves it, and the next repeated clear released it
  * with the NEW renderer (vrReleaseList), whose layer of that id then lost a reference it never had from the list: a
  * layer could be bound and changed past flushLazyUsing's barrier with a deferred reader still on it. Here, while the

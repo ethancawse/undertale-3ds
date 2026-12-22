@@ -83,22 +83,29 @@ TO_READ_FN int To_cell(Instance* scope, int32_t key, int index) {
     return INT32_MIN;
 }
 
-TO_READ_FN bool To_read(Runner* runner, ToReader* cache, TuMenu* menu, CtrBottomView* view) {
+typedef enum { TO_ABSENT, TO_RESERVED, TO_DIALOGUE, TO_MAPPED } ToOwnership;
+
+TO_READ_FN ToOwnership To_read(Runner* runner, ToReader* cache, TuMenu* menu, CtrBottomView* view) {
     if (runner == NULL || runner->dataWin == NULL || runner->instancesByObject == NULL
-        || runner->vmContext == NULL || runner->vmContext->globalScopeInstance == NULL) return false;
+        || runner->vmContext == NULL || runner->vmContext->globalScopeInstance == NULL) return TO_ABSENT;
     if (cache->data != runner->dataWin) To_resolve(cache, runner->dataWin);
-    if (!cache->named || TO_EXISTS(runner, cache->object[TO_BATTLE])
-        || TO_EXISTS(runner, cache->object[TO_WRITER]) || !runner->viewsEnabled || !runner->views[0].enabled) return false;
-    Instance* owner = TO_ONLY(runner, cache->object[TO_OWNER]);
+    if (!cache->named || TO_EXISTS(runner, cache->object[TO_BATTLE])) return TO_ABSENT;
     Instance* global = runner->vmContext->globalScopeInstance;
-    if (owner == NULL || !owner->visible || To_cell(global, cache->variable[TO_INTERACT], -1) != 5) return false;
+    if (To_cell(global, cache->variable[TO_INTERACT], -1) != 5) return TO_ABSENT;
+    int page = To_cell(global, cache->variable[TO_PAGE], -1);
+    // Only the adopted SAVE reader can turn this prompt's taps into keys. An unproved owner is not a fallback Z.
+    if (page == 4) return TO_RESERVED;
+    Instance* owner = TO_ONLY(runner, cache->object[TO_OWNER]);
+    if (owner == NULL || !owner->visible) return TO_ABSENT;
+    if (page < 0 || page > 7) return TO_RESERVED;
+    // A writer can overlay an item or phone page. Keep its own speech path, not default Confirm.
+    if (TO_EXISTS(runner, cache->object[TO_WRITER])) return TO_DIALOGUE;
+    if (!runner->viewsEnabled || !runner->views[0].enabled) return TO_RESERVED;
     GMLCamera* camera = Runner_getCameraForView(runner, 0);
     if (camera == NULL || camera->viewWidth != 320 || camera->viewHeight != 240
         || !(camera->viewX >= -32768 && camera->viewX <= 32501)
         || !(camera->viewY >= -32768 && camera->viewY <= 32571)
-        || !TO_VIEW(runner, cache->object[TO_OWNER], camera, view)) return false;
-    int page = To_cell(global, cache->variable[TO_PAGE], -1);
-    if (page < 0 || page > 7 || page == 4) return false;
+        || !TO_VIEW(runner, cache->object[TO_OWNER], camera, view)) return TO_RESERVED;
     int cursor = To_cell(global, cache->variable[TO_COORD], page);
     int count = page == TO_ROOT || page == TO_ACTION ? 3 : page == TO_STAT ? 1 : page == TO_TAKE ? 10 : 8;
     unsigned occupied = 0, drawn = 0;
@@ -106,14 +113,14 @@ TO_READ_FN bool To_read(Runner* runner, ToReader* cache, TuMenu* menu, CtrBottom
         int value = page == TO_STAT || page == TO_ACTION ? 1
             : To_cell(global, cache->variable[page == TO_ROOT ? TO_CHOICES : page == TO_PHONE ? TO_CONTACTS
                 : page == TO_TAKE ? TO_FLAGS : TO_ITEMS], i + (page == TO_TAKE ? 300 : 0));
-        if (value < 0 || (page == TO_ROOT && value > 1)) return false;
+        if (value < 0 || (page == TO_ROOT && value > 1)) return TO_RESERVED;
         if (value != 0) occupied |= 1u << i;
     }
     drawn = occupied;
     if (page == TO_PHONE) drawn &= 127;
-    if (!To_graph(menu, owner->instanceId, page, cursor, occupied, drawn, (int) camera->viewX, (int) camera->viewY)) return false;
+    if (!To_graph(menu, owner->instanceId, page, cursor, occupied, drawn, (int) camera->viewX, (int) camera->viewY)) return TO_RESERVED;
     cache->page = page; // caller must reset its gesture when this page changes
-    return true;
+    return TO_MAPPED;
 }
 #endif
 #endif

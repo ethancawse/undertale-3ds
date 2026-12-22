@@ -1,4 +1,4 @@
-// pacealign (change auditfixe, Option A, 2026-11-05; UNDERTALE only: CMakeLists.txt builds this file and defines
+// pacealign (UNDERTALE only: CMakeLists.txt builds this file and defines
 // CTRPORT_PACEALIGN for UNDERTALE alone).
 //
 // The whole-frame numbers of a bench row come from the pacer's [pace] lines, which main.c's stats block prints every
@@ -27,6 +27,7 @@
 
 #include "ctr_benchmark.h"
 #include "ctr_frame_pacer.h"
+#include "ctr_gpu_queue.h"
 #include "ctr_log.h"
 
 #define PACEALIGN_TEXT __attribute__((noinline, noclone, noipa, section(".text_pacealign")))
@@ -44,6 +45,37 @@ enum { PACE_END = 1, PACE_OPEN = 2 };
 static uint8_t paceDue PACEALIGN_BSS;
 static int32_t paceEndFrame PACEALIGN_BSS;
 static int32_t paceOpenFrame PACEALIGN_BSS;
+
+void CtrBench_logClosedPicture(uint32_t frame);
+bool CtrBench_takeFinishedWithPace(void);
+bool CtrBench_wantsBottomScreenWithPace(void);
+
+__attribute__((noinline, noipa, section(".text_benchclose")))
+bool CtrBench_wantsBottomScreenWithPace(void) {
+    if (!CtrBench_wantsBottomScreen()) return false;
+    if ((paceDue & PACE_END) == 0) return true;
+    int32_t now = 0, first = 0;
+    CtrBench_paceFrames(&now, &first);
+    // Keep the closing frame on the measured screen so its flip retires the
+    // last measured picture before results borrow that screen.
+    return now != paceEndFrame;
+}
+
+// main.c calls this only with --exit-after. Keep the same call site and allow
+// diagnostic builds to retain their wrap of the original finish function.
+__attribute__((noinline, noipa, section(".text_benchclose")))
+bool CtrBench_takeFinishedWithPace(void) {
+    if (!CtrBench_takeFinished()) return false;
+    int32_t now = 0, first = 0;
+    CtrBench_paceFrames(&now, &first);
+    // The normal exit is just after the frame that closes the window.
+    // Its GPU hand-over can still be in flight. Do not step the game again.
+    if (paceEndFrame > 0 && now - 1 == paceEndFrame && !CtrBench_paceCutDue()) {
+        CtrGpu_waitIdle();
+        CtrBench_logClosedPicture((uint32_t) now);
+    }
+    return true;
+}
 
 // An edge, cut at the end of this frame (CtrBench_paceCutLog).
 static void PACEALIGN_TEXT paceEdge(int32_t frame, bool end) {

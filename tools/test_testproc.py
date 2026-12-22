@@ -12,6 +12,7 @@ import threading
 import time
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -52,12 +53,19 @@ def write_identity_src(pid_file):
             'os.replace(%r, %r)\n' % (str(pid_file) + '.tmp', str(pid_file) + '.tmp', str(pid_file)))
 
 
-def parent_with_stuck_child(pid_file):
-    """A child that starts a sleeping grandchild (inheriting its stdout and stderr), prints, then waits on it."""
+def parent_with_stuck_child(pid_file, *, output_ready=None):
+    """A child that waits on a sleeping grandchild which inherits its stdout and stderr."""
     grandchild = 'import time; time.sleep(%d)' % STUCK
-    body = ('import subprocess, sys\np = subprocess.Popen([sys.executable, "-I", "-c", %r])\n' % grandchild
-            + write_identity_src(pid_file) + 'print("started", flush=True)\np.wait()\n')
-    return PY + ['-c', body]
+    body = 'import subprocess, sys\n'
+    if output_ready is not None:
+        # Record output readiness before the slower grandchild startup; neither witness substitutes for the other.
+        body += ('sys.stdout.buffer.write(b"started\\n\\xc3"); sys.stdout.buffer.flush()\n'
+                 'sys.stderr.buffer.write(b"e\\xc3"); sys.stderr.buffer.flush()\n'
+                 'open(%r, "w").close()\n' % str(output_ready))
+    body += 'p = subprocess.Popen([sys.executable, "-I", "-c", %r])\n' % grandchild + write_identity_src(pid_file)
+    if output_ready is None:
+        body += 'print("started", flush=True)\n'
+    return PY + ['-c', body + 'p.wait()\n']
 
 
 def _open(ident):
@@ -168,25 +176,40 @@ def test_old_pattern_hangs_on_a_stuck_grandchild(tmp_path):
 PROOF_TIMEOUT = 45  # long enough for a child and its grandchild to start on a loaded machine (10.3 s starts seen)
 
 
-def test_new_helper_returns_within_the_bound_and_kills_the_tree(tmp_path):
+@pytest.fixture(scope='module')
+def captured_tree_timeout(tmp_path_factory):
+    """Share an actual timeout, but keep only its observations, not its traceback or process handles."""
+    tmp_path = tmp_path_factory.mktemp('testproc-timeout')
+    pid_file = tmp_path / 'grandchild.pid'
+    ready = tmp_path / 'ready'
+    pid = None
+    try:
+        with pytest.raises(subprocess.TimeoutExpired) as raised:
+            testproc.run(parent_with_stuck_child(pid_file, output_ready=ready), capture_output=True, text=True,
+                         encoding='utf-8', timeout=PROOF_TIMEOUT, stdin=subprocess.DEVNULL)
+        pid = read_pid(pid_file)
+        output_ready = ready.exists()
+        gone = pid is not None and wait_until_gone(pid)
+        error = raised.value
+        return SimpleNamespace(tree_ready=pid is not None, output_ready=output_ready, gone=gone,
+                               tree_killed=error.tree_killed, after_timeout_seconds=error.after_timeout_seconds,
+                               start_seconds=error.start_seconds, stdout=error.stdout, output=error.output,
+                               stderr=error.stderr)
+    finally:
+        kill_exact(pid if pid is not None else read_pid(pid_file))
+
+
+def test_new_helper_returns_within_the_bound_and_kills_the_tree(captured_tree_timeout):
     """Process creation is not covered by any timeout (subprocess's own rule), so the bound is checked where it
     applies: from the timeout's expiry to the raise. Readiness is the grandchild's PID file."""
-    pid_file = tmp_path / 'grandchild.pid'
-    with pytest.raises(subprocess.TimeoutExpired) as raised:
-        testproc.run(parent_with_stuck_child(pid_file), capture_output=True, text=True, timeout=PROOF_TIMEOUT,
-                     stdin=subprocess.DEVNULL)
-    pid = read_pid(pid_file)
-    if pid is None:
+    witness = captured_tree_timeout
+    if not witness.tree_ready:
         pytest.skip('inconclusive: no grandchild within %d s of the child starting' % PROOF_TIMEOUT)
-    try:
-        error = raised.value
-        assert error.tree_killed is True
-        assert error.after_timeout_seconds < testproc.KILL_WAIT + 2, error.after_timeout_seconds
-        assert error.start_seconds >= 0
-        assert b'started' in error.stdout  # raw bytes: the timeout output contract (module doc)
-        assert wait_until_gone(pid), 'grandchild survived the tree kill'
-    finally:
-        kill_exact(pid)
+    assert witness.tree_killed is True
+    assert witness.after_timeout_seconds < testproc.KILL_WAIT + 2, witness.after_timeout_seconds
+    assert witness.start_seconds >= 0
+    assert b'started' in witness.stdout  # raw bytes: the timeout output contract (module doc)
+    assert witness.gone, 'grandchild survived the tree kill'
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='the delay is injected at the Windows resume step')
@@ -210,20 +233,14 @@ def test_a_slow_start_does_not_count_against_the_bound(monkeypatch):
     assert error.tree_killed is True
 
 
-def test_timeout_output_is_raw_bytes_even_mid_character(tmp_path):
+def test_timeout_output_is_raw_bytes_even_mid_character(captured_tree_timeout):
     """TP-2: a child killed after the first byte of a two-byte UTF-8 character. text/encoding were asked for, but
     the timeout carries the raw bytes (the timeout is never replaced by a UnicodeDecodeError)."""
-    ready = tmp_path / 'ready'
-    body = ('import sys, time; sys.stdout.buffer.write(b"\\xc3"); sys.stdout.buffer.flush(); '
-            'sys.stderr.buffer.write(b"e\\xc3"); sys.stderr.buffer.flush(); open(%r, "w").close(); time.sleep(%d)'
-            % (str(ready), STUCK))
-    with pytest.raises(subprocess.TimeoutExpired) as raised:
-        testproc.run(PY + ['-c', body], capture_output=True, text=True, encoding='utf-8', timeout=PROOF_TIMEOUT,
-                     stdin=subprocess.DEVNULL)
-    if not ready.exists():
+    witness = captured_tree_timeout
+    if not witness.output_ready:
         pytest.skip('inconclusive: the child had not written within %d s of starting' % PROOF_TIMEOUT)
-    assert raised.value.stdout == raised.value.output == b'\xc3'
-    assert raised.value.stderr == b'e\xc3'
+    assert witness.stdout == witness.output == b'started\n\xc3'
+    assert witness.stderr == b'e\xc3'
 
 
 def test_timeout_without_capture_has_no_output():

@@ -13,16 +13,29 @@
 #if defined(ENABLE_WAD16) // freebytes: global, for alarm_gm14.c and colline_gm14.c (UNDERTALE)
 #define RVALUE_OTHER_GLOBAL
 #endif
-#line 13
 #define COLLISION_GM14_DEFINE
 #include "collision_gm14.h"
-
+#include "silentaudit.h"
 #include "rvalue.h"
 #include "runner.h"
 #include "spatial_grid.h"
 #include "stb_ds.h"
 #include "vm.h"
 #include "vm_builtins.h"
+#ifdef CTRPORT_FLIGHT_PLAY
+#include "play/play_change.h" // Mettaton's yellow shots past PC's end (play/shot_life.inc): collision_rectangle(_list)
+// One candidate's test: a held yellow shot on the rows CtrPlay_shotRect gives (the asking instance's Top copy, cut to
+// the Top's rows), every other instance as on PC.
+static inline __attribute__((always_inline)) bool colflip14Meets(Runner* runner, Instance* self, Instance* inst, GMLReal x1,
+                                                                GMLReal y1, GMLReal x2, GMLReal y2, bool prec, bool list) {
+    double top = y1, bottom = y2;
+    int32_t held = CtrPlay_stream(CtrPlay_flight(runner)) ? CtrPlay_shotRect(runner, self, inst, &top, &bottom, list) : -1;
+    if (held < 0) return Colflip14_rectHitsInstance(runner, inst, x1, y1, x2, y2, prec);
+    if (held == 0 || !Colflip14_rectHitsInstance(runner, inst, x1, (GMLReal) top, x2, (GMLReal) bottom, prec)) return false;
+    CtrPlay_shotMet(runner, self, inst, top, bottom);
+    return true;
+}
+#endif
 
 // The builtins registered before these (collision_compat.c's), for modern mode and for calls with too few arguments.
 typedef struct {
@@ -145,7 +158,11 @@ static COLFLIP14_LATE COLFLIP14_FLAT RValue builtin_collision_rectangle_gm14(VMC
         Instance* inst = runner->instanceSnapshots[snapIdx];
         if (!inst->active) continue;
         if (notme && inst == self) continue;
+#ifdef CTRPORT_FLIGHT_PLAY
+        if (!colflip14Meets(runner, self, inst, x1, y1, x2, y2, prec != 0, false)) continue;
+#else
         if (!Colflip14_rectHitsInstance(runner, inst, x1, y1, x2, y2, prec != 0)) continue;
+#endif
         resultId = inst->instanceId;
         break;
     }
@@ -187,7 +204,11 @@ static COLFLIP14_LATE COLFLIP14_FLAT RValue builtin_collision_rectangle_list_gm1
                 inst->lastCollisionQueryId = query.queryId;
                 if (!query.matchAll && query.filterByObject && !VM_isObjectOrDescendant(ctx->dataWin, inst->objectIndex, target)) continue;
                 if (!query.matchAll && query.filterByInstanceId && inst->instanceId != (uint32_t) target) continue;
+#ifdef CTRPORT_FLIGHT_PLAY
+                if (!colflip14Meets(runner, self, inst, x1, y1, x2, y2, prec != 0, true)) continue;
+#else
                 if (!Colflip14_rectHitsInstance(runner, inst, x1, y1, x2, y2, prec != 0)) continue;
+#endif
                 arrput(list->items, RValue_makeReal((GMLReal) inst->instanceId));
                 count++;
             }
@@ -220,7 +241,7 @@ COLFLIP14_LATE void Colflip14_registerAll(VMContext* ctx) {
     colflip14Previous.collisionRectangleList = colflip14Replace(ctx, colflip14NameCollisionRectangleList, builtin_collision_rectangle_list_gm14);
 }
 #if defined(__3DS__) && !defined(ENABLE_WAD17)
-// UNDERTALE's late-text reclaim (change argcheck): collision_compat.c's code is not linked (UNDERTALE registers the
+// UNDERTALE's late-text reclaim: collision_compat.c's code is not linked (UNDERTALE registers the
 // builtins itself above, and its scan is GMS 1.4's), so --gc-sections drops it. Its late constants and statics leave
 // with it; these take their exact places (platform/3ds/late_reserve.ld, KEEP), so no late rodata or bss moves and the
 // heap starts where it did. The constants keep their bytes: the five names, then the 18-byte switch table.
@@ -236,7 +257,7 @@ __attribute__((used, aligned(4), section(".rodata.late.colflipgap"))) static con
 __attribute__((used, aligned(8), section(".bss.late.colflipgap"))) static unsigned char colflipGapBss[0x1818];
 #endif
 
-// hitbox (change hitbox, 2026-11-01): a non-precise sprite's stored collision mask, read where data_win.c's parseSPRT
+// hitbox: a non-precise sprite's stored collision mask, read where data_win.c's parseSPRT
 // used to skip it. UNDERTALE.exe's pair scan (0x48afc0) unpacks every sprite's stored masks (0x48ae20), precise or
 // not, and its unit, scaled and rotated paths all test a non-precise partner's mask too, so a spinning knife hits with
 // its blade box, not its whole 110x42 picture (tools/pcref/trace/hitbox_ut.txt). In UNDERTALE each of the 1328
@@ -280,7 +301,11 @@ HITBOX_LATE void DataWin_sep0Masks(BinaryReader* reader, DataWin* dw, Sprite* sp
             if (n != w * h) {
                 uint32_t outStride = (w + 7) / 8;
                 uint8_t** masks = (uint8_t**) malloc(sizeof(uint8_t*));
+#ifdef SA_ENABLED
+                uint8_t* bits = Sa_maskAllocBits((size_t) outStride * h, spr->name, masks);
+#else
                 uint8_t* bits = (uint8_t*) calloc((size_t) outStride * h, 1);
+#endif
                 if (masks == nullptr || bits == nullptr) {
                     free(masks);
                     free(bits);

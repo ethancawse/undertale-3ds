@@ -22,7 +22,7 @@ cwd) runs as a real subprocess, with standard input closed the way the launcher'
 it. So the same launcher code makes the same calls in the same order with the same arguments; only the process
 boundaries between Python levels are gone.
 
-A level-to-level call's timeout (the launchers pass 1800 s) still bounds everything inside it. While it runs, every
+A level-to-level call's timeout (the launchers pass 14400 s) still bounds everything inside it. While it runs, every
 real subprocess under it gets at most the time left (its own timeout when that is shorter); when the time runs out,
 the levels inside the call are unwound (a _Deadline exception, raised in the level's code: when a real subprocess
 times out, or on SIGINT from a watchdog thread when the level is running Python) and the call raises
@@ -31,6 +31,18 @@ that call ends: a level that catches the _Deadline meets it again at its next su
 the call raises TimeoutExpired whatever the level does (never a success). A level still running
 GRACE seconds after that (stuck in one system call, or catching the exception) ends the whole process with status 1,
 the status an uncaught TimeoutExpired gives the caller's process. CTRPORT_LAUNCH_DISPATCH_GRACE=<seconds> changes it.
+A TIMED OUT line on standard error names the source, the level and the limit. A direct call whose own timeout has run
+out while it still waits (for a pipe another process holds open) is named in the whole compile's line as well.
+
+Around that, the whole compile (the outermost launcher's own work too) has LIMIT seconds, and on Windows this process
+is in a job object of its own: when a deadline passes, every process under it is ended (each by its exact id, checked
+to be in the job) before this one fails, and none outlives this one (nor a
+successful compile). So a compile that was given up on never writes an
+object later. Every REPORT seconds a line gives the compile's elapsed time and its process tree's CPU time, and says
+so when the tree used none: it is stuck, or the machine is giving it no time. Wall time alone can't tell those apart,
+so only the limits end a compile. A report never holds up a limit, and time is checked last, before success.
+CTRPORT_LAUNCH_DISPATCH_LIMIT and _REPORT (seconds) change them. Without job objects
+(other hosts) the limits hold but a killed process' children may run on.
 
 Not reproduced: the relative order of a level's unflushed output against a later real subprocess' output (this
 flushes before every real call); after a timeout, the inner levels' own exception handlers and finally blocks run as
@@ -41,7 +53,11 @@ sitecustomize or usercustomize module runs its non -S levels as real processes, 
 
 CTRPORT_LAUNCH_DISPATCH_LOG=<file> appends one line per compile: the total, each level's own time (without the levels
 and subprocesses it waited on) and the time in real subprocesses. `launch_dispatch.py --summary <file>` totals it.
-CTRPORT_LAUNCH_DISPATCH=0 in the environment runs the line as one plain subprocess (the old chain, one process more).
+CTRPORT_LAUNCH_DISPATCH=0 in the environment, or --processes before the chain (DELTARUNE's builds), runs the line as
+one plain subprocess (the old chain, one process more), under the same limit, reports and cleanup. Its standard error
+is the inherited one, untouched: passing it through here let a slow reader of it fail a good compile. So there a
+launcher's own timeout shows as its traceback; the limit of the whole compile is named in every mode. If nobody reads
+standard error again, a TIMED OUT line can be lost, but not the failure.
 """
 import builtins
 import os
@@ -76,6 +92,8 @@ DEVNULL = subprocess.DEVNULL
 EMULATED_KEYS = {'stdin', 'timeout', 'check'}  # subprocess.run / call keywords a level call may carry
 SYS_HOOKS = ('stdout', 'stderr', 'excepthook', 'displayhook', 'unraisablehook', 'breakpointhook', 'flags')
 _MISSING = object()
+LIMIT = 14400.0  # seconds allowed for a complete compiler invocation, including launcher overhead
+REPORT = 900.0  # seconds between lines on a compile that is still running
 GRACE = 30.0  # seconds a level may run on after its call's timeout ran out before the process ends (see above)
 
 
@@ -133,7 +151,7 @@ class _Start:
     restore when it ends."""
 
     def __init__(self):
-        self.path = list(sys.path)
+        self.path = tuple(sys.path)  # stored once, as a tuple: import_closure accepts apply()'s write-back
         self.modules = dict(sys.modules)
         self.meta_path = list(sys.meta_path)
         self.path_hooks = list(sys.path_hooks)
@@ -188,6 +206,15 @@ class _State:
         self.watcher = None
         self.main_ident = threading.get_ident()
         self.grace = GRACE
+        self.job = None                          # this process' Windows job object, or None
+        self.decide = threading.Lock()           # guards ending and left: a compile ends one way only
+        self.ending = False                      # this compile is being ended, with status 1
+        self.left = False                        # its exit status is decided; it can't be ended any more
+        self.limit = self.deadline = None        # the whole compile's seconds, and when they run out (time.monotonic)
+        self.writers = []                        # threads writing to standard error
+        self.running = []                        # the scripts of the running levels, outermost first
+        self.argv = ()                           # the whole line, for messages
+        self.direct = []                         # each running direct call with a timeout of its own (_spawn)
 
 
 STATE = _State()
@@ -325,6 +352,7 @@ def _code(on):
 
 
 def _on_sigint(signum, frame):
+    _wait_if_ending()  # another thread ends this process now
     if STATE.sent != STATE.seen:  # the watcher's: deliver the deadline if level code is running, else at _code()
         STATE.seen = STATE.sent
         try:
@@ -371,14 +399,260 @@ def _interrupt_main():
         pass
 
 
-def _backstop(g):
-    msg = ('launch_dispatch: %s still running %.0f s after its %g s timeout ran out; exiting with status 1\n' %
-           (_script_name(g.script), STATE.grace, g.timeout))
+def _timed_out(args, timeout, owner=None):
+    """The line that names an expiry: the source, the level (or the owner's direct call) that ran out, its limit."""
+    source = _source_of(args) if isinstance(args, (list, tuple)) and not (owner and STATE.argv) else '?'
+    return ('launch_dispatch: TIMED OUT: compiling %s: %s ran past its %g s limit (not a compiler error)\n' %
+            (_source_of(STATE.argv) if source == '?' else source,
+             'a direct call of ' + owner if owner else _script_name(args), timeout))
+
+
+def _say(text, wait=0.25):
+    """Write to standard error from another thread and wait only briefly: a full pipe must not delay a failure.
+    wait 0: don't wait, and drop the text while an earlier one is not taken yet."""
+    if not text:
+        return
+
+    STATE.writers = [t for t in STATE.writers if t.is_alive()]
+    if not wait and STATE.writers:
+        return
+
+    def write():
+        try:
+            os.write(2, text.encode('utf-8', 'replace'))
+        except OSError:
+            pass
     try:
-        os.write(2, msg.encode('utf-8', 'replace'))
-    except OSError:
+        t = threading.Thread(target=write, daemon=True)
+        t.start()
+        STATE.writers.append(t)
+        t.join(wait)
+    except RuntimeError:
         pass
-    os._exit(1)
+
+
+def _expired(args, timeout):
+    """The TimeoutExpired to raise for a level call whose time ran out, named on standard error."""
+    _say(_timed_out(args, timeout))
+    return subprocess.TimeoutExpired(args, timeout)
+
+
+def _end(text):
+    """End this compile now: its processes, then this one, with status 1. Nothing is written before they are gone."""
+    with STATE.decide:
+        if STATE.left or STATE.ending:
+            return  # it ended by itself, or another thread is at this
+        STATE.ending = True  # the main thread goes no further (_leave, _spawn, _on_sigint)
+    try:
+        if threading.get_ident() != STATE.main_ident:
+            _interrupt_main()
+        left = _clear_tree()
+        _say(text, 1.0)
+        _say(left or _clear_tree(), 1.0)
+    finally:
+        _terminate(1)
+
+
+def _wait_if_ending():
+    while STATE.ending:
+        time.sleep(1)
+
+
+def _terminate(status):
+    """Leave now. A thread in a write nobody reads holds up even os._exit on Windows; TerminateProcess it doesn't."""
+    if STATE.job is not None:
+        STATE.job.k.TerminateProcess(STATE.job.k.GetCurrentProcess(), status & 0xFFFFFFFF)
+    os._exit(status)
+
+
+def _leave(status):
+    """The exit status of this process, once nothing under it is left."""
+    _wait_if_ending()
+    _say(_clear_tree())
+    _flush()  # here, where the whole compile's limit still holds
+    with STATE.decide:  # last: from here on it can't be ended, so whether it was in time is decided now
+        late = not status and STATE.deadline is not None and time.monotonic() >= STATE.deadline
+        STATE.left = not STATE.ending and not late
+    if late:
+        _end(_whole())
+    _wait_if_ending()
+    if any(t.is_alive() for t in STATE.writers):
+        _terminate(status)
+    return status
+
+
+def _backstop(g):
+    _end('%slaunch_dispatch: %s still running %.0f s after its %g s timeout ran out; exiting with status 1\n' %
+         (_timed_out(g.script, g.timeout), _script_name(g.script), STATE.grace, g.timeout))
+
+
+# ------------------------------------------------------------------------------- the compile's processes and limit
+
+class _Job:
+    """A Windows job object holding this process and, from now on, every process under it. Windows ends them all when
+    this process is gone (its handle, the only one, closes)."""
+
+    def __init__(self):
+        before = set(sys.modules)
+        import ctypes
+        self.c = ctypes
+        u32, u64, usize = ctypes.c_uint32, ctypes.c_uint64, ctypes.c_size_t
+
+        class Limits(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+            _fields_ = [('process_time', u64), ('job_time', u64), ('flags', u32), ('min_set', usize),
+                        ('max_set', usize), ('active', u32), ('affinity', usize), ('priority', u32),
+                        ('scheduling', u32), ('io', u64 * 6), ('memory', usize * 4)]
+
+        class Times(ctypes.Structure):  # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+            _fields_ = [('user', u64), ('kernel', u64), ('period_user', u64), ('period_kernel', u64),
+                        ('faults', u32), ('total', u32), ('active', u32), ('terminated', u32)]
+
+        class Ids(ctypes.Structure):  # JOBOBJECT_BASIC_PROCESS_ID_LIST
+            _fields_ = [('assigned', u32), ('listed', u32), ('ids', usize * 1024)]
+
+        self.Times, self.Ids = Times, Ids
+        k = self.k = ctypes.WinDLL('kernel32', use_last_error=True)
+        handle, boolean = ctypes.c_void_p, ctypes.c_int
+        for name, result, types_ in (
+                ('CreateJobObjectW', handle, (handle, ctypes.c_wchar_p)),
+                ('SetInformationJobObject', boolean, (handle, boolean, handle, u32)),
+                ('QueryInformationJobObject', boolean, (handle, boolean, handle, u32, handle)),
+                ('AssignProcessToJobObject', boolean, (handle, handle)),
+                ('GetCurrentProcess', handle, ()),
+                ('OpenProcess', handle, (u32, boolean, u32)),
+                ('IsProcessInJob', boolean, (handle, handle, handle)),
+                ('TerminateProcess', boolean, (handle, u32)),
+                ('WaitForSingleObject', u32, (handle, u32)),
+                ('CloseHandle', boolean, (handle,))):
+            f = getattr(k, name)
+            f.restype, f.argtypes = result, types_
+        # A level imports ctypes afresh, as in a new process.
+        for name in set(sys.modules) - before:
+            del sys.modules[name]
+        self.handle = k.CreateJobObjectW(None, None)
+        limits = Limits(flags=0x2000)  # KILL_ON_JOB_CLOSE
+        if (not self.handle or not k.SetInformationJobObject(self.handle, 9, ctypes.byref(limits),
+                                                             ctypes.sizeof(limits))
+                or not k.AssignProcessToJobObject(self.handle, k.GetCurrentProcess())):
+            raise OSError('job object: Windows error %d' % ctypes.get_last_error())
+
+    def _query(self, what, data):
+        # Error 234 (more than fit) still fills what fits.
+        if (not self.k.QueryInformationJobObject(self.handle, what, self.c.byref(data), self.c.sizeof(data), None)
+                and self.c.get_last_error() != 234):
+            raise OSError('job query: Windows error %d' % self.c.get_last_error())
+        return data
+
+    def cpu_seconds(self):
+        t = self._query(1, self.Times())
+        return (t.user + t.kernel) / 1e7
+
+    def others(self):
+        ids = self._query(3, self.Ids())
+        return [p for p in ids.ids[:ids.listed] if p != os.getpid()]
+
+    def end_others(self, seconds=10.0):
+        """End every other process of the job and wait until it is gone; the ids still there after `seconds`."""
+        until = time.monotonic() + seconds
+        while True:
+            left = self.others()
+            if not left or time.monotonic() > until:
+                return left
+            for pid in left:
+                h = self.k.OpenProcess(0x00100000 | 0x1000 | 0x0001, 0, pid)  # SYNCHRONIZE, QUERY_LIMITED, TERMINATE
+                if not h:
+                    continue
+                inside = self.c.c_int(0)
+                if self.k.IsProcessInJob(h, self.handle, self.c.byref(inside)) and inside.value:  # not a reused id
+                    self.k.TerminateProcess(h, 1)
+                    self.k.WaitForSingleObject(h, 2000)
+                self.k.CloseHandle(h)
+            time.sleep(0.01)
+
+
+def _contain():
+    if not IS_WINDOWS:
+        return
+    try:
+        STATE.job = _Job()
+    except Exception as e:
+        _say('launch_dispatch: no job object (%s): if this compile is given up on, its processes may run on\n' % e)
+
+
+def _clear_tree():
+    """End every process under this one; '' or a line naming those that could not be ended."""
+    if STATE.job is None:
+        return ''
+    try:
+        left = STATE.job.end_others()
+    except Exception as e:
+        return 'launch_dispatch: cannot list this compile\'s processes (%s)\n' % e
+    if not left:
+        return ''
+    return ('launch_dispatch: still alive after being ended, wait for them before building again: process %s\n' %
+            ', '.join(map(str, left)))
+
+
+def _cpu():
+    try:
+        return STATE.job.cpu_seconds() if STATE.job is not None else None
+    except Exception:
+        return None
+
+
+def _whole():
+    """The whole limit's line, then one per running direct call whose own timeout has already run out: such a call is
+    still waiting (on a pipe another process holds open) and could only say so once this compile has ended, too late."""
+    now, late = time.monotonic(), ''
+    for d in list(STATE.direct):
+        if not d.said and now >= d.at:
+            late += _timed_out(d.args, d.timeout, d.owner)
+            d.said = True
+    return ('launch_dispatch: TIMED OUT: compiling %s: %s ran past the %g s limit of the whole compile (not a '
+            'compiler error)\n' % (_source_of(STATE.argv), _outermost(STATE.argv), STATE.limit)) + late
+
+
+def _oversee(limit, report):
+    """Report on a compile that takes long, and end it at its limit. No report is waited for."""
+    began = STATE.deadline - limit
+    last = _cpu()
+    tick = 1
+    while True:
+        at = min(limit, tick * report)
+        time.sleep(max(0.0, began + at - time.monotonic()))
+        if time.monotonic() >= STATE.deadline:
+            _end(_whole())
+            return
+        now = _cpu()
+        line = 'launch_dispatch: still compiling %s after %g s' % (_source_of(STATE.argv), at)
+        if now is not None and last is not None:
+            line += ': its processes used %.0f s of CPU, %.1f s of it in the last %g s' % (now, now - last, report)
+            if now - last < report / 900.0:
+                line += ' (NO PROGRESS SEEN: stuck, or the machine is giving it no time)'
+        _say(line + '\n', 0)
+        last = now
+        tick += 1
+
+
+def _seconds(name, default):
+    try:
+        value = float(os.environ.get(name, default))
+        return value if value > 0 else default
+    except ValueError:
+        return default
+
+
+def _start_overseer(argv, extra):
+    STATE.argv = argv
+    limit = _seconds('CTRPORT_LAUNCH_DISPATCH_LIMIT', LIMIT) + extra
+    report = _seconds('CTRPORT_LAUNCH_DISPATCH_REPORT', REPORT)
+    STATE.limit, STATE.deadline = limit, time.monotonic() + limit
+    threading.Thread(target=_oversee, args=(limit, report), daemon=True,
+                     name='launch_dispatch overseer').start()
+
+
+def _outermost(argv):
+    return next((os.path.basename(a) for a in argv if a.endswith('.py')), os.path.basename(argv[0]))
 
 
 def _script_name(argv):
@@ -399,6 +673,7 @@ def _watch():
                     cond.wait(g.at - now)
                 else:
                     g.fired = True
+                    _clear_tree()  # the processes under the expired call; a pipe one held open ends with it
                     _interrupt_main()
             elif now < g.at + STATE.grace:
                 cond.wait(g.at + STATE.grace - now)
@@ -460,6 +735,7 @@ def run_level(argv, index, no_site, devnull):
     null_in = None
     began = time.perf_counter()
     STATE.stack.append(0.0)
+    STATE.running.append(os.path.basename(script))
     try:
         sys.argv = list(argv[index:])
         (STATE.base if no_site else STATE.site).apply()
@@ -502,6 +778,7 @@ def run_level(argv, index, no_site, devnull):
         return _process_status(status)
     finally:
         STATE.in_code = False
+        STATE.running.pop()
         spent = time.perf_counter() - began
         STATE.levels.append((os.path.basename(script), spent - STATE.stack.pop()))
         if STATE.stack:
@@ -547,17 +824,30 @@ def _spawn(real, popenargs, kwargs):
         else:
             guard = None  # its own timeout comes first: TimeoutExpired is the caller's, as before
     _flush()
+    _wait_if_ending()
     began = time.perf_counter()
+    direct = None
+    if guard is None and kwargs.get('timeout') is not None:  # its own timeout: named by the whole limit too (_whole)
+        direct = types.SimpleNamespace(args=popenargs[0] if popenargs else kwargs.get('args'),
+                                       timeout=kwargs['timeout'], owner=STATE.running[-1] if STATE.running else None,
+                                       at=time.monotonic() + kwargs['timeout'], said=False)
+        STATE.direct.append(direct)
     try:
         return real(*popenargs, **kwargs)
     except subprocess.TimeoutExpired:
         if guard is None:
+            left_over = _clear_tree()
+            _say(('' if direct.said else _timed_out(direct.args, direct.timeout, direct.owner)) + left_over)
+            direct.said = True  # after the write: a line said twice beats one lost to the whole limit's end
             raise
         with STATE.cond:
             guard.fired = True
             STATE.cond.notify()
+        _say(_clear_tree())
         raise _Deadline() from None
     finally:
+        if direct is not None:
+            STATE.direct.remove(direct)
         spent = time.perf_counter() - began
         STATE.spawned += 1
         STATE.spawn_seconds += spent
@@ -577,12 +867,12 @@ def _call_level(args, level, rest):
     except _Deadline:
         if not _pop(guard):
             raise  # an outer call's time ran out first
-        raise subprocess.TimeoutExpired(args, timeout) from None
+        raise _expired(args, timeout) from None
     except BaseException:
         _pop(guard)
         raise
     if _pop(guard):  # its time ran out, whatever the level did with the _Deadline: never a success
-        raise subprocess.TimeoutExpired(args, timeout)
+        raise _expired(args, timeout)
     return status
 
 
@@ -674,6 +964,21 @@ def summary(path):
             '%.2f s of it in subprocesses' % (n, levels, spawned, total / 1000.0 / n, spawn / 1000.0 / n))
 
 
+def run_chain(argv, processes):
+    if processes:
+        return REAL_CALL(argv)
+    _site_ready()
+    install()
+    level = plan(argv)
+    try:
+        if level is None:
+            return _spawn(REAL_CALL, (argv,), {})
+        return run_level(list(argv), level[0], level[1], False)
+    except _Deadline:
+        sys.stderr.write('launch_dispatch: a level call timed out\n')
+        return 1
+
+
 def main(argv):
     if len(argv) >= 2 and argv[0] == '--summary':
         print(summary(argv[1]))
@@ -681,25 +986,22 @@ def main(argv):
     if not argv:
         sys.stderr.write('usage: launch_dispatch.py <launcher chain and compiler command...>\n')
         return 2
-    if os.environ.get('CTRPORT_LAUNCH_DISPATCH', '1') == '0':
-        return REAL_CALL(argv)
-    try:
-        STATE.grace = max(0.0, float(os.environ.get('CTRPORT_LAUNCH_DISPATCH_GRACE', GRACE)))
-    except ValueError:
-        pass
-    _site_ready()
-    install()
-    level = plan(argv)
-    try:
-        if level is None:
-            status = _spawn(REAL_CALL, (argv,), {})
-        else:
-            status = run_level(list(argv), level[0], level[1], False)
-    except _Deadline:  # not expected: every _Deadline belongs to a level call inside
-        sys.stderr.write('launch_dispatch: a level call timed out\n')
-        status = 1
-    log(argv, status)
-    return status
+    processes = argv[0] == '--processes'
+    argv = argv[1:] if processes else argv
+    _contain()
+    processes = processes or os.environ.get('CTRPORT_LAUNCH_DISPATCH', '1') == '0'
+    if processes:
+        _start_overseer(argv, 0)  # first of the limits: it alone can end the whole chain of processes
+    else:
+        try:
+            STATE.grace = max(0.0, float(os.environ.get('CTRPORT_LAUNCH_DISPATCH_GRACE', GRACE)))
+        except ValueError:
+            pass
+        _start_overseer(argv, 2 * STATE.grace)  # after the launchers' own limits have had their chance to unwind
+    status = run_chain(argv, processes)
+    if not processes:
+        log(argv, status)
+    return _leave(status)
 
 
 if __name__ == '__main__':

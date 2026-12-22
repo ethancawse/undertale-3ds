@@ -1,4 +1,4 @@
-"""The committed excerpts of frozen commit ecbcd6e1a are exactly what git show gave (gameoverscreen_frozen).
+"""The committed excerpts of the frozen commit are exactly what git show gave for it (gameoverscreen_frozen).
 
 In every clone each excerpt file must match its recorded sha256. Where the private commit is present (the dev repo),
 each file must be byte-for-byte the excerpt cut from git show again, and every body() or span the game-over tests take

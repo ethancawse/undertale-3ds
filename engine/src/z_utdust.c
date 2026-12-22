@@ -21,8 +21,7 @@
 //   first; the rest go the full way.
 //
 // Everything here is late code and data (platform/3ds/late_reserve.ld), and uses no .rodata: UNDERTALE Old's late
-// constants reserve was 139 B. The callers in runner.c keep their slots (RULES.md, "body-size change with retained
-// slot"; tools/analysis/check_utdust_slots.py).
+// constants reserve was 139 B.
 
 #include "runner.h"
 #include "data_win.h"
@@ -30,6 +29,9 @@
 #include "utils.h"
 #include "spatial_grid.h"
 #include "math_compat.h"
+#ifdef CTRPORT_EXACT_STEP
+#include "step_bbox.h"
+#endif
 #include "stb_ds.h"
 
 #include <stdint.h>
@@ -300,10 +302,19 @@ void Utdust_applyGravity(Instance* inst) {
 // this says no, the caller works it out in full, as before. It saves the dust the four floor() calls of
 // collision-compatibility rounding and the box's return.
 bool Utdust_insideRoom(Runner* runner, Instance* inst, int32_t roomWidth, int32_t roomHeight) {
+#ifdef CTRPORT_EXACT_STEP
+    // Branch before the unrotated proof so the four original arguments can
+    // tail-call the rotated path without growing this retained code slot.
+    if (!(0.0001 >= GMLReal_fabs(inst->imageAngle))) {
+        return StepExact_rotatedInsideRoom(runner, inst, roomWidth, roomHeight);
+    }
+#endif
     DataWin* dataWin = runner->dataWin;
     int32_t sprIdx = (inst->maskIndex >= 0) ? inst->maskIndex : inst->spriteIndex;
     if (0 > sprIdx || (uint32_t) sprIdx >= dataWin->sprt.count) return false;
+#ifndef CTRPORT_EXACT_STEP
     if (!(0.0001 >= GMLReal_fabs(inst->imageAngle))) return false;
+#endif
     Sprite* spr = &dataWin->sprt.sprites[sprIdx];
     GMLReal marginL = (spr->bboxMode == 1) ? 0.0 : (GMLReal) spr->marginLeft;
     GMLReal marginR = (spr->bboxMode == 1) ? (GMLReal) spr->width : (GMLReal) (spr->marginRight + 1);
@@ -318,5 +329,10 @@ bool Utdust_insideRoom(Runner* runner, Instance* inst, int32_t roomWidth, int32_
     if (left > right) { GMLReal tmp = left; left = right; right = tmp; }
     if (top > bottom) { GMLReal tmp = top; top = bottom; bottom = tmp; }
     // Each test fails for a NaN, which then goes the full way too.
+#ifdef CTRPORT_EXACT_STEP
+    // Pair the far-edge tests first to keep the ARM body within 456 bytes.
+    return right >= 2.0 && bottom >= 2.0 && (GMLReal) (roomWidth - 1) >= left && (GMLReal) (roomHeight - 1) >= top;
+#else
     return right >= 2.0 && (GMLReal) (roomWidth - 1) >= left && bottom >= 2.0 && (GMLReal) (roomHeight - 1) >= top;
+#endif
 }

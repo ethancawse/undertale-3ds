@@ -41,12 +41,12 @@ fork.
 
 ## Building
 
-The engine isn't built on its own. The builder app ([tools/release/builder](../tools/release/builder/)) compiles it
-with the 3DS frontend into a .3dsx or .cia from your copy of the game. See the [main README](../README.md).
+The engine isn't built on its own. [platform/3ds/build.sh](../platform/3ds/build.sh) compiles it with the 3DS frontend
+into a .3dsx or .cia from your copy of the game. See the [main README](../README.md).
 
 ## Status
 
-UNDERTALE runs on the New 3DS models; the older models are being finished. DELTARUNE follows, New 3DS first.
+UNDERTALE runs on every 3DS model. DELTARUNE follows, New 3DS first.
 
 ## Licence
 

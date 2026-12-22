@@ -21,6 +21,14 @@ static const char foregroundName[] = "background_foreground";
 
 RValue __real_VMBuiltins_getVariable(VMContext*, Instance*, int16_t, const char*, int32_t);
 void __real_VMBuiltins_setVariable(VMContext*, Instance*, int16_t, const char*, RValue, int32_t);
+#ifdef __3DS__
+// trackpadshake: ordinary writes go on through z_touch_original.c's link, which runs the real one and then
+// accounts a write of view 0's place by its author. Only this call's target changes.
+void Trackpadshake_setVariable(VMContext*, Instance*, int16_t, const char*, RValue, int32_t);
+#define GMLSTUBS_SET_NEXT Trackpadshake_setVariable
+#else
+#define GMLSTUBS_SET_NEXT __real_VMBuiltins_setVariable
+#endif
 void Gmlstubs_initRoomOriginal(Runner*, int32_t);
 void Gmlstubs_drawBackgroundOriginal(Runner*, int32_t, bool, float, float,
     bool, bool, float, float, float, float, float, float, uint32_t, float);
@@ -58,7 +66,7 @@ RValue __wrap_VMBuiltins_getVariable(VMContext* ctx, Instance* inst,
 void __wrap_VMBuiltins_setVariable(VMContext* ctx, Instance* inst,
     int16_t id, const char* name, RValue val, int32_t index) {
     if (id != GMLSTUBS_BLEND && id != GMLSTUBS_FOREGROUND) {
-        __real_VMBuiltins_setVariable(ctx, inst, id, name, val, index);
+        GMLSTUBS_SET_NEXT(ctx, inst, id, name, val, index);
         return;
     }
     if (index < 0 || index >= GMLSTUBS_BACKGROUNDS) return;

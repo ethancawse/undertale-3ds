@@ -1,5 +1,3 @@
-// Count accepted game-screen flips over elapsed display vblanks, not calls to
-// the painter (which also runs for the other screen). No wall-clock timer.
 #include "ctr_fpsbox.h"
 #include "ctr_frame_pacer.h"
 #include <citro3d.h>
@@ -12,11 +10,48 @@
 extern uint8_t CtrScreens_pacerGame;
 
 static struct {
-    uint32_t vblank, flips;
+    uint32_t vblank;
+    union {
+        uint32_t flips;
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+        void* watch;
+#endif
+    };
     bool ready;
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+    bool haveDigits;
+#else
     uint8_t screen;
+#endif
 } sample __attribute__((section(".bss.late.fpsbox")));
 
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+static void fpsPaintWindow(const CtrFpsPresentation* window, char* digits);
+
+// UNDERTALE replaces the sampler in the existing 244-byte slot.
+FPSBOX_CODE void CtrFpsbox_update(char* digits) {
+    CtrFpsPresentation window;
+    window.refresh = false;
+    bool complete = CtrGpu_fpsRead(&sample.watch, !sample.ready, &window);
+    sample.ready = sample.watch != NULL;
+    if (!sample.haveDigits) {
+        digits[0] = digits[1] = '0';
+        digits[2] = '\0';
+        sample.haveDigits = true;
+        CTR_FPSDIAG_SAMPLE(digits, false, 0);
+    }
+    if (complete) {
+        char logDigits[3] = {digits[0], digits[1], '\0'};
+        fpsPaintWindow(&window, logDigits);
+    }
+    if (window.refresh) {
+        uint32_t rate = window.rollingRate;
+        digits[0] = (char) ('0' + rate / 10u);
+        digits[1] = (char) ('0' + rate % 10u);
+        digits[2] = '\0';
+    }
+}
+#else
 FPSBOX_CODE void CtrFpsbox_update(char* digits) {
     uint32_t screen = CtrScreens_pacerGame;
     uint32_t now = C3D_FrameCounter((int) screen);
@@ -42,6 +77,7 @@ FPSBOX_CODE void CtrFpsbox_update(char* digits) {
     sample.ready = true;
     sample.screen = (uint8_t) screen;
 }
+#endif
 
 FPSBOX_CODE void CtrFpsbox_restoreMenu(uint16_t* shown, const uint16_t* page, bool top) {
     // A top menu occupies the middle 320 columns. Its counter is wholly in
@@ -208,12 +244,63 @@ FPSGHOST_CODE void CtrFpsdiag_sample(const char* digits, bool valid, uint32_t fl
     fpsghostDiag.below = below;
 }
 
-// Redirect the existing main-thread call without growing the old sampler.
-// Its updated origin identifies a completed sample; early returns do not log.
 FPSGHOST_CODE void CtrFpsdiag_update(char* digits) {
+#ifdef __3DS__
+    CtrFpsbox_update(digits);
+#else
     bool valid = sample.ready && sample.screen == CtrScreens_pacerGame;
     uint32_t previous = sample.vblank;
     CtrFpsbox_update(digits);
     if (!valid || sample.vblank != previous) CtrFpsdiag_sample(digits, valid, sample.flips);
+#endif
+}
+#endif
+
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+#include "log.h"
+#define FPSHONEST_CODE __attribute__((noinline, noipa, optimize("Os"), section(".text_fpshonest")))
+
+extern const uint8_t fpsSetting[] __asm__("CtrArgui_state");
+
+static const char fpsWindowLog[] __attribute__((section(".rodata_fpshonest_in_text"))) =
+    "[fps] mask=%u top=%lu..%lu/%lu/%lu bottom=%lu..%lu/%lu/%lu fps=%s\n";
+static const char fpsUnknown[] __attribute__((section(".rodata_fpshonest_in_text"))) = "unknown";
+
+FPSHONEST_CODE void* CtrFpsbox_watch(void) {
+    return __atomic_load_n(&sample.watch, __ATOMIC_ACQUIRE);
+}
+
+FPSHONEST_CODE void CtrFpsbox_optionChanged(void) {
+    CtrFpsbox_reset();
+    if (fpsSetting[0] == 0) {
+        sample.haveDigits = false;
+        CtrGpu_fpsStop(sample.watch);
+    }
+}
+
+
+static FPSHONEST_CODE void fpsPaintWindow(const CtrFpsPresentation* window, char* digits) {
+    const char* reported = fpsUnknown;
+    if (window->known) {
+        uint32_t rate = window->rollingRate;
+        uint32_t tens = rate / 10u;
+        digits[0] = (char) ('0' + tens);
+        digits[1] = (char) ('0' + rate - 10u * tens);
+        digits[2] = '\0';
+        reported = digits + (tens == 0);
+    }
+#ifdef CTR_FPSGHOST_DIAG
+    CtrFlipStats total;
+    CtrPacer_getFlipTotals(&total);
+    CtrFpsdiag_sample(digits, window->known, total.flips);
+#endif
+    const CtrFpsLcdWindow* top = &window->lcd[0];
+    const CtrFpsLcdWindow* bottom = &window->lcd[1];
+    // Each head prints its vblank interval, distinct frames and held frames.
+    logInfo(fpsWindowLog, (unsigned) window->mask,
+            (unsigned long) top->start, (unsigned long) top->end,
+            (unsigned long) top->frames, (unsigned long) top->holds,
+            (unsigned long) bottom->start, (unsigned long) bottom->end,
+            (unsigned long) bottom->frames, (unsigned long) bottom->holds, reported);
 }
 #endif

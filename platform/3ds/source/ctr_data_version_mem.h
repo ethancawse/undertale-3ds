@@ -1,5 +1,5 @@
-// UTSCOURD F4 (change auditfixe2; regaudit F4): included by ctr_data_version.c on a line that was blank, just before
-// CtrDataVersion_check, so no line of that file moves and the change stays append-only (RULES 3adf7ac34).
+// Included by ctr_data_version.c just before CtrDataVersion_check, on a line that was blank, so no line of that
+// file moves.
 //
 // UNDERTALE: the check's one allocation, its 64 KB read buffer, goes to CtrDataVersion_buffer (ctr_data_version.c's
 // end), which calls malloc as before and notes whether it failed. The check still answers CTR_DATA_UNREADABLE then,

@@ -3,6 +3,21 @@
 #include "vm_surface_readers.h"
 #include "instance.h"
 #include "runner.h"
+#if defined(ENABLE_WAD16) && (defined(__3DS__) || defined(CTRPORT_SAVERESULT_HOST))
+#include "z_saveresult.h"
+#endif
+#ifdef CTRPORT_FLIGHT_PLAY
+#include "play/play_change.h"
+#endif
+#ifdef CTRPORT_G95BURST
+enum { G95_DRAW = 2097, G95_SCRIPT = 165, G95_CREATE = 2025, G95_TAG = 0x85 };
+static size_t g95Size(void);
+static bool g95DrawNull(VMContext* ctx);
+static void g95AfterDrawBind(VMContext* ctx);
+static void g95Reset(VMContext* ctx);
+static void g95Forget(VMContext* ctx);
+static uint32_t g95Mid(VMContext* ctx, uint32_t at);
+#endif
 #include "binary_utils.h"
 #include "utils.h"
 #include "wad_versions.h"
@@ -2249,7 +2264,7 @@ static void handleDup(VMContext* ctx, uint32_t instr) {
     // The Dup instruction doubles as a stack rotation when bit 15 is set.
     // It takes the top N items and moves them below the next M items.
     // Bits 0-10: top group size (in native type units)
-    // Bits 11-14: bottom group size (in native type units)
+    // Bits 11 to 14: bottom group size (in native type units)
     if (IS_WAD17_OR_HIGHER(ctx) && (operand & 0x8000) != 0) {
         int32_t topNativeCount = operand & 0x7FF;
         int32_t bottomNativeCount = (operand >> 11) & 0xF;
@@ -3041,7 +3056,7 @@ static void handlePushEnv(VMContext* ctx, uint32_t instr, uint32_t instrAddr) {
         int32_t instanceCount = (int32_t) arrlen(runner->instances);
         for (int32_t i = 0; instanceCount > i; i++) {
             Instance* inst = runner->instances[i];
-            if (inst->active) {
+            if (inst != nullptr && inst->active) { // not a slot room teardown cleared
                 arrput(frame->instanceList, inst);
             }
         }
@@ -3915,6 +3930,15 @@ static RValue executeLoop(VMContext* ctx) {
                 handlePushBltn(ctx, instr, extraData);
                 break;
             }
+#ifdef CTRPORT_G95BURST
+            case 0x85: { // g95burst's tag (z_g95burst.inc): the PUSHI at a certified loop body's head
+                uint32_t next = g95Mid(ctx, instrAddr);
+                if (next == UINT32_MAX) goto g95Unknown;
+                if (next == instrAddr) handlePushI(ctx, instr);
+                else ip = next;
+                break;
+            }
+#endif
             case OP_PUSHI:
                 handlePushI(ctx, instr);
                 break;
@@ -4103,6 +4127,15 @@ static RValue executeLoop(VMContext* ctx) {
             }
             case OP_BF: {
                 bool condition = stackPopInt32(ctx) != 0;
+#ifdef CTRPORT_FLIGHT_PLAY
+                const CtrFlightEncounter* flight;
+                const uint8_t* at = bytecodeBase + instrAddr;
+                if (condition && (flight = CtrPlay_flight(ctx->runner)) && flight->closeBranch &&
+                    (at == flight->closeBranch ||
+                     ((uintptr_t)at - (uintptr_t)flight->closeBranch == CTR_G45_FINAL_SPEECH - CTR_G45_ORDINARY_CLOSE &&
+                      flight->fight->group == 45)) &&
+                    CtrPlay_holdFlightBranch(ctx->runner, at)) condition = false;
+#endif
                 if (condition == false) {
                     int32_t offset = instrJumpOffset(instr);
                     ip = instrAddr + offset;
@@ -4161,6 +4194,9 @@ static RValue executeLoop(VMContext* ctx) {
                 break;
 
             default:
+#ifdef CTRPORT_G95BURST
+            g95Unknown:
+#endif
                 logError("VM: Unknown opcode 0x%02X at offset %u\n", opcode, instrAddr);
                 abort();
         }
@@ -4284,7 +4320,11 @@ VMContext* VM_create(DataWin* dataWin) {
     VMContext* ctx = (VMContext*) 0x70000000;
     memset(ctx, 0, sizeof(VMContext));
 #else
+#ifdef CTRPORT_G95BURST
+    VMContext* ctx = (VMContext *)safeCalloc(1, g95Size()); // z_g95burst.inc's G95VM: the VM first, then its lease
+#else
     VMContext* ctx = (VMContext *)safeCalloc(1, sizeof(VMContext));
+#endif
 #endif
     ctx->dataWin = dataWin;
     RValue_gameStringsStart = (const char*) dataWin->strgBuffer;
@@ -4460,6 +4500,9 @@ VMContext* VM_create(DataWin* dataWin) {
 }
 
 void VM_reset(VMContext* ctx) { VM_TYPED_INVALIDATE();
+#ifdef CTRPORT_G95BURST
+    g95Reset(ctx);
+#endif
     // Reset stack
     ctx->stack.top = 0;
 
@@ -4615,7 +4658,6 @@ void RoomPlan_recordCode(DataWin* dw, int32_t codeIndex);
 #define VM_RUN_CODE(ctx) (RoomPlan_recordCode((ctx)->dataWin, (ctx)->currentCodeIndex), executeLoop(ctx))
 #endif
 #endif
-#line 4608
 // Logs "native: <code entry> builtin" for each code entry the engine runs as a builtin of the same name instead
 // (--print-natives).
 void VM_printNatives(VMContext* ctx) {
@@ -4626,6 +4668,8 @@ void VM_printNatives(VMContext* ctx) {
     }
 }
 
+#include "z_composeevent.h" // which event's code runs: the marker of a dual check build (nothing in any other)
+COMPOSE_EVENTCODE_STATE
 // VM_executeCode once its code entry and the entry's bytecode are known: the body VM_executeCode
 // and VM_runEvent share. With a run (VM_runEvent), the locals block goes back to the run instead of the block pool
 // while it is still the one the event was given, and the run's next event takes it from there (zeroed again, as
@@ -4656,6 +4700,14 @@ static inline __attribute__((always_inline)) RValue runCodeEntry(VMContext* ctx,
     ctx->localVars = localVars;
     ctx->localVarCount = localsCount;
 
+    // The event marker's BEGIN (z_composeevent.h) stands here and not on the line of the call, because the stores
+    // below have to stay the last things before the call. With the marker's two stores between them and the call
+    // the compiler stops making its own copy of aotDispatch (aotDispatch.constprop.0, whose section lbind's pad
+    // names: vm_aot_bridge.inc): the function keeps its plain name and the pad lands in a section of its own.
+    // Measured both ways in a CTRPORT_M0B build with GCC 16.1.0; the likely reason is that the copy is made for
+    // what the stores before the call leave in *ctx. Nothing from here to the call runs an event's code or reads
+    // the marker, so the marker says the same either way.
+    COMPOSE_EVENTCODE_BEGIN(ctx, codeIndex);
     // Reset stack for top-level execution
     ctx->stack.top = 0;
 
@@ -4665,7 +4717,7 @@ static inline __attribute__((always_inline)) RValue runCodeEntry(VMContext* ctx,
 #ifdef ENABLE_VM_GML_PROFILER
     Profiler_enter(ctx->profiler, code->name);
 #endif
-    RValue result = VM_RUN_CODE(ctx);
+    RValue result = VM_RUN_CODE(ctx); COMPOSE_EVENTCODE_END();
 #ifdef ENABLE_VM_GML_PROFILER
     Profiler_exit(ctx->profiler);
 #endif
@@ -4828,6 +4880,15 @@ static inline RValue runScriptFrameWith(VMContext* ctx, int32_t codeIndex, RValu
 
     ctx->savearefBalance = 0;
 
+#ifdef CTRPORT_SAVERESULT
+    // The same frame is used by interpreted script_execute and its generated direct CALL.
+    const bool saveResult = codeIndex == SAVE_RESULT_SCRIPT && frame.savedCurrentCodeIndex == SAVE_RESULT_DRAW &&
+        frame.savedIP == SAVE_RESULT_SELECT;
+    if (__builtin_expect(saveResult, 0)) CtrSaveresult_begin(ctx, &frame);
+    else if (__builtin_expect(frame.savedCurrentCodeIndex == SAVE_RESULT_DRAW, 0) &&
+        (frame.savedIP == SAVE_RESULT_A || frame.savedIP == SAVE_RESULT_B || frame.savedIP == SAVE_RESULT_RETURN))
+        CtrSaveresult_close(ctx);
+#endif
     // Execute the callee
 #ifdef ENABLE_VM_GML_PROFILER
     Profiler_enter(ctx->profiler, code->name);
@@ -4836,13 +4897,13 @@ static inline RValue runScriptFrameWith(VMContext* ctx, int32_t codeIndex, RValu
 #ifdef ENABLE_VM_GML_PROFILER
     Profiler_exit(ctx->profiler);
 #endif
+#ifdef CTRPORT_SAVERESULT
+    if (__builtin_expect(saveResult, 0)) CtrSaveresult_seal(ctx, &frame);
+#endif
 
     requireMessage(ctx->savearefBalance == 0, "SAVEAREF/RESTOREAREF imbalance at end of VM_callCodeIndex (unpaired SAVEAREF)");
 
-    if (!result.ownsReference && (result.type == RVALUE_STRING || result.type > RVALUE_REAL)) { extern void VM_scriptResultInPlace(RValue* result); VM_scriptResultInPlace(&result); }  // Strengthen result BEFORE freeing callee locals/scriptArgs (a weak view into callee state would dangle after the frees). An owning result, and an undefined, number or bool one, need nothing (RValue_makeIndependent leaves them as they are) and stay on the inline path; a string, array, method or struct goes to VM_scriptResultInPlace (vm_script_result.c, late code), which keeps a static string the view it is and copies the rest. (GCC's inlining in vm.c follows this code's size: with this test and the pad below as one asm, executeLoop stays as it was.)
-#ifdef __3DS__  /* Branch-over pad: each inlined copy (aotCallOnStack's, argsOnStack; runScriptFrame's) keeps its size from before the call, per game (DELTARUNE : UNDERTALE). */
-    __asm__ volatile("b .+4+%c0\n.space %c0" :: "i"(argsOnStack ? (IS_WAD17_OR_HIGHER_ENABLED ? 20 : 228) : (IS_WAD17_OR_HIGHER_ENABLED ? 40 : 384)));
-#endif
+    if (!result.ownsReference && (result.type == RVALUE_STRING || result.type > RVALUE_REAL)) { extern void VM_scriptResultInPlace(RValue* result); VM_scriptResultInPlace(&result); }  // Strengthen result BEFORE freeing callee locals/scriptArgs (a weak view into callee state would dangle after the frees). An owning result, and an undefined, number or bool one, need nothing (RValue_makeIndependent leaves them as they are) and stay on the inline path; a string, array, method or struct goes to VM_scriptResultInPlace (vm_script_result.c, late code), which keeps a static string the view it is and copies the rest.
     // Restore caller frame
     CallFrame* saved = ctx->callStack;
     ctx->ip = saved->savedIP;
@@ -5688,6 +5749,9 @@ void VM_free(VMContext* ctx) {
 
 #ifdef VM_AOT_ENABLED
 #include "aot/vm_aot_bridge.inc"
+#ifdef CTRPORT_G95BURST
+#include "z_g95burst.inc"
+#endif
 #endif
 
 // VM_runEvent for an event whose code entry has a bound generated function (utflames): what
@@ -5707,6 +5771,9 @@ void VM_runEventBound(VMContext* ctx, VMEventRun* run, Instance* instance) {
 #ifdef VM_AOT_ENABLED
     int32_t codeIndex = run->codeIndex;
     AotFn fn = aotBoundCtx == ctx && aotBoundCount > (uint32_t) codeIndex ? aotBound[codeIndex] : nullptr;
+#ifdef CTRPORT_FLIGHT_PLAY
+    if (CtrFlight_usesActorFloor(CtrPlay_flight(ctx->runner), codeIndex)) fn = nullptr;
+#endif
     if (fn == nullptr || fn == AOT_UNBOUND) {
         VM_runEvent(ctx, run, instance);
         return;
@@ -5748,7 +5815,7 @@ void VM_runEventBound(VMContext* ctx, VMEventRun* run, Instance* instance) {
 #ifdef ENABLE_VM_GML_PROFILER
     Profiler_enter(ctx->profiler, code->name);
 #endif
-    RValue result = fn(ctx);
+    COMPOSE_EVENTCODE_BEGIN(ctx, codeIndex); RValue result = fn(ctx); COMPOSE_EVENTCODE_END();
 #ifdef ENABLE_VM_GML_PROFILER
     Profiler_exit(ctx->profiler);
 #endif
@@ -5773,7 +5840,7 @@ void VM_runEventBound(VMContext* ctx, VMEventRun* run, Instance* instance) {
 }
 #endif /* ENABLE_WAD16 */
 
-// writerfront (change freebies, UNDERTALE Old 3DS only, CMakeLists.txt defines CTRPORT_WRITERFRONT here): binds a hand
+// writerfront (UNDERTALE Old 3DS only, CMakeLists.txt defines CTRPORT_WRITERFRONT here): binds a hand
 // front (platform/3ds/source/z_writerfront.c, which pins the entry's bytecode itself and keeps the generated function
 // as its fallback) to a code entry not looked up yet in this context (AOT_UNBOUND) or bound to exactly that generated
 // function, the one aotBind binds (z_writerfront.c finds it in aotTable as aotBind does). Returns false, binding
@@ -5800,15 +5867,21 @@ bool VM_aotSwapFront(VMContext* ctx, int32_t codeIndex, AotFn fn, AotFn generate
         return false;
     AotFn now = aotBound[codeIndex];
     if (now == fn) return true;
+#ifdef CTRPORT_G95BURST
+    now = g95StockFront(ctx, codeIndex, now);
+#endif
     if (now != AOT_UNBOUND && now != generated) return false;
+#ifdef CTRPORT_G95BURST
+    g95YieldFront(ctx, codeIndex);
+#endif
     aotBound[codeIndex] = fn;
     return true;
 #endif
 }
 #endif
 
-// dodgefront (change credfix, UNDERTALE Old 3DS only, CMakeLists.txt defines CTRPORT_DODGEFRONT here): binds a hand
-// front (platform/3ds/source/z_dodgefront.c, which pins the entry's bytecode itself) to a code entry that has no
+// UNDERTALE Old 3DS only (CMakeLists.txt defines CTRPORT_DODGEFRONT here): binds a builder-generated room entry
+// (platform/3ds/source/z_room_draw.c, which checks the entry's bytecode hash itself) to a code entry that has no
 // generated function bound yet, so aotDispatch runs it as it runs generated code: with ip at the entry's start, the
 // interpreter its fallback. Only into the context bound now, and only while generated code is on (not BS_AOT=0) and not in tracing or
 // stress builds, which test the interpreter and the generated code. Returns whether fn is bound to the entry. Late text,
@@ -5827,14 +5900,21 @@ bool VM_aotBindFront(VMContext* ctx, int32_t codeIndex, AotFn fn) {
     // A generated function bound already stays; an entry not looked up yet (AOT_UNBOUND) takes the front even if the
     // table had one for it, which is only slower or faster, never different (the front pins the entry's bytecode).
     AotFn now = aotBound[codeIndex];
+#ifdef CTRPORT_G95BURST
+    if (now == fn) return true;
+    now = g95StockFront(ctx, codeIndex, now);
+#endif
     if (now != fn && now != AOT_UNBOUND && now != nullptr) return false;
+#ifdef CTRPORT_G95BURST
+    g95YieldFront(ctx, codeIndex);
+#endif
     aotBound[codeIndex] = fn;
     return true;
 #endif
 }
 #endif
 
-// writerfirst (change codeclose, lever 2; UNDERTALE Old 3DS writerfront builds, CMakeLists.txt): the function bound to a
+// writerfirst (UNDERTALE Old 3DS writerfront builds, CMakeLists.txt): the function bound to a
 // code entry in this context (platform/3ds/source/z_writerfirst.c wraps the one writerfront bound), or nullptr for an
 // entry not looked up yet (AOT_UNBOUND), interpreted, outside the context bound now, with generated code off (BS_AOT=0)
 // and in tracing or stress builds. Reads aotDispatch's binding array only. Late text at the list's end, so nothing in
@@ -5851,6 +5931,49 @@ AotFn VM_aotBoundFn(VMContext* ctx, int32_t codeIndex) {
         return nullptr;
     AotFn now = aotBound[codeIndex];
     return now == AOT_UNBOUND ? nullptr : now;
+#endif
+}
+#endif
+
+// For the readers of a draw's site (z_composeevent.h; nothing in a build without one): whether the function bound
+// to a code entry in this context is not a generated function of the build's table. That makes it a front
+// (VM_aotSwapFront, VM_aotBindFront): native code that keeps no instruction position for the draws it makes. So
+// does a table function that is the wrapper of a native body the builder bound to the entry (gmlaot.py writes
+// their list after the table, aotNativeBound: every table function named aotu_<k>). False for an entry that is
+// interpreted, not looked up yet, or bound to its generated function. It reads the binding array, the table and
+// that list and changes none; they are searched once for a function (the answers for the last eight asked about
+// are kept: a function is one or the other for as long as it is bound). With chapter modules
+// (CTRPORT_AOT_MODULES) the build has no table of its own and no list: a module's wrappers are not told apart
+// there. Late text on the 3DS, so nothing in this file moves.
+#if defined(CTRPORT_M0B) || defined(ENABLE_M0REC)
+#if defined(__3DS__)
+bool VM_aotIsFront(const VMContext* ctx, int32_t codeIndex) __attribute__((noinline, optimize("Os"), section(".text_m0b")));
+#endif
+bool VM_aotIsFront(const VMContext* ctx, int32_t codeIndex) {
+#ifdef VM_AOT_ENABLED
+    static struct {
+        AotFn fn;
+        bool front;
+    } memo[8];
+    if (aotBoundCtx != ctx || aotBound == nullptr || 0 > codeIndex || (uint32_t) codeIndex >= aotBoundCount) return false;
+    AotFn now = aotBound[codeIndex];
+    if (now == nullptr || now == AOT_UNBOUND) return false;
+    uint32_t slot = (uint32_t) ((uintptr_t) now >> 2) & 7u;
+    if (memo[slot].fn != now) {
+        bool generated = false;
+        for (uint32_t e = 0; !generated && aotT->entryCount > e; e++) generated = aotT->entries[e].fn == now;
+#ifndef CTRPORT_AOT_MODULES
+        extern const AotFn aotNativeBound[]; // aot_table.c: ends with a null
+        for (const AotFn* wrapper = aotNativeBound; generated && *wrapper != nullptr; wrapper++) generated = *wrapper != now;
+#endif
+        memo[slot].fn = now;
+        memo[slot].front = !generated;
+    }
+    return memo[slot].front;
+#else
+    (void) ctx;
+    (void) codeIndex;
+    return false;
 #endif
 }
 #endif

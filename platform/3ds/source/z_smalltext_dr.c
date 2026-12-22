@@ -1,4 +1,4 @@
-// Crisp small text, DELTARUNE New 3DS (source/z_smalltext.c; sansfont round 3, maintainer 10-26).
+// Crisp small text, DELTARUNE New 3DS (source/z_smalltext.c; sansfont).
 //
 // DELTARUNE New builds compile z_smalltext.c through this file, so that its object (z_smalltext_dr.o) and its sections
 // (named smalltext_dr) have their own lines last in platform/3ds/late_reserve.ld: code merged before it keeps its
@@ -10,7 +10,7 @@
 #include "z_smalltext.c"
 #undef __wrap_CtrRenderer_loadFontVerdicts
 
-// ===[ stfix (change flowerhw, 2026-11-03): the outer table goes on a renderer once ]===
+// ===[ stfix: the outer table goes on a renderer once ]===
 // z_smalltext.c's wrapper tells whether its outer table is on by renderer->vtable == &st.outer alone. The tower
 // decorations (vine_new_retain.inc's dqInstall) put a table of their own in front of it at the first tower draw,
 // copied from it and calling through the copy. At the next room change the outer table then went on again, in front
@@ -19,7 +19,7 @@
 // chapter's end. Here the renderer whose chain holds the outer table is marked where the table goes on and forgotten
 // in its destroy (the next chapter's renderer may be made at the same address); a marked renderer keeps the room's
 // verdicts and nothing more. Own sections, appended last in late_reserve.ld, so no earlier late address moves.
-// UNDERTALE: nothing puts a table in front after smalltext's (un-gate after UNDERTALE 1.0, change flowerhw).
+// UNDERTALE: nothing puts a table in front after smalltext's.
 #define STFIX_TEXT __attribute__((noinline, section(".text_flowerhw_stfix")))
 #define STFIX_BSS __attribute__((section(".bss_flowerhw_stfix,\"aw\",%nobits @"))) // nobits, as z_drresid.c's cold state
 

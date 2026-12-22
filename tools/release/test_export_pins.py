@@ -40,11 +40,7 @@ class ExportPinTests(unittest.TestCase):
         exported = {'src/a.c': CLEAN, 'tools/build.py': tool(digest(SOURCE), digest(CLEAN))}
         self.assertEqual(pins.broken(source, exported), [])
 
-    def test_unpinned_changes_and_identifier_approvals_are_not_pins(self):
-        policy = 'tools/release/identifier-allowlist.json'
-        source = {'src/a.c': SOURCE, policy: ('{"sha256": "%s"}' % digest(SOURCE)).encode()}
-        exported = {'src/a.c': CLEAN, policy: ('{"sha256": "%s"}' % digest(CLEAN)).encode()}
-        self.assertEqual(pins.broken(source, exported), [])
+    def test_unpinned_changes_are_not_pins(self):
         self.assertEqual(pins.broken({'src/a.c': SOURCE}, {'src/a.c': CLEAN}), [])
 
     def test_a_pin_in_a_file_left_out_of_the_export_does_not_count(self):

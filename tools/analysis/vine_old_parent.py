@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 import sys
+import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vine_extract as extract
@@ -22,8 +23,6 @@ TARGETS = {}
 
 
 def route(text):
-    import flowervramg_palette_retry
-    text = flowervramg_palette_retry.retain(text)
     counts = {}
     for name in ENTRIES:
         if name in INTERNAL:
@@ -84,10 +83,46 @@ def route_settings(text):
 
 
 def run(command):
-    return subprocess.run(command, stdin=subprocess.DEVNULL, timeout=1800).returncode
+    return subprocess.run(command, stdin=subprocess.DEVNULL, timeout=14400).returncode
 
 
-def main(retain_extra=None):
+class Background:
+    """One compiler run (run(): its limit and its status) on a thread of its own, started now; status() waits for it.
+    The renderer launchers' -S passes read none of each other's output, so they run side by side, and each status is
+    read where the passes used to run one after another (linkspeed: six passes of ctr_renderer.c for UNDERTALE, two
+    for DELTARUNE). Under launch_dispatch.py a thread's subprocess.run is a real process (levels run on the main thread
+    only), inside the compile's job object and its limit. A launcher that fails or raises leaves a pass running only
+    until the dispatcher ends the compile's processes; one that returns a failed status first waits for them all
+    (finish), so no pass writes after it."""
+
+    def __init__(self, command):
+        self._result = None
+        sys.stdout.flush()
+        sys.stderr.flush()
+        self._thread = threading.Thread(target=self._go, args=(command,), daemon=True)
+        self._thread.start()
+
+    def _go(self, command):
+        try:
+            self._result = (run(command), None)
+        except BaseException as e:
+            self._result = (None, e)
+
+    def status(self):
+        self._thread.join()
+        rc, error = self._result
+        if error is not None:
+            raise error
+        return rc
+
+
+def finish(jobs):
+    """Wait for every pass still running."""
+    for job in jobs:
+        job._thread.join()
+
+
+def main(route_extra=None):
     args = sys.argv[1:]
     split = args.index('--')
     delegate, command = [x for x in args[:split] if x], args[split+1:]
@@ -105,11 +140,11 @@ def main(retain_extra=None):
     original = list(command)
     original[original.index('-c')] = '-S'
     original[original.index('-o')+1] = str(files['original'])
-    rc = run(original)
-    if rc:
-        return rc
     helper = []
-    if sources[0].replace('\\','/').endswith('/ctr_renderer.c'):
+    jobs = []
+    rend2 = dict(off=True)
+    renderer = sources[0].replace('\\','/').endswith('/ctr_renderer.c')
+    if renderer:
         helper = list(original)
         helper[helper.index('-o')+1] = str(files['helper'])
         for option in ('-MF', '-MT', '-MQ'):
@@ -118,13 +153,31 @@ def main(retain_extra=None):
                 del helper[at:at+2]
         helper = [a for a in helper if a not in ('-MD', '-MMD', '-MP')]
         helper += ['-DCTRPORT_VINE_DIAGNOSTIC_HELPER', '-fno-section-anchors']
-        rc = run(helper)
+        if '-DCTRPORT_REND2_ROUTED' in command:
+            helper += ['-DCTRPORT_REND2_HELPER']
+        # The helper pass reads nothing the original pass writes: it runs beside it, its status read where it used to run.
+        jobs = [Background(helper)]
+    rc = run(original)
+    if rc:
+        finish(jobs)
+        return rc
+    if renderer:
+        text = files['original'].read_text(encoding='utf-8')
+        if '-DCTRPORT_REND2_ROUTED' in command:
+            import rend2_compile
+            text, rend2 = rend2_compile.route(text, 'deltarune-new' if new else 'deltarune')
+        rc = jobs[0].status()
         if rc:
             return rc
-        extra, sections = extract.late_sections(files['helper'].read_text(encoding='utf-8'), 'flowergpu' if new else 'perfflowery')
-        if retain_extra is not None:
-            extra = retain_extra(extra)
-        routed, counts = route(files['original'].read_text(encoding='utf-8'))
+        helper_text = files['helper'].read_text(encoding='utf-8')
+        extra, sections = extract.late_sections(helper_text, 'flowergpu' if new else 'perfflowery')
+        if route_extra is not None:
+            extra = route_extra(extra)
+        routed, counts = route(text)
+        if '-DCTRPORT_REND2_ROUTED' in command:
+            extra += '\n' + rend2_compile.retain(helper_text, titan=new)
+            model = 'New' if new else 'Old'
+            print(f'REND2 {model} call operands: ' + json.dumps(rend2), flush=True)
     else:
         # Route file/launch settings through late parsers that chain main's
         # screens wrappers, and the real main-loop/notice beginFrame callers.
@@ -146,7 +199,7 @@ def main(retain_extra=None):
     assemble += ['-x', 'assembler', '-c', str(files['linked']), '-o', str(output)]
     rc = run(assemble)
     output.with_suffix('.vine-routing.json').write_text(json.dumps(dict(entries=counts, sections=sections, exit=rc,
-        files={k: str(v) for k,v in files.items()}, original_command=original, helper_command=helper), indent=2)+'\n')
+        files={k: str(v) for k,v in files.items()}, original_command=original, helper_command=helper, rend2=rend2), indent=2)+'\n')
     print('Vine diagnostic entry operands: '+json.dumps(counts), flush=True)
     return rc
 

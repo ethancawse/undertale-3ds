@@ -1,5 +1,5 @@
-# names only: the engine ran both entries as hand-written native versions until aotclean (2026-10-21); they are
-# generated from your data.win like the rest.
+# names only: select two script roots for AOT generation from the player's
+# data.win.
 #
 # Hot on the 3DS: the tiled backgrounds call it about 100 times a frame in barrier (54 instructions)
 root gml_Script_ossafe_fill_rectangle

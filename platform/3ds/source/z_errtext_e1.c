@@ -43,6 +43,7 @@ static int32_t e1Sprites[3] E1_STATE = {0}; // index + 1, cleared at every VM lo
 static BuiltinFunc e1PreviousReplace E1_STATE = nullptr;
 static CtrInputMap e1Map E1_STATE = {{0}};
 static bool e1FilterTitle E1_STATE = false;
+__asm__(".global CtrBtnprompt_liveRows\n.set CtrBtnprompt_liveRows, e1Rows\n");
 
 // Keep the existing short-button preference (including its alternate key),
 // then use a long name if no short button can perform the action.
@@ -52,6 +53,14 @@ static E1_CODE uint8_t e1Row(const CtrInputMap* map, unsigned action) {
             for (unsigned row = group ? MAP_ROW_ZL : MAP_ROW_A;
                  row <= (unsigned) (group ? MAP_ROW_START : MAP_ROW_R); ++row)
                 if (map->keys[row] == e1Keys[action][pass]) return (uint8_t) row;
+    return MAP_ROW_COUNT;
+}
+
+// The tutorial and platform SOUL read pressed Z, not UNDERTALE's Z-or-Enter Confirm action.
+uint8_t CtrBtnprompt_rawConfirm(void);
+E1_CODE uint8_t CtrBtnprompt_rawConfirm(void) {
+    for (unsigned row = MAP_ROW_A; row <= MAP_ROW_START; ++row)
+        if (e1Map.keys[row] == GAME_KEY_Z) return (uint8_t) row;
     return MAP_ROW_COUNT;
 }
 
@@ -137,7 +146,7 @@ static E1_CODE FontGlyph* e1Glyph(Font* font, unsigned ch) {
     return nullptr;
 }
 
-// Appended after the last late section, outside this object's .text.* catch-all.
+// Placed at the end, outside this object's .text.* catch-all.
 // Return the cell height and bottom source row in the ARM register pair.
 static __attribute__((noinline, optimize("Os"), section(".errtext_center_late")))
 uint64_t e1CenteredCell(int32_t height) {
@@ -214,10 +223,6 @@ static E1_CODE int32_t e1FontSprite(Renderer* renderer, unsigned row) {
     }
 done:
     free(rgba);
-#if defined(__arm__)
-    // Retain the pre-centering 1,240 B ARM slot; later functions must not move.
-    __asm__ volatile("nop\n\tnop\n\tnop");
-#endif
     return sprite < 0 ? -4 : sprite;
 }
 

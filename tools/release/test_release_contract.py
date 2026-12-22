@@ -10,11 +10,25 @@ import os
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_contract
+import build_receipt
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class SourceDescriptorTests(unittest.TestCase):
+    def test_build_receipt_rejects_a_gitless_tree_under_a_checkout(self):
+        root, commit = self.public_export({'source.txt': b'fixture'})
+        export = root / 'export'
+        export.mkdir()
+        for name in ('generated', 'romfs', 'aot'):
+            (export / name).mkdir()
+        artifact = export / 'fixture.3dsx'
+        artifact.write_bytes(b'fixture')
+        with self.assertRaisesRegex(SystemExit, '--tree.*Git root'):
+            build_receipt.receipt(artifact, export, export / 'aot', 'fixture', tree=export)
+        receipt = build_receipt.receipt(artifact, export, export / 'aot', 'fixture', tree=root)
+        self.assertEqual((receipt['source'], receipt['clean']), (commit, True))
+
     def public_export(self, files):
         temp = tempfile.TemporaryDirectory(dir=ROOT / 'scratch')
         self.addCleanup(temp.cleanup)
@@ -34,14 +48,14 @@ class SourceDescriptorTests(unittest.TestCase):
         return root, git('rev-parse', 'HEAD')
 
     def test_public_tree_with_issue_templates_and_crlf_launcher(self):
-        # Same shape as the public tree: repository-only issue templates and a
+        # Same shape as the public tree: issue templates and a
         # Windows launcher stored as LF but exported from a CRLF checkout.
         files = {'.gitattributes': b'* text=auto eol=lf\n*.cmd text eol=crlf\n',
+                 '.github/ISSUE_TEMPLATE/bug_report.md': b'Fixture issue template\n',
+                 '.github/ISSUE_TEMPLATE/config.yml': b'blank_issues_enabled: false\n',
                  'VERSION': b'1.0.0-beta.1\n',
                  'tools/release/builder/undertale-3ds-builder.cmd': b'@echo off\nexit /b\n'}
-        root, commit = self.public_export(dict(files, **{
-            '.github/ISSUE_TEMPLATE/bug_report.md': b'Fixture issue template\n',
-            '.github/ISSUE_TEMPLATE/config.yml': b'blank_issues_enabled: false\n'}))
+        root, commit = self.public_export(files)
         (root / '.gitattributes').write_bytes(b'* text eol=lf\n')
         name = 'tools/release/builder/undertale-3ds-builder.cmd'
         for endings in (b'\n', b'\r\n'):
@@ -65,8 +79,8 @@ class SourceDescriptorTests(unittest.TestCase):
             release_contract.record_public_source(dict(files, **{'example.cmd': b'fixture\r\n'}),
                                                   root, 'undertale', '1.0.0', 'd' * 64)
 
-    def test_only_github_directory_is_excluded(self):
-        for extra in ('unexpected.txt', '.github-extra/file', 'src/.github/file'):
+    def test_a_file_the_export_lacks_is_refused(self):
+        for extra in ('unexpected.txt', '.github/ISSUE_TEMPLATE/other.md', 'src/.github/file'):
             files = {'example': b'fixture\n'}
             root, _ = self.public_export(dict(files, **{extra: b'extra\n'}))
             with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, 'extra='):
@@ -281,10 +295,11 @@ class CandidateBuildProfileTests(unittest.TestCase):
             release_contract.build_environment('../other', '1' * 40, {})
 
     def test_candidate_cli_reaches_child_with_release_profile_and_exit_code(self):
-        child = 'import os,sys; print(os.environ["CTRPORT_RELEASE_SOURCE_URL"]); raise SystemExit(7)'
+        child = ('import os,sys; print(os.environ["CTRPORT_RELEASE_SOURCE_URL"]); '
+                 'print(os.environ.get("CTRPORT_BUILD_RECEIPT")); raise SystemExit(7)')
         result = subprocess.run([sys.executable, '-I', str(ROOT/'tools/release/release_contract.py'),
             '--game', 'undertale', '--public-commit', 'a' * 40, '--', sys.executable, '-I', '-c', child],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
         self.assertEqual(result.returncode, 7, result.stderr)
-        self.assertEqual(result.stdout.decode().strip(),
-            'https://github.com/ethancawse/undertale-3ds/tree/' + 'a' * 40)
+        self.assertEqual(result.stdout.decode().splitlines(), [
+            'https://github.com/ethancawse/undertale-3ds/tree/' + 'a' * 40, '1'])

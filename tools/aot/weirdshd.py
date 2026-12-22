@@ -15,7 +15,7 @@ EVENTS=('gml_Object_obj_ch5_LW20W_rotate_Create_0',
 # Pin the public metadata file, then use its measured chapter row. This is a
 # SOURCE-file digest, not a second embedded player-data digest. A developer
 # test requires deliberate re-pinning; player builds simply leave the effect off.
-VERSION_TABLE_SHA256='470a901fada525decafd185d8874716aff74abb8192b03aef04412b39e1cbb4d'
+VERSION_TABLE_SHA256='872a726ad9bebeaa3a6050ce00c0a1ef1dfe206dad91107f88a3613452617538'
 
 
 def expected_input():

@@ -1,4 +1,4 @@
-// evguard (change asgore30): an event whose code starts with a test of a global that jumps to the code's end when false
+// evguard: an event whose code starts with a test of a global that jumps to the code's end when false
 // does nothing at all while the test is false, so the runner's event runs skip its events then.
 //
 // Many of UNDERTALE's bullets end every frame with an End Step that removes the bullet once a global turn counter
@@ -18,7 +18,7 @@
 // runs the event as before (its slow path, an error included). A run that begins inside an event (a nested dispatch)
 // takes the test over, so the outer run's remaining events just run.
 //
-// All late (late_reserve.ld: .text.evguard_late, .bss.evguard_late, each after itemfront's, merge order), so nothing
+// All late (late_reserve.ld: .text.evguard_late, .bss.evguard_late, each after itemfront's), so nothing
 // that existed moves; in runner.c only the two calls' targets change. UNDERTALE only (vm.h); tracing builds run every
 // event.
 #include "wad_versions.h"

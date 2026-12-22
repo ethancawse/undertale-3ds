@@ -1,4 +1,4 @@
-// change freewins: main-loop segment timers and off switches, for diagnostic builds only (build.sh ... freewins).
+// freewins: main-loop segment timers and off switches, for diagnostic builds only (build.sh ... freewins).
 // CMakeLists.txt compiles this file only then; in every other build ctr_benchmark.h makes FW_MARK and FW_NOTE empty
 // and FW_SKIP 0, and main.c's FW_ calls sit at the ends of existing lines, so main.c's code and line numbers are the
 // release build's.
@@ -26,7 +26,9 @@
 #include "log.h"
 #include "runner.h"
 
-#define FW_POINTS 24
+// main.c marks points up to 27 (the draw's 21-27), and fwCloseFrame keeps the last slot for itself: 24 slots let
+// marks 24-27 write over seen, frame and the window's counts, and then no [fw] line is logged at all.
+#define FW_POINTS 32
 #define FW_WINDOW 150
 #define FW_ACCS 20
 #define FW_COUNT_ACC 14
@@ -197,6 +199,27 @@ static void fwCloseFrame(uint64_t now) {
         fw.cpuMaxFrame = fw.frame;
     }
     if (wait > fw.waitMax) fw.waitMax = wait;
+    // omegahold: a frame whose loop work reached 22 ms gets its own line, every segment in loop order and this
+    // frame's accumulators, so one frame (the Omega sweep's ready frame) is split exactly, not as a window's worst.
+    // The line is logged at the next loop top: point k's app time is the line's stamp less the segments after k.
+    if (cpu >= SYSCLOCK_ARM11 / 1000 * 22) {
+        char text[1400];
+        int n = snprintf(text, sizeof(text), "[fwf] frame %ld room %ld cpu %u wait %u:", (long) fw.frame, (long) fw.room,
+                         us(cpu), us(wait));
+        for (size_t i = 0; FW_SEGMENTS > i && (int) sizeof(text) - 40 > n; i++) {
+            uint8_t from = segments[i].from, to = segments[i].to;
+            if ((fw.seen & (1u << from)) == 0 || (to != 0 && (fw.seen & (1u << to)) == 0)) continue;
+            uint64_t end = to == 0 ? now : fw.t[to];
+            if (fw.t[from] > end) continue;
+            n += snprintf(text + n, sizeof(text) - n, " %s %u", segments[i].name, us(end - fw.t[from]));
+        }
+        for (size_t i = 0; FW_COUNT_ACC > i && (int) sizeof(text) - 48 > n; i++) {
+            if (fw.accCallsFrame[i] == 0) continue;
+            n += snprintf(text + n, sizeof(text) - n, " acc %s %u %lu", accNames[i], us(fw.accFrame[i]),
+                          (unsigned long) fw.accCallsFrame[i]);
+        }
+        logInfo("%s\n", text);
+    }
     for (size_t i = 0; FW_ACCS > i; i++) {
         fw.accSum[i] += fw.accFrame[i];
         if (fw.accFrame[i] > fw.accMax[i]) fw.accMax[i] = fw.accFrame[i];

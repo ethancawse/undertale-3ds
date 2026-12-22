@@ -5,7 +5,7 @@
 #include "data_win.h"
 #include "binary_reader.h"
 #include "binary_utils.h"
-
+#include "silentaudit.h"
 #include <stdbool.h>
 #include "stdio_compat.h"
 #include <stdlib.h>
@@ -104,7 +104,6 @@ static const char* readStringPtr(BinaryReader* reader, DataWin* dw) {
 
 // Reads a pointer list header: count + absolute-offset pointers.
 // Caller must free the returned array.
-#line 97
 static uint32_t* readPointerTable(BinaryReader* reader, uint32_t* outCount) {
     *outCount = BinaryReader_readUint32(reader);
     if (*outCount == 0) return nullptr;
@@ -116,7 +115,6 @@ static uint32_t* readPointerTable(BinaryReader* reader, uint32_t* outCount) {
 }
 
 // Reads a PointerList of EventAction entries. Used by TMLN and OBJT.
-#line 108
 static EventAction* readEventActions(BinaryReader* reader, DataWin* dw, uint32_t* outCount) {
     uint32_t count;
     uint32_t* ptrs = readPointerTable(reader, &count);
@@ -180,7 +178,6 @@ static void handlePiece(int depth, float x1, float y1, float s1, float x2, float
     }
 }
 
-#line 171
 void GamePath_computeInternal(GamePath* path) {
     path->internalStale = false;
     // Reset temp state
@@ -192,8 +189,8 @@ void GamePath_computeInternal(GamePath* path) {
     path->internalPoints = nullptr;
     path->internalPointCount = 0;
     path->length = 0.0;
-
-    if (path->pointCount == 0)
+    // At depth zero a closed curve has no samples: subdivision emits none and there are no endpoints.
+    if (path->pointCount == 0 || (path->isSmooth && path->isClosed && path->precision == 0))
         return;
 
     if (path->isSmooth) {
@@ -307,7 +304,6 @@ PathPositionResult GamePath_getPosition(GamePath* path, float t) {
 
 // ===[ CHUNK PARSERS ]===
 
-#line 297
 static void parseGEN8(BinaryReader* reader, DataWin* dw) {
     Gen8* g = &dw->gen8;
     g->isDebuggerDisabled = BinaryReader_readUint8(reader);
@@ -432,7 +428,6 @@ static void parseGEN8(BinaryReader* reader, DataWin* dw) {
     DataWin_bumpVersionTo(dw, g->major, g->minor, g->release, g->build);
 }
 
-#line 421
 static void parseOPTN(BinaryReader* reader, DataWin* dw) {
     Optn* o = &dw->optn;
 
@@ -513,7 +508,6 @@ static void parseOPTN(BinaryReader* reader, DataWin* dw) {
     }
 }
 
-#line 501
 static void parseLANG(BinaryReader* reader, DataWin* dw) {
     Lang* l = &dw->lang;
     l->unknown1 = BinaryReader_readUint32(reader);
@@ -561,7 +555,6 @@ static uint32_t peekUint32At(BinaryReader* reader, size_t absOffset, size_t chun
     return value;
 }
 
-#line 548
 static void parseEXTN(BinaryReader* reader, DataWin* dw) {
     Extn* e = &dw->extn;
     size_t chunkEnd = reader->bufferBase + reader->bufferSize;
@@ -662,7 +655,6 @@ static void parseEXTN(BinaryReader* reader, DataWin* dw) {
     // TODO: Product ID data (16 bytes per extension, wadVersion >= 14)
 }
 
-#line 648
 static void parseSOND(BinaryReader* reader, DataWin* dw) {
     Sond* s = &dw->sond;
 
@@ -742,7 +734,6 @@ static void parseSOND(BinaryReader* reader, DataWin* dw) {
     free(ptrs);
 }
 
-#line 727
 static void parseAGRP(BinaryReader* reader, DataWin* dw) {
     Agrp* a = &dw->agrp;
 
@@ -838,7 +829,6 @@ void DataWin_sep0Masks(BinaryReader* reader, DataWin* dw, Sprite* spr);
 #else
 #define DataWin_sep0Masks(reader, dw, spr) BinaryReader_skip(reader, bytesPerMask * maskDataCount); spr->masks = nullptr
 #endif
-#line 815
 static void parseSPRT(BinaryReader* reader, DataWin* dw, bool skipLoadingPreciseMasksForNonPreciseSprites) {
     Sprt* s = &dw->sprt;
     uint32_t count;
@@ -1001,7 +991,6 @@ static void parseSPRT(BinaryReader* reader, DataWin* dw, bool skipLoadingPrecise
     free(ptrs);
 }
 
-#line 973
 static void parseBGND(BinaryReader* reader, DataWin* dw, uint32_t chunkEnd) {
     Bgnd* b = &dw->bgnd;
 
@@ -1087,7 +1076,6 @@ static void parseBGND(BinaryReader* reader, DataWin* dw, uint32_t chunkEnd) {
     free(ptrs);
 }
 
-#line 1058
 static void parsePATH(BinaryReader* reader, DataWin* dw) {
     PathChunk* p = &dw->path;
 
@@ -1131,7 +1119,6 @@ static void parsePATH(BinaryReader* reader, DataWin* dw) {
     free(ptrs);
 }
 
-#line 1101
 static void parseSCPT(BinaryReader* reader, DataWin* dw) {
     Scpt* s = &dw->scpt;
 
@@ -1152,7 +1139,6 @@ static void parseSCPT(BinaryReader* reader, DataWin* dw) {
     free(ptrs);
 }
 
-#line 1121
 static void parseACRV(BinaryReader* reader, DataWin* dw) {
     Acrv* a = &dw->acrv;
 
@@ -1251,7 +1237,6 @@ static void parseACRV(BinaryReader* reader, DataWin* dw) {
     }
 }
 
-#line 1219
 static void parseGLOB(BinaryReader* reader, DataWin* dw) {
     Glob* g = &dw->glob;
 
@@ -1266,7 +1251,6 @@ static void parseGLOB(BinaryReader* reader, DataWin* dw) {
     }
 }
 
-#line 1233
 static void parseSHDR(BinaryReader* reader, DataWin* dw) {
     Shdr* s = &dw->shdr;
 
@@ -1351,7 +1335,6 @@ static void parseSHDR(BinaryReader* reader, DataWin* dw) {
     free(ptrs);
 }
 
-#line 1317
 static void parseFONT(BinaryReader* reader, DataWin* dw) {
     FontChunk* f = &dw->font;
 
@@ -1483,7 +1466,6 @@ static void parseFONT(BinaryReader* reader, DataWin* dw) {
     // 512 bytes of trailing padding -- skipped by chunkEnd seek
 }
 
-#line 1448
 static void parseTMLN(BinaryReader* reader, DataWin* dw) {
     Tmln* t = &dw->tmln;
 
@@ -1527,7 +1509,6 @@ static void parseTMLN(BinaryReader* reader, DataWin* dw) {
     free(ptrs);
 }
 
-#line 1491
 static void parseOBJT(BinaryReader* reader, DataWin* dw) {
     Objt* o = &dw->objt;
 
@@ -1666,7 +1647,6 @@ static void parseOBJT(BinaryReader* reader, DataWin* dw) {
 // They allocate and populate the corresponding fields on Room.
 // They are used by both the eager parse path and the lazy load path (DataWin_loadRoomPayload).
 
-#line 1629
 static void readRoomBackgrounds(BinaryReader* reader, Room* room) {
     uint32_t bgCount;
     uint32_t* bgPtrs = readPointerTable(reader, &bgCount);
@@ -1694,7 +1674,6 @@ static void readRoomBackgrounds(BinaryReader* reader, Room* room) {
     free(bgPtrs);
 }
 
-#line 1656
 static void readRoomViews(BinaryReader* reader, Room* room) {
     uint32_t viewCount;
     uint32_t* viewPtrsArr = readPointerTable(reader, &viewCount);
@@ -1725,7 +1704,6 @@ static void readRoomViews(BinaryReader* reader, Room* room) {
     free(viewPtrsArr);
 }
 
-#line 1686
 static void readRoomGameObjects(BinaryReader* reader, DataWin* dw, Room* room) {
     uint32_t objCount;
     uint32_t* objPtrs = readPointerTable(reader, &objCount);
@@ -1769,7 +1747,6 @@ static float tileAlphaFromColor(uint32_t color) {
     return alphaByte == 0 ? 1.0f : (float) alphaByte / 255.0f;
 }
 
-#line 1729
 static void readRoomTiles(BinaryReader* reader, DataWin* dw, Room* room) {
     uint32_t tileCount;
     uint32_t* tilePtrs = readPointerTable(reader, &tileCount);
@@ -1800,7 +1777,6 @@ static void readRoomTiles(BinaryReader* reader, DataWin* dw, Room* room) {
     free(tilePtrs);
 }
 
-#line 1759
 static void readRoomLayers(BinaryReader* reader, DataWin* dw, Room* room) {
     uint32_t layerCount;
     uint32_t* layerPtrs = readPointerTable(reader, &layerCount);
@@ -2005,7 +1981,6 @@ static void readRoomLayers(BinaryReader* reader, DataWin* dw, Room* room) {
 
 // Reads all 5 payload sections for a single room via the given reader.
 // Assumes the caller has populated room->*FileOffset from the header pass.
-#line 1963
 static void readRoomPayload(BinaryReader* reader, DataWin* dw, Room* room) {
     require(!room->payloadLoaded);
 
@@ -2067,7 +2042,6 @@ static bool probeRleTileLayer(BinaryReader* reader, uint32_t gridStart, uint32_t
     return remaining <= 7;
 }
 
-#line 2024
 static void parseROOM(BinaryReader* reader, DataWin* dw, bool lazyLoadRooms, StringBooleanEntry* eagerlyLoadedRooms) {
     RoomChunk* rc = &dw->room;
 
@@ -2263,7 +2237,7 @@ static void parseROOM(BinaryReader* reader, DataWin* dw, bool lazyLoadRooms, Str
         room->width = BinaryReader_readUint32(reader);
         room->height = BinaryReader_readUint32(reader);
         room->speed = BinaryReader_readUint32(reader);
-        room->persistent = BinaryReader_readBool32(reader);
+        room->persistent = room->persistentData = BinaryReader_readBool32(reader);
         room->backgroundColor = BinaryReader_readUint32(reader);
         room->drawBackgroundColor = BinaryReader_readBool32(reader);
         room->creationCodeId = BinaryReader_readInt32(reader);
@@ -2318,7 +2292,6 @@ static void parseROOM(BinaryReader* reader, DataWin* dw, bool lazyLoadRooms, Str
 // Parses a TexturePageItem at the current reader position
 // If i = -1, a new item entry will be allocated AND will be marked as a WinPack WAD
 // Returns the index of the TPAG
-#line 2274
 static int32_t parseTexturePageItem(BinaryReader* reader, DataWin* dw, int32_t i) {
     int32_t position = i;
     if (i == -1) {
@@ -2415,7 +2388,6 @@ static void resolveAllTPAGReferences(BinaryReader* reader, DataWin* dw, uint32_t
     }
 }
 
-#line 2366
 static void parseTPAG(BinaryReader* reader, DataWin* dw) {
     Tpag* t = &dw->tpag;
 
@@ -2447,7 +2419,6 @@ static void parseTPAG(BinaryReader* reader, DataWin* dw) {
 
 // Reads [start, start + size) of the file into the bytecode buffer, from the heap or (bytecodeInChunkMemory) from the
 // chunk buffer allocator.
-#line 2389
 static void readBytecodeBuffer(BinaryReader* reader, DataWin* dw, size_t start, size_t size, const DataWinParserOptions* options) {
     dw->bytecodeBufferBase = start;
     if (options->bytecodeInChunkMemory) {
@@ -2466,7 +2437,6 @@ static void readBytecodeBuffer(BinaryReader* reader, DataWin* dw, size_t start, 
     }
 }
 
-#line 2407
 static void parseCODE(BinaryReader* reader, DataWin* dw, uint32_t chunkLength, size_t chunkDataStart, const DataWinParserOptions* options) {
     Code* c = &dw->code;
 
@@ -2547,7 +2517,6 @@ static void parseCODE(BinaryReader* reader, DataWin* dw, uint32_t chunkLength, s
     if (dw->mappedFile) dropMappedRange(dw->mappedFile, chunkDataStart, chunkLength);
 }
 
-#line 2487
 static void parseVARI(BinaryReader* reader, DataWin* dw, uint32_t chunkLength) {
     Vari* v = &dw->vari;
 
@@ -2587,7 +2556,6 @@ static void parseVARI(BinaryReader* reader, DataWin* dw, uint32_t chunkLength) {
     }
 }
 
-#line 2526
 static void parseFUNC(BinaryReader* reader, DataWin* dw, uint32_t chunkLength) {
     Func* f = &dw->func;
 
@@ -2688,7 +2656,6 @@ static void parseFUNC(BinaryReader* reader, DataWin* dw, uint32_t chunkLength) {
     }
 }
 
-#line 2626
 static void parseSTRG(BinaryReader* reader, DataWin* dw) {
     Strg* s = &dw->strg;
 
@@ -2720,7 +2687,6 @@ static void resolveExternalTextures(BinaryReader* reader, DataWin* dw) {
     if (saved.buffer != nullptr) *reader = saved;
 }
 
-#line 2657
 static void resolveExternalTexturesFromTgin(BinaryReader* reader, DataWin* dw) {
     BinaryReader_seek(reader, dw->tginOffset);
     uint32_t version = BinaryReader_readUint32(reader);
@@ -2749,7 +2715,6 @@ static void resolveExternalTexturesFromTgin(BinaryReader* reader, DataWin* dw) {
     free(groups);
 }
 
-#line 2685
 static void parseTXTR(BinaryReader* reader, DataWin* dw, size_t chunkEnd, bool loadTextureDataLazily) {
     Txtr* t = &dw->txtr;
 
@@ -2842,7 +2807,6 @@ static void parseTXTR(BinaryReader* reader, DataWin* dw, size_t chunkEnd, bool l
     }
 }
 
-#line 2777
 void DataWin_loadTxtrIfNeeded(DataWin* dw, uint32_t textureId) {
     Txtr* t = &dw->txtr;
     Texture* tex = &t->textures[textureId];
@@ -2877,7 +2841,6 @@ static int compareUint32(const void* a, const void* b) {
 // Lazy per-chunk loading reads only AUDO's pointer table: each entry is a uint32 size followed by the data and
 // alignment padding, so the data of an entry ends at the latest where the next entry (or the chunk) starts.
 // DataWin_loadAudoIfNeeded reads the real size along with the data.
-#line 2811
 static void setAudoSizesFromLayout(Audo* a, const uint32_t* ptrs, size_t chunkEnd) {
     uint32_t* sorted = (uint32_t *)safeMalloc(a->count * sizeof(uint32_t));
     memcpy(sorted, ptrs, a->count * sizeof(uint32_t));
@@ -2902,7 +2865,6 @@ static void setAudoSizesFromLayout(Audo* a, const uint32_t* ptrs, size_t chunkEn
     free(sorted);
 }
 
-#line 2835
 static void parseAUDO(BinaryReader* reader, DataWin* dw, bool loadAudioDataLazily, bool sizesFromLayout, size_t chunkEnd) {
     Audo* a = &dw->audo;
 
@@ -2954,28 +2916,36 @@ void DataWin_loadAudoIfNeeded(DataWin* dw, uint32_t audioEntryId) {
     // If the size is only known up to padding, read the size field in front of the data too
     uint32_t headerSize = entry->sizeIsUpperBound ? 4 : 0;
     size_t readSize = (size_t) entry->dataSize + headerSize;
-    // Out of memory the sound goes without data (the audio system skips it) rather than stopping the game.
-    entry->data = (uint8_t *)malloc(readSize);
-    if (entry->data == nullptr) {
+    // Out of memory, or failing to seek or read in full, the entry stays as it was: this play skips the sound, a later one retries.
+    uint8_t* data = (uint8_t *)malloc(readSize);
+    if (data == nullptr) {
         logError("loadAudoIfNeeded: no memory for the %zu bytes of audio entry %u; skipping it.\n", readSize, audioEntryId);
         return;
     }
-
-    memset(entry->data, 0, readSize);
     long old_seek = ftell(dw->lazyLoadFile);
-    fseek(dw->lazyLoadFile, entry->dataOffset - headerSize, SEEK_SET);
-    size_t read = fread(entry->data, 1, readSize, dw->lazyLoadFile);
-    fseek(dw->lazyLoadFile, old_seek, SEEK_SET);
-
+    bool placed = old_seek >= 0 && fseek(dw->lazyLoadFile, entry->dataOffset - headerSize, SEEK_SET) == 0;
+    size_t read = placed ? SA_PICK(Sa_audioFread, fread)(data, 1, readSize, dw->lazyLoadFile) : 0;
+    if (old_seek >= 0 && fseek(dw->lazyLoadFile, old_seek, SEEK_SET) != 0) {
+        logError("loadAudoIfNeeded: couldn't return the file to offset %ld after audio entry %u.\n", old_seek, audioEntryId);
+    }
+    if (!placed) {
+        logError(old_seek < 0 ? "loadAudoIfNeeded: couldn't get the file position to load audio entry %u (offset %u).\n"
+                              : "loadAudoIfNeeded: couldn't seek to audio entry %u at offset %u.\n", audioEntryId, entry->dataOffset);
+        free(data);
+        return;
+    }
     if (read != readSize) {
         logError("loadAudoIfNeeded: couldn't read %u bytes to load audio entry %u.\n", entry->dataSize, audioEntryId);
+        free(data);
+        return;
     }
     if (entry->sizeIsUpperBound) {
-        uint32_t exactSize = BinaryUtils_readUint32(entry->data);
+        uint32_t exactSize = BinaryUtils_readUint32(data);
         if (exactSize <= entry->dataSize) entry->dataSize = exactSize;
-        memmove(entry->data, entry->data + headerSize, entry->dataSize);
+        memmove(data, data + headerSize, entry->dataSize);
         entry->sizeIsUpperBound = false;
     }
+    entry->data = data;
 }
 
 // ===[ MAIN PARSE FUNCTION ]===
@@ -2986,7 +2956,6 @@ void DataWin_loadAudoIfNeeded(DataWin* dw, uint32_t audioEntryId) {
 // For a lazily loaded TXTR or AUDO chunk, returns how much of it has to be read up front: AUDO needs only its
 // pointer table, TXTR also the entries it points to. The rest is texture and audio data, which is read on demand.
 // The reader must be at the start of the chunk data, and is left there. Returns chunkLength if the table looks wrong.
-#line 2918
 static size_t lazyChunkTableLength(BinaryReader* reader, size_t chunkDataStart, uint32_t chunkLength, bool withEntries) {
     size_t length = chunkLength;
     uint32_t count = BinaryReader_readUint32(reader);
@@ -3025,8 +2994,15 @@ static uint32_t readChunkHeader(BinaryReader* reader, char name[5]) {
 
 // Largest room header (GMS 2024.13+, 25 fields), in bytes.
 #define ROOM_HEADER_MAX_SIZE 128
-// Header reads closer together than this are merged into one read.
+// Header reads closer together than this are merged into one read. The bytes between land in the chunk buffer that
+// readRoomHeadersOnly allocates whole anyway, so a larger gap costs no RAM, only bytes read. UNDERTALE uses 32 KiB:
+// 248 reads totalling 196,528 B become 30 reads totalling 3,178,016 B, and the
+// ROOM pass on the original 2DS takes 420 ms instead of 751. DELTARUNE keeps 4 KiB until its own rows.
+#if defined(ENABLE_WAD16)
+#define SPARSE_READ_MERGE_GAP 32768
+#else
 #define SPARSE_READ_MERGE_GAP 4096
+#endif
 // Block size for reading a lazily loaded room's payload (the size of the data file's stdio buffer).
 #define ROOM_PAYLOAD_WINDOW_SIZE (128u * 1024u)
 
@@ -3037,9 +3013,24 @@ static bool roomProbesReadPayloads(const DataWin* dw) {
            (DataWin_isVersionAtLeast(dw, 2023, 2, 0, 0) && !DataWin_isVersionAtLeast(dw, 2024, 4, 0, 0));
 }
 
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+// UNDERTALE on the console: these reads go through CtrDataWin_readAt (z_gamedir.c's end), which takes
+// fread's arguments: this file's code changes only in the call's target. A merged window that comes back short is read
+// again header by header, so a bad sector in the bytes between two headers (a 32 KiB gap merges more of them than
+// 4 KiB did) doesn't cost the sparse pass, and the log says so. It finds the pointer table from the reads themselves:
+// readRoomHeadersOnly's first read is the 4-byte count, its next the table right after it in the buffer and the file.
+size_t CtrDataWin_readAt(void* destination, size_t size, size_t count, FILE* file);
+// The rewind before the whole-chunk read that follows a failed sparse pass: fseek's arguments, and one log line.
+int CtrDataWin_readWhole(FILE* file, long offset, int origin);
+#define SPARSE_READ_CALL CtrDataWin_readAt
+#define SPARSE_REWIND_CALL CtrDataWin_readWhole
+#else
+#define SPARSE_READ_CALL fread
+#define SPARSE_REWIND_CALL fseek
+#endif
 static bool readFileRange(FILE* file, uint8_t* chunkBuffer, size_t chunkDataStart, size_t start, size_t end) {
     if (fseek(file, (long) (chunkDataStart + start), SEEK_SET) != 0) return false;
-    return fread(chunkBuffer + start, 1, end - start, file) == end - start;
+    return SPARSE_READ_CALL(chunkBuffer + start, 1, end - start, file) == end - start;
 }
 
 // For a lazily loaded ROOM chunk, reads only the pointer table and the room headers, into a buffer the size of the
@@ -3093,7 +3084,6 @@ static void loadEagerRoomsFromFile(FILE* file, size_t fileSize, DataWin* dw, Str
     }
 }
 
-#line 3024
 DataWin* DataWin_parse(const char* filePath, DataWinParserOptions options) {
     if (options.allocChunkBuffer == nullptr || options.freeChunkBuffer == nullptr) {
         options.allocChunkBuffer = malloc;
@@ -3172,6 +3162,12 @@ DataWin* DataWin_parse(const char* filePath, DataWinParserOptions options) {
     // Pass 1: Count total chunks and find STRG chunk offset.
     // All other chunks reference strings from STRG, so it must be loaded first.
     // We also check if the CODE chunk exists.
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+    // UNDERTALE on the console (platform/3ds/source/z_bootfast.c D): the chunks, for the read-ahead.
+    char bfNames[32][4];
+    uint32_t bfStarts[32], bfLengths[32];
+    int bfCount = 0;
+#endif
     int totalChunks = 0;
     bool codeExists = false;
     LoadTrace_phase("pass1/STRG");
@@ -3223,6 +3219,14 @@ DataWin* DataWin_parse(const char* filePath, DataWinParserOptions options) {
             break;
         }
 
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+        if (32 > bfCount) {
+            memcpy(bfNames[bfCount], chunkName, 4);
+            bfStarts[bfCount] = (uint32_t) chunkDataStart;
+            bfLengths[bfCount] = chunkLength;
+            bfCount++;
+        }
+#endif
         BinaryReader_seek(&reader, chunkDataStart + chunkLength);
         totalChunks++;
     }
@@ -3233,6 +3237,19 @@ DataWin* DataWin_parse(const char* filePath, DataWinParserOptions options) {
         exit(1);
     }
 
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+    void* CtrBootfast_aheadBegin(const char* path, const char (*names)[4], const uint32_t* starts, const uint32_t* lengths,
+                                 int count, void* (*allocBuf)(size_t), void (*freeBuf)(void*));
+    uint8_t* CtrBootfast_aheadTake(void* ahead, size_t start, size_t length);
+    void CtrBootfast_aheadEnd(void* ahead);
+    void* bfAhead = options.loadType == DATAWINLOADTYPE_LOAD_PER_CHUNK && dw->mappedFile == nullptr &&
+                    options.allocChunkBuffer != nullptr && options.freeChunkBuffer != nullptr
+                        ? CtrBootfast_aheadBegin(filePath, (const char (*)[4]) bfNames, bfStarts, bfLengths, bfCount,
+                                                 options.allocChunkBuffer, options.freeChunkBuffer)
+                        : nullptr;
+    if (bfAhead != nullptr && totalChunks > bfCount)
+        logInfo("bootfast D: EXPECTED read-ahead chunk limit reached; remaining chunks read serially\n");
+#endif
     // Pass 2: Parse all chunks
     // For each chunk that will be parsed, we bulk-read the entire chunk into memory first
     // and then parse from the memory buffer. This dramatically reduces the number of physical
@@ -3295,7 +3312,7 @@ DataWin* DataWin_parse(const char* filePath, DataWinParserOptions options) {
                 BinaryReader_setBuffer(&reader, chunkBuffer, chunkDataStart, chunkLength);
                 roomHeadersOnly = true;
             } else {
-                fseek(reader.file, (long) chunkDataStart, SEEK_SET);
+                SPARSE_REWIND_CALL(reader.file, (long) chunkDataStart, SEEK_SET); // (says so in the log on UNDERTALE)
             }
         }
         if (!roomHeadersOnly && shouldParse && chunkLength > 0 && options.loadType == DATAWINLOADTYPE_LOAD_PER_CHUNK) {
@@ -3305,16 +3322,35 @@ DataWin* DataWin_parse(const char* filePath, DataWinParserOptions options) {
                 bulkLength = lazyChunkTableLength(&reader, chunkDataStart, chunkLength, lazyTxtr);
                 audoSizesFromLayout = lazyAudo && chunkLength > bulkLength;
             }
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+            bool bfTook = false;
+            if (!(memcmp(chunkName, "STRG", 4) == 0 && dw->strgBuffer != nullptr)) {
+                chunkBuffer = CtrBootfast_aheadTake(bfAhead, chunkDataStart, bulkLength);
+                bfTook = chunkBuffer != nullptr;
+                if (bfTook) BinaryReader_setBuffer(&reader, chunkBuffer, chunkDataStart, bulkLength);
+            }
+#endif
             if (memcmp(chunkName, "STRG", 4) == 0 && dw->strgBuffer != nullptr) {
                 // Pass 1 already read STRG whole
                 BinaryReader_setBuffer(&reader, dw->strgBuffer, chunkDataStart, chunkLength);
                 reusingStrg = true;
             } else {
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+                if (!bfTook) chunkBuffer = (uint8_t *)options.allocChunkBuffer(bulkLength);
+#else
                 chunkBuffer = (uint8_t *)options.allocChunkBuffer(bulkLength);
+#endif
             }
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+            if (chunkBuffer && !bfTook) {
+#else
             if (chunkBuffer) {
+#endif
                 size_t read = fread(chunkBuffer, 1, bulkLength, reader.file);
                 if (read != bulkLength) {
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+                    CtrBootfast_aheadEnd(bfAhead);
+#endif
                     logError("FATAL: failed to read chunk %.4s (wanted %zu, got %zu)   \n", chunkName, bulkLength, read);
                     exit(1);
                 }
@@ -3435,6 +3471,9 @@ DataWin* DataWin_parse(const char* filePath, DataWinParserOptions options) {
         }
         chunkIndex++;
     }
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+    CtrBootfast_aheadEnd(bfAhead);
+#endif
 
     // GMS2: apply default FPS to rooms with speed=0
     if (dw->gen8.gms2FPS > 0) {
@@ -3470,6 +3509,10 @@ DataWin* DataWin_parse(const char* filePath, DataWinParserOptions options) {
 
 void DataWin_free(DataWin* dw) {
     if (!dw) return;
+#ifdef CTRPORT_G95BURST
+    void G95Burst_freeData(DataWin*); // z_g95burst.inc: the bound VM's lease on these bytes ends first
+    G95Burst_freeData(dw);
+#endif
 
     // GEN8
     free(dw->gen8.roomOrder);
@@ -3696,7 +3739,6 @@ void DataWin_free(DataWin* dw) {
 
 // ===[ Lazy Room Payload ]===
 
-#line 3626
 void DataWin_freeRoomPayload(Room* room) {
     requireNotNull(room);
     free(room->backgrounds);
@@ -3734,7 +3776,6 @@ void DataWin_freeRoomPayload(Room* room) {
     room->payloadLoaded = false;
 }
 
-#line 3663
 void DataWin_loadRoomPayload(DataWin* dw, int32_t roomIndex) {
     require(roomIndex >= 0 && dw->room.count > (uint32_t) roomIndex);
     Room* room = &dw->room.rooms[roomIndex];
@@ -3762,7 +3803,6 @@ void DataWin_loadRoomPayload(DataWin* dw, int32_t roomIndex) {
 // in a 36 MB heap.
 #define SPRITE_SLOT_GROWTH 256
 
-#line 3690
 uint32_t DataWin_allocSpriteSlot(DataWin* dw, uint32_t startIndex) {
     uint32_t newIndex;
     for (uint32_t i = startIndex; dw->sprt.count > i; i++) {
@@ -3910,7 +3950,10 @@ static bool writeCodeCache(const char* path, const CodeCacheHeader* header, cons
     return written;
 }
 
-#line 3818
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+// UNDERTALE's loading screen (z_loadscreen.c): from here a first time setup's line. Game thread; once a load.
+void CtrLoadscreen_beginSetup(void);
+#endif
 bool DataWin_moveBytecodeToFile(DataWin* dw, const char* cachePath) {
     if (dw->bytecodeBuffer == nullptr || dw->bytecodeFile != nullptr || dw->code.count == 0) return false;
 
@@ -3958,7 +4001,11 @@ bool DataWin_moveBytecodeToFile(DataWin* dw, const char* cachePath) {
     header.size = end - header.base;
     header.checksum = checksumBytes(dw->bytecodeBuffer, header.size);
     FILE* file = nullptr;
-    if (codeCacheMatches(cachePath, &header) || writeCodeCache(cachePath, &header, dw->bytecodeBuffer)) file = fopen(cachePath, "rb");
+    bool cached = codeCacheMatches(cachePath, &header);
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+    if (!cached) CtrLoadscreen_beginSetup(); // missing or rejected: the file is written now (6.3 s on an Old 3DS)
+#endif
+    if (cached || writeCodeCache(cachePath, &header, dw->bytecodeBuffer)) file = fopen(cachePath, "rb");
     if (file == nullptr) {
         free(blobs);
         return false;
@@ -3977,7 +4024,6 @@ bool DataWin_moveBytecodeToFile(DataWin* dw, const char* cachePath) {
     return true;
 }
 
-#line 3884
 static uint8_t* allocCodeArena(DataWin* dw, uint32_t size) {
     // The VM reads instructions as aligned words.
     size = (size + 3u) & ~3u;
@@ -3999,7 +4045,6 @@ static uint8_t* allocCodeArena(DataWin* dw, uint32_t size) {
     return at;
 }
 
-#line 3905
 const uint8_t* DataWin_loadCodeBytes(DataWin* dw, CodeEntry* code) {
     // Entries missing from the file have no bytecode, and nothing to run.
     static const uint32_t noBytecode[1] = {0};
@@ -4017,7 +4062,7 @@ const uint8_t* DataWin_loadCodeBytes(DataWin* dw, CodeEntry* code) {
     DataWinCodeBlob* blob = &dw->codeBlobs[low];
     if (blob->bytes == nullptr) {
         // Read the blob's whole group.
-        uint64_t start = nowNanos();
+        uint64_t start = SA_PICK(Sa_codeStart, nowNanos)();
         uint32_t first = blob->group;
         uint32_t last = first;
         uint32_t groupStart = dw->codeBlobs[first].absoluteOffset;
@@ -4030,14 +4075,14 @@ const uint8_t* DataWin_loadCodeBytes(DataWin* dw, CodeEntry* code) {
         uint32_t size = groupEnd - groupStart;
         uint8_t* bytes = allocCodeArena(dw, size);
         long at = (long) (sizeof(CodeCacheHeader) + (groupStart - dw->bytecodeBufferBase));
-        if (fseek(dw->bytecodeFile, at, SEEK_SET) != 0 || fread(bytes, 1, size, dw->bytecodeFile) != size) {
+        if (fseek(dw->bytecodeFile, at, SEEK_SET) != 0 || SA_PICK(Sa_demandFread, fread)(bytes, 1, size, dw->bytecodeFile) != size) {
             logError("DataWin: could not read the bytecode of %s back from its file\n", code->name);
             abort();
         }
         for (uint32_t i = first; last > i; i++) dw->codeBlobs[i].bytes = bytes + (dw->codeBlobs[i].absoluteOffset - groupStart);
         dw->codeStats.loads++;
         dw->codeStats.loadedBytes += size;
-        dw->codeStats.loadNanos += nowNanos() - start; DATAWIN_CODE_READ_TRACE(code, size, start);
+        dw->codeStats.loadNanos += SA_PICK(Sa_codeFinish, nowNanos)() - start; DATAWIN_CODE_READ_TRACE(code, size, start);
     }
     code->bytecode = blob->bytes;
     return blob->bytes;

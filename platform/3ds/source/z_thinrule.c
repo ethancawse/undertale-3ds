@@ -1,4 +1,4 @@
-// change thinrule (first update, UNDERTALE): whole rows for shrunken fine sprites.
+// thinrule (UNDERTALE): whole rows for shrunken fine sprites.
 //
 // Smart smoothing averages a fine sprite only at exactly two texels a pixel; any other shrink fell back to a linear
 // blur, so Madjick's one-texel white hem (his robe sprite, drawn 0.8-1.0 pixels a texel as he breathes) was grey.

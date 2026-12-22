@@ -7,6 +7,11 @@
 
 #include "common.h"
 
+#ifdef CTRPORT_ROW_SETTINGS
+static const char* settingsBlob;
+const char* CtrLaunchArgs_settingsBlob(void) { return settingsBlob; }
+#endif
+
 static void problem(CtrLaunchArgs* args, const char* format, ...) {
     args->problems++;
     size_t used = strlen(args->messages);
@@ -83,6 +88,9 @@ static void addFrames(CtrLaunchArgs* args, const char* option, const char* list,
 
 bool CtrLaunchArgs_parse(CtrLaunchArgs* args, int argc, char** argv) {
     memset(args, 0, sizeof(*args));
+#ifdef CTRPORT_ROW_SETTINGS
+    settingsBlob = nullptr;
+#endif
     bool any = false;
     for (int i = 1; argc > i; i++) {
         const char* arg = argv[i];
@@ -101,6 +109,19 @@ bool CtrLaunchArgs_parse(CtrLaunchArgs* args, int argc, char** argv) {
         memcpy(name, arg, nameLength);
         name[nameLength] = '\0';
         if (eq != nullptr) value = eq + 1;
+
+#ifdef CTRPORT_ROW_SETTINGS
+        // Only the equals form: the compact payload is one opaque argv word. A malformed or repeated one is kept as
+        // an empty payload with a problem: nothing is installed, and the boot stops (z_settingsline.c) rather than run
+        // on the card's file.
+        if (strcmp(name, "--settings-blob") == 0) {
+            if (settingsBlob != nullptr || value == nullptr || *value == '\0') {
+                problem(args, "--settings-blob needs one nonempty payload");
+                settingsBlob = "";
+            } else settingsBlob = value;
+            continue;
+        }
+#endif
 
         bool takesValue = strcmp(name, "--bench") == 0 || strcmp(name, "--ini") == 0 || strcmp(name, "--timeout") == 0 ||
                           strcmp(name, "--lab-host") == 0 || strcmp(name, "--lab-hang") == 0 || strcmp(name, "--lab-crash") == 0 ||
@@ -300,6 +321,10 @@ void CtrLaunchArgs_describe(const CtrLaunchArgs* args, char* out, size_t size) {
     if (args->sendFiles && args->sendFilesMB > 0) DESCRIBE("%s--send-files=%d", used > 0 ? " " : "", args->sendFilesMB);
     else if (args->sendFiles) DESCRIBE("%s--send-files", used > 0 ? " " : "");
     if (args->flickerProbe[0] != '\0') DESCRIBE("%s--flicker-probe %s", used > 0 ? " " : "", args->flickerProbe);
+#ifdef CTRPORT_ROW_SETTINGS
+    // Preserve the old serve's exact argv comparison. Put the opaque payload last so it is cut first at 511 bytes.
+    if (settingsBlob != nullptr) DESCRIBE("%s--settings-blob=%s", used > 0 ? " " : "", settingsBlob);
+#endif
     if (used == 0) DESCRIBE("(none)");
 #undef DESCRIBE
 }

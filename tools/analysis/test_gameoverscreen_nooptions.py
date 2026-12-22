@@ -7,7 +7,7 @@ tests report behavior failures rather than merely missing symbol failures.
 from pathlib import Path
 import json, re, shutil, subprocess, sys, unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from gameoverscreen_host_fixture import ROOT, SOURCE, PRELUDE, body
+from gameoverscreen_host_fixture import ROOT, SOURCE, PRELUDE, QUICK_ROOM, body
 from gameoverscreen_frozen import FREEZE, frozen  # the frozen excerpts: no git show of a private commit
 
 assert FREEZE == 'ecbcd6e1a4590f085a11dfd72286d22c9b096913'
@@ -24,6 +24,9 @@ PRE = r'''
 #include "ctr_input_combo.h"
 #define nullptr NULL
 #define GO_CODE
+#define GO_LATE_CODE
+#define GO_LATE_DATA
+#define GO_SPLIT_DEATH 1 /* the composer's builds (CTRPORT_M0B): the death's move runs */
 #define MT_CODE
 #define UPD1_CODE
 #define BT_CODE3
@@ -243,12 +246,12 @@ static void __real_CtrMenutime_open(void* m,PrintConsole* c,const CtrDisplaySett
 }
 '''
     pending=body(go,'CtrGameover_pendingRoom')
-    needle={'flags':'            go.flags = 0;',
+    needle={'flags':'            go.flags &= GO_KEEP;',
             'restore':'            CtrRenderer_bsMoveGame(runner->renderer, false, go.display);'}
     if mutant:
         assert pending.count(needle[mutant])==1
         pending=pending.replace(needle[mutant],'            /* removed by host mutation check */')
-    text+=pending+'\n'+body(go,'__wrap_CtrMenutime_open')+'\n'
+    text+=QUICK_ROOM+pending+'\n'+body(go,'__wrap_CtrMenutime_open')+'\n'
     text+=r'''
 int main(int argc,char** argv){
  if(argc!=4)return 90;unsigned original=(unsigned)atoi(argv[1]),given=(unsigned)atoi(argv[2]);
@@ -295,8 +298,11 @@ class HandBack(unittest.TestCase):
         (self.out/'results.json').write_text(json.dumps(self.results,indent=2)+'\n')
         return r
 
-    def assert_handback(self,r,original,given):
-        self.assertEqual(r['flags'],0)
+    def assert_handback(self,r,original,given,to):
+        # GO_KEEP on an exit to a room after a death with no title and no Stylus move (its presents counted in
+        # go.display, read at the next present); a restart (to below 0) gives the Bottom to the consoles at once.
+        kept=to>=0
+        self.assertEqual(r['flags'],8192 if kept else 0)
         self.assertEqual(r['raw'],original);self.assertEqual(r['given'],given)
         self.assertEqual(r['restore_count'],1);self.assertEqual(r['restore_below'],0)
         self.assertEqual(r['restore_display'],0x135724);self.assertEqual(r['dirty'],1)
@@ -308,14 +314,14 @@ class HandBack(unittest.TestCase):
             for original in (0,1):
                 for given in (0,1):
                     with self.subTest(to=to,original=original,given=given):
-                        self.assert_handback(self.case('stock',original,given,to),original,given)
+                        self.assert_handback(self.case('stock',original,given,to),original,given,to)
 
     def test_each_removed_handback_operation_is_detected(self):
         for label in ('flags','restore'):
             for to in (100,-200):
                 with self.subTest(mutant=label,to=to):
                     r=self.case(label,0,0,to)
-                    with self.assertRaises(AssertionError):self.assert_handback(r,0,0)
+                    with self.assertRaises(AssertionError):self.assert_handback(r,0,0,to)
                     if label=='flags':
                         self.assertNotEqual(r['flags'],0);self.assertEqual(r['open'],0)
                     else:
@@ -332,6 +338,22 @@ class Routing(unittest.TestCase):
         for bad in (sample.replace('\tbl configureScreens\n','',1),sample.replace('\tbl configureScreens\n','\tbl configureScreens\n'*2,1)):
             with self.assertRaises(AssertionError):adapter.route_gameover_setup(bad)
 
+    def test_present_frame_end_retargets_only_the_configured_operand(self):
+        import utwindow_compile as adapter
+        for end, ending in (('C3D_FrameEnd', 'CtrPacer_frameEnding'),
+                            ('CtrBottomPaint_frameEnd', 'CtrPacer_frameEnding'),
+                            ('CtrBallast_frameEnd', 'CtrDimdiag_frameEnding')):
+            with self.subTest(end=end, ending=ending):
+                caller = 'CtrRenderer_endFrame.part.0'
+                head = f'{caller}:\n\tbl {end}\n\tbl {ending}\n'
+                call = f'\tbl {end}(PLT) @ present\n'
+                tail = f'\tbl CtrPacer_frameEnded\n\t.size {caller}, .-{caller}\n'
+                expected = head + '\tbl CtrGameover_frameEnd(PLT) @ present\n' + tail
+                self.assertEqual(adapter.route_gameover_frame_end(head + call + tail, end, ending), expected)
+                for wrong in ('', call * 2, '\tbl C3D_FrameEnd_extra\n'):
+                    with self.assertRaises(AssertionError):
+                        adapter.route_gameover_frame_end(head + wrong + tail, end, ending)
+
     def test_no_menu_route_and_outer_link_wrapper(self):
         import utwindow_compile as adapter
         self.assertFalse(hasattr(adapter,'route_menu'))
@@ -344,7 +366,7 @@ class Routing(unittest.TestCase):
 
 class Linked(unittest.TestCase):
     def test_linked_outer_opens_and_setup(self):
-        if not ELFS:self.skipTest('no --elf; product link belongs to integrate21')
+        if not ELFS:self.skipTest('no --elf: this needs a product link')
         tools=Path('C:/devkitPro/devkitARM/bin')
         for elf in ELFS:
             symbols={}
@@ -355,8 +377,9 @@ class Linked(unittest.TestCase):
                 if len(p)==4 and p[2] in 'tT':symbols[p[3]]=(int(p[0],16),int(p[1],16))
             edges=(('main','__wrap_CtrMenutime_open',2),
                    ('__wrap_CtrMenutime_open','CtrMenutime_open',1),
-                   ('CtrRenderer_beginFrame','CtrGameover_configure',1),
-                   ('CtrGameover_configure','configureScreens',1))
+                   ('CtrRenderer_beginFrame','CtrGameover_speechConfigure',1),
+                   ('CtrGameover_speechConfigure','CtrGameover_configure',1),
+                   ('CtrGameover_configure','CtrPromonotice_configure',1))
             for caller,callee,count in edges:
                 address,size=symbols[caller]
                 dis=subprocess.check_output([str(tools/'arm-none-eabi-objdump.exe'),'-d','--no-show-raw-insn',

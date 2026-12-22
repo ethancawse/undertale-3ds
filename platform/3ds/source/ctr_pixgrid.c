@@ -103,7 +103,6 @@ static const uint32_t pixgridData[5] PIXGRID_RO = { 62921978u, 0x338ADCD9u, 1510
 static const uint32_t pixgridRuns[23] PIXGRID_RO = {
 #include "pixgrid_runs.inc"
 };
-#line 105
 #define PIXGRID_LOG "Smart smoothing: item %d's lines kept\n"
 static const char pixgridLog[(sizeof(PIXGRID_LOG) + 3) & ~(size_t) 3] PIXGRID_RO = PIXGRID_LOG;
 
@@ -192,9 +191,8 @@ static PIXGRID_TEXT void pixgridDrawSprite(Renderer* renderer, int32_t tpagIndex
 // The runner's init with the data: finds spr_battlebg's frames 0 and 1, in the data checked (Windows or macOS).
 static bool pixgridKnownData(const DataWin* dataWin);
 static bool pixgridKnownGogData(const DataWin* dataWin);
-#line 191
 static PIXGRID_TEXT void pixgridInit(Renderer* renderer, DataWin* dataWin) {
-    __asm__ volatile(".rept 14\n\tnop\n\t.endr\n"); pixgrid.inner->init(renderer, dataWin);
+    pixgrid.inner->init(renderer, dataWin);
     pixgrid.slot[0] = pixgrid.slot[2] = INT32_MIN;
     if (!pixgridKnownGogData(dataWin)) return;
     for (uint32_t i = 0; dataWin->sprt.count > i; i++) {
@@ -259,14 +257,14 @@ static __attribute__((noinline, section(".text.late.nativemac"))) bool pixgridKn
     return false;
 }
 
-// Whether pixgridDrawSprite takes this item (change utkill, utkill8): ctr_renderer.c's CtrUtk_plainReady refuses a plain
+// Whether pixgridDrawSprite takes this item: ctr_renderer.c's CtrUtk_plainReady refuses a plain
 // run of it. Frame 1's strips follow the game's own draw, which reaches the renderer unchanged, and a run's later
 // draws skip the vtable, so they would skip the strips too. Before the data is known, item 0 is refused as well.
 __attribute__((noinline, section(".text.late.utkill"))) bool Pixgrid_takes(int32_t tpagIndex) {
     return tpagIndex == pixgrid.slot[(tpagIndex & 8) >> 2];
 }
 
-// Both GOG backdrop frames have the same decoded RGBA hashes as Steam's (gogut, 2026-10-22).
+// Both GOG backdrop frames have the same decoded RGBA hashes as Steam's.
 // The GOG TPAG indices 50 and 58 are distinguished by bit 3, as pixgridInit requires.
 static __attribute__((noinline, section(".text_gogut"))) bool pixgridKnownGogData(const DataWin* dataWin) {
     return pixgridKnownData(dataWin) || (dataWin->fileSize == 62951906 && dataWin->gen8.gameID == 0x338ADCD9u &&
@@ -275,7 +273,6 @@ static __attribute__((noinline, section(".text_gogut"))) bool pixgridKnownGogDat
 
 #endif
 #else
-#line 63
 #ifndef ENABLE_WAD17
 
 #define PIXGRID_TEXT __attribute__((noinline, section(".text.late.pixgrid")))
@@ -318,7 +315,6 @@ static const uint32_t pixgridData[5] PIXGRID_RO = { 62921978u, 0x338ADCD9u, 1510
 static const uint32_t pixgridRuns[23] PIXGRID_RO = {
 #include "pixgrid_runs.inc"
 };
-#line 105
 #define PIXGRID_LOG "Smart smoothing: item %d's lines kept\n"
 static const char pixgridLog[(sizeof(PIXGRID_LOG) + 3) & ~(size_t) 3] PIXGRID_RO = PIXGRID_LOG;
 
@@ -407,7 +403,7 @@ static PIXGRID_TEXT void pixgridDrawSprite(Renderer* renderer, int32_t tpagIndex
 // The runner's init with the data: finds spr_battlebg's frames 0 and 1, in the data checked (Windows or macOS).
 static bool pixgridKnownData(const DataWin* dataWin);
 static PIXGRID_TEXT void pixgridInit(Renderer* renderer, DataWin* dataWin) {
-    __asm__ volatile(".rept 14\n\tnop\n\t.endr\n"); pixgrid.inner->init(renderer, dataWin);
+    pixgrid.inner->init(renderer, dataWin);
     pixgrid.slot[0] = pixgrid.slot[2] = INT32_MIN;
     if (!pixgridKnownData(dataWin)) return;
     for (uint32_t i = 0; dataWin->sprt.count > i; i++) {
@@ -481,4 +477,13 @@ __attribute__((noinline, section(".text.late.utkill"))) bool Pixgrid_takes(int32
 
 #endif
 #endif
-#line 266
+
+#ifndef ENABLE_WAD17
+// smartcompact's fold (z_smartcompact.c) reads pixgridDrawSprite's test and next entry.
+// Symbols only, set by the assembler: no code or data here changes.
+_Static_assert(__builtin_types_compatible_p(__typeof__(pixgrid.slot), int32_t[3]), "z_smartcompact.c declares it so");
+__asm__(".global CtrSc_pixgridDraw\n\t.set CtrSc_pixgridDraw, pixgridDrawSprite\n\t"
+        ".global CtrSc_pixgridInner\n\t.set CtrSc_pixgridInner, pixgrid + %c0\n\t"
+        ".global CtrSc_pixgridSlot\n\t.set CtrSc_pixgridSlot, pixgrid + %c1" ::"i"(__builtin_offsetof(__typeof__(pixgrid), inner)),
+        "i"(__builtin_offsetof(__typeof__(pixgrid), slot)));
+#endif

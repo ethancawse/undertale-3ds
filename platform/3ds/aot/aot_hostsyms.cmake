@@ -148,7 +148,7 @@ set(slot_items "")
 set(slot_index 0)
 foreach(name IN LISTS slot74)
     if(name STREQUAL "0")
-        # A retired import (aotclean, 2026-10-21: VM_nativeLoop): the word stays, zero.
+        # A retired import (VM_nativeLoop): the word stays, zero.
         string(APPEND slot_items "    0,\n")
     else()
         string(APPEND c "extern char aotSlotSym${slot_index}[] __asm__(\"${name}\");\n")

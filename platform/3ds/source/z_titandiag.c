@@ -1,4 +1,4 @@
-// change titancpu: the Titan CPU recorder, for diagnosis builds only (build.sh ... titandiag; CMakeLists.txt compiles
+// titancpu: the Titan CPU recorder, for diagnosis builds only (build.sh ... titandiag; CMakeLists.txt compiles
 // this file and its link wraps only then, so release builds are unchanged). Never a release.
 //
 // While a bench scene runs, it splits each frame's CPU time by main-loop phase and by what ran in it, and logs the

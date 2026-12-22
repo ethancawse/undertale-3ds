@@ -1,0 +1,84 @@
+{
+  "crisp_form": "reference",
+  "schema": 2,
+  "stores": {
+    "gog": {
+      "key": [
+        62951906,
+        864738521,
+        1510950063
+      ],
+      "model_sha256": {
+        "n3ds": {
+          "layout/undertale.cpk": "f9d5e01c15705547e8f90c3169a009e8f003909015698996ee749739be7fef0d",
+          "roomplan/undertale-sfx.dtp": "0b4c63a2a44b443721c9794aa0403c1bce17281b827ed1a577d7e06f39848438",
+          "roomplan/undertale.dtp": "e2985ebca2faa8b819a6ce37a69341d2515764f260543351231b007f1ff230a0"
+        },
+        "o3ds": {
+          "layout/undertale.cpk": "f9d5e01c15705547e8f90c3169a009e8f003909015698996ee749739be7fef0d",
+          "roomplan/undertale-sfx.dtp": "256e7d5223761e5e7b508fdf3f952b72b18613ec4d82c51b585281f2df61d429",
+          "roomplan/undertale.dtp": "37f4f36cbdfd132773c3e4a9ac306570fafb1b835d7bab15e7240541d8113a0a"
+        }
+      },
+      "pack_sha256": {
+        "art/undertale.dtca": "f4c3f484c0a776ebd4e00ca0f22a940067bbdc16d5baac4712c4e8330863bf3d",
+        "audio/undertale.asl": "c26caac99ab8f0f96a31c16fadeee42733d462fa03f54005a50ad43033cb50f7",
+        "credits.txt": "b5795efdbbe2c5071236d57193e954b1aa0b9eb8f2a5a3cb1625cec20ae9754b",
+        "fonts/undertale.dtfv": "e9f42906df2696eb7a0d390625bc2d4293de370d97c3126bdee0650845230c2f",
+        "fonts/undertale.dtiv": "a926d858d2194246a144e6988edb90fb18370e2fbbc9ec3b725ae1c48570c5d9",
+        "fonts/undertale.dtsb": "5f5a8d568adf423405a69d6c1595c4c91d807f15a1a3c237645458776026710d",
+        "fonts/undertale.dtsm": "1f5d82d962bd55fe739da9df91b64bca596058fa4d7250183aac82e0d43eee61",
+        "fonts/undertale.dtst": "fc69780f0dbc60956dc7f2daaa0d04f31e0ab8de686be1560dd461be73428947",
+        "fonts/undertale.dtsy": "3005b29dd097b252794670d3649a30776874f5ef86f76f2c85fcbbc6c17ebd66",
+        "fonts/undertale.dtta": "529df24d562d79d7eca22779d626e618401aecba16f80613a34a9a6f5d662175",
+        "fonts/undertale.dttr": "c4979827e0180ea556d3a81283e39cd5d56ef6f4c34c6e0b86e1e09d9bb7369f",
+        "layout/undertale.dtma": "916ea90e61632b80fa5e22caad5f64cd7ee661ea182f591292789190d3e6a0db",
+        "layout/undertale.dtua": "8eed8731010d33be61a8958f7dc8079ef0591791929b5719f19220ff78c2fb69",
+        "layout/undertale.lst": "f41703b2bb125126904977d109fdc8e5d5f4a844cd5783e4f0e4d25d0baca65c",
+        "loadscreen.bin": "605084f343e93bf2ace16d65d834c5c8bacc25832d1299393434b557128a5008",
+        "offdoom.bin": "dd9341dea6ba770d771f1ae8c5cac6a937196ccd49d82d7afb7876b5eb385a0c",
+        "offkill.bin": "eedebed9e6c6111c062e76aef29933707eebadc3860035e6ed99e9c1ee38669c",
+        "textcase.bin": "2fc4c67fc08e41335e33636e98b61c3a86384f1a7a15bfb0ee70b0e60bdca98b"
+      }
+    },
+    "steam": {
+      "key": [
+        62921978,
+        864738521,
+        1510935285
+      ],
+      "model_sha256": {
+        "n3ds": {
+          "layout/undertale.cpk": "b3d8eca4f87c53e9cc87237720340821581de30b73fdc41705a2dcbf6424c964",
+          "roomplan/undertale-sfx.dtp": "bc9ebc4b630d751d3c53a39f578d19f0dcc069b79baa173cde58814e3e3faa41",
+          "roomplan/undertale.dtp": "b86a261927e390bc9c610e4bb2339e3f5e73d489096a763356be2ed8b704fde4"
+        },
+        "o3ds": {
+          "layout/undertale.cpk": "b3d8eca4f87c53e9cc87237720340821581de30b73fdc41705a2dcbf6424c964",
+          "roomplan/undertale-sfx.dtp": "08ae7abb16dde41a05dd43458d010f100eeae86ad4434a76c5ea9d85d27953a7",
+          "roomplan/undertale.dtp": "7f69c95f9cea22c8bd0194160865e9a2479307f915be03e07d13ca203f8ed617"
+        }
+      },
+      "pack_sha256": {
+        "art/undertale.dtca": "f9abf320be2db164dd9d92588f1f99225bae6aba6894c01586583666ecab0e3f",
+        "audio/undertale.asl": "a95df8ad519416a3ce67d2e7ebde994e5f829e37791d4d09aec437aa45ab849a",
+        "credits.txt": "b5795efdbbe2c5071236d57193e954b1aa0b9eb8f2a5a3cb1625cec20ae9754b",
+        "fonts/undertale.dtfv": "234389cc0db02dbaa3b2a469f1bff0c99743eb899f15a50d347cb927d49fcc34",
+        "fonts/undertale.dtiv": "76555d443a4e2885ec897e68a599e069b044cb2a64923904d1ce26cd75a0b786",
+        "fonts/undertale.dtsb": "5684ded37b089e045faedeba3a495766c8770c73c1851ee775773295844a23da",
+        "fonts/undertale.dtsm": "cc45d82942731987dbcf8efa18c2619483ff1840499a461fda035284ac94005c",
+        "fonts/undertale.dtst": "825eaaf0cabf037916ae1d89058ef59246d7c8ffee6a6f31d94c2751e02cfe61",
+        "fonts/undertale.dtsy": "92ac96e9a5f1faf2366aa509cdf5b6f331aff1cdccd9887c348fbbbbb217673b",
+        "fonts/undertale.dtta": "1a73d22caf337848667b673032c1c1322202c8a597a53fdff1dfb5afac191a05",
+        "fonts/undertale.dttr": "358380688706c25406d8c855c3ec583b581284926633c1d2b8f7e2620f5c0467",
+        "layout/undertale.dtma": "e524dd5a990d0162fc481c6af9422945d82c1f9adb455d0a0d3aecf8056ebef9",
+        "layout/undertale.dtua": "8344a5a9f1bc35235e22e8c1191810b2c700e307ff5b7b6810fa0d5e2de9c434",
+        "layout/undertale.lst": "aea92c34856a91e1ea4d635a88424ba7dc705970089df47892ff8c68e9c2dad5",
+        "loadscreen.bin": "605084f343e93bf2ace16d65d834c5c8bacc25832d1299393434b557128a5008",
+        "offdoom.bin": "dd9341dea6ba770d771f1ae8c5cac6a937196ccd49d82d7afb7876b5eb385a0c",
+        "offkill.bin": "eedebed9e6c6111c062e76aef29933707eebadc3860035e6ed99e9c1ee38669c",
+        "textcase.bin": "2fc4c67fc08e41335e33636e98b61c3a86384f1a7a15bfb0ee70b0e60bdca98b"
+      }
+    }
+  }
+}

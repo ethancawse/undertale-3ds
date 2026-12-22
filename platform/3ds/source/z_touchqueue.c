@@ -27,7 +27,7 @@ TQ_CODE FILE* __wrap_fopen(const char* path, const char* mode) {
         if (strcmp(path, tqSdTape) == 0) replacement = tqTape;
         else if (strcmp(path, tqSdScenes) == 0) replacement = tqScenes;
         if (replacement != NULL) {
-            // Never fall back to another build's SD inputs on mount/open failure.
+            // Never fall back to any other SD inputs on mount/open failure.
             if (CtrRomfs_init(tqMount) < 0) return NULL;
             return CtrTouchQueue_originalOpen(replacement, mode);
         }

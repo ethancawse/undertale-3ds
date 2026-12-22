@@ -1,4 +1,4 @@
-// frametrace (lead 10-28, change benchfix): what each frame of a bench window did, for holds whose CPU and GPU work
+// frametrace: what each frame of a bench window did, for holds whose CPU and GPU work
 // was low. One test word, build.sh ... frametrace (its own build directory, never a release): CMakeLists.txt compiles
 // this file, its link wraps and two accessors only then (ctr_benchmark.c's and ctr_frame_pacer.c's, at their ends),
 // so a build without the word links exactly the objects it did before.
@@ -15,6 +15,8 @@
 //   length, tagged with the frame under way when it began.
 // When the window ends (in the next frame, or as --exit-after leaves), the records go to <game dir>/frametrace.txt
 // (started afresh by the run's first window, then appended; sent back with --send-files), and one log line says so.
+// A second line gives the window's time 0 (its first frame's "wait for frame" mark) on the log's [app +ms] clock, so
+// a log line from the main thread (a scene's "log" marker, written before Runner_step) joins to the frame it was in.
 // Times are system ticks taken at the calls; recording is a few loads and stores (and one atomic add an event).
 //
 // frametrace.txt, per window:
@@ -39,8 +41,10 @@
 //   fl       bits: 1 the frame changed room (main.c's skipPresent); 2 a value was clipped; 4 the pacer was skipping
 //            (the frame goes unshown); 8 its slot began a whole vblank late; 16 the pacer shifted its schedule since
 //            the frame before.
-//   A window longer than the records (n3ds 5400 frames and 8192 events, o3ds 2700 and 4096) keeps its start; the
-//   header's lost counts say what didn't fit.
+//   A window longer than the records (n3ds 5400 frames and 8192 events, o3ds 4096 and 12288) keeps its start; the
+//   header's lost counts say what didn't fit. o3ds 4096 frames and 12288 events: Omega's ut_floweyfin window (phase 6
+//   to the last vine burst's fade, 4,000 frames), where the audio decoder's two events a frame
+//   filled 8192 by frame 2,960 of 4,000 on Azahar.
 // E, one event: the frame under way at its start, its start (ms), its length (ms), the thread ("main" or the
 //   watchdog's thread name, spaces as _; others t<n>_p<priority>), the kind and its argument:
 //   O open (handle), R read (bytes), W write (bytes), F flush, C close, N rename, D delete: [file] is the end of the
@@ -67,6 +71,7 @@
 #include "ctr_gpu_queue.h"
 #include "ctr_link_files.h"
 #include "ctr_renderer.h"
+#include "ctr_startup_clock.h"
 #include "ctr_textures.h"
 #include "ctr_watchdog.h"
 #include "log.h"
@@ -80,8 +85,8 @@
 #define FT_FRAMES 5400u // 3 minutes at 30 fps; 216 KB
 #define FT_EVENTS 8192u // 160 KB
 #else
-#define FT_FRAMES 2700u // 90 s at 30 fps; 108 KB
-#define FT_EVENTS 4096u // 80 KB
+#define FT_FRAMES 4096u // 136 s at 30 fps; 160 KB
+#define FT_EVENTS 12288u // 240 KB
 #endif
 #define FT_FILES 48u
 #define FT_THREADS 16u
@@ -187,6 +192,7 @@ static const char ftThreadFormat[] FT_CONST = "t%lu_p%ld";
 static const char ftSources[4][6] FT_CONST = {"ram", "read", "cache", "image"};
 static const char ftLogLine[] FT_CONST =
     "frametrace: %s window %lu-%lu: %lu frames, %lu events (lost %lu frames, %lu events) in %s (%lu bytes, %lu ms)\n";
+static const char ftLogBase[] FT_CONST = "frametrace: %s window %lu-%lu time 0 at app +%llu.%03llu ms\n";
 static const char ftLogNoMemory[] FT_CONST = "frametrace: no memory for the records (%lu bytes); nothing is recorded\n";
 static const char ftLogOpenFailed[] FT_CONST = "frametrace: couldn't open %s; window %lu-%lu not written\n";
 
@@ -456,6 +462,7 @@ FT_TEXT static void ftEventOut(FtOut* o, const FtEvent* e) {
 FT_TEXT static void ftDump(void) {
     __atomic_store_n(&ft.on, false, __ATOMIC_RELEASE);
     uint64_t t0 = svcGetSystemTick();
+    uint64_t baseUs = CtrStartup_elapsedUs() - (t0 - ft.base) * 1000000ull / SYSCLOCK_ARM11;
     uint32_t claimed = ft.nEvents, n = claimed < ft.eventCap ? claimed : ft.eventCap;
     qsort(ft.events, n, sizeof(FtEvent), ftByStart);
     while (n > 0 && ft.events[n - 1].kind == 0) n--;
@@ -483,6 +490,8 @@ FT_TEXT static void ftDump(void) {
     ftFlushOut(&out);
     fclose(out.f);
     ftFilesRelease();
+    logInfo(ftLogBase, ft.id, (unsigned long) ft.first, last, (unsigned long long) (baseUs / 1000u),
+            (unsigned long long) (baseUs % 1000u));
     logInfo(ftLogLine, ft.id, (unsigned long) ft.first, last, (unsigned long) ft.nFrames, (unsigned long) n,
             (unsigned long) ft.framesLost, (unsigned long) (claimed - n), path, (unsigned long) out.bytes,
             (unsigned long) ((svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000)));

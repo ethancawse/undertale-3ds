@@ -1,4 +1,4 @@
-"""Precompute the renderer's per-item Smart smoothing verdicts from a data.win (change smartcut, the first battle frame).
+"""Precompute the renderer's per-item Smart smoothing verdicts from a data.win (for the first battle frame).
 
 Usage: py -3 -I tools/aot/itemverdict.py <data.win> [--out <file>] [--items N,N,...] [--quiet]
        (build.sh writes the tables through tools/aot/fontverdict.py's build mode, beside the font tables.)
@@ -8,7 +8,7 @@ itemVerdict): whether its art is in 2x2 blocks (smartTally, smartBestPhase, smar
 texels a side whether its ink of at most 3 colours survives the shrink at some phase (smartInk: line art, placed by
 that phase), else whether it is fine detail (kept sharp if it is a frame of the HP label, smartKeepSharp), and then
 whether it averages clean (smartRegionClean). On the Old 3DS this costs several milliseconds an item at its first
-sight; UNDERTALE's first battle frame looks at 8 items (about 11 ms on Azahar, by a probe). This tool repeats
+sight; UNDERTALE's first battle frame looks at 8 items (about 11 ms on Azahar). This tool repeats
 the analysis on the texels as the console stores them (tools/aot/fontverdict.py's page decode, tile grid and format
 choice, for both colour modes), so the console reads the verdicts once per data.win instead.
 
@@ -68,7 +68,7 @@ KRSHARP_SPRITES = ("6f1e8407773113149a7127da8aa3c6cf4c3a124d",)
 # (CTR_TILE_MAX), as cmdlabelMixInit marks them. smartMix reads such an item's colours one way where its tiles
 # have two formats, so it can find fine (averaged) what itemVerdict, and the data, find coarse; it runs only while
 # the item's state is 0. Those frames are left to the console (state 0), or a table entry would keep them sharp
-# (Chapter 5's Susie emblem in the battle panel, round 16 identity).
+# (Chapter 5's Susie emblem in the battle panel).
 MIX_PREFIX_SHA1, MIX_PREFIX_LEN = "8e928685bd9c5b38ce53fdc05657d3bc11a745c2", 8
 MIX_MIN, MIX_MAX, CTR_TILE_MAX = 8, 96, 256  # ctr_cmdlabel.c's SMARTMIX_MIN and SMARTMIX_MAX, ctr_texture_pack.h
 def tpag_items(win):

@@ -27,6 +27,9 @@ typedef struct {
     CtrBottomIdleAction (*update)(void* user, struct Runner*, bool eligible, uint32_t generation);
     bool (*paint)(void* user, const CtrBottomPaintSurface*);
     void* user;
+    // Optional last check/receipt for a painted image, under the same locks just before publishing it.
+    // Not called for the blank release page. False discards the spare without writing the visible page.
+    bool (*publish)(void* user);
 } CtrBottomIdlePainter;
 
 // Game-thread only. Copies callbacks; NULL unregisters. No LCD allocation.

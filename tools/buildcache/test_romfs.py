@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+import unittest.mock
 
 spec = importlib.util.spec_from_file_location('canonical_romfs', Path(__file__).with_name('romfs.py'))
 romfs = importlib.util.module_from_spec(spec)
@@ -119,6 +120,32 @@ class Images(unittest.TestCase):
             self.assertEqual((root/'raw').read_bytes(), b'previous')
             self.assertEqual((root/'ivfc').read_bytes(), b'previous')
             self.assertFalse(list(root.glob('*.part')))
+
+    def test_empty_names_must_be_present_and_empty_before_anything_is_written(self):
+        # build.sh publish: the packer itself refuses unless both bench lists are there and empty.
+        names = ('bench_scenes.txt', 'bench-supplement.txt')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'in').mkdir()
+            for name in names:
+                (root/'in'/name).write_bytes(b'')
+            romfs.build(root/'in', root/'raw', root/'ivfc', names)
+            self.assertEqual(contents((root/'raw').read_bytes()), dict.fromkeys(names, b''))
+            for path in (root/'raw', root/'ivfc'):
+                path.write_bytes(b'previous')
+            (root/'in'/names[1]).write_bytes(b'scene cv X\n')
+            (root/'in/sub').mkdir()
+            (root/'in/sub'/names[0]).write_bytes(b'')
+            for empty, why in ((names, 'not empty'), ((names[0], 'missing.txt'), 'lacks missing.txt'),
+                               (('sub/' + names[0],), 'lacks sub/')):
+                with self.subTest(empty=empty), self.assertRaisesRegex(ValueError, why):
+                    romfs.build(root/'in', root/'raw', root/'ivfc', empty)
+                self.assertEqual((root/'raw').read_bytes(), b'previous')
+            argv = ['romfs.py', '--source', str(root/'in'), '--raw', str(root/'raw'), '--ivfc', str(root/'ivfc'),
+                    '--empty', names[1]]
+            with unittest.mock.patch('sys.argv', argv), self.assertRaises(SystemExit) as exit_info:
+                romfs.main()
+            self.assertEqual(exit_info.exception.code, 1)
 
 
 if __name__ == '__main__':

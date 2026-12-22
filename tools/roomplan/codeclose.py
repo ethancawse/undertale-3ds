@@ -1,5 +1,5 @@
 """UNDERTALE's in-play code closure for the room plan: the bytecode a scene can run in play that neither its record nor
-the room change stages (Old 3DS; codeclose, review decision H1v 2026-10-28).
+the room change stages (Old 3DS; codeclose).
 
 Read-only. Numbers only leave this module. On the Old 3DS the bytecode sits in an SD cache file in 4 KB groups
 (engine data_win.c DataWin_moveBytecodeToFile: blobs in file order, a new group when a blob would end more than
@@ -21,6 +21,12 @@ the list in order) cut the latter first. Rooms with no record scene get a code-o
 adds any. (Rev 2, argclosereview F4/F5: stores read in the VM's pop order, only plain variables' stores count; the
 Create-first order.)
 
+The new-game scenes (build_plan.new_game) do follow script calls (called_scripts), hubs
+included: their code is read behind the boot's loading bar, not at a room change. Following calls in every scene
+(the general rule, measured and not taken) adds the same ~30 common script groups (about 120 KB: the item checks,
+the trophy and text-type setup) to 464 of 472 Steam scenes, up to 77 KB a scene, read at the room changes of a boot's
+first rooms (the title's and the menu's included) where today they are read at their first call.
+
 The placed art rule (placed_art_sprites; closure.py, whole sets) reads the same walk for two more things: the constants
 stored in any kind of variable and the constants drawn. build_plan.placed_art decides which rooms take it. The portrait rule
 (face_art_sprites) walks from every placed object for the portraits their dialogue opens with.
@@ -38,7 +44,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 import gmlaot as g  # noqa: E402
 
 CODE_GROUP_BYTES = 4096    # data_win.c CODE_GROUP_BYTES
-CAP_BYTES = 256 * 1024     # a scene's extras at most (review decision 2026-10-28: a guard, the largest H1v scene is 268 KB)
+CAP_BYTES = 256 * 1024     # a scene's extras at most (a guard, the largest H1v scene is 268 KB)
 EVENT_CREATE, EVENT_DESTROY, EVENT_CLEANUP, EVENT_PRECREATE = 0, 1, 12, 14
 SKIP_CHANGE = (EVENT_DESTROY, EVENT_CLEANUP, EVENT_PRECREATE)   # z_roomload does not stage these
 OBJT_EVENT_TYPE_COUNT = 15
@@ -58,6 +64,7 @@ VARTYPE_ARRAY, VARTYPE_STACKTOP, VARTYPE_NORMAL = 0x00, 0x80, 0xA0   # vm.h
 CALL_ARG_VALUES = 4         # constants kept per call argument (walk call_args)
 SCRIPT_REACH = 4096        # entries scripted_objects walks at most (a guard; UT's own script calls reach far fewer)
 WALK_VISITS = 8            # an address walked more often than this is left (loops converge well before)
+PUSHES = (g.OP_PUSH, g.OP_PUSHLOC, g.OP_PUSHGLB, g.OP_PUSHBLTN)   # a variable push of any kind (argument0 is a builtin)
 
 
 def stores_background(d, base, length, vars_):
@@ -104,23 +111,31 @@ class CodeClosure:
             return struct.unpack_from('<i', d, p)[0]
 
         self.parent_by_obj, self.events_by_obj, self.event_type, self.sprite_by_obj = [], [], {}, []
+        self.name_by_obj, self.event_keys_by_obj = [], []
         for p in chunk('OBJT'):
+            self.name_by_obj.append(dw.string(struct.unpack_from('<I', d, p)[0]))
             self.sprite_by_obj.append(i32(p + 4))
             self.parent_by_obj.append(i32(p + 24))
             nverts = i32(p + 64)
-            ev = {}
+            ev, keyed = {}, {}
             for t, tp in enumerate(plist(p + 64 + 4 + 12 + max(nverts, 0) * 8)[:OBJT_EVENT_TYPE_COUNT]):
                 for ep in plist(tp):
                     for ap in plist(ep + 4):
                         cid = i32(ap + 32)
                         if cid >= 0:
                             ev.setdefault(t, []).append(cid)
+                            keyed.setdefault((t, struct.unpack_from('<I', d, ep)[0]), []).append(cid)
                             self.event_type.setdefault(cid, t)
             self.events_by_obj.append(ev)
+            self.event_keys_by_obj.append(keyed)   # {(event type, subtype: an Alarm's number): its code entries}
         self.cc_by_room, self.insts_by_room = [], []
         for p in chunk('ROOM'):
             self.cc_by_room.append(i32(p + 32))
             self.insts_by_room.append([(i32(q + 8), i32(q + 16)) for q in plist(struct.unpack_from('<I', d, p + 48)[0])])
+        # GEN8's room order (data_win.c parseGEN8, WAD 13 and later: its fields up to the debugger port, then the list),
+        # which the next-room call and the doors' room steps follow; [] for the older layouts.
+        gen8 = dw.chunks['GEN8'][0]
+        self.gen8_rooms = list(plist(gen8 + (128 if d[gen8 + 1] >= 14 else 124))) if d[gen8 + 1] > 12 else []
         scripts, self.script_by_index = {}, []
         for p in chunk('SCPT'):
             self.script_by_index.append(i32(p + 4) if p else -1)
@@ -135,16 +150,16 @@ class CodeClosure:
             if c is not None and c['length']:
                 size[c['abs']] = max(size.get(c['abs'], 0), c['length'])
         blobs = sorted(size.items())
-        group, start, self.group_size, blob_group = 0, {}, {}, {}
+        group, self.group_start, self.group_size, blob_group = 0, {}, {}, {}
         for i, (a, n) in enumerate(blobs):
             if a + n - blobs[group][0] > CODE_GROUP_BYTES:
                 group = i
             blob_group[a] = group
-            start.setdefault(group, a)
-            self.group_size[group] = max(self.group_size.get(group, 0), a + n - start[group])
+            self.group_start.setdefault(group, a)
+            self.group_size[group] = max(self.group_size.get(group, 0), a + n - self.group_start[group])
         # An empty entry (length 0, an event with no code) sits at the start of another entry's blob, and the engine
         # still reads that blob's group the first time it runs (DataWin_loadCodeBytes checks only `present`): it gets
-        # that group (UT 1.08: 120 entries; a cast-roll step event was read in play, uthunt 10-31).
+        # that group (UT 1.08: 120 entries; a cast-roll step event was read in play).
         self.code_group = [blob_group.get(c['abs']) if c is not None else None for c in code]
         self.group_rep = {}  # a group's lowest entry with bytes: what a plan lists
         for c, grp in enumerate(self.code_group):
@@ -156,6 +171,8 @@ class CodeClosure:
         # flag_case_objects reads an entry's bytes again (its own fail-closed shape check, not walk's).
         self._code_span = [(c['abs'], c['length']) if c is not None and c['length'] else None for c in code]
         self._funcs, self._vars = funcs, vars_
+        self._var_ids = [v['varID'] for v in dw.vars]   # the key the VM keeps each VARI entry's variable under
+        self._popped = {}                                # door_events: each entry's stored variable names, once read
         # The VM's name -> id map (vm.c's varNameMap): each name's first VARI entry with an id, as (instance type, id);
         # z_storyentry.c finds a global by it (global_var_id).
         self._var_first = {}
@@ -165,24 +182,44 @@ class CodeClosure:
         self.background_store_codes ={i for i, c in enumerate(code) if c and c['length'] and
                                        stores_background(d, c['abs'], c['length'], vars_)}
         self.spawns, self.var_spawns, self.stores, self.any_stores, self.draws = [], [], [], [], []
-        self.sounds, self.var_sounds, self.cases, self.calls, self.script_ids, var_draws = [], [], [], [], [], []
+        self.object_stores, self.computed_spawns = [], []
+        self.sounds, self.loads, self.var_sounds, self.cases, self.calls = [], [], [], [], []
+        self.script_ids, var_draws = [], []
         self.call_args, arg_stores, sprite_vars, self.sprite_names = [], [], set(), []
         sound_calls = frozenset(f for f in funcs if hashlib.sha1(f.encode('utf-8')).hexdigest() in SOUND_CALLS)
         self.passthrough = frozenset(n for n, c in scripts.items() if 0 <= c < len(code) and code[c] and code[c]['length']
                                      and passes_argument(d, code[c]['abs'], code[c]['length'], vars_))
+        # The scripts that turn a constant string into a sound (string_lookup): the game loads its music and some
+        # sound effects by file name ("music/....ogg"), and its load returns that sound's index.
+        lookups = {}
+        for n, c in scripts.items():
+            if 0 <= c < len(code) and code[c] and code[c]['length']:
+                table = string_lookup(d, code[c]['abs'], code[c]['length'], vars_)
+                if table:
+                    lookups[n] = table
+        for n, c in scripts.items():
+            if n not in lookups and 0 <= c < len(code) and code[c] and code[c]['length']:
+                inner = forwards_argument(d, code[c]['abs'], code[c]['length'], funcs, vars_)
+                if inner in lookups:
+                    lookups[n] = lookups[inner]
+        self.lookups = lookups
         for c in code:
             if c is None or not c['length']:
-                r = {'spawns': set(), 'var_spawns': set(), 'stores': {}, 'any_stores': {}, 'draws': set(),
-                     'sounds': set(), 'var_sounds': set(), 'cases': {}, 'calls': set(), 'script_ids': set(),
+                r = {'spawns': set(), 'var_spawns': set(), 'stores': {}, 'any_stores': {}, 'object_stores': {}, 'draws': set(),
+                     'sounds': set(), 'loads': set(), 'var_sounds': set(), 'cases': {}, 'calls': set(), 'script_ids': set(),
                      'var_draws': set(), 'call_args': set(), 'arg_stores': set(), 'sprite_vars': set()}
             else:
-                r = walk(d, c['abs'], c['length'], funcs, vars_, sound_calls, self.passthrough, frozenset(scripts))
+                r = walk(d, c['abs'], c['length'], funcs, vars_, sound_calls, self.passthrough, frozenset(scripts),
+                         lookups)
             self.spawns.append(r['spawns'])
             self.var_spawns.append(r['var_spawns'])
+            self.computed_spawns.append(r.get('computed_spawns', False))
             self.stores.append(r['stores'])
             self.any_stores.append(r['any_stores'])
+            self.object_stores.append(r['object_stores'])
             self.draws.append(r['draws'])
             self.sounds.append(r['sounds'])
+            self.loads.append(r['loads'])
             self.var_sounds.append(r['var_sounds'])
             self.cases.append(r['cases'])
             self.calls.append(r['calls'])
@@ -220,17 +257,24 @@ class CodeClosure:
         return {s for c in self.object_codes(obj) if c not in self.hubs and 0 <= c < len(self.any_stores)
                 for name, values in self.any_stores[c].items() if 'sprite' in name for s in values}
 
-    def taken_sprites(self, obj):
+    def taken_sprites(self, obj, writers=()):
         """The constants obj's events and its parents' store in a plain variable those events draw or take as the
         sprite (walk var_draws, sprite_vars: draw_sprite(armspr), sprite_index = hurtgfx). So Sorry's draw event sets
         his arm to one of two sprites and draws it; Ice Cap's Create keeps its hurt look in a variable an alarm makes
-        its sprite: each one's tile was read from the SD card mid-fight (change escapes and tilemiss, Azahar Old memcap
-        11-08). Only the switch rule reads it, for a battle group's own objects: in rooms the writer's and the damage
-        numbers' variable art would add a tile to 150 scenes and push two placed-art sets past their cap."""
+        its sprite: each one's tile was read from the SD card mid-fight (Azahar, Old 3DS memory
+        cap). Also the constants the events of writers (objects) store in such a variable of obj's by its object
+        (walk object_stores: at the quiz's end Mettaton's question asker sets his body's arms variable to an empty
+        sprite, and the body draws its arms; that tile was read from the SD card mid-fight on Old 3DS).
+        Only the switch rule reads it, for a battle group's own objects: in rooms the writer's and the damage numbers'
+        variable art would add a tile to 150 scenes and push two placed-art sets past their cap."""
         kept = getattr(self, 'sprite_names', ())
         codes = [c for c in self.object_codes(obj) if 0 <= c < len(kept)]
         names = set().union(*(kept[c] for c in codes)) if codes else set()
-        return {s for c in codes for name in names for s in self.stores[c].get(name, ())}
+        taken = {s for c in codes for name in names for s in self.stores[c].get(name, ())}
+        given = getattr(self, 'object_stores', ())
+        taken.update(s for w in writers for c in self.object_codes(w) if 0 <= c < len(given)
+                     for name in names for s in given[c].get((obj, name), ()))
+        return taken
 
     def global_var_id(self, name):
         """The id the global scope keeps name under, when the VM's name map (vm.c's varNameMap: a name's first VARI
@@ -258,26 +302,74 @@ class CodeClosure:
                 out[k] = objs
         return out
 
-    def create_chain_art(self, objs):
-        """The sprites objs and what chains of their Create events create (the creation walk of ordered, Create events
-        only, nothing followed out of a hub script) can draw: per object, its default sprite and each constant its events
-        and its parents' pass to a draw_sprite function or store in a variable named *sprite*. What exists at the first
-        frame of the room they are made in; an attack a Step or Alarm makes later is not here. Sprite numbers only; the
-        caller checks the range."""
+    def story_encounter_art(self, objs):
+        """(Entry sprites, later default sprites) for one encounter's objects.
+
+        Start with the objects created by the encounter and their Create chains. Use their default sprites and the
+        constants their events or parents draw or store as sprites. Then add the declared sprites of objects those
+        same monsters spawn directly from other events, such as an Alarm. Keep this second set behind the entry art
+        in the plan. The spell and attack trees of those later objects are outside this walk.
+        """
         objs = {o for o in objs if 0 <= o < len(self.events_by_obj)}
         seeds = {c for o in objs for c in self.object_codes(o) if self.event_type.get(c) == EVENT_CREATE}
         reached = objs | {self.owner[c] for c in self._reach(seeds, True) if c in self.owner}
-        out = set()
+        entry, later = set(), set()
         for o in sorted(reached):
             if 0 <= o < len(self.sprite_by_obj):
-                out.add(self.sprite_by_obj[o])
+                entry.add(self.sprite_by_obj[o])
             for c in self.object_codes(o):
-                if 0 <= c < len(self.draws) and c not in self.hubs:
-                    out.update(self.draws[c])
-                    for key, values in self.any_stores[c].items():
-                        if 'sprite' in key:
-                            out.update(values)
-        return out
+                if not 0 <= c < len(self.draws) or c in self.hubs:
+                    continue
+                entry.update(self.draws[c])
+                for key, values in self.any_stores[c].items():
+                    if 'sprite' in key:
+                        entry.update(values)
+                if self.event_type.get(c, EVENT_CREATE) != EVENT_CREATE:
+                    later.update(self.sprite_by_obj[t] for t in self._targets(c) if 0 <= t < len(self.sprite_by_obj))
+        return entry, later
+
+    def create_chain_code(self, objs):
+        """The code objs and what chains of their Create events create (story_encounter_art's entry walk) can run: every event
+        of those objects and their parents, then the scripts those call, through scripts those call (no hub's calls
+        followed, at most SCRIPT_REACH entries, _script_spawns' walk). The New Home story battle's monsters run scripts
+        no recorded scene of their room ran: each was read lazily, on the game thread, when the monster was created
+        (entry 1's creation 63 ms on Old 3DS). Code indices; the caller checks the range."""
+        objs = {o for o in objs if 0 <= o < len(self.events_by_obj)}
+        seeds = {c for o in objs for c in self.object_codes(o) if self.event_type.get(c) == EVENT_CREATE}
+        reached = objs | {self.owner[c] for c in self._reach(seeds, True) if c in self.owner}
+        out = {c for o in reached for c in self.object_codes(o)}
+        todo = [c for c in out if 0 <= c < len(self.calls) and c not in self.hubs]
+        seen = set(todo)
+        while todo:
+            c = todo.pop()
+            called = [self.script_by_name.get(n, -1) for n in self.calls[c]]
+            called += [self.script_by_index[k] for k in self.script_ids[c] if 0 <= k < len(self.script_by_index)]
+            for s in called:
+                if 0 <= s < len(self.calls) and s not in self.hubs and s not in seen and len(seen) < SCRIPT_REACH:
+                    seen.add(s)
+                    todo.append(s)
+        return out | seen
+
+    def _callees(self, c):
+        """The script entries c calls (by name, or script_execute of a constant), in index order (called_scripts only:
+        the capped walks above and in _script_spawns keep their own visiting order, so their output is the base's)."""
+        called = {self.script_by_name.get(n, -1) for n in self.calls[c]}
+        called |= {self.script_by_index[k] for k in self.script_ids[c] if 0 <= k < len(self.script_by_index)}
+        return sorted(s for s in called if 0 <= s < len(self.calls))
+
+    def called_scripts(self, codes, hubs=False):
+        """The scripts codes call, through the scripts those call, breadth first from codes in index order, codes
+        aside; at most SCRIPT_REACH entries. A hub's calls are not followed, nor a hub taken, unless hubs."""
+        seen, order = set(codes), []
+        q = deque(sorted(c for c in codes if 0 <= c < len(self.calls) and (hubs or c not in self.hubs)))
+        while q:
+            for s in self._callees(q.popleft()):
+                if s in seen or (not hubs and s in self.hubs) or len(order) >= SCRIPT_REACH:
+                    continue
+                seen.add(s)
+                order.append(s)
+                q.append(s)
+        return order
 
     def object_codes(self, obj, skip=(), parents=True):
         """Every event code entry of obj and its parents (event types in skip aside), in data.win order."""
@@ -398,7 +490,7 @@ class CodeClosure:
         chooser's cases), which counts as created. Each portrait's default sprite, its draws and *sprite* stores and its
         poses array are the art; no other object's art is (placed_art_sprites keeps a common object's own art out).
         Toriel's chair object is placed in two houses and its talk opens her portrait: a dialogue's first frame
-        read the portrait's tiles from the SD card in play (change tilemiss, the playtest o3DS 11-07, Azahar Old: three
+        read the portrait's tiles from the SD card in play (on an Old 3DS, and in Azahar as an Old 3DS: three
         page-21 reads at the talk). A sign reader placed in many rooms brings every portrait its code names, not just
         the one its room shows: a few tiles more than needed. Sprite numbers only; the caller checks the range."""
         if not 0 <= room < len(self.insts_by_room) or not self.face_objects:
@@ -469,8 +561,8 @@ class CodeClosure:
         runs counts with what it creates (_script_spawns). The Ice Cap
         group's icicles: its monster makes the side generator, whose alarm makes one of 11 bullets by bullettype, so
         every bullet of it is machinery to the rule (a quarter of the groups reach the generator); the group's
-        recording never reached that attack, and its tiles were read from the SD card in play (change escapes, Azahar
-        Old memcap 11-08: 49.3 ms)."""
+        recording never reached that attack, and its tiles were read from the SD card in play (Azahar,
+        Old 3DS memory cap: 49.3 ms)."""
         stored = {}
         for o in own:
             for c in self.object_codes(o, parents=False):
@@ -508,8 +600,8 @@ class CodeClosure:
         """The constants among passed ((callee, argument number, value): walk call_args) that go to a script's sprite
         argument (sprite_args): the side generator's type-0 case runs the direct-bullet script with the small bullet's
         sprite as its tenth argument, which the script keeps in the global the direct bullet's Create takes its sprite
-        from. Group 9's bullet tile was read from the SD card in play on the round 10 candidate (change tilemiss, Azahar
-        Old memcap 11-08)."""
+        from. Group 9's bullet tile was read from the SD card in play without this (Azahar,
+        Old 3DS memory cap)."""
         out = set()
         for callee, n, v in passed:
             if isinstance(callee, tuple):
@@ -524,7 +616,7 @@ class CodeClosure:
         """The objects the scripts the own objects' events call create as constants (by name or through
         script_execute of a constant; scripts those call too, no hub), and what those create (ordered). Whimsun's attack
         makes its bullet through a script run by script_execute; the creation walk follows no script call, and the
-        bullet's tile was read from the SD card mid-attack (change escapes, Azahar Old memcap 11-08)."""
+        bullet's tile was read from the SD card mid-attack (Azahar, Old 3DS memory cap)."""
         todo = []
         for o in own:
             todo += [c for c in self.object_codes(o, parents=False) if 0 <= c < len(self.calls)]
@@ -556,29 +648,45 @@ class CodeClosure:
         return {self.owner[c] for c in sorted(seeds) + self.ordered(seeds) if c in self.owner}
 
     def battle_sounds(self, seeds, machinery=frozenset()):
-        """The sounds a battle group's code can play, whether or not a recording heard them (change tilemiss, an Old 3DS
-        playthrough 11-08: the sound record stopped 697 frames into Mettaton EX's fight, so the bombs, the heart's hits
+        """The sounds a battle group's code can play, whether or not a recording heard them (on an Old 3DS
+        the sound record stopped 697 frames into Mettaton EX's fight, so the bombs, the heart's hits
         and its explosion were read or decoded in play): the seeds (the group's recorded code) and what they create (the
         creation walk of ordered, nothing followed out of a hub script), each constant passed as a SOUND_CALLS call's
-        first argument, or stored by the object or its parents to the plain variable passed there instead. An object in
+        first argument, or stored by the object or its parents to the plain variable passed there instead, and each
+        sound any event of those objects (or their parents) loads by a constant file name (walk's loads: Shyren's
+        Create loads her eleven notes, the dial-up fight's its six loops, played later from an array). An object in
         machinery (the caller's: what most groups reach, such as the dialogue writer with every voice) is followed but
-        adds no sounds, as placed_art_sprites treats common objects. In the seeds' order, then the walk's (Create chains
-        first). Sound numbers only; the caller checks the range."""
-        out, seen = [], set()
+        adds no sounds, as placed_art_sprites treats common objects. Direct plays first, in the seeds' order then the
+        walk's (Create chains first); load-only sounds after them. Sound numbers only; the caller checks the range.
+        """
+        out, seen, objects, loads = [], set(), set(), []
         for c in sorted(seeds) + self.ordered(seeds):
             if not 0 <= c < len(self.sounds) or c in self.hubs or self.owner.get(c) in machinery:
                 continue
             found = set(self.sounds[c])
+            o = self.owner.get(c)
             if self.var_sounds[c]:
-                o = self.owner.get(c)
                 for cc in (self.object_codes(o) if o is not None else [c]):
                     if 0 <= cc < len(self.stores):
                         for name in self.var_sounds[c]:
                             found.update(self.stores[cc].get(name, ()))
+            if o is None:
+                loads.extend(sorted(self.loads[c]))
+            elif o not in objects:
+                objects.add(o)
+                for cc in self.object_codes(o):
+                    if 0 <= cc < len(self.loads):
+                        loads.extend(sorted(self.loads[cc]))
             for k in sorted(found):
                 if k not in seen:
                     seen.add(k)
                     out.append(k)
+        # A load is only a potential play. Give the known plays their original ordering and
+        # budget before adding sounds inferred solely from loads in any of the reached events.
+        for k in loads:
+            if k not in seen:
+                seen.add(k)
+                out.append(k)
         return out
 
     def groups(self, codes):
@@ -592,8 +700,13 @@ class CodeClosure:
         have = self.change_codes(room) | set(plan_code) | set(record_code)
         staged = self.groups(have)
         seeds = set(plan_code) | set(record_code) if battle else have
-        added, total, cap = [], 0, CAP_BYTES if cap is None else cap
-        for c in self.ordered(seeds):
+        return self.take(self.ordered(seeds), staged, CAP_BYTES if cap is None else cap)
+
+    def take(self, codes, staged, cap):
+        """One code index for each group of codes (in their order) that staged (a set of groups, which grows) lacks,
+        while the groups' bytes stay within cap (a later smaller group still fits), and their bytes."""
+        added, total = [], 0
+        for c in codes:
             grp = self.code_group[c] if 0 <= c < len(self.code_group) else None
             if grp is None or grp in staged:
                 continue
@@ -603,6 +716,54 @@ class CodeClosure:
             added.append(grp)
             total += self.group_size[grp]
         return [self.group_rep[grp] for grp in added], total
+
+    # --- door events (build_plan.door_edges)
+    def own_events(self, obj):
+        """{(event type, subtype): code entries} the object runs: each event its nearest ancestor (itself first)
+        defines, as GameMaker picks a child's event over its parent's."""
+        out, seen = {}, set()
+        while 0 <= obj < len(self.event_keys_by_obj) and obj not in seen and len(seen) < 32:
+            seen.add(obj)
+            for key, codes in self.event_keys_by_obj[obj].items():
+                out.setdefault(key, list(codes))
+            obj = self.parent_by_obj[obj]
+        return out
+
+    def popped(self, c):
+        """The names of the variables entry c stores into, of any kind (popped_names), once read."""
+        if c not in self._popped:
+            span = self._code_span[c] if 0 <= c < len(self._code_span) else None
+            self._popped[c] = popped_names(self.d, span[0], span[1], self._vars) if span else frozenset()
+        return self._popped[c]
+
+    def run_with(self, c):
+        """(the code entries one run of entry c runs besides itself, whether it can create an object no constant
+        names): the scripts it calls (through script_execute of a constant too), the Create events of the objects it
+        creates by a constant (and their parents'), and in turn what those call and create, hubs included."""
+        seen, todo, unnamed = {c}, [c], False
+        while todo:
+            x = todo.pop()
+            if not 0 <= x < len(self.calls):
+                continue
+            unnamed |= bool(self.var_spawns[x]) or self.computed_spawns[x]
+            more = list(self._callees(x))
+            for o in sorted(self.spawns[x]):
+                while 0 <= o < len(self.events_by_obj):
+                    more += self.events_by_obj[o].get(EVENT_CREATE, [])
+                    o = self.parent_by_obj[o]
+            for y in more:
+                if y not in seen:
+                    seen.add(y)
+                    todo.append(y)
+        return sorted(seen - {c}), unnamed
+
+    def door_paths(self, c, room, goto, other, stable, step=frozenset()):
+        """door_paths (below) for code entry c, with the room builtin equal to room."""
+        span = self._code_span[c] if 0 <= c < len(self._code_span) else None
+        if span is None:
+            return [((), None)]
+        return door_paths(self.d, span[0], span[1], self._funcs, self._vars, self._var_ids, room, goto, other, stable,
+                          step)
 
 
 # Every instruction form the chooser may hold, as (op, t1, t2, variable kind, comparison): what Steam, GOG and Mac's
@@ -792,7 +953,7 @@ def flag_cases(d, base, length, funcs, vars_, name, index):
 def passes_argument(d, base, length, vars_):
     """Whether a script's code hands back its first argument when nothing else matches: it keeps argument 0 in a
     local first (argument[0], or argument0) and ends with that local's return. The game's localizing sprite lookup is
-    one: a draw of its result draws the sprite it is given (the word search page: change popbot, 11-08, a 40 ms read in
+    one: a draw of its result draws the sprite it is given (the word search page: a 40 ms read in
     play), as English and the stores the plan is built for take it."""
     blob = bytes(d[base:base + length])
     ins, addr = [], 0
@@ -825,21 +986,94 @@ def passes_argument(d, base, length, vars_):
             and var(last) == kept)
 
 
-def walk(d, base, length, funcs, vars_, sound_calls=frozenset(), passthrough=frozenset(), scripts=frozenset()):
+def string_lookup(d, base, length, vars_):
+    """Recognize a complete file-name lookup: consecutive `if argument0 == "name" V = K` cases, optionally a
+    constant store to a different variable, then `return V`. Each false branch must skip just its own assignment.
+    The game's music lookup has this shape; unrelated code must not invent constant return values."""
+    blob = bytes(d[base:base + length])
+    ins, addr = [], 0
+    while addr + 4 <= length:
+        try:
+            i = g.Instr(blob, addr)
+        except g.Reject:
+            return {}
+        ins.append(i)
+        addr = i.next
+    if len(ins) < 8 or addr != length:
+        return {}
+
+    def var(i):
+        vi = (i.var_index() if i.t1 == g.T_VAR and i.extra is not None
+              and i.var_type() == VARTYPE_NORMAL else -1)
+        return vars_[vi] if 0 <= vi < len(vars_) else None
+
+    last, ret = ins[-2:]
+    kept = var(last)
+    if kept in (None, 'argument0') or ret.op != g.OP_RET or last.op not in PUSHES:
+        return {}
+    end = len(ins) - 2
+    # The real lookup sets an unrelated priority variable before returning the index.
+    if end % 6 == 2:
+        val, pop = ins[end - 2:end]
+        if val.op != g.OP_PUSHI or pop.op != g.OP_POP or var(pop) in (None, kept):
+            return {}
+        end -= 2
+    if end == 0 or end % 6:
+        return {}
+    table = {}
+    for k in range(0, end, 6):
+        arg, s, cmp, bf, val, pop = ins[k:k + 6]
+        if not (arg.op in PUSHES and var(arg) == 'argument0' and s.op == g.OP_PUSH
+                and s.t1 == g.T_STRING and s.extra is not None and cmp.op == g.OP_CMP
+                and (cmp.word >> 8) & 0xFF == CMP_EQUAL and bf.op == g.OP_BF
+                and bf.target() == pop.next and val.op == g.OP_PUSHI
+                and pop.op == g.OP_POP and var(pop) == kept and pop.inst == last.inst):
+            return {}
+        table[s.extra] = val.inst
+    return table
+
+
+def forwards_argument(d, base, length, funcs, vars_):
+    """The function a script's whole code calls with its first argument and returns (push argument0, call F/1,
+    return), or None: the game's load script hands its file name to the lookup."""
+    blob = bytes(d[base:base + length])
+    ins, addr = [], 0
+    while addr + 4 <= length and len(ins) < 4:
+        try:
+            i = g.Instr(blob, addr)
+        except g.Reject:
+            return None
+        ins.append(i)
+        addr = i.next
+    if len(ins) != 3 or addr != length:
+        return None
+    arg, call, ret = ins
+    vi = arg.var_index() if arg.t1 == g.T_VAR and arg.extra is not None else -1
+    if (arg.op not in PUSHES or not 0 <= vi < len(vars_) or vars_[vi] != 'argument0'
+            or call.op != g.OP_CALL or call.word & 0xFFFF != 1 or ret.op != g.OP_RET):
+        return None
+    return funcs[call.extra] if call.extra is not None and 0 <= call.extra < len(funcs) else None
+
+
+def walk(d, base, length, funcs, vars_, sound_calls=frozenset(), passthrough=frozenset(), scripts=frozenset(),
+         lookups=None):
     """Abstract stack walk over one code entry: the objects its instance_create / instance_create_depth /
     instance_change calls name as constants (spawns), the variables they name instead (var_spawns), whether any names
-    neither (computed_spawns), the constants each plain variable is assigned (stores), the same for a variable of any kind (any_stores) and the constants passed
+    neither (computed_spawns), the constants each plain variable is assigned (stores), the same for a variable of any kind (any_stores), a plain
+    store into a named object's variable by (object, name) (object_stores), and the constants passed
     as a draw_sprite function's sprite (draws), and the constants (sounds) or plain variables (var_sounds) passed as a
-    sound_calls call's sound. A call to a passthrough script (passes_argument) returns its constant first argument. The
+    sound_calls call's sound. A call to a passthrough script (passes_argument) returns its constant first argument. A
+    call to a lookups script ({name: string_lookup's table}) with a constant string returns that string's sound, which
+    is one of the entry's loads (the game loads a sound by file name to play it). The
     constants a call to a script (named in scripts, or run by script_execute of a constant) passes, by argument
     (call_args); the variables an entry keeps an argument in (arg_stores); the variables a *sprite* variable takes
-    (sprite_vars). A stack slot is ('c', frozenset of ints), ('v', name), ('a', k) or None."""
+    (sprite_vars). A stack slot is ('c', frozenset of ints), ('s', string index), ('v', name), ('a', k) or None."""
     blob = bytes(d[base:base + length])
     states = {0: ()}
     work = [0]
-    out = {'spawns': set(), 'var_spawns': set(), 'computed_spawns': False, 'stores': {}, 'any_stores': {}, 'draws': set(),
-           'sounds': set(), 'var_sounds': set(), 'cases': {}, 'calls': set(), 'script_ids': set(), 'var_draws': set(),
-           'call_args': set(), 'arg_stores': set(), 'sprite_vars': set()}
+    out = {'spawns': set(), 'var_spawns': set(), 'computed_spawns': False, 'stores': {}, 'any_stores': {}, 'object_stores': {},
+           'draws': set(), 'sounds': set(), 'loads': set(), 'var_sounds': set(), 'cases': {}, 'calls': set(), 'script_ids': set(),
+           'var_draws': set(), 'call_args': set(), 'arg_stores': set(), 'sprite_vars': set()}
     visits = {}
     cases, sites = set(), set()   # (start, end, variable, constant) of each case; (address, kind, values) of a creation or call
 
@@ -900,6 +1134,10 @@ def walk(d, base, length, funcs, vars_, sound_calls=frozenset(), passthrough=fro
                         # instance's): what the creation walk may read back as an object.
                         if vt == VARTYPE_NORMAL:
                             out['stores'].setdefault(name, set()).update(val[1])
+                            # A named object's variable (pop <object>.<name>): its instance operand is the object,
+                            # kept by object for taken_sprites.
+                            if ins.inst >= 0:
+                                out['object_stores'].setdefault((ins.inst, name), set()).update(val[1])
             elif op == g.OP_PUSHI:
                 stack.append(('c', frozenset([ins.inst])))
             elif op == g.OP_DUP:
@@ -940,6 +1178,8 @@ def walk(d, base, length, funcs, vars_, sound_calls=frozenset(), passthrough=fro
                 elif ins.t1 == g.T_DOUBLE:
                     dv = struct.unpack_from('<d', blob, addr + 4)[0]
                     stack.append(('c', frozenset([int(dv)])) if dv == int(dv) and abs(dv) < 1e9 else None)
+                elif ins.t1 == g.T_STRING and ins.extra is not None:
+                    stack.append(('s', ins.extra))
                 else:
                     stack.append(None)
             elif op == g.OP_CALL:
@@ -948,7 +1188,12 @@ def walk(d, base, length, funcs, vars_, sound_calls=frozenset(), passthrough=fro
                 name = funcs[fi] if fi is not None and 0 <= fi < len(funcs) else None
                 args = [stack[-(k + 1)] if len(stack) > k else None for k in range(argc)]
                 del stack[max(0, len(stack) - argc):]
-                stack.append(args[0] if name in passthrough and argc > 0 and args[0] and args[0][0] == 'c' else None)
+                table = (lookups or {}).get(name)
+                if table is not None and argc > 0 and args[0] and args[0][0] == 's' and args[0][1] in table:
+                    stack.append(('c', frozenset([table[args[0][1]]])))
+                    out['loads'].add(table[args[0][1]])
+                else:
+                    stack.append(args[0] if name in passthrough and argc > 0 and args[0] and args[0][0] == 'c' else None)
                 if name is not None:
                     out['calls'].add(name)
                     sites.add((addr, 'n', frozenset([name])))
@@ -1023,3 +1268,335 @@ def walk(d, base, length, funcs, vars_, sound_calls=frozenset(), passthrough=fro
             _s, _e, name, value = min(inner, key=lambda c: c[1] - c[0])
             out['cases'].setdefault((name, value), set()).update((kind, v) for v in values)
     return out
+
+
+# --- door events (build_plan.door_edges): what one room-changing event of a door does, read path by path.
+DOOR_STEPS = 20000            # instructions one event's paths may run in all before the reading refuses it
+ARRAY_STRIDE = 32000          # an element below this is a 1D array's (gml_array.h GML_LEGACY_ARRAY_STRIDE)
+NOT_CONSTANT = 'not constant'  # a path's room change target no constant names
+CMP_KINDS = (1, 2, 3, 4, 5, 6)                               # vm.h: <, <=, ==, !=, >=, >
+CMP_MIRROR = {1: 6, 2: 5, 3: 3, 4: 4, 5: 2, 6: 1}           # K op x as x op' K
+CMP_NEGATE = {1: 5, 2: 6, 3: 4, 4: 3, 5: 1, 6: 2}           # not (x op K) as x op' K
+# A conversion to a number type keeps a constant ('c') the type holds exactly, and an entry value ('g') only as a real
+# (an integer type would truncate or wrap what the edge test reads).
+CONV_NUMBERS = {
+    g.T_DOUBLE: lambda v: v[0] == 'g' or abs(v[1]) < 1 << 53,
+    g.T_FLOAT: lambda v: v[0] == 'c' and abs(v[1]) < 1 << 24,
+    g.T_INT32: lambda v: v[0] == 'c' and -(1 << 31) <= v[1] < 1 << 31,
+    g.T_INT64: lambda v: v[0] == 'c',
+    g.T_INT16: lambda v: v[0] == 'c' and -0x8000 <= v[1] < 0x8000,
+}
+
+
+class DoorShape(ValueError):
+    """An event the door reading does not model (an instruction form, a backward branch, a with block)."""
+
+
+def forget(stored, key):
+    """A store no constant element names (or a whole-array replacement): every element of key's array the path
+    stored before is unknown too, and so is each value at entry."""
+    for k in [k for k in stored if k[0] == key]:
+        del stored[k]
+    stored[key, None] = None
+
+
+def cmp_holds(kind, a, b):
+    return (a < b, a <= b, a == b, a != b, a >= b, a > b)[kind - 1]
+
+
+def popped_names(d, base, length, vars_):
+    """The names of the variables one code entry stores into, any kind, any instance."""
+    blob, out, addr = bytes(d[base:base + length]), set(), 0
+    while addr + 4 <= length:
+        try:
+            ins = g.Instr(blob, addr)
+        except g.Reject:
+            break
+        if ins.op == g.OP_POP and ins.extra is not None and 0 <= ins.var_index() < len(vars_):
+            out.add(vars_[ins.var_index()])
+        addr = ins.next
+    return frozenset(out)
+
+
+def test_side(tests, test):
+    """Whether test (key, element, kind, value) holds on every integer the tests ((test, truth), ...) on the same
+    element leave, does not hold on any, or neither (None); 'none' when the tests leave no integer."""
+    same = [(t, truth) for t, truth in tests if t[:2] == test[:2]]
+    points = {test[3] + k for k in (-1, 0, 1)} | {t[3] + k for t, _ in same for k in (-1, 0, 1)}
+    left = [v for v in points if all(cmp_holds(t[2], v, t[3]) == truth for t, truth in same)]
+    if not left:
+        return 'none'
+    sides = {cmp_holds(test[2], v, test[3]) for v in left}
+    return sides.pop() if len(sides) == 1 else None
+
+
+def door_paths(d, base, length, funcs, vars_, var_ids, room, goto, other, stable, step=frozenset()):
+    """Every way through one code entry with the room builtin equal to room, as [(tests, target)]. tests: ((key,
+    element, kind, value), truth) for each comparison of a global array element's value at entry (global.name[element]
+    with name's VARI key, an element below ARRAY_STRIDE) with a constant the path took; target: the room the path's last
+    room change names (a call in goto with a constant, or a store into room), None when it changes none, or
+    NOT_CONSTANT. Constants stored into a variable of any instance's own, local or global kind are read back on the
+    path; a global element the path stored is its stored value. A call keeps only what stable(key) says nothing the
+    event runs stores into (key: the variable's VARI key): entry values of a global array, and values the path stored
+    before the call. A conversion keeps a value only as the VM's (vm.c OP_CONV): a number to a number or a variable, a
+    number to a boolean as its truth, a boolean to a number as 0 or 1. A comparison of anything else, and anything
+    else a branch tests, takes both ways with no test. A call in step (a plain door's room-order change) sets the target
+    to None, as no room change. Raises DoorShape for a call in other (another room change), a backward branch, a with
+    block and every form not read here."""
+    blob = bytes(d[base:base + length])
+    out, steps = [], 0
+    todo = [(0, (), (), (), (), None, False)]
+    keys = {}   # an env entry's VARI key, for a call's invalidation
+
+    def convert(v, to):
+        if v is None:
+            return None
+        if to in CONV_NUMBERS:
+            if v[0] == 'b':
+                return ('c', int(v[1]))
+            return v if v[0] in ('c', 'g') and CONV_NUMBERS[to](v) else None
+        if to == g.T_VAR:
+            return v
+        if to == g.T_BOOL:
+            return ('b', v[1] > 0) if v[0] == 'c' else v if v[0] in ('b', 'q') else None
+        return None
+
+    def value(ins):
+        if ins.t1 == g.T_INT16:
+            return ('c', ins.inst)
+        if ins.t1 == g.T_INT32 and ins.extra is not None:
+            return ('c', ins.extra - (1 << 32) if ins.extra >= 1 << 31 else ins.extra)
+        if ins.t1 == g.T_DOUBLE:
+            dv = struct.unpack_from('<d', blob, ins.addr + 4)[0]
+            return ('c', int(dv)) if dv == int(dv) and abs(dv) < 1e9 else None
+        return None
+
+    def truth(v):
+        if v is None:
+            return None
+        if v[0] == 'b':
+            return v[1]
+        if v[0] == 'c':
+            return v[1] > 0   # rvalue.h RValue_toBool: a real above 0.5, an integer above 0
+        return None
+
+    while todo:
+        addr, stack, env, stored, tests, target, called = todo.pop()
+        stack, env, stored = list(stack), dict(env), dict(stored)
+
+        def pop():
+            return stack.pop() if stack else None
+
+        while True:
+            steps += 1
+            if steps > DOOR_STEPS:
+                raise DoorShape('more than %d steps through its paths' % DOOR_STEPS)
+            if addr + 4 > length:
+                out.append((tests, target))
+                break
+            try:
+                ins = g.Instr(blob, addr)
+            except g.Reject as e:
+                raise DoorShape(str(e))
+            op, nxt = ins.op, ins.next
+            if op == g.OP_PUSHI:
+                stack.append(('c', ins.inst))
+            elif op in (g.OP_PUSH, g.OP_PUSHLOC, g.OP_PUSHGLB, g.OP_PUSHBLTN) and ins.t1 != g.T_VAR:
+                stack.append(value(ins))
+            elif op in (g.OP_PUSH, g.OP_PUSHLOC, g.OP_PUSHGLB, g.OP_PUSHBLTN):
+                vt, vi = ins.var_type(), ins.var_index()
+                name = vars_[vi] if 0 <= vi < len(vars_) else None
+                if vt == VARTYPE_ARRAY:
+                    element, inst = pop(), pop()
+                    v = None
+                    if inst == ('c', GLOBAL_INSTANCE) and element and element[0] == 'c' \
+                            and 0 <= element[1] < ARRAY_STRIDE:
+                        key = var_ids[vi]
+                        if (key, element[1]) in stored:
+                            v = stored[key, element[1]]
+                        elif (key, None) not in stored and (not called or stable(key)):
+                            v = ('g', key, element[1])
+                    stack.append(v)
+                elif vt == VARTYPE_STACKTOP:
+                    pop()
+                    stack.append(None)
+                elif vt == VARTYPE_NORMAL:
+                    if name == 'room' and ins.inst in (-1, -6):
+                        stack.append(('c', room))
+                    else:
+                        stack.append(env.get((ins.inst, name)))
+                else:
+                    raise DoorShape('a push of variable kind %#x at %#x' % (vt, addr))
+            elif op == g.OP_POP:
+                if ins.extra is None:
+                    raise DoorShape('a pop with no variable at %#x' % addr)
+                vt, vi = ins.var_type(), ins.var_index()
+                name = vars_[vi] if 0 <= vi < len(vars_) else None
+                key = var_ids[vi] if 0 <= vi < len(var_ids) else None
+                if vt == VARTYPE_ARRAY:
+                    if ins.t1 == g.T_VAR:
+                        element, inst = pop(), pop()
+                        val = pop()
+                    else:
+                        val = pop()
+                        element, inst = pop(), pop()
+                    if inst != ('c', GLOBAL_INSTANCE):
+                        pass   # an instance's own array: never a tested element
+                    elif element and element[0] == 'c':
+                        stored[key, element[1]] = val if val and val[0] == 'c' else None
+                    else:
+                        forget(stored, key)   # an element no constant names: every element of it unknown
+                elif vt == VARTYPE_STACKTOP:
+                    if ins.t1 == g.T_VAR:
+                        pop()
+                        val = pop()
+                    else:
+                        val = pop()
+                        pop()
+                    if name == 'room':
+                        target = val[1] if val and val[0] == 'c' else NOT_CONSTANT
+                elif vt == VARTYPE_NORMAL:
+                    val = pop()
+                    if name == 'room':
+                        target = val[1] if val and val[0] == 'c' else NOT_CONSTANT
+                    elif ins.inst == GLOBAL_INSTANCE:
+                        forget(stored, key)   # global.name = x replaces any array it held
+                    env[ins.inst, name] = val if val and val[0] in ('c', 'b') else None
+                    keys[ins.inst, name] = key
+                else:
+                    raise DoorShape('a pop of variable kind %#x at %#x' % (vt, addr))
+            elif op == g.OP_POPZ:
+                pop()
+            elif op == g.OP_CONV:
+                stack.append(convert(pop(), ins.t2))
+            elif op == g.OP_DUP:
+                n = (ins.word & 0xFF) + 1
+                stack.extend(stack[-n:] if len(stack) >= n else [None] * n)
+            elif op in (g.OP_NEG, g.OP_NOT):
+                v = pop()
+                if op == g.OP_NEG:
+                    stack.append(('c', -v[1]) if v and v[0] == 'c' else None)
+                elif v and v[0] == 'b':
+                    stack.append(('b', not v[1]))
+                elif v and v[0] == 'q':
+                    stack.append(('q', v[1][:2] + (CMP_NEGATE[v[1][2]], v[1][3])))
+                else:
+                    stack.append(None)
+            elif op in (g.OP_MUL, g.OP_DIV, g.OP_REM, g.OP_MOD, g.OP_ADD, g.OP_SUB, g.OP_AND, g.OP_OR, g.OP_XOR,
+                        g.OP_SHL, g.OP_SHR):
+                b, a = pop(), pop()
+                v = None
+                if a and b and a[0] == 'c' and b[0] == 'c' and op in (g.OP_ADD, g.OP_SUB, g.OP_MUL):
+                    v = ('c', a[1] + b[1] if op == g.OP_ADD else a[1] - b[1] if op == g.OP_SUB else a[1] * b[1])
+                elif op in (g.OP_AND, g.OP_OR) and a and b and a[0] == 'b' and b[0] == 'b':
+                    v = ('b', a[1] and b[1] if op == g.OP_AND else a[1] or b[1])
+                stack.append(v)
+            elif op == g.OP_CMP:
+                kind = (ins.word >> 8) & 0xFF
+                if kind not in CMP_KINDS:
+                    raise DoorShape('a comparison of kind %d at %#x' % (kind, addr))
+                b, a = pop(), pop()
+                v = None
+                if a and b and a[0] == 'c' and b[0] == 'c':
+                    v = ('b', cmp_holds(kind, a[1], b[1]))
+                elif a and b and a[0] == 'g' and b[0] == 'c':
+                    v = ('q', (a[1], a[2], kind, b[1]))
+                elif a and b and a[0] == 'c' and b[0] == 'g':
+                    v = ('q', (b[1], b[2], CMP_MIRROR[kind], a[1]))
+                stack.append(v)
+            elif op in (g.OP_BT, g.OP_BF, g.OP_B):
+                to = ins.target()
+                if to <= addr:
+                    raise DoorShape('a backward branch at %#x' % addr)
+                if op == g.OP_B:
+                    addr = to
+                    continue
+                top = pop()
+                ways = []   # (taken, tests): taken the branch's own sense
+                if top and top[0] == 'q':
+                    side = test_side(tests, top[1])
+                    if side == 'none':
+                        break   # no integer takes this path
+                    if side is None:
+                        ways = [(True, tests + ((top[1], True),)), (False, tests + ((top[1], False),))]
+                    else:
+                        ways = [(side, tests)]
+                else:
+                    t = truth(top)
+                    ways = [(True, tests), (False, tests)] if t is None else [(t, tests)]
+                state = (tuple(stack), tuple(env.items()), tuple(stored.items()))
+                for held, path_tests in ways[1:]:
+                    jump = held if op == g.OP_BT else not held
+                    todo.append((to if jump else nxt,) + state + (path_tests, target, called))
+                held, tests = ways[0]
+                addr = to if (held if op == g.OP_BT else not held) else nxt
+                continue
+            elif op == g.OP_CALL:
+                argc = ins.word & 0xFFFF
+                fi = ins.extra
+                name = funcs[fi] if fi is not None and 0 <= fi < len(funcs) else None
+                args = [pop() for _ in range(argc)]
+                if name in other:
+                    raise DoorShape('another room change call at %#x' % addr)
+                if name in goto:
+                    target = args[0][1] if argc and args[0] and args[0][0] == 'c' else NOT_CONSTANT
+                elif name in step:
+                    target = None
+                called = True
+                for k in stored:
+                    if not stable(k[0]):
+                        stored[k] = None
+                for k in env:
+                    if not stable(keys.get(k)):
+                        env[k] = None
+                stack.append(None)
+            elif op in (g.OP_RET, g.OP_EXIT):
+                out.append((tests, target))
+                break
+            else:
+                raise DoorShape('instruction %#x at %#x' % (op, addr))
+            addr = nxt
+    return out
+
+
+def door_guards(paths):
+    """The edges door_paths' paths declare, as ([(target, test or None)], whether some integer value of a tested
+    element is left without one). An edge's test (key, element, kind, value) holds only on values whose every path
+    names that one target; with no test every path names it. Each tested element is read on its own, every other
+    element's tests ignored (taking more paths, never fewer). Values between and beyond the tests' constants fall in
+    regions where every test is constant, so the regions' representatives (each constant and its neighbours) decide
+    every integer. Raises ValueError when a path's target is NOT_CONSTANT."""
+    if any(t == NOT_CONSTANT for _, t in paths):
+        raise ValueError('a room change whose target no constant names')
+    targets = {t for _, t in paths}
+    if len(targets) == 1 and None not in targets:
+        return [(targets.pop(), None)], False
+    elements = sorted({t[:2] for tests, _ in paths for t, _ in tests})
+    edges, short = set(), not elements
+    for el in elements:
+        consts = sorted({t[3] for tests, _ in paths for t, _ in tests if t[:2] == el})
+        reps = sorted({c + k for c in consts for k in (-1, 0, 1)})
+        by = {}
+        for v in reps:
+            outs = {target for tests, target in paths
+                    if all(cmp_holds(t[2], v, t[3]) == held for t, held in tests if t[:2] == el)}
+            if len(outs) == 1 and None not in outs:
+                by.setdefault(outs.pop(), set()).add(v)
+            else:
+                short = True
+        for target, have in sorted(by.items()):
+            fits = []
+            for c in consts:
+                for kind in CMP_KINDS:
+                    sat = {v for v in reps if cmp_holds(kind, v, c)}
+                    if sat and sat <= have:
+                        fits.append((sat, kind, c))
+            left = set(have)
+            while left:
+                sat, kind, c = max(fits, key=lambda f: (len(f[0] & left), -f[1], -f[2])) if fits else (set(), 0, 0)
+                if not sat & left:
+                    short = True
+                    break
+                edges.add((target, el + (kind, c)))
+                left -= sat
+    return sorted(edges), short

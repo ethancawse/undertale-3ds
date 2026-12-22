@@ -1,10 +1,10 @@
-// menutime (change scanout, ethanlog5 row 13, 11-08; UNDERTALE only): the options menu's open and close, timed for the
+// menutime (UNDERTALE only): the options menu's open and close, timed for the
 // log; its glyphs read at a room load so that its first open never reads the card; and the press that closes it no
 // longer redraws its page.
 //
-// maintainer's o3DS log of 11-08 (kit 1108c): the first open after boot held its frame for 90 ms, then the page's font tile
+// On an Old 3DS the first open after boot held its frame for 90 ms, then the page's font tile
 // was read from the SD card on the game thread ("Textures: page 2 ... 1 tiles from SD cache in 11 ms" between
-// "Display: view_snap" and "Audio: held for the options menu"); later opens took 22-27 ms and held nothing. His rule:
+// "Display: view_snap" and "Audio: held for the options menu"); later opens took 22-27 ms and held nothing. The goal:
 // the menu opens, moves and closes within 1-2 frames, as a native menu does. A close that saved a changed setting held
 // 41 ms, and nothing said where the time went.
 //
@@ -40,14 +40,17 @@
 // The closing press (CtrMenutime_update, below): its update no longer draws the page again just before the close
 // clears it.
 //
-// The Custom page's previews. A on Smoothing while it is Custom read the page's previews (the build's menu data,
+// The Smoothing page's previews. A on Smoothing reads the page's previews (the build's menu data,
 // romfs:/fonts/undertale.dtsm, 26 KB) from the card inside that press's frame, at every menu open (they are freed at
-// the close): sweep J timed that press's frame at 67 ms against 50 ms for any other page. Now an idle frame of the
-// open menu reads them ahead (CtrMenutime_update: the third update with no press since the open, on the Options page
-// with no Legal or Credits page up, while Smoothing is Custom), so the press finds them in memory. The same call
-// (z_smalltext.c's CtrSmooth_menuOpen, which does nothing when they are in), the same memory, freed at the same close:
-// only the frame it lands in moves, to one where nothing is drawn. If Custom is chosen later in the open, the read
-// waits for the idle frames after that. The read's time is logged the first time in a session.
+// the close): that press's frame took 67.1 ms on the Old 3DS (with the next, 83.5 ms: a vblank missed)
+// against 50 ms for any other page. Now the open menu reads them ahead (CtrMenutime_update, on the Options page's main
+// page with no Legal or Credits page up, while Smoothing is enabled), so the press finds them in memory: in the update
+// whose cursor is on Smoothing, after its page is shown, or with the cursor beside Smoothing in the third update in a
+// row with no key at all (no press, no held key's repeat, no probe key). The same call (z_smalltext.c's
+// CtrSmooth_menuOpen, which does nothing when they are in), the same memory, freed at the same close: only the frame
+// it lands in moves. The read's time is logged the first time in a session. Near Smoothing only: on an Old 3DS,
+// read in every open's third idle update, it held each open's fourth frame (42-46 ms; 212-292 ms
+// behind a music stream's first reads), opens that never go near Smoothing included.
 //
 // main.c's, ctr_optmenu.c's, z_loadscreen.c's and z_roomplan.c's calls come here by name (CMake's compile
 // definitions): the same calls with other targets, so no existing code or address changes. Last in late text
@@ -112,14 +115,27 @@ void __real_CtrTextures_init(CtrTextureCache* cache, DataWin* dataWin, FileSyste
 void __real_CtrOptmenu_text(uint16_t* fb, int32_t x, int32_t y, const char* s, uint32_t col);
 u32 CtrLegalui_mark(u32 folded);
 bool CtrLegal_shown(void);
-uint32_t CtrSmooth_get(void);
 void CtrSmooth_menuOpen(void);
 bool CtrOptmenu_pressResumes(const CtrMenu* menu, u32 down);
 void CtrOptmenu_flushPage(CtrMenu* menu);
+// The options menu's page and main-page cursor (ctr_optmenu.c's OptState, under builderx_compile.py's alias, as
+// z_layout.c reads it), and the main page's rows top to bottom (z_battletouch.c's o3Order: optmenu's row indices).
+typedef struct {
+    uint32_t pointers[4];
+    uint8_t page;   // 0: the main page
+    uint8_t cur[4]; // [0]: the main page's cursor
+} MtOptState;
+_Static_assert(__builtin_offsetof(MtOptState, page) == 16 && __builtin_offsetof(MtOptState, cur) == 17,
+               "ctr_optmenu.c's OptState");
+extern MtOptState CtrOptbattle_state;
+extern const uint8_t o3Order[];
+enum { MT_SMOOTHING = 2 }; // ctr_optmenu.c's OPT_MAIN_SMOOTHING, never the main page's first or last row
 // argui's names for its theme font and SOUL cursor (ctr_argui.c's aliases of its own nameFntTheme and
 // nameSprHeartSmall), looked up as its prefetch looks them up.
 extern const char CtrArgui_nameFntTheme[];
 extern const char CtrArgui_nameSprHeartSmall[];
+extern const char CtrArgui_nameFntSmall[]; // the counter's font, whose gspglyph table this pass builds first
+void CtrGspglyph_build(CtrTextureCache* cache, int32_t fid);
 
 // Named arrays, not literals: a literal's mergeable section could let the linker fold another object's string into one
 // of these and move what follows.
@@ -137,7 +153,7 @@ static const char mtPressed[] MT_RO = "press";
 static const char mtNothing[] MT_RO = "";
 static const char mtLogGlyphs[] MT_RO = "Menu: glyphs read in the first room's load in %.1f ms (%u texture loads; %u left for "
                                         "the first open)\n";
-static const char mtLogPreviews[] MT_RO = "Menu: the Custom page's previews read ahead in an idle frame in %.1f ms\n";
+static const char mtLogPreviews[] MT_RO = "Menu: the Custom page's previews read ahead in %.1f ms\n";
 
 enum { MT_NONE, MT_OPEN, MT_CLOSE };
 
@@ -161,6 +177,7 @@ static struct {
     bool skipped;    // and so the page was not drawn
     bool timing;     // inside the update (the vblank waits count)
     bool pressed;    // a press was handled since the last frame wait (its first CtrLegalui_mark call)
+    bool keyed;      // a press, a held key's repeat or a probe key was handled in this update (CtrLegalui_mark)
 } mtp MT_DATA = {};
 
 // The loop's iterations after an open, a close or a press (main.c's frame wait to its next one): 8, then one line.
@@ -173,7 +190,8 @@ static struct {
 } mti MT_DATA = {};
 
 // The glyph pass: the renderer's texture cache (z_roomplan.c's call of its set-up comes here), and whether the pass
-// was tried this session. The Custom page's previews: due in this open, the idle updates since, logged this session.
+// was tried this session. The Smoothing previews: due in this open, the updates in a row with no key beside
+// Smoothing, logged this session.
 enum { MT_PREVIEW_IDLE = 3 };
 static struct {
     CtrTextureCache* cache;
@@ -189,6 +207,16 @@ MT_CODE static uint64_t mtTick(void) {
 
 MT_CODE static double mtMs(uint64_t ticks) {
     return (double) ticks / (double) CPU_TICKS_PER_MSEC;
+}
+
+// Where the main page's cursor is: on Smoothing, on a row beside it, or elsewhere (or another page is up).
+enum { MT_AWAY, MT_BESIDE, MT_ON };
+MT_CODE static uint32_t mtNearSmoothing(void) {
+    if (CtrOptbattle_state.page != 0) return MT_AWAY;
+    const uint8_t* row = o3Order + 1;
+    while (*row != MT_SMOOTHING) row++;
+    uint8_t cur = CtrOptbattle_state.cur[0];
+    return cur == row[0] ? MT_ON : cur == row[-1] || cur == row[1] ? MT_BESIDE : MT_AWAY;
 }
 
 // The texture cache's loads so far (from its RAM copies, its cache files and the game's own images).
@@ -342,6 +370,7 @@ MT_CODE CtrMenuAction CtrMenutime_update(CtrMenu* menu, u32 down) {
     mtp.waitTicks = 0;
     mtp.menu = menu;
     mtp.skipped = false;
+    mtp.keyed = false;
     mtp.resumes = CtrOptmenu_pressResumes(menu, down);
     mtp.timing = true;
     CtrMenuAction action = CtrArgui_menuUpdate(menu, down);
@@ -357,8 +386,13 @@ MT_CODE CtrMenuAction CtrMenutime_update(CtrMenu* menu, u32 down) {
     }
     mtp.timing = false;
     mtp.menu = nullptr;
-    if (mtg.previewsDue && down == 0 && action == MENU_ACTION_NONE && menu->open && menu->page == MENU_PAGE_OPTIONS &&
-        !CtrLegal_shown() && (CtrSmooth_get() & 0x80u) != 0 && ++mtg.idle >= MT_PREVIEW_IDLE) {
+    // The Smoothing previews: with the cursor on Smoothing at once (the A that opens its page may come next), beside it
+    // after MT_PREVIEW_IDLE updates in a row with no key (mtp.keyed: CtrMenutime_legalMark saw a press, a held key's
+    // repeat or a probe key in this update); any other update starts the count again.
+    uint32_t near = mtg.previewsDue && action == MENU_ACTION_NONE && menu->open && menu->page == MENU_PAGE_OPTIONS &&
+                    !CtrLegal_shown() && menu->settings.smoothing != SMOOTHING_OFF ? mtNearSmoothing() : MT_AWAY;
+    mtg.idle = near != MT_AWAY && down == 0 && !mtp.keyed ? (uint8_t) (mtg.idle + 1u) : 0u;
+    if (near == MT_ON || mtg.idle >= MT_PREVIEW_IDLE) {
         mtg.previewsDue = false;
         uint64_t t = mtTick();
         CtrSmooth_menuOpen();
@@ -374,6 +408,7 @@ MT_CODE CtrMenuAction CtrMenutime_update(CtrMenu* menu, u32 down) {
 u32 CtrMenutime_legalMark(u32 folded);
 MT_CODE u32 CtrMenutime_legalMark(u32 folded) {
     mtp.pressed = true; // a press is being handled (optKeysHeard's)
+    mtp.keyed = true;
     if (mtp.resumes && mtp.menu != nullptr && mtp.menu->open) {
         mtp.resumes = false;
         mtp.hidden = true;
@@ -422,6 +457,8 @@ MT_CODE static bool mtGlyphFits(CtrTextureCache* cache, const DataWin* dw, int32
 // z_loadscreen.c's call of the first room's set-up (inside its wrap: the bar is up until that returns): the set-up,
 // then the glyph pass, once a session. Each of the heart and 32..126 (the table's 96 slots) is drawn into the scratch
 // column if mtGlyphFits says its tiles can be had without evicting; the others are left for the first open.
+// gspswap: a paint that sees CtrArgui_state.texCache set must find the counter
+// font's table built (ctr_gspglyph.h), so the pass builds it, with argui's font id, before it sets the cache.
 void CtrMenutime_initFirstRoom(Runner* runner);
 MT_FIRST_CODE void CtrMenutime_initFirstRoom(Runner* runner) {
     __real_Runner_initFirstRoom(runner);
@@ -433,9 +470,13 @@ MT_FIRST_CODE void CtrMenutime_initFirstRoom(Runner* runner) {
     if (scratch == nullptr) return;
     const DataWin* dw = cache->dataWin;
     CtrTextureCache* oldCache = CtrArgui_state.texCache;
+    int16_t oldSmall = CtrArgui_state.assetIds[2];
     int16_t oldFont = CtrArgui_state.assetIds[3], oldHeart = CtrArgui_state.assetIds[4];
-    int32_t font = shget(runner->assetsByName, CtrArgui_nameFntTheme),
+    int32_t small = shget(runner->assetsByName, CtrArgui_nameFntSmall),
+            font = shget(runner->assetsByName, CtrArgui_nameFntTheme),
             heart = shget(runner->assetsByName, CtrArgui_nameSprHeartSmall);
+    CtrArgui_state.assetIds[2] = (int16_t) small; // the paint finds its table by this id (z_gspglyph.c)
+    CtrGspglyph_build(cache, small);
     CtrArgui_state.texCache = cache;
     CtrArgui_state.assetIds[3] = (int16_t) font;
     CtrArgui_state.assetIds[4] = (int16_t) heart;
@@ -465,6 +506,7 @@ MT_FIRST_CODE void CtrMenutime_initFirstRoom(Runner* runner) {
     uint32_t loads = mtLoads(&ms1) - loads0;
     logInfo(mtLogGlyphs, mtMs(mtTick() - t), (unsigned) loads, (unsigned) left);
     CtrArgui_state.texCache = oldCache;
+    CtrArgui_state.assetIds[2] = oldSmall;
     CtrArgui_state.assetIds[3] = oldFont;
     CtrArgui_state.assetIds[4] = oldHeart;
 }

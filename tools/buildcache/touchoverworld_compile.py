@@ -59,7 +59,7 @@ def qualify(source, allocated, edges, syms):
 
 
 def run(args):
-    return subprocess.run(args, stdin=subprocess.DEVNULL, timeout=1800).returncode
+    return subprocess.run(args, stdin=subprocess.DEVNULL, timeout=14400).returncode
 
 
 def main(args):

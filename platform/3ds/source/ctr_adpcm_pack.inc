@@ -1,14 +1,14 @@
-// UNDERTALE's exact-dual-mono sound effects as DSP-ADPCM, from one pack beside data.win (adpcm-sfx.dtsp).
+// UNDERTALE's exact-dual-mono sound effects as DSP-ADPCM, from one pack (adpcm-sfx.dtsp).
 //
-// The builder makes the pack from the player's data.win (tools/audio/sfxpack.py): a 128 B header, a table of
+// tools/audio/sfxpack.py makes the pack from data.win: a 128 B header, a table of
 // 28 B rows sorted by sound index, then each sound's DTAD v1 payload (one channel, whole 32-bit words). At audio
 // startup (boot, never a play frame) the game thread opens it once, checks it and keeps it open:
 //   - the catalog id: the pack format and the mono projection policy this runtime decodes (apCatalog);
 //   - the data.win SHA-256 the builder hashed, against the boot data check's digest of the data.win in use;
 //   - the exact pack size, and every row inside it.
 // Each install then checks its row's first 24 B and the payload bytes it has just read against the row's check
-// (UT-012: a zeroed, stale or damaged payload passes the DTAD block checks and would play silence or noise; c26rev
-// F3: a changed sound ID, offset or length would play another sound's payload); a mismatch plays that one sound
+// (a zeroed, stale or damaged payload passes the DTAD block checks and would play silence or noise;
+// a changed sound ID, offset or length would play another sound's payload); a mismatch plays that one sound
 // from its original PCM, counts "bad checks" and logs the sound (msBad).
 // No timestamps and no receipts, so a pack copied by FTP works. Anything wrong turns the pack off for the session
 // and every sound takes its original PCM path.
@@ -113,6 +113,11 @@ MM_CODE static const ApRow* apRow(int32_t sound) {
     return NULL;
 }
 
+static int storepackOpenSfx(char* path, int flags);
+#ifndef CTRPORT_ADPCM_PACK_ROMFS_REQUIRED
+static int storepackOpenSfxLoose(char* path, int flags);
+#endif
+
 // Game thread at audio startup: open, check and keep the pack; any failure leaves it off (mm.count 0).
 MM_CODE static int apOpen(CtrAudioSystem* ca) {
     // The feeder's workspaces (allocated when the callback is set, before this) decode pack sounds into PCM pieces.
@@ -126,7 +131,11 @@ MM_CODE static int apOpen(CtrAudioSystem* ca) {
     const char* name = apName;
     __asm__("" : "+r"(name)); // keep the late copy: GCC would fold the literal into .rodata.str1.1 (warm)
     memcpy(apPath + dir, name, sizeof(apName));
-    mm.fd = open(apPath, O_RDONLY);
+#ifdef CTRPORT_ADPCM_PACK_ROMFS_REQUIRED
+    mm.fd = storepackOpenSfx(apPath, O_RDONLY);
+#else
+    mm.fd = storepackOpenSfxLoose(apPath, O_RDONLY);
+#endif
     if (mm.fd < 0) return 2;
     uint8_t h[AP_HEADER];
     uint32_t count, bytes;
@@ -229,6 +238,12 @@ MM_CODE static bool apIdle(CtrAudioSystem* ca, int32_t sound) {
 
 // Game thread. -2 not a pack sound (the caller takes the original path), -1 not now, 0 already cached,
 // 1 admitted. A preload (budget below UINT32_MAX) leaves a sound the worker has to the worker.
+#ifdef SA_ENABLED
+static __attribute__((noipa, section(".text_silentaudit_sound"))) bool saPackReadAt(int fd, uint32_t at, uint8_t* out, uint32_t n) {
+    Sa_packRead(n);
+    return usReadAt(fd, at, out, n);
+}
+#endif
 MM_CODE static int apAdmit(int32_t sound, uint32_t budget, uint32_t floorBytes) {
     CtrAudioSystem* ca = mm.ca;
     if (!ca || !ca->ndspReady || ca->shutDown || !ca->base.audioGroups || sound < 0 ||
@@ -245,7 +260,7 @@ MM_CODE static int apAdmit(int32_t sound, uint32_t budget, uint32_t floorBytes) 
     AdSfxMeta* m = __real_calloc(1, sizeof(*m));
     if (!m) return -1;
     m->data = linearAlloc(r->bytes);
-    if (!m->data || !usReadAt(mm.fd, r->offset, m->data, r->bytes) || !apPrepare(m, r) || !apInstall(ca, sound, m)) {
+    if (!m->data || !SA_PICK(saPackReadAt, usReadAt)(mm.fd, r->offset, m->data, r->bytes) || !apPrepare(m, r) || !apInstall(ca, sound, m)) {
         apFree(m);
         return -1;
     }
@@ -385,11 +400,14 @@ MM_CODE static void apCollect(CtrAudioSystem* ca) {
     }
 }
 
+#ifdef SA_ENABLED
+static int saDirectAdmit(int32_t sound, uint32_t budget, uint32_t floor);
+#endif
 MM_CODE static int32_t msPlay(AudioSystem* audio, int32_t sound, int32_t priority, bool loop) {
     CtrAudioSystem* ca = mm.ca;
     const ApRow* r = ca && ca->ndspReady && !ca->shutDown && ca->base.audioGroups && sound >= 0 &&
         (uint32_t)sound < ca->soundCount && !ca->sfxCache[sound].pcm ? apRow(sound) : NULL;
-    if (r && !apRequest(ca, sound, r)) apAdmit(sound, UINT32_MAX, 0); // no reader slot: read it here, as the original would
+    if (r && !apRequest(ca, sound, r)) SA_PICK(saDirectAdmit, apAdmit)(sound, UINT32_MAX, 0);
     return mm.inner->playSound(audio, sound, priority, loop);
 }
 
@@ -435,13 +453,13 @@ MM_CODE static void mmCleanup(void) {
     mm.fd = -1;
 }
 
-static int packopenOpen(CtrAudioSystem* ca);
+static int storepackStartAudio(CtrAudioSystem* ca);
 MM_CODE static void mmInit(AudioSystem* audio, DataWin* dw, FileSystem* fs) {
     mm.inner->init(audio, dw, fs);
     CtrAudioSystem* ca = (CtrAudioSystem*)audio;
     if (!ca->ndspReady) return;
     u64 started = svcGetSystemTick();
-    mm.status = packopenOpen(ca);
+    mm.status = storepackStartAudio(ca);
     if (mm.status && mm.fd >= 0) { close(mm.fd); mm.fd = -1; }
     CtrAdpcm_musicLegacy.post(ca, apOpened, mm.status, (unsigned long)mm.count, TICKS_TO_MS(svcGetSystemTick() - started));
 }

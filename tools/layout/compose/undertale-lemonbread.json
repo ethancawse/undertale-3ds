@@ -1,0 +1,66 @@
+{
+ "format": 2,
+ "game": "undertale",
+ "scenes": [
+  {
+   "room": "room_battle",
+   "group": 82,
+   "split": true,
+   "lift": 0,
+   "compose": {
+    "probes": [
+     {
+      "name": "box_rest_lift",
+      "derive": {
+       "centre": {
+        "top": "obj_uborder",
+        "bottom": "obj_dborder"
+       },
+       "table": "SCR_BORDERSETUP",
+       "rest": "obj_battlecontroller"
+      }
+     },
+     {
+      "name": "box_rest_dy",
+      "derive": {
+       "minus": "box_rest_lift"
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "box_rest_lift"
+     }
+    },
+    "planes": {
+     "box": {
+      "panel": "bottom",
+      "dy": {
+       "probe": "box_rest_dy"
+      }
+     }
+    },
+    "resolvers": [
+     {
+      "id": "UT.G82.one-offset",
+      "kind": "fixed",
+      "place": "box",
+      "objects": [
+       "obj_uborder",
+       "obj_dborder",
+       "obj_lborder",
+       "obj_rborder",
+       "obj_amalgam_biter",
+       "obj_amalgam_tooth",
+       "obj_melonbulgen",
+       "obj_melonbullet",
+       "obj_melontooth",
+       "obj_meloneye"
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

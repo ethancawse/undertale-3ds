@@ -1,4 +1,4 @@
-// argbind (exitpanic, 2026-10-31; DELTARUNE only, empty in UNDERTALE): argui's per-load pointers follow a
+// argbind (DELTARUNE only, empty in UNDERTALE): argui's per-load pointers follow a
 // chapter switch from its first frame.
 //
 // Why: argui's state (ctr_argui.c's CtrArgui_state: the texture cache, the audio system and five asset indices) is
@@ -7,15 +7,15 @@
 // made, but until the new load's first prefetch the state still names the old ones. Anything that reads it on the new
 // load's first frame read freed memory: argui's painter (first-boot hint, FPS counter) at that frame's swap, the
 // options menu opened on that frame (optText, optGlyph, optTexel), and its sounds. A load whose first frame quits (a
-// held SELECT+START chord) never prefetches at all, so every swap of its exit did the same: Azahar n3DS, frozen
-// stage75zd ch5_flowcut quitting on the chapter select's frame 0, 4,710 unmapped reads from optText, optGlyph and the
-// audio system's sound lookups (docs/3ds-hardware.md, "Options menu text and sounds read the freed chapter at a
+// held SELECT+START chord) never prefetches at all, so every swap of its exit did the same, in optText, optGlyph
+// and the audio system's sound lookups
+// (docs/3ds-hardware.md, "Options menu text and sounds read the freed chapter at a
 // chapter switch").
 //
 // The old values must also go before the old load is freed: the new renderer's screen set-up (ctrInit's
 // configureScreens, before its CtrTextures_init) swaps buffers, and with the game on the bottom screen and the FPS
-// counter there argui's painter drew its digits through the freed cache (c26rev round 65 F1; Azahar n3DS, frozen
-// stage75zf, 864 unmapped reads in arguiSampleGlyph during the chapter select's load). So main.c's
+// counter there argui's painter drew its digits through the freed cache (Azahar as a New 3DS: 864 unmapped reads
+// in arguiSampleGlyph during the chapter select's load). So main.c's
 // CtrChapters_unloadGame call (renamed the same way) first empties the cache and audio pointers. The painter returns
 // on an empty cache and optmenu's sound ignores an empty audio pointer, but menu drawing does not check the cache
 // (optText's fallback reads it through optTexel): it is safe only because no menu can open or update between this

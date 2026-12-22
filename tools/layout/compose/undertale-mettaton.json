@@ -1,0 +1,2979 @@
+{
+ "format": 2,
+ "game": "undertale",
+ "scenes": [
+  {
+   "room": "room_battle",
+   "group": 48,
+   "split": true,
+   "mode": 1,
+   "entries": [
+    "by_call:obj_questionasker",
+    "both:obj_shockermaker"
+   ],
+   "compose": {
+    "replaces_mode": 1,
+    "probes": [
+     {
+      "name": "box_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "box_bottom",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "quiz_lift",
+      "rows": {
+       "centre": [
+        "box_top",
+        "box_bottom"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       }
+      }
+     },
+     {
+      "name": "zap_from",
+      "object": "obj_shockermaker",
+      "anchor": "ystart",
+      "sample": "after_step"
+     },
+     {
+      "name": "zap_soul",
+      "object": "obj_heart",
+      "anchor": "y",
+      "sample": "after_step"
+     }
+    ],
+    "top_row": 44,
+    "planes": {
+     "top_whole": {
+      "panel": "top",
+      "dy": "top_row",
+      "rows": [
+       0,
+       null
+      ]
+     }
+    },
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "quiz_lift"
+     }
+    },
+    "resolvers": [
+     {
+      "id": "UT.G48.zap-flash",
+      "objects": [
+       "obj_shockermaker"
+      ],
+      "sprite": "spr_shockfinal",
+      "kind": "fixed",
+      "place": "arena"
+     },
+     {
+      "id": "UT.G48.zap",
+      "objects": [
+       "obj_shockermaker"
+      ],
+      "kind": "two_endpoint",
+      "from": {
+       "probe": "zap_from",
+       "as": "band"
+      },
+      "to": {
+       "probe": "zap_soul",
+       "as": "arena"
+      },
+      "before": "band",
+      "chain": {
+       "draws": 20,
+       "piece": 15,
+       "spread": 6
+      }
+     },
+     {
+      "id": "UT.G48.answers",
+      "objects": [
+       "obj_answernodule"
+      ],
+      "kind": "fixed",
+      "place": "arena",
+      "class": "actor",
+      "case": "UT.G48.answers Declared placement 9cf1fda61745e052"
+     },
+     {
+      "id": "UT.G48.confetti",
+      "objects": [
+       "obj_confetti"
+      ],
+      "kind": "fixed",
+      "place": "top_whole"
+     },
+     {
+      "id": "UT.G48.body",
+      "objects": [
+       "obj_mettatonb_body"
+      ],
+      "sprite": "spr_mettatonb_rocketoff",
+      "kind": "fixed",
+      "place": "top_whole"
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 57,
+   "split": true,
+   "band": 118,
+   "lift": 40,
+   "mode": 6,
+   "entries": [
+    "by_call:obj_npc_marker",
+    "by_call:obj_heartshot",
+    "by_call:obj_blackboxtest",
+    "by_call:obj_cutsceneheart",
+    "by_call:obj_growheart"
+   ],
+   "compose": {
+    "replaces_mode": 6,
+    "play": "UT.G57.shotspeed",
+    "probes": [
+     {
+      "name": "box_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "robot",
+      "object": "obj_mettatonb_body2",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "phone_talk",
+      "count": [
+       "obj_blconsm"
+      ]
+     },
+     {
+      "name": "flash_alpha",
+      "object": "obj_growheart",
+      "anchor": "image_alpha",
+      "sample": "after_step"
+     },
+     {
+      "name": "flash_grown",
+      "test": [
+       "flash_alpha",
+       "<",
+       1
+      ]
+     }
+    ],
+    "top_row": 45,
+    "line": {
+     "least": [
+      "band",
+      {
+       "probe": "box_top"
+      }
+     ]
+    },
+    "arena": {
+     "space": "layer",
+     "lift": 40
+    },
+    "planes": {
+     "box": {
+      "panel": "bottom",
+      "dy": -40,
+      "rows": [
+       0,
+       196
+      ]
+     },
+     "phone": {
+      "panel": "top",
+      "dy": 115,
+      "rows": [
+       0,
+       125
+      ]
+     }
+    },
+    "resolvers": [
+     {
+      "id": "UT.G57.grown-flash-centre",
+      "objects": [
+       "obj_growheart"
+      ],
+      "event": "any",
+      "call": "sprite",
+      "when": "flash_grown",
+      "kind": "fixed",
+      "place": "box",
+      "extend": "mirror_left",
+      "ruling": "Declared change fcbda577730f9b87"
+     },
+     {
+      "id": "UT.G57.boxes-arena",
+      "objects": [
+       "obj_blackboxtest"
+      ],
+      "kind": "fixed",
+      "place": "arena"
+     },
+     {
+      "id": "UT.G57.phone",
+      "objects": [
+       "obj_npc_marker",
+       "obj_blconsm"
+      ],
+      "kind": "fixed",
+      "place": "phone"
+     },
+     {
+      "id": "UT.G57.phone-text",
+      "event": "any",
+      "objects": [
+       "OBJ_WRITER"
+      ],
+      "when": "phone_talk",
+      "kind": "fixed",
+      "place": "phone"
+     },
+     {
+      "id": "UT.G57.shot-meets-body",
+      "objects": [
+       "obj_heartshot"
+      ],
+      "kind": "two_endpoint",
+      "from": {
+       "probe": "robot",
+       "as": "band"
+      },
+      "to": {
+       "probe": "box_top",
+       "as": "box"
+      },
+      "before": {
+       "place": "band",
+       "rows": [
+        0,
+        null
+       ]
+      }
+     },
+     {
+      "id": "UT.G57.bounce-placement",
+      "objects": [
+       "obj_heartshot_bounceaway"
+      ],
+      "kind": "two_endpoint",
+      "from": {
+       "probe": "robot",
+       "as": "band"
+      },
+      "to": {
+       "probe": "box_top",
+       "as": "box"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 69,
+   "split": true,
+   "compose": {
+    "arena": {
+     "space": "layer",
+     "lift": 40
+    },
+    "resolvers": [
+     {
+      "id": "UT.G69-75.bomb",
+      "objects": [
+       "obj_battlebomb",
+       "obj_battlebomb_body"
+      ],
+      "kind": "fixed",
+      "place": "band"
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 70,
+   "split": true,
+   "compose": {
+    "arena": {
+     "space": "layer",
+     "lift": 40
+    },
+    "resolvers": [
+     {
+      "id": "UT.G69-75.bomb",
+      "objects": [
+       "obj_battlebomb",
+       "obj_battlebomb_body"
+      ],
+      "kind": "fixed",
+      "place": "band"
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 71,
+   "split": true,
+   "compose": {
+    "arena": {
+     "space": "layer",
+     "lift": 40
+    },
+    "resolvers": [
+     {
+      "id": "UT.G69-75.bomb",
+      "objects": [
+       "obj_battlebomb",
+       "obj_battlebomb_body"
+      ],
+      "kind": "fixed",
+      "place": "band"
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 72,
+   "split": true,
+   "compose": {
+    "arena": {
+     "space": "layer",
+     "lift": 40
+    },
+    "resolvers": [
+     {
+      "id": "UT.G69-75.bomb",
+      "objects": [
+       "obj_battlebomb",
+       "obj_battlebomb_body"
+      ],
+      "kind": "fixed",
+      "place": "band"
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 73,
+   "split": true,
+   "compose": {
+    "arena": {
+     "space": "layer",
+     "lift": 40
+    },
+    "resolvers": [
+     {
+      "id": "UT.G69-75.bomb",
+      "objects": [
+       "obj_battlebomb",
+       "obj_battlebomb_body"
+      ],
+      "kind": "fixed",
+      "place": "band"
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 74,
+   "split": true,
+   "compose": {
+    "arena": {
+     "space": "layer",
+     "lift": 40
+    },
+    "planes": {
+     "defuse_view": {
+      "panel": "top",
+      "dy": 40
+     },
+     "present_exit": {
+      "panel": "top",
+      "dy": -485
+     }
+    },
+    "resolvers": [
+     {
+      "id": "UT.G69-75.bomb",
+      "objects": [
+       "obj_battlebomb"
+      ],
+      "kind": "fixed",
+      "place": "band"
+     },
+     {
+      "id": "UT.G74.bomb-wrap",
+      "objects": [
+       "obj_battlebomb_body"
+      ],
+      "call": "sprite",
+      "kind": "call_bounds",
+      "at": 240,
+      "then": "present_exit",
+      "else": "defuse_view",
+      "unknown": "defuse_view"
+     },
+     {
+      "id": "UT.G74.defuse-display",
+      "objects": [
+       "obj_battlebomb_body",
+       "obj_doomtimer"
+      ],
+      "kind": "fixed",
+      "place": "defuse_view"
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 75,
+   "split": true,
+   "compose": {
+    "arena": {
+     "space": "layer",
+     "lift": 40
+    },
+    "resolvers": [
+     {
+      "id": "UT.G69-75.bomb",
+      "objects": [
+       "obj_battlebomb",
+       "obj_battlebomb_body"
+      ],
+      "kind": "fixed",
+      "place": "band"
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 80,
+   "split": true,
+   "band": 125,
+   "mode": 8,
+   "entries": [
+    "by_call:obj_heartshot_pl",
+    "by_call:obj_heartshot_bounceaway",
+    "by_call:obj_plusbomb",
+    "by_call:obj_heartshot",
+    "by_call:obj_plusbomb_explosion",
+    "by_call:obj_mettfodder",
+    "by_call:obj_blackbox_pl",
+    "by_call:obj_brokenpiece",
+    "by_call:obj_metthand_l",
+    "by_call:obj_metthand_r",
+    "by_call:obj_mettleg_l",
+    "by_call:obj_mettleg_r",
+    "by_call:obj_legline_l",
+    "by_call:obj_legline_r",
+    "by_call:obj_fallofflimb",
+    "by_call:obj_blackbox_rewinder",
+    "by_call:obj_essaystuff",
+    "by_call:obj_happybreaktime",
+    "bottom:obj_discoball_pl",
+    "by_call:obj_mettheart_1",
+    "by_call:obj_mettheart_2",
+    "by_call:obj_mettheart_3",
+    "by_call:obj_mettheart_4",
+    "cover:obj_mettattackgen",
+    "cover:obj_mettb_body",
+    "cover:obj_mett_bossintro",
+    "by_call:obj_mettlightning_pl",
+    "by_call:obj_kissybullet_pl",
+    "by_call:obj_bulletblocker",
+    "by_call:obj_bulletbomb"
+   ],
+   "compose": {
+    "replaces_mode": 8,
+    "play": "UT.G80.shotspeed",
+    "probes": [
+     {
+      "name": "mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "my",
+      "global": "myfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "ex_live",
+      "count": [
+       "obj_mettatonex"
+      ]
+     },
+     {
+      "name": "box_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "robot",
+      "object": "obj_mettatonb_body2",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "cmd_committed",
+      "global_latch": {
+       "set_any": {
+        "myfight": "positive"
+       },
+       "set_rise": {
+        "mnfight": [
+         0,
+         1
+        ]
+       },
+       "clear_all": {
+        "myfight": 0,
+        "mnfight": 0
+       }
+      },
+      "sample": "after_step"
+     },
+     {
+      "name": "ex_alarm6",
+      "object": "obj_mettatonex",
+      "anchor": "alarm",
+      "index": 6
+     },
+     {
+      "name": "b3_alarm6",
+      "object": "obj_mettatonb_third",
+      "anchor": "alarm",
+      "index": 6
+     },
+     {
+      "name": "ex_speech_started",
+      "latch": {
+       "set": [
+        {
+         "from": [
+          "ex_alarm6",
+          ">",
+          0
+         ],
+         "to": [
+          "ex_alarm6",
+          "<=",
+          0
+         ]
+        },
+        {
+         "from": [
+          "b3_alarm6",
+          ">",
+          0
+         ],
+         "to": [
+          "b3_alarm6",
+          "<=",
+          0
+         ]
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "ex_turns",
+      "var": "turns",
+      "object": "obj_mettatonex",
+      "sample": "after_step"
+     },
+     {
+      "name": "ex_attack_turn",
+      "test": [
+       "ex_turns",
+       "in",
+       [
+        1,
+        2,
+        3,
+        4,
+        6,
+        7,
+        10,
+        11,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        22,
+        23,
+        24,
+        25
+       ]
+      ]
+     },
+     {
+      "name": "b3_turns",
+      "var": "turns",
+      "object": "obj_mettatonb_third",
+      "sample": "after_step"
+     },
+     {
+      "name": "b3_con",
+      "var": "con",
+      "object": "obj_mettatonb_third",
+      "sample": "after_step"
+     },
+     {
+      "name": "b3_attack_turn",
+      "latch": {
+       "set": [
+        {
+         "becomes": "ex_speech_started",
+         "if": {
+          "all": [
+           [
+            "b3_turns",
+            ">=",
+            2
+           ],
+           [
+            "b3_con",
+            "!=",
+            1
+           ],
+           {
+            "not": {
+             "all": [
+              [
+               "b3_turns",
+               ">=",
+               5
+              ],
+              [
+               "b3_con",
+               "==",
+               0
+              ]
+             ]
+            }
+           }
+          ]
+         }
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "ex_heart_turn",
+      "latch": {
+       "set": [
+        {
+         "becomes": "cmd_committed",
+         "if": [
+          "ex_turns",
+          "in",
+          [
+           5,
+           12,
+           18,
+           19,
+           24
+          ]
+         ]
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "fight_committed",
+      "latch": {
+       "set": [
+        {
+         "becomes": "cmd_committed",
+         "if": [
+          "my",
+          "==",
+          1
+         ]
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "ex_slot",
+      "var": "myself",
+      "object": "obj_mettatonex"
+     },
+     {
+      "name": "hit_damage",
+      "global": "damage",
+      "sample": "after_step"
+     },
+     {
+      "name": "ex_blow_survives",
+      "latch": {
+       "set": [
+        {
+         "becomes": "cmd_committed",
+         "if": [
+          "my",
+          "in",
+          [
+           2,
+           4
+          ]
+         ]
+        },
+        {
+         "becomes": {
+          "count": [
+           "obj_dmgwriter"
+          ]
+         },
+         "if": {
+          "all": [
+           "fight_committed",
+           [
+            "hit_damage",
+            "<",
+            {
+             "global": "monsterhp",
+             "index": {
+              "probe": "ex_slot"
+             }
+            }
+           ]
+          ]
+         }
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "ex_ending",
+      "test": [
+       {
+        "var": "con",
+        "object": "obj_mettatonex"
+       },
+       ">=",
+       50
+      ]
+     },
+     {
+      "name": "enemy_attack",
+      "test": [
+       "mn",
+       "==",
+       2
+      ]
+     },
+     {
+      "name": "ex_firing_done",
+      "latch": {
+       "set": [
+        {
+         "from": [
+          "mn",
+          "==",
+          2
+         ],
+         "to": [
+          "mn",
+          "!=",
+          2
+         ]
+        },
+        {
+         "when": [
+          "mn",
+          ">=",
+          3
+         ],
+         "if": "cmd_committed"
+        },
+        {
+         "when": [
+          "mn",
+          "<",
+          0
+         ]
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "cmd_options_open",
+      "test": {
+       "all": [
+        [
+         "my",
+         "==",
+         0
+        ],
+        [
+         "mn",
+         "==",
+         0
+        ]
+       ]
+      }
+     },
+     {
+      "name": "mn_end",
+      "global": "mnfight",
+      "sample": "after_draw"
+     },
+     {
+      "name": "ex_attack_next",
+      "test": {
+       "all": [
+        {
+         "any": [
+          [
+           {
+            "var": "talked",
+            "object": "obj_mettatonex"
+           },
+           "==",
+           2
+          ],
+          [
+           {
+            "var": "talked",
+            "object": "obj_mettatonb_third"
+           },
+           "==",
+           2
+          ]
+         ]
+        },
+        {
+         "not": {
+          "count": [
+           "OBJ_WRITER"
+          ]
+         }
+        }
+       ]
+      },
+      "sample": "after_draw"
+     },
+     {
+      "name": "lborder_x",
+      "object": "obj_lborder",
+      "anchor": "x",
+      "sample": "after_draw"
+     },
+     {
+      "name": "cmd_options_open_next",
+      "test": {
+       "all": [
+        [
+         "mn_end",
+         "==",
+         3
+        ],
+        [
+         "lborder_x",
+         "==",
+         32
+        ]
+       ]
+      },
+      "sample": "after_draw"
+     },
+     {
+      "name": "met_attack",
+      "var": "type",
+      "object": "obj_mettattackgen",
+      "sample": "after_step"
+     },
+     {
+      "name": "met_entry_scope",
+      "test": {
+       "all": [
+        {
+         "count": [
+          "obj_mettattackgen"
+         ]
+        },
+        {
+         "not": {
+          "all": [
+           [
+            "met_attack",
+            "in",
+            [
+             43,
+             44,
+             56
+            ]
+           ]
+          ]
+         }
+        }
+       ]
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": 40
+    },
+    "planes": {
+     "ambient": {
+      "panel": "top",
+      "dy": 57,
+      "rows": [
+       0,
+       125
+      ]
+     },
+     "enemy": {
+      "panel": "top",
+      "dy": 57,
+      "alpha_mode": "per_draw"
+     },
+     "hang": {
+      "panel": "top",
+      "dy": 0
+     }
+    },
+    "follow": {
+     "id": "UT.G80G81.glide",
+     "catch_up": true,
+     "planes": [
+      "arena"
+     ],
+     "landed": "native_bottom",
+     "hinge": "console",
+     "enemy": {
+      "plane": "enemy",
+      "landed": {
+       "panel": "bottom",
+       "dy": 0,
+       "rows": [
+        0,
+        240
+       ]
+      }
+     }
+    },
+    "values": {
+     "enemy_fade_frames": 10
+    },
+    "phases": {
+     "choose": {
+      "id": "UT.G80G81.phase.choose",
+      "until": "cmd_committed",
+      "place": "rest"
+     },
+     "box_descent": {
+      "id": "UT.G80G81.phase.box-descent",
+      "start": [
+       "ex_speech_started",
+       {
+        "not": "ex_ending"
+       },
+       {
+        "any": [
+         "ex_attack_turn",
+         "b3_attack_turn"
+        ]
+       }
+      ],
+      "else": "rest",
+      "to": "landed",
+      "frames": 9,
+      "done_before": "enemy_attack",
+      "sync": [
+       "arena"
+      ],
+      "hold": {
+       "id": "UT.G80G81.descent-wait",
+       "before": "ex_attack_next",
+       "engage": "unfinished"
+      }
+     },
+     "box_landed": {
+      "after": "box_descent",
+      "until": "ex_firing_done"
+     },
+     "move": {
+      "id": "UT.G80G81.phase.move",
+      "during": "box_landed",
+      "start": [
+       "ex_attack_next",
+       "ex_heart_turn",
+       "ex_blow_survives",
+       {
+        "not": "ex_ending"
+       }
+      ],
+      "hold": {
+       "id": "UT.G80G81.attack-wait",
+       "before": "ex_attack_next",
+       "engage": "start",
+       "through": "move"
+      },
+      "else": "rest",
+      "to": "landed",
+      "frames": 9,
+      "sync": [
+       "arena"
+      ],
+      "alpha": [
+       {
+        "plane": "enemy",
+        "copy": "rest",
+        "from": 1,
+        "to": 0,
+        "frames": "enemy_fade_frames"
+       },
+       {
+        "plane": "enemy",
+        "copy": "landed",
+        "from": 0,
+        "to": 1,
+        "frames": "enemy_fade_frames"
+       }
+      ]
+     },
+     "move_back": {
+      "id": "UT.G80G81.phase.move-back",
+      "after": "box_landed",
+      "if_ran": "move",
+      "to": "rest",
+      "frames": 9,
+      "done_before": "cmd_options_open",
+      "sync": [
+       "arena"
+      ],
+      "curve": "edge_monotonic",
+      "edge": "box_top",
+      "hold": {
+       "id": "UT.G80G81.return-wait",
+       "before": "cmd_options_open_next",
+       "engage": "unfinished"
+      },
+      "alpha": [
+       {
+        "plane": "enemy",
+        "copy": "landed",
+        "from": 1,
+        "to": 0,
+        "frames": "enemy_fade_frames"
+       },
+       {
+        "plane": "enemy",
+        "copy": "rest",
+        "from": 0,
+        "to": 1,
+        "frames": "enemy_fade_frames"
+       }
+      ]
+     },
+     "box_return": {
+      "id": "UT.G80G81.phase.box-return",
+      "hold": {
+       "id": "UT.G80G81.return-wait",
+       "before": "cmd_options_open_next",
+       "engage": "unfinished"
+      },
+      "after": "box_landed",
+      "unless_ran": "move",
+      "to": "rest",
+      "frames": 9,
+      "done_before": "cmd_options_open",
+      "sync": [
+       "arena"
+      ],
+      "curve": "edge_monotonic",
+      "edge": "box_top",
+      "overlaps": "the game's own box resize (horizontal only for EX: borders 0, 24, 26 and 27 share the top row)"
+     }
+    },
+    "hazards": {
+     "add": [
+      "obj_legline_l",
+      "obj_legline_r",
+      "obj_metthand_l",
+      "obj_metthand_r",
+      "obj_plusbomb_explosion"
+     ]
+    },
+    "entrants": [
+     {
+      "id": "UT.G80.entry-box",
+      "objects": [
+       "obj_blackbox_pl"
+      ],
+      "mode": "A3",
+      "scope": "met_entry_scope",
+      "steps": 30,
+      "ink": 22,
+      "shot_y2": 22,
+      "reach": -44.0,
+      "exit": "fixed",
+      "exit_dy": -4.5,
+      "case": "obj_blackbox_pl (Steam 1.08 bytecode): vspeed set in obj_mettattackgen's Alarm 0 that creates it, never written again before contact; its Step tests collision_rectangle(x + 2, y + 2, x + 22, y + 22, obj_heartshot), and a shot's top is never above -21.2, so no shot tests it above -43.2 (reach -44, the trial's); its square's ink ends 22 under y; the last visible y is the hinge's top - 4.5 (1.25 Top rows of ink); met_entry_scope: the attack generator is live and its type (set at its creation, constant for the attack) is none of the rewinding attacks 43, 44 and 56, whose obj_blackbox_rewinder rewrites boxes' and bombs' vspeed before they rejoin (R1)",
+      "ruling": "Entrants with a long enough warning are drawn on a third panel with its own dim. Gameplay, the Bottom, unextended shots, the leg sprite, contact and rating stay as they are. The rewinding attacks (43, 44 and 56) keep the declared pop-in."
+     },
+     {
+      "id": "UT.G80.entry-bomb",
+      "objects": [
+       "obj_plusbomb"
+      ],
+      "mode": "A3",
+      "scope": "met_entry_scope",
+      "steps": 30,
+      "ink": 30,
+      "shot_y2": 28,
+      "reach": -50.2,
+      "exit": "half",
+      "exit_dy": 0.0,
+      "case": "obj_plusbomb: its Step's shot test reaches y + 28 (reach -21.2 - 28 - 1); sprite origin 0, 30 rows; its last visible y half a Step above the hinge's top, so the next game Step hides it; met_entry_scope: the attack generator is live and its type (set at its creation, constant for the attack) is none of the rewinding attacks 43, 44 and 56, whose obj_blackbox_rewinder rewrites boxes' and bombs' vspeed before they rejoin (R1)",
+      "ruling": "Entrants with a long enough warning are drawn on a third panel with its own dim. Gameplay, the Bottom, unextended shots, the leg sprite, contact and rating stay as they are. The rewinding attacks (43, 44 and 56) keep the declared pop-in."
+     },
+     {
+      "id": "UT.G80.entry-hand",
+      "objects": [
+       "obj_metthand_l",
+       "obj_metthand_r"
+      ],
+      "mode": "A3",
+      "scope": "met_entry_scope",
+      "steps": 30,
+      "ink": 20,
+      "shot_y2": 14,
+      "reach": -36.2,
+      "exit": "half",
+      "exit_dy": 0.0,
+      "case": "obj_metthand_l/_r: the head's shot test in its Draw reaches y + 14 (reach -21.2 - 14 - 1); its arm's test (y - 4 to y + 10), the only pre-contact y and vspeed write, needs y >= -31.2, past the reach; 20 rows; met_entry_scope: the attack generator is live and its type (set at its creation, constant for the attack) is none of the rewinding attacks 43, 44 and 56, whose obj_blackbox_rewinder rewrites boxes' and bombs' vspeed before they rejoin (R1)",
+      "ruling": "Entrants with a long enough warning are drawn on a third panel with its own dim. Gameplay, the Bottom, unextended shots, the leg sprite, contact and rating stay as they are. The rewinding attacks (43, 44 and 56) keep the declared pop-in."
+     },
+     {
+      "id": "UT.G80.entry-leg",
+      "objects": [
+       "obj_mettleg_l",
+       "obj_mettleg_r"
+      ],
+      "mode": "A3",
+      "scope": "met_entry_scope",
+      "steps": 30,
+      "ink": 26,
+      "shot_y2": 20,
+      "reach": -42.2,
+      "exit": "half",
+      "exit_dy": 0.0,
+      "case": "obj_mettleg_l/_r: invisible on its creation Step (its first Draw is a Step later, at ystart + 2 vspeed: the projection takes ystart, never a first draw); its Draw's shot test reaches y + 20 (reach -21.2 - 20 - 1); 26 rows; met_entry_scope: the attack generator is live and its type (set at its creation, constant for the attack) is none of the rewinding attacks 43, 44 and 56, whose obj_blackbox_rewinder rewrites boxes' and bombs' vspeed before they rejoin (R1)",
+      "ruling": "Entrants with a long enough warning are drawn on a third panel with its own dim. Gameplay, the Bottom, unextended shots, the leg sprite, contact and rating stay as they are. The rewinding attacks (43, 44 and 56) keep the declared pop-in."
+     },
+     {
+      "id": "UT.G80.entry-fodder",
+      "objects": [
+       "obj_mettfodder"
+      ],
+      "mode": "A",
+      "scope": "met_entry_scope",
+      "steps": 30,
+      "top_extent": 3.0,
+      "case": "obj_mettfodder: look A (the accepted clip), from first sight onto the game's y at the hinge's top; its vspeed changes only once y > idealborder[2] - early - 15, far past the hinge; its sprite's first ink row is 3 under y; met_entry_scope: the attack generator is live and its type (set at its creation, constant for the attack) is none of the rewinding attacks 43, 44 and 56, whose obj_blackbox_rewinder rewrites boxes' and bombs' vspeed before they rejoin (R1)",
+      "ruling": "Entrants with a long enough warning are drawn on a third panel with its own dim. Gameplay, the Bottom, unextended shots, the leg sprite, contact and rating stay as they are. The rewinding attacks (43, 44 and 56) keep the declared pop-in."
+     }
+    ],
+    "classes": [
+     {
+      "objects": [
+       "obj_plusbomb_explosion"
+      ],
+      "class": "hazard",
+      "top_copy": "stream",
+      "case": "UT.G80.box-form-stream Declared placement 25c3a884f8f9aeb1",
+      "ruling": "Declared change 4280c5ae99fd717e"
+     },
+     {
+      "objects": [
+       "obj_plusbomb",
+       "obj_blackbox_pl",
+       "obj_mettfodder",
+       "obj_metthand_l",
+       "obj_metthand_r",
+       "obj_mettleg_l",
+       "obj_mettleg_r"
+      ],
+      "class": "hazard",
+      "top_copy": "stream_pop_in",
+      "case": "UT.G80.box-form-stream Declared placement b915d7e0d5c8476b",
+      "ruling": "Declared change 548ff47d04d49db1"
+     },
+     {
+      "objects": [
+       "obj_mettlightning_pl",
+       "obj_kissybullet_pl",
+       "obj_bulletblocker",
+       "obj_bulletbomb",
+       "obj_legline_l",
+       "obj_legline_r"
+      ],
+      "class": "hazard",
+      "top_copy": "stream",
+      "case": "UT.G80.box-form-stream Declared placement 4cfbec28f77a3bab",
+      "ruling": "Declared change 51c579d9a1bd7903"
+     },
+     {
+      "objects": [
+       "obj_fallofflimb"
+      ],
+      "class": "effect",
+      "top_copy": "never",
+      "case": "UT.G80.falling-limbs Declared placement 53f8ceebca964cfe",
+      "ruling": "Declared change 75e630745e91bde1"
+     }
+    ],
+    "resolvers": [
+     {
+      "id": "UT.G80G81.damage-writer",
+      "objects": [
+       "obj_dmgwriter"
+      ],
+      "kind": "fixed",
+      "place": "ambient"
+     },
+     {
+      "id": "UT.G80.FLASH",
+      "objects": [
+       "obj_npc_marker"
+      ],
+      "sprite": "spr_pixwht",
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": "band"
+     },
+     {
+      "id": "UT.G80.phone",
+      "objects": [
+       "obj_npc_marker"
+      ],
+      "sprite": "spr_fakephone",
+      "kind": "pieces",
+      "pieces": [
+       {
+        "place": "band",
+        "rows": [
+         null,
+         "band"
+        ]
+       },
+       {
+        "place": "arena",
+        "rows": [
+         "band",
+         null
+        ]
+       }
+      ]
+     },
+     {
+      "id": "UT.G80G81.cover-fill",
+      "objects": [
+       "obj_mett_bossintro",
+       "obj_battlefader"
+      ],
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": "fill_bottom"
+     },
+     {
+      "id": "UT.G80.intro-bubble",
+      "event": "any",
+      "objects": [
+       "obj_blconwideslave"
+      ],
+      "kind": "fixed",
+      "place": "enemy",
+      "ruling": "Declared change e2aadbf95f88c7e0"
+     },
+     {
+      "id": "UT.G80.intro-text",
+      "event": "any",
+      "objects": [
+       "OBJ_WRITER"
+      ],
+      "created_by": "obj_mett_bossintro",
+      "kind": "fixed",
+      "place": "enemy",
+      "ruling": "Declared change 521f96fd061d5121"
+     },
+     {
+      "id": "UT.G80G81.dim-bottom",
+      "objects": [
+       "obj_mettattackgen"
+      ],
+      "kind": "fixed",
+      "place": "floor"
+     },
+     {
+      "id": "UT.G80.lights",
+      "objects": [
+       "obj_npc_marker"
+      ],
+      "sprite": "spr_stagelight_bad",
+      "kind": "fixed",
+      "place": "hang"
+     },
+     {
+      "id": "UT.G80G81.enemy",
+      "objects": [
+       "obj_mettb_body",
+       "obj_mettshine"
+      ],
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": [
+       {
+        "place": "enemy",
+        "rows": [
+         null,
+         "band"
+        ]
+       },
+       {
+        "place": "arena",
+        "rows": [
+         "band",
+         null
+        ]
+       }
+      ]
+     },
+     {
+      "id": "UT.G80G81.jet-smoke",
+      "objects": [
+       "obj_planeexhaust"
+      ],
+      "kind": "fixed",
+      "place": [
+       {
+        "place": "enemy",
+        "rows": [
+         null,
+         "band"
+        ]
+       },
+       {
+        "place": "arena",
+        "rows": [
+         "band",
+         null
+        ]
+       }
+      ]
+     },
+     {
+      "id": "UT.G80.falling-limbs",
+      "kind": "fixed",
+      "place": "arena",
+      "objects": [
+       "obj_fallofflimb"
+      ]
+     },
+     {
+      "id": "UT.G80G81.enemy-parts",
+      "kind": "fixed",
+      "place": {
+       "place": "enemy",
+       "rows": [
+        null,
+        "band"
+       ]
+      },
+      "objects": [
+       "obj_mettheart_burst",
+       "obj_starburst_x"
+      ]
+     },
+     {
+      "id": "UT.G80G81.ratings-top",
+      "objects": [
+       "obj_ratingsmaster"
+      ],
+      "kind": "fixed",
+      "place": "ambient"
+     },
+     {
+      "id": "UT.G80.landed-shot-ghost",
+      "when": "!ex_live",
+      "objects": [
+       "obj_heartshot"
+      ],
+      "class": "effect",
+      "top_copy": "stream",
+      "kind": "fixed",
+      "place": [
+       {
+        "place": "band",
+        "rows": [
+         0,
+         "lift"
+        ]
+       },
+       {
+        "place": "arena",
+        "rows": [
+         "lift",
+         null
+        ]
+       }
+      ],
+      "phase": [
+       "box_descent",
+       "box_landed",
+       "move",
+       "move_back",
+       "box_return"
+      ],
+      "linger": "at_step",
+      "linger_most": 16,
+      "case": "UT.G80.landed-shot-ghost Declared placement 189e9ab24de776dd",
+      "ruling": "Declared change c52b8904f03bc75a"
+     },
+     {
+      "id": "UT.G80.soul-turn-shots",
+      "objects": [
+       "obj_heartshot",
+       "obj_heartshot_pl",
+       "obj_heartshot_bounceaway",
+       "obj_brokenpiece"
+      ],
+      "class": "effect",
+      "top_copy": "stream",
+      "case": "UT.G80.soul-turn-shots Declared placement 5e09942da89abd30",
+      "ruling": "Declared change 4185f81154dcc9d8",
+      "kind": "fixed",
+      "place": [
+       {
+        "place": "band",
+        "rows": [
+         0,
+         "lift"
+        ]
+       },
+       {
+        "place": "arena",
+        "rows": [
+         "lift",
+         null
+        ]
+       }
+      ],
+      "phase": [
+       "box_descent",
+       "box_landed",
+       "move",
+       "move_back",
+       "box_return"
+      ]
+     },
+     {
+      "id": "UT.G80.blast-column",
+      "objects": [
+       "obj_plusbomb_explosion"
+      ],
+      "sprite": "spr_plusbomb_verblast",
+      "kind": "pieces",
+      "pieces": [
+       {
+        "place": "arena",
+        "rows": [
+         null,
+         null
+        ],
+        "repeat": 10,
+        "ruling": "Declared change e7be106d48825c49"
+       }
+      ],
+      "phase": [
+       "box_descent",
+       "box_landed",
+       "move",
+       "move_back",
+       "box_return"
+      ]
+     },
+     {
+      "id": "UT.G80G81.soul-turn-arena",
+      "objects": [
+       "obj_heartshot_pl",
+       "obj_heartshot_bounceaway",
+       "obj_plusbomb",
+       "obj_plusbomb_explosion",
+       "obj_mettfodder",
+       "obj_blackbox_pl",
+       "obj_brokenpiece",
+       "obj_metthand_l",
+       "obj_metthand_r",
+       "obj_mettleg_l",
+       "obj_mettleg_r",
+       "obj_legline_l",
+       "obj_legline_r",
+       "obj_blackbox_rewinder",
+       "obj_essaystuff",
+       "obj_happybreaktime",
+       "obj_mettheart_1",
+       "obj_mettheart_2",
+       "obj_mettheart_3",
+       "obj_mettheart_4",
+       "obj_mettlightning_pl",
+       "obj_kissybullet_pl",
+       "obj_bulletblocker",
+       "obj_bulletbomb",
+       "obj_dancemett"
+      ],
+      "kind": "fixed",
+      "place": [
+       {
+        "place": "band",
+        "rows": [
+         0,
+         "lift"
+        ]
+       },
+       {
+        "place": "arena",
+        "rows": [
+         "lift",
+         null
+        ]
+       }
+      ],
+      "phase": [
+       "box_descent",
+       "box_landed",
+       "move",
+       "move_back",
+       "box_return"
+      ]
+     },
+     {
+      "id": "UT.G80G81.soul-turn-arena.ball",
+      "objects": [
+       "obj_discoball_pl"
+      ],
+      "kind": "fixed",
+      "place": "arena",
+      "phase": [
+       "box_descent",
+       "box_landed",
+       "move",
+       "move_back",
+       "box_return"
+      ]
+     },
+     {
+      "id": "UT.G80.shot-stretch",
+      "when": "!ex_live",
+      "objects": [
+       "obj_heartshot"
+      ],
+      "kind": "two_endpoint",
+      "from": {
+       "probe": "robot",
+       "as": "band"
+      },
+      "to": {
+       "probe": "box_top",
+       "as": "arena"
+      },
+      "before": {
+       "place": "band",
+       "rows": [
+        0,
+        null
+       ]
+      }
+     },
+     {
+      "id": "UT.G80.shot-bounce",
+      "when": "!ex_live",
+      "objects": [
+       "obj_heartshot_bounceaway"
+      ],
+      "kind": "two_endpoint",
+      "from": {
+       "probe": "robot",
+       "as": "band"
+      },
+      "to": {
+       "probe": "box_top",
+       "as": "band"
+      },
+      "before": {
+       "place": "band",
+       "rows": [
+        0,
+        null
+       ]
+      }
+     },
+     {
+      "id": "UT.G80.pre-ex-hazards",
+      "when": "!ex_live",
+      "class": "hazard",
+      "ruling": "Declared change 2b309bf5b8ff9638",
+      "kind": "call_bounds",
+      "at": 40,
+      "then": "arena",
+      "else": "band",
+      "unknown": "band",
+      "past": "band",
+      "straddle": [
+       {
+        "place": "band",
+        "rows": [
+         0,
+         "lift"
+        ]
+       },
+       {
+        "place": "arena",
+        "rows": [
+         "lift",
+         null
+        ]
+       }
+      ],
+      "objects": [
+       "obj_plusbomb",
+       "obj_mettfodder",
+       "obj_blackbox_pl",
+       "obj_metthand_l",
+       "obj_metthand_r",
+       "obj_mettleg_l",
+       "obj_mettleg_r",
+       "obj_legline_l",
+       "obj_legline_r",
+       "obj_mettlightning_pl",
+       "obj_kissybullet_pl",
+       "obj_bulletblocker",
+       "obj_bulletbomb"
+      ]
+     },
+     {
+      "id": "UT.G80.pre-ex-shots",
+      "when": "!ex_live",
+      "kind": "call_bounds",
+      "at": 40,
+      "then": "arena",
+      "else": {
+       "place": "band",
+       "rows": [
+        0,
+        null
+       ]
+      },
+      "unknown": {
+       "place": "band",
+       "rows": [
+        0,
+        null
+       ]
+      },
+      "past": "band",
+      "straddle": [
+       {
+        "place": "band",
+        "rows": [
+         0,
+         "lift"
+        ]
+       },
+       {
+        "place": "arena",
+        "rows": [
+         "lift",
+         null
+        ]
+       }
+      ],
+      "objects": [
+       "obj_heartshot_pl",
+       "obj_heartshot_bounceaway",
+       "obj_heartshot",
+       "obj_brokenpiece"
+      ]
+     },
+     {
+      "id": "UT.G80.pre-ex-ball",
+      "when": "!ex_live",
+      "objects": [
+       "obj_discoball_pl"
+      ],
+      "kind": "fixed",
+      "place": "arena"
+     },
+     {
+      "id": "UT.G80.pre-ex-blast",
+      "when": "!ex_live",
+      "objects": [
+       "obj_plusbomb_explosion"
+      ],
+      "ruling": "Declared change 91dbef2c4b58fa3b",
+      "kind": "call_bounds",
+      "at": 40,
+      "then": "arena",
+      "else": {
+       "place": "band",
+       "rows": [
+        0,
+        null
+       ]
+      },
+      "unknown": {
+       "place": "band",
+       "rows": [
+        0,
+        null
+       ]
+      },
+      "past": "band",
+      "straddle": [
+       {
+        "place": "band",
+        "rows": [
+         0,
+         "lift"
+        ]
+       },
+       {
+        "place": "arena",
+        "rows": [
+         "lift",
+         null
+        ]
+       }
+      ]
+     },
+     {
+      "id": "UT.G80G81.centred-line",
+      "when": "ex_live",
+      "class": "hazard",
+      "kind": "call_bounds",
+      "at": 40,
+      "then": "arena",
+      "else": "band",
+      "unknown": "band",
+      "past": "band",
+      "straddle": [
+       "band",
+       "arena"
+      ],
+      "objects": [
+       "obj_plusbomb",
+       "obj_mettfodder",
+       "obj_blackbox_pl",
+       "obj_metthand_l",
+       "obj_metthand_r",
+       "obj_mettleg_l",
+       "obj_mettleg_r",
+       "obj_legline_l",
+       "obj_legline_r",
+       "obj_mettlightning_pl",
+       "obj_kissybullet_pl",
+       "obj_bulletblocker",
+       "obj_bulletbomb"
+      ]
+     },
+     {
+      "id": "UT.G80G81.centred-line-others",
+      "when": "ex_live",
+      "kind": "call_bounds",
+      "at": 40,
+      "then": "arena",
+      "else": "band",
+      "unknown": "band",
+      "past": "band",
+      "straddle": [
+       "band",
+       "arena"
+      ],
+      "objects": [
+       "obj_heartshot_pl",
+       "obj_heartshot_bounceaway",
+       "obj_heartshot",
+       "obj_plusbomb_explosion",
+       "obj_brokenpiece",
+       "obj_blackbox_rewinder",
+       "obj_essaystuff",
+       "obj_happybreaktime",
+       "obj_mettheart_1",
+       "obj_mettheart_2",
+       "obj_mettheart_3",
+       "obj_mettheart_4",
+       "obj_dancemett"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 81,
+   "split": true,
+   "band": 125,
+   "mode": 8,
+   "entries": [
+    "by_call:obj_heartshot_pl",
+    "by_call:obj_heartshot_bounceaway",
+    "by_call:obj_plusbomb",
+    "by_call:obj_heartshot",
+    "by_call:obj_plusbomb_explosion",
+    "by_call:obj_mettfodder",
+    "by_call:obj_blackbox_pl",
+    "by_call:obj_brokenpiece",
+    "by_call:obj_metthand_l",
+    "by_call:obj_metthand_r",
+    "by_call:obj_mettleg_l",
+    "by_call:obj_mettleg_r",
+    "by_call:obj_legline_l",
+    "by_call:obj_legline_r",
+    "by_call:obj_fallofflimb",
+    "by_call:obj_blackbox_rewinder",
+    "by_call:obj_essaystuff",
+    "by_call:obj_happybreaktime",
+    "bottom:obj_discoball_pl",
+    "by_call:obj_mettheart_1",
+    "by_call:obj_mettheart_2",
+    "by_call:obj_mettheart_3",
+    "by_call:obj_mettheart_4",
+    "cover:obj_mettattackgen",
+    "cover:obj_mettb_body",
+    "cover:obj_mett_bossintro",
+    "by_call:obj_mettlightning_pl",
+    "by_call:obj_kissybullet_pl",
+    "by_call:obj_bulletblocker",
+    "by_call:obj_bulletbomb"
+   ],
+   "compose": {
+    "replaces_mode": 8,
+    "play": "UT.G81.shotspeed",
+    "probes": [
+     {
+      "name": "mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "my",
+      "global": "myfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "ex_live",
+      "count": [
+       "obj_mettatonex"
+      ]
+     },
+     {
+      "name": "box_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "cmd_committed",
+      "global_latch": {
+       "set_any": {
+        "myfight": "positive"
+       },
+       "set_rise": {
+        "mnfight": [
+         0,
+         1
+        ]
+       },
+       "clear_all": {
+        "myfight": 0,
+        "mnfight": 0
+       }
+      },
+      "sample": "after_step"
+     },
+     {
+      "name": "ex_alarm6",
+      "object": "obj_mettatonex",
+      "anchor": "alarm",
+      "index": 6
+     },
+     {
+      "name": "ex_speech_started",
+      "latch": {
+       "set": [
+        {
+         "from": [
+          "ex_alarm6",
+          ">",
+          0
+         ],
+         "to": [
+          "ex_alarm6",
+          "<=",
+          0
+         ]
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "ex_turns",
+      "var": "turns",
+      "object": "obj_mettatonex",
+      "sample": "after_step"
+     },
+     {
+      "name": "ex_attack_turn",
+      "test": [
+       "ex_turns",
+       "in",
+       [
+        1,
+        2,
+        3,
+        4,
+        6,
+        7,
+        10,
+        11,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        22,
+        23,
+        24,
+        25
+       ]
+      ]
+     },
+     {
+      "name": "ex_heart_turn",
+      "latch": {
+       "set": [
+        {
+         "becomes": "cmd_committed",
+         "if": [
+          "ex_turns",
+          "in",
+          [
+           5,
+           12,
+           18,
+           19,
+           24
+          ]
+         ]
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "fight_committed",
+      "latch": {
+       "set": [
+        {
+         "becomes": "cmd_committed",
+         "if": [
+          "my",
+          "==",
+          1
+         ]
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "ex_slot",
+      "var": "myself",
+      "object": "obj_mettatonex"
+     },
+     {
+      "name": "hit_damage",
+      "global": "damage",
+      "sample": "after_step"
+     },
+     {
+      "name": "ex_blow_survives",
+      "latch": {
+       "set": [
+        {
+         "becomes": "cmd_committed",
+         "if": [
+          "my",
+          "in",
+          [
+           2,
+           4
+          ]
+         ]
+        },
+        {
+         "becomes": {
+          "count": [
+           "obj_dmgwriter"
+          ]
+         },
+         "if": {
+          "all": [
+           "fight_committed",
+           [
+            "hit_damage",
+            "<",
+            {
+             "global": "monsterhp",
+             "index": {
+              "probe": "ex_slot"
+             }
+            }
+           ]
+          ]
+         }
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "ex_ending",
+      "test": [
+       {
+        "var": "con",
+        "object": "obj_mettatonex"
+       },
+       ">=",
+       50
+      ]
+     },
+     {
+      "name": "enemy_attack",
+      "test": [
+       "mn",
+       "==",
+       2
+      ]
+     },
+     {
+      "name": "dim_attack_type",
+      "global": "attacktype",
+      "sample": "after_step"
+     },
+     {
+      "name": "dim_falling_legs",
+      "test": [
+       "dim_attack_type",
+       "==",
+       32
+      ]
+     },
+     {
+      "name": "ex_firing_done",
+      "latch": {
+       "set": [
+        {
+         "from": [
+          "mn",
+          "==",
+          2
+         ],
+         "to": [
+          "mn",
+          "!=",
+          2
+         ]
+        },
+        {
+         "when": [
+          "mn",
+          ">=",
+          3
+         ],
+         "if": "cmd_committed"
+        },
+        {
+         "when": [
+          "mn",
+          "<",
+          0
+         ]
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "cmd_options_open",
+      "test": {
+       "all": [
+        [
+         "my",
+         "==",
+         0
+        ],
+        [
+         "mn",
+         "==",
+         0
+        ]
+       ]
+      }
+     },
+     {
+      "name": "mn_end",
+      "global": "mnfight",
+      "sample": "after_draw"
+     },
+     {
+      "name": "ex_attack_next",
+      "test": {
+       "all": [
+        [
+         {
+          "var": "talked",
+          "object": "obj_mettatonex"
+         },
+         "==",
+         2
+        ],
+        {
+         "not": {
+          "count": [
+           "OBJ_WRITER"
+          ]
+         }
+        }
+       ]
+      },
+      "sample": "after_draw"
+     },
+     {
+      "name": "lborder_x",
+      "object": "obj_lborder",
+      "anchor": "x",
+      "sample": "after_draw"
+     },
+     {
+      "name": "cmd_options_open_next",
+      "test": {
+       "all": [
+        [
+         "mn_end",
+         "==",
+         3
+        ],
+        [
+         "lborder_x",
+         "==",
+         32
+        ]
+       ]
+      },
+      "sample": "after_draw"
+     },
+     {
+      "name": "met_attack",
+      "var": "type",
+      "object": "obj_mettattackgen",
+      "sample": "after_step"
+     },
+     {
+      "name": "met_entry_scope",
+      "test": {
+       "all": [
+        {
+         "count": [
+          "obj_mettattackgen"
+         ]
+        },
+        {
+         "not": {
+          "all": [
+           [
+            "met_attack",
+            "in",
+            [
+             43,
+             44,
+             56
+            ]
+           ]
+          ]
+         }
+        }
+       ]
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": 40
+    },
+    "planes": {
+     "ambient": {
+      "panel": "top",
+      "dy": 57,
+      "rows": [
+       0,
+       125
+      ]
+     },
+     "enemy": {
+      "panel": "top",
+      "dy": 57,
+      "alpha_mode": "per_draw"
+     },
+     "dim_top": {
+      "panel": "top",
+      "dy": 0
+     }
+    },
+    "follow": {
+     "id": "UT.G80G81.glide",
+     "catch_up": true,
+     "planes": [
+      "arena"
+     ],
+     "landed": "native_bottom",
+     "hinge": "console",
+     "enemy": {
+      "plane": "enemy",
+      "landed": {
+       "panel": "bottom",
+       "dy": 0,
+       "rows": [
+        0,
+        240
+       ]
+      }
+     }
+    },
+    "values": {
+     "enemy_fade_frames": 10
+    },
+    "phases": {
+     "choose": {
+      "id": "UT.G80G81.phase.choose",
+      "until": "cmd_committed",
+      "place": "rest"
+     },
+     "box_descent": {
+      "id": "UT.G80G81.phase.box-descent",
+      "start": [
+       "ex_speech_started",
+       {
+        "not": "ex_ending"
+       },
+       "ex_attack_turn"
+      ],
+      "else": "rest",
+      "to": "landed",
+      "frames": 9,
+      "done_before": "enemy_attack",
+      "sync": [
+       "arena"
+      ],
+      "hold": {
+       "id": "UT.G80G81.descent-wait",
+       "before": "ex_attack_next",
+       "engage": "unfinished"
+      }
+     },
+     "box_landed": {
+      "after": "box_descent",
+      "until": "ex_firing_done"
+     },
+     "move": {
+      "id": "UT.G80G81.phase.move",
+      "during": "box_landed",
+      "start": [
+       "ex_attack_next",
+       "ex_heart_turn",
+       "ex_blow_survives",
+       {
+        "not": "ex_ending"
+       }
+      ],
+      "hold": {
+       "id": "UT.G80G81.attack-wait",
+       "before": "ex_attack_next",
+       "engage": "start",
+       "through": "move"
+      },
+      "else": "rest",
+      "to": "landed",
+      "frames": 9,
+      "sync": [
+       "arena"
+      ],
+      "alpha": [
+       {
+        "plane": "enemy",
+        "copy": "rest",
+        "from": 1,
+        "to": 0,
+        "frames": "enemy_fade_frames"
+       },
+       {
+        "plane": "enemy",
+        "copy": "landed",
+        "from": 0,
+        "to": 1,
+        "frames": "enemy_fade_frames"
+       }
+      ]
+     },
+     "move_back": {
+      "id": "UT.G80G81.phase.move-back",
+      "after": "box_landed",
+      "if_ran": "move",
+      "to": "rest",
+      "frames": 9,
+      "done_before": "cmd_options_open",
+      "sync": [
+       "arena"
+      ],
+      "curve": "edge_monotonic",
+      "edge": "box_top",
+      "hold": {
+       "id": "UT.G80G81.return-wait",
+       "before": "cmd_options_open_next",
+       "engage": "unfinished"
+      },
+      "alpha": [
+       {
+        "plane": "enemy",
+        "copy": "landed",
+        "from": 1,
+        "to": 0,
+        "frames": "enemy_fade_frames"
+       },
+       {
+        "plane": "enemy",
+        "copy": "rest",
+        "from": 0,
+        "to": 1,
+        "frames": "enemy_fade_frames"
+       }
+      ]
+     },
+     "box_return": {
+      "id": "UT.G80G81.phase.box-return",
+      "hold": {
+       "id": "UT.G80G81.return-wait",
+       "before": "cmd_options_open_next",
+       "engage": "unfinished"
+      },
+      "after": "box_landed",
+      "unless_ran": "move",
+      "to": "rest",
+      "frames": 9,
+      "done_before": "cmd_options_open",
+      "sync": [
+       "arena"
+      ],
+      "curve": "edge_monotonic",
+      "edge": "box_top",
+      "overlaps": "the game's own box resize (horizontal only for EX: borders 0, 24, 26 and 27 share the top row)"
+     }
+    },
+    "hazards": {
+     "add": [
+      "obj_legline_l",
+      "obj_legline_r",
+      "obj_metthand_l",
+      "obj_metthand_r",
+      "obj_plusbomb_explosion"
+     ]
+    },
+    "entrants": [
+     {
+      "id": "UT.G81.entry-box",
+      "objects": [
+       "obj_blackbox_pl"
+      ],
+      "mode": "A3",
+      "scope": "met_entry_scope",
+      "steps": 30,
+      "ink": 22,
+      "shot_y2": 22,
+      "reach": -44.0,
+      "exit": "fixed",
+      "exit_dy": -4.5,
+      "case": "obj_blackbox_pl (Steam 1.08 bytecode): vspeed set in obj_mettattackgen's Alarm 0 that creates it, never written again before contact; its Step tests collision_rectangle(x + 2, y + 2, x + 22, y + 22, obj_heartshot), and a shot's top is never above -21.2, so no shot tests it above -43.2 (reach -44, the trial's); its square's ink ends 22 under y; the last visible y is the hinge's top - 4.5 (1.25 Top rows of ink); met_entry_scope: the attack generator is live and its type (set at its creation, constant for the attack) is none of the rewinding attacks 43, 44 and 56, whose obj_blackbox_rewinder rewrites boxes' and bombs' vspeed before they rejoin (R1)",
+      "ruling": "Entrants with a long enough warning are drawn on a third panel with its own dim. Gameplay, the Bottom, unextended shots, the leg sprite, contact and rating stay as they are. The rewinding attacks (43, 44 and 56) keep the declared pop-in."
+     },
+     {
+      "id": "UT.G81.entry-bomb",
+      "objects": [
+       "obj_plusbomb"
+      ],
+      "mode": "A3",
+      "scope": "met_entry_scope",
+      "steps": 30,
+      "ink": 30,
+      "shot_y2": 28,
+      "reach": -50.2,
+      "exit": "half",
+      "exit_dy": 0.0,
+      "case": "obj_plusbomb: its Step's shot test reaches y + 28 (reach -21.2 - 28 - 1); sprite origin 0, 30 rows; its last visible y half a Step above the hinge's top, so the next game Step hides it; met_entry_scope: the attack generator is live and its type (set at its creation, constant for the attack) is none of the rewinding attacks 43, 44 and 56, whose obj_blackbox_rewinder rewrites boxes' and bombs' vspeed before they rejoin (R1)",
+      "ruling": "Entrants with a long enough warning are drawn on a third panel with its own dim. Gameplay, the Bottom, unextended shots, the leg sprite, contact and rating stay as they are. The rewinding attacks (43, 44 and 56) keep the declared pop-in."
+     },
+     {
+      "id": "UT.G81.entry-hand",
+      "objects": [
+       "obj_metthand_l",
+       "obj_metthand_r"
+      ],
+      "mode": "A3",
+      "scope": "met_entry_scope",
+      "steps": 30,
+      "ink": 20,
+      "shot_y2": 14,
+      "reach": -36.2,
+      "exit": "half",
+      "exit_dy": 0.0,
+      "case": "obj_metthand_l/_r: the head's shot test in its Draw reaches y + 14 (reach -21.2 - 14 - 1); its arm's test (y - 4 to y + 10), the only pre-contact y and vspeed write, needs y >= -31.2, past the reach; 20 rows; met_entry_scope: the attack generator is live and its type (set at its creation, constant for the attack) is none of the rewinding attacks 43, 44 and 56, whose obj_blackbox_rewinder rewrites boxes' and bombs' vspeed before they rejoin (R1)",
+      "ruling": "Entrants with a long enough warning are drawn on a third panel with its own dim. Gameplay, the Bottom, unextended shots, the leg sprite, contact and rating stay as they are. The rewinding attacks (43, 44 and 56) keep the declared pop-in."
+     },
+     {
+      "id": "UT.G81.entry-leg",
+      "objects": [
+       "obj_mettleg_l",
+       "obj_mettleg_r"
+      ],
+      "mode": "A3",
+      "scope": "met_entry_scope",
+      "steps": 30,
+      "ink": 26,
+      "shot_y2": 20,
+      "reach": -42.2,
+      "exit": "half",
+      "exit_dy": 0.0,
+      "case": "obj_mettleg_l/_r: invisible on its creation Step (its first Draw is a Step later, at ystart + 2 vspeed: the projection takes ystart, never a first draw); its Draw's shot test reaches y + 20 (reach -21.2 - 20 - 1); 26 rows; met_entry_scope: the attack generator is live and its type (set at its creation, constant for the attack) is none of the rewinding attacks 43, 44 and 56, whose obj_blackbox_rewinder rewrites boxes' and bombs' vspeed before they rejoin (R1)",
+      "ruling": "Entrants with a long enough warning are drawn on a third panel with its own dim. Gameplay, the Bottom, unextended shots, the leg sprite, contact and rating stay as they are. The rewinding attacks (43, 44 and 56) keep the declared pop-in."
+     },
+     {
+      "id": "UT.G81.entry-fodder",
+      "objects": [
+       "obj_mettfodder"
+      ],
+      "mode": "A",
+      "scope": "met_entry_scope",
+      "steps": 30,
+      "top_extent": 3.0,
+      "case": "obj_mettfodder: look A (the accepted clip), from first sight onto the game's y at the hinge's top; its vspeed changes only once y > idealborder[2] - early - 15, far past the hinge; its sprite's first ink row is 3 under y; met_entry_scope: the attack generator is live and its type (set at its creation, constant for the attack) is none of the rewinding attacks 43, 44 and 56, whose obj_blackbox_rewinder rewrites boxes' and bombs' vspeed before they rejoin (R1)",
+      "ruling": "Entrants with a long enough warning are drawn on a third panel with its own dim. Gameplay, the Bottom, unextended shots, the leg sprite, contact and rating stay as they are. The rewinding attacks (43, 44 and 56) keep the declared pop-in."
+     }
+    ],
+    "classes": [
+     {
+      "objects": [
+       "obj_plusbomb_explosion"
+      ],
+      "class": "hazard",
+      "top_copy": "stream",
+      "case": "UT.G81.blast-stream Declared placement 52c1dbd967e6692f",
+      "ruling": "Declared change 5cc8d901f34b2912"
+     },
+     {
+      "objects": [
+       "obj_plusbomb",
+       "obj_blackbox_pl",
+       "obj_mettfodder",
+       "obj_metthand_l",
+       "obj_metthand_r",
+       "obj_mettleg_l",
+       "obj_mettleg_r"
+      ],
+      "class": "hazard",
+      "top_copy": "stream_pop_in",
+      "case": "UT.G81.pop-in Declared placement 789b697e377e6309",
+      "ruling": "Declared change 7ef5d5720052e308"
+     },
+     {
+      "objects": [
+       "obj_mettlightning_pl",
+       "obj_kissybullet_pl",
+       "obj_bulletblocker",
+       "obj_bulletbomb",
+       "obj_legline_l",
+       "obj_legline_r"
+      ],
+      "class": "hazard",
+      "top_copy": "stream",
+      "case": "UT.G81.one-stream Declared placement 30051b571c917703",
+      "ruling": "Declared change ea18c930344a55b3"
+     },
+     {
+      "objects": [
+       "obj_fallofflimb"
+      ],
+      "class": "effect",
+      "top_copy": "stream",
+      "case": "UT.G81.falling-limbs Declared placement c79d99fcdc04a801",
+      "ruling": "Declared change d18c1cfd0bca91f4"
+     },
+     {
+      "objects": [
+       "obj_heartshot",
+       "obj_heartshot_pl",
+       "obj_heartshot_bounceaway",
+       "obj_brokenpiece",
+       "obj_dancemett"
+      ],
+      "class": "effect",
+      "top_copy": "stream",
+      "case": "UT.G81.one-stream-shots Declared placement de21c328b5354067",
+      "ruling": "Declared change ea18c930344a55b3"
+     }
+    ],
+    "resolvers": [
+     {
+      "id": "UT.G80G81.damage-writer",
+      "objects": [
+       "obj_dmgwriter"
+      ],
+      "kind": "fixed",
+      "place": "ambient"
+     },
+     {
+      "id": "UT.G80.FLASH",
+      "objects": [
+       "obj_npc_marker"
+      ],
+      "sprite": "spr_pixwht",
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": "band"
+     },
+     {
+      "id": "UT.G80G81.cover-fill",
+      "objects": [
+       "obj_mett_bossintro",
+       "obj_battlefader"
+      ],
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": "fill_bottom"
+     },
+     {
+      "id": "UT.G81.dim-falling-legs",
+      "objects": [
+       "obj_mettattackgen"
+      ],
+      "when": "dim_falling_legs",
+      "call": "rect",
+      "kind": "cover",
+      "slack": 0,
+      "then": [
+       "floor",
+       "dim_top"
+      ],
+      "else": "floor",
+      "ruling": "Declared change 2c1942b739dac1d0"
+     },
+     {
+      "id": "UT.G80G81.dim-bottom",
+      "objects": [
+       "obj_mettattackgen"
+      ],
+      "kind": "fixed",
+      "place": "floor"
+     },
+     {
+      "id": "UT.G80G81.enemy",
+      "objects": [
+       "obj_mettb_body",
+       "obj_mettshine"
+      ],
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": [
+       {
+        "place": "enemy",
+        "rows": [
+         null,
+         "band"
+        ]
+       },
+       {
+        "place": "arena",
+        "rows": [
+         "band",
+         null
+        ]
+       }
+      ]
+     },
+     {
+      "id": "UT.G80G81.jet-smoke",
+      "objects": [
+       "obj_planeexhaust"
+      ],
+      "kind": "fixed",
+      "place": [
+       {
+        "place": "enemy",
+        "rows": [
+         null,
+         "band"
+        ]
+       },
+       {
+        "place": "arena",
+        "rows": [
+         "band",
+         null
+        ]
+       }
+      ]
+     },
+     {
+      "id": "UT.G81.falling-limbs",
+      "kind": "fixed",
+      "place": "arena",
+      "objects": [
+       "obj_fallofflimb"
+      ]
+     },
+     {
+      "id": "UT.G80G81.enemy-parts",
+      "kind": "fixed",
+      "place": {
+       "place": "enemy",
+       "rows": [
+        null,
+        "band"
+       ]
+      },
+      "objects": [
+       "obj_mettheart_burst",
+       "obj_starburst_x"
+      ]
+     },
+     {
+      "id": "UT.G80G81.ratings-top",
+      "objects": [
+       "obj_ratingsmaster"
+      ],
+      "kind": "fixed",
+      "place": "ambient"
+     },
+     {
+      "id": "UT.G81.blast-row",
+      "when": "ex_live",
+      "objects": [
+       "obj_plusbomb_explosion"
+      ],
+      "sprite": "spr_plusbomb_horblast",
+      "kind": "pieces",
+      "pieces": [
+       {
+        "place": "arena",
+        "rows": [
+         null,
+         null
+        ],
+        "width": "panel",
+        "ruling": "Declared change 5bc887e9642da25c"
+       }
+      ]
+     },
+     {
+      "id": "UT.G81.blast-column",
+      "when": "ex_live",
+      "objects": [
+       "obj_plusbomb_explosion"
+      ],
+      "sprite": "spr_plusbomb_verblast",
+      "kind": "pieces",
+      "pieces": [
+       {
+        "place": "arena",
+        "rows": [
+         null,
+         null
+        ],
+        "repeat": 10,
+        "ruling": "Declared change c6dbfb009d582108"
+       }
+      ]
+     },
+     {
+      "id": "UT.G80G81.soul-turn-arena",
+      "when": "ex_live",
+      "objects": [
+       "obj_heartshot_pl",
+       "obj_heartshot_bounceaway",
+       "obj_plusbomb",
+       "obj_heartshot",
+       "obj_plusbomb_explosion",
+       "obj_mettfodder",
+       "obj_blackbox_pl",
+       "obj_brokenpiece",
+       "obj_metthand_l",
+       "obj_metthand_r",
+       "obj_mettleg_l",
+       "obj_mettleg_r",
+       "obj_legline_l",
+       "obj_legline_r",
+       "obj_blackbox_rewinder",
+       "obj_essaystuff",
+       "obj_happybreaktime",
+       "obj_mettheart_1",
+       "obj_mettheart_2",
+       "obj_mettheart_3",
+       "obj_mettheart_4",
+       "obj_mettlightning_pl",
+       "obj_kissybullet_pl",
+       "obj_bulletblocker",
+       "obj_bulletbomb",
+       "obj_dancemett"
+      ],
+      "kind": "fixed",
+      "place": [
+       {
+        "place": "band",
+        "rows": [
+         null,
+         "lift"
+        ]
+       },
+       {
+        "place": "arena",
+        "rows": [
+         "lift",
+         null
+        ]
+       }
+      ],
+      "phase": [
+       "box_descent",
+       "box_landed",
+       "move",
+       "move_back",
+       "box_return"
+      ]
+     },
+     {
+      "id": "UT.G80G81.soul-turn-arena.ball",
+      "when": "ex_live",
+      "objects": [
+       "obj_discoball_pl"
+      ],
+      "kind": "fixed",
+      "place": "arena",
+      "phase": [
+       "box_descent",
+       "box_landed",
+       "move",
+       "move_back",
+       "box_return"
+      ]
+     },
+     {
+      "id": "UT.G80G81.centred-line",
+      "when": "ex_live",
+      "class": "hazard",
+      "kind": "call_bounds",
+      "at": 40,
+      "then": "arena",
+      "else": "band",
+      "unknown": "band",
+      "past": "band",
+      "straddle": [
+       "band",
+       "arena"
+      ],
+      "objects": [
+       "obj_plusbomb",
+       "obj_mettfodder",
+       "obj_blackbox_pl",
+       "obj_metthand_l",
+       "obj_metthand_r",
+       "obj_mettleg_l",
+       "obj_mettleg_r",
+       "obj_legline_l",
+       "obj_legline_r",
+       "obj_mettlightning_pl",
+       "obj_kissybullet_pl",
+       "obj_bulletblocker",
+       "obj_bulletbomb"
+      ]
+     },
+     {
+      "id": "UT.G80G81.centred-line-others",
+      "when": "ex_live",
+      "kind": "call_bounds",
+      "at": 40,
+      "then": "arena",
+      "else": "band",
+      "unknown": "band",
+      "past": "band",
+      "straddle": [
+       "band",
+       "arena"
+      ],
+      "objects": [
+       "obj_heartshot_pl",
+       "obj_heartshot_bounceaway",
+       "obj_heartshot",
+       "obj_plusbomb_explosion",
+       "obj_brokenpiece",
+       "obj_blackbox_rewinder",
+       "obj_essaystuff",
+       "obj_happybreaktime",
+       "obj_mettheart_1",
+       "obj_mettheart_2",
+       "obj_mettheart_3",
+       "obj_mettheart_4",
+       "obj_dancemett"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 94,
+   "split": true,
+   "compose": {
+    "arena": {
+     "space": "layer",
+     "lift": 40
+    },
+    "resolvers": [
+     {
+      "id": "UT.G94.body",
+      "objects": [
+       "obj_mneo_body"
+      ],
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": "band"
+     },
+     {
+      "id": "UT.G94.dialogue-fade",
+      "objects": [
+       "obj_blconwideslave"
+      ],
+      "kind": "fixed",
+      "place": "band",
+      "extend": "last_draw_under_fill",
+      "fill": "UT.G94.body"
+     }
+    ]
+   }
+  }
+ ]
+}

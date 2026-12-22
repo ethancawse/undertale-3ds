@@ -88,6 +88,9 @@
 #include "roomplan_format.h"
 #include "runner.h"
 #include "stb_ds.h"
+#ifdef CTRPORT_FIGHTLOAD
+#include "ctr_fightload.h"
+#endif
 
 #define UTSTALL_TEXT __attribute__((noinline, section(".text.late.utstall")))
 #define UTSTALL_CONST __attribute__((aligned(4), section(".rodata.utstall_in_text")))
@@ -124,15 +127,18 @@ extern uint32_t __ctru_heap_size;
 #define UTSTALL_WHOLE_NANOS (2500ull * 1000000ull)
 // ROOMLOAD_SPRITE_HEADROOM_BYTES (ctr_textures.c), repeated: what the set leaves free of the texture budget.
 #define UTSTALL_WHOLE_HEADROOM (4u * 1024u * 1024u)
-// The eviction loop is usWholeEvict (z_utstall_l2.c, late code last in merge order); UTSTALL_L2_PAD keeps
-// usWholeMakeRoom at its size before L2, so no symbol after it moves (ARM nops, run once a room load).
-#define UTSTALL_L2_PAD __asm__ volatile(".rept 13\n\tnop\n\t.endr")
+// The eviction loop is usWholeEvict (z_utstall_l2.c).
 void usWholeEvict(CtrTextureCache* cache, uint64_t missing);
 // A page's tile grid at most (CTR_PAGE_MAX_TILES), as 64-bit words.
 #define UTSTALL_MASK_WORDS 4u
 // z_roomplan.c, utstall's accessors at its end, and the plan scene's code entries (z_roomload reads them too).
 const uint8_t* RoomPlan_utstallPlan(const CtrTextureCache* cache);
 int32_t RoomPlan_utstallGroup(Runner* runner);
+#if defined(CTRPORT_TARGET_O3DS) && !defined(CTRPORT_ROOMPLAN_RECORDER)
+int32_t RoomPlan_roomLoadGroup(void* context);
+#else
+#define RoomPlan_roomLoadGroup RoomPlan_utstallGroup
+#endif
 uint32_t RoomPlan_roomCode(Runner* runner, int32_t* out, uint32_t max);
 // Item 7: the plan's code read after the tiles takes this long at most, stops at this much, and leaves the heap at least
 // this much free (the code arena's safeMalloc aborts where the lazy read would fail).
@@ -293,7 +299,6 @@ static UTSTALL_TEXT uint32_t usWholeMakeRoom(CtrTextureCache* cache, const uint8
     }
     uint32_t before = cache->residentBytes;
     usWholeEvict(cache, missing);
-    UTSTALL_L2_PAD;
     return before > cache->residentBytes ? before - cache->residentBytes : 0;
 }
 
@@ -397,13 +402,13 @@ static UTSTALL_TEXT uint32_t usDemandPages(CtrTextureCache* cache, const uint8_t
     return n;
 }
 
-// change utflowey (integrate17's flowey second run): in a room scene rule A cut, the record's page that holds the most of
+// utflowey: in a room scene that was cut, the record's page that holds the most of
 // the set's tiles goes to item 4 first; the others keep their order. The record lists pages in the order its tiles were
-// first drawn, and since round 17's item verdicts (.dtiv) it holds only what the room drew: Flowey's room 11 tiles, page
+// first drawn, and with the item verdicts (.dtiv) it holds only what the room drew: Flowey's room 11 tiles, page
 // 16's first, where the run-time verdicts had touched 82. Page 16 (2 MB) then took the copy, page 14 (4.2 MB, 64 set
 // tiles) no longer fitted, and its tiles were too many for the room load's per-page estimate: 54-57 of them came from
-// the SD card in play (Azahar Old 64 MB: 79 marked, 25 loaded, 54 left). The run without a record (the plan's first
-// tiles) already has page 14 first, so it is unchanged, and the second run now takes the first run's order. Battle
+// the SD card in play (Azahar Old 64 MB: 79 marked, 25 loaded, 54 left). Without a record the order (the plan's first
+// tiles) already has page 14 first, so it is unchanged, and with a record page 14 now goes first too. Battle
 // rooms (the group's tiles in place of the record) are left alone.
 #define UTFLCUT_TEXT __attribute__((noinline, section(".text.late.utflpin")))
 static UTFLCUT_TEXT void utflCutOrder(uint32_t* pages, uint32_t count, const uint8_t* setTiles, uint32_t setCount) {
@@ -562,7 +567,7 @@ static UTSTALL_TEXT CTR_COLD_OS void usKeepDemand(CtrTextureCache* cache, uint64
     for (uint32_t id = 0; cache->pageCount > id && 256u > id; id++) {
         if ((held[id >> 6] >> (id & 63) & 1u) == 0 || (want[id >> 6] >> (id & 63) & 1u) != 0 || !usMayDrop(cache, id, pages, count)) continue;
         CtrPage* page = &cache->pages[id];
-        // A small copy stays (change utflowey): it frees little room, and a tile of the page the plan doesn't list would
+        // A small copy stays: it frees little room, and a tile of the page the plan doesn't list would
         // otherwise open the SD cache file on the game thread at first use (Omega Flowey's text box at the first ACT,
         // page 19, 93 KB: 16-20 ms of the 24 ms load is the open on Azahar). usMakeRoom may still drop it if needed.
         if (UTSTALL_KEEP_SMALL >= page->packedSize) continue;
@@ -652,7 +657,7 @@ UTSTALL_TEXT CTR_COLD_OS void __wrap_CtrRoomload_prefetchRoom(CtrTextureCache* c
             RoomPlanScene scene;
             memcpy(&scene, plan + at, sizeof(scene));
             if (scene.room == room && scene.sub != ROOMPLAN_NO_SUB) {
-                group = RoomPlan_utstallGroup(runner);
+                group = RoomPlan_roomLoadGroup(runner);
                 break;
             }
             at += RoomPlan_sceneSize(&scene);
@@ -681,6 +686,9 @@ UTSTALL_TEXT CTR_COLD_OS void __wrap_CtrRoomload_prefetchRoom(CtrTextureCache* c
         cache->pageCount > 0) {
         CTR_PKLIN_KEEP_PLANNED(cache, (uint32_t) runner->currentRoomIndex);
     }
+#ifdef CTRPORT_FIGHTLOAD
+    if (runner != nullptr && runner->currentRoom != nullptr) CtrFightload_roomStart(runner, us.group);
+#endif
     utflDialogueCode(runner); __real_CtrRoomload_prefetchRoom(cache, runner);
 }
 
@@ -689,9 +697,56 @@ UTSTALL_TEXT CTR_COLD_OS void __wrap_CtrRoomload_prefetchRoom(CtrTextureCache* c
 // (not drawn first) and the room load's passes run again for them, so they never take time or budget from the room's
 // own tiles (review F3). Marked tiles it didn't load are no longer wanted. Only pages whose layout is known are marked:
 // learning one opens its cache file or loads its image (review F1), and the room load's passes skip such pages anyway.
+#ifdef CTRPORT_FIGHTLOAD
+// omegasfxcap F1 s3 (CtrFightload_trimTiles: Omega Flowey's entry): the room load brought the whole set in (every
+// entry, none left), so the resident tiles outside it that the room doesn't want go now, at the entry, least recently
+// used first: the set's and the wanted tiles count as used in this frame, so CtrTextures_evictLeastRecentIdle passes
+// them by. On the o2ds the fight then kept its set (146 tiles) with no floor eviction and no tile read in the fight
+// (bb-omegasfx-f1-coverage-o2ds); a tile drawn later loads again, and the fight's exit line counts it.
+static const char usTrimLog[] = "Room load (utstall): %u tiles (%u KB) outside the whole set evicted at the fight's entry; %u KB resident\n";
+static const char usTrimDeclined[] = "Room load (utstall): EXPECTED whole-set trim declined (incomplete residency)\n";
+static UTSTALL_TEXT void usTrimTiles(CtrTextureCache* cache) {
+    RoomPlanScene s;
+    memcpy(&s, us.scene, sizeof(s));
+    if (s.tileCount != us.wholeCount) { logInfo(usTrimDeclined); return; }
+    for (uint32_t i = 0; s.tileCount > i; i++) {
+        int32_t t = 0;
+        CtrPage* page = usSceneTile(cache, us.scene, i, &t);
+        if (page == nullptr) { logInfo(usTrimDeclined); return; }
+        const CtrTile* tile = &page->tiles[t];
+        if (!tile->valid && (!page->formatsKnown || tile->format != CTR_TILE_EMPTY)) { logInfo(usTrimDeclined); return; }
+    }
+    for (uint32_t i = 0; s.tileCount > i; i++) {
+        int32_t t = 0;
+        CtrPage* page = usSceneTile(cache, us.scene, i, &t);
+        if (page->tiles[t].valid) page->tiles[t].lastUsedFrame = cache->frame;
+    }
+    for (uint32_t p = 0; cache->pageCount > p; p++) {
+        CtrPage* page = &cache->pages[p];
+        if (!page->layoutKnown || page->tiles == nullptr) continue;
+        for (int32_t t = 0; page->tilesX * page->tilesY > t; t++) {
+            CtrTile* tile = &page->tiles[t];
+            if (tile->valid && (tile->wanted || tile->reserved)) tile->lastUsedFrame = cache->frame;
+        }
+    }
+    uint32_t before = cache->residentBytes, n = 0;
+    while (CtrTextures_evictLeastRecentIdle(cache, 1)) n++; // preserve the previous frame's GPU work too
+    logInfo(usTrimLog, (unsigned) n, (unsigned) ((before - cache->residentBytes) / 1024u), (unsigned) (cache->residentBytes / 1024u));
+}
+#endif
+
 UTSTALL_TEXT CTR_COLD_OS void usRoomLoadFinish(CtrTextureCache* cache, uint64_t deadline, uint32_t* nowTiles, uint32_t* otherTiles) {
     uint64_t start = nowNanos();
     bool ours = us.cache == cache && cache != nullptr && us.runner != nullptr && 0 <= us.room;
+#ifdef CTRPORT_STORYFILL
+    // storyfill (z_bootfast.c): the boot's story room loads its first frame's tiles only, and the whole set is marked
+    // wanted and left for the filling in.
+    bool CtrBootfast_storyFill(int32_t room, bool readerReady);
+    bool bfA = ours && CtrBootfast_storyFill(us.room, cache->reader != nullptr);
+    if (bfA) deadline = start;
+#else
+    const bool bfA = false;
+#endif
     uint64_t limit = ours && us.battleTiles > 0 ? deadline + UTSTALL_EXTRA_NANOS : deadline;
     __real_CtrTextures_roomLoadFinish(cache, limit, nowTiles, otherTiles);
     bool whole = ours && us.whole && us.scene != nullptr;
@@ -738,8 +793,8 @@ UTSTALL_TEXT CTR_COLD_OS void usRoomLoadFinish(CtrTextureCache* cache, uint64_t 
             us.tile[us.marks] = (uint8_t) t;
             us.marks++;
         }
-        if (us.marks > 0 || (whole && us.evictedBytes > 0)) __real_CtrTextures_roomLoadFinish(cache, limit, nowTiles, otherTiles);
-        if (whole && scene.tileCount > us.wholeCount) usKeepDemand(cache, limit);
+        if (!bfA && (us.marks > 0 || (whole && us.evictedBytes > 0))) __real_CtrTextures_roomLoadFinish(cache, limit, nowTiles, otherTiles);
+        if (!bfA && whole && scene.tileCount > us.wholeCount) usKeepDemand(cache, limit);
     }
     uint64_t end = nowNanos();
     double past = end > deadline ? (double) (end - deadline) / 1e6 : 0.0;
@@ -753,10 +808,13 @@ UTSTALL_TEXT CTR_COLD_OS void usRoomLoadFinish(CtrTextureCache* cache, uint64_t 
         if (tile->valid) {
             loaded++;
         } else if (tile->wanted) {
-            tile->wanted = false;
+            if (!bfA) tile->wanted = false;
             left++;
         }
     }
+#ifdef CTRPORT_FIGHTLOAD
+    CtrFightload_noteTiles(whole ? us.wholeCount : 0, us.marks, loaded, left, (double) (end - start) / 1e6);
+#endif
     if (whole) {
         RoomPlanScene scene0;
         memcpy(&scene0, us.scene, sizeof(scene0));
@@ -768,6 +826,9 @@ UTSTALL_TEXT CTR_COLD_OS void usRoomLoadFinish(CtrTextureCache* cache, uint64_t 
         logInfo(usLog, us.runner->currentRoom->name, (long) us.group, (unsigned) us.battleTiles, (unsigned) us.marks, (unsigned) loaded,
                 (unsigned) left, (double) (end - start) / 1e6, past);
     }
+#ifdef CTRPORT_FIGHTLOAD
+    if (whole && left == 0 && CtrFightload_trimTiles()) usTrimTiles(cache);
+#endif
     us.cache = nullptr;
 }
 
@@ -816,7 +877,7 @@ UTSTALL7_TEXT void usFinish7(CtrTextureCache* cache, uint64_t deadline, uint32_t
     if (runner != nullptr) usReadCode(runner);
 }
 
-// ===[ change utflowey: in play, a cut scene's copy-backed tiles look older than they are ]===
+// ===[ utflowey: in play, a cut scene's copy-backed tiles look older than they are ]===
 // A scene rule A had to cut (its whole set doesn't fit the room load) is over the tile budget in play too: Omega
 // Flowey's finale draws 22.7-24.7 MB of tiles in a stats window against the Old 3DS's 20.3 MB, so tiles go and come back
 // whatever is kept (docs/3ds-hardware.md). A tile from a packed RAM copy loads in about 7 ms on the o3DS, one from the SD
@@ -874,9 +935,14 @@ static UTFLPIN_TEXT void utflAgeRestore(void) {
 }
 
 void __real_RoomLoad_collect(CtrTextureCache* cache, bool drop); void utflPkCollect(CtrTextureCache* cache, bool drop); void CtrFlowstream_collect(CtrTextureCache* cache, bool drop);
+#ifdef CTRPORT_MUSAHEAD
+void CtrMusicAhead_collect(CtrTextureCache* cache, bool drop);
+#else
+#define CtrMusicAhead_collect utflPkCollect
+#endif
 void __wrap_RoomLoad_collect(CtrTextureCache* cache, bool drop);
 UTFLPIN_TEXT void __wrap_RoomLoad_collect(CtrTextureCache* cache, bool drop) {
-    utflPkCollect(cache, drop);
+    CtrMusicAhead_collect(cache, drop);
     if (cache == nullptr) return;
     if (!utflAge.ready) utflAgeRestore();
     bool cut = us.whole && us.scene != nullptr && 0 <= us.room && us.runner != nullptr && us.runner->currentRoomIndex == us.room;
@@ -948,7 +1014,7 @@ UTFLPIN_TEXT void __wrap_RoomLoad_collect(CtrTextureCache* cache, bool drop) {
         }
     }
 }
-// Packed-tier fix (change utflowey, round 18; UNDERTALE). On a 64 MB Old 3DS the heap has 4-6 MB free in play, so a
+// Packed-tier fix (UNDERTALE). On a 64 MB Old 3DS the heap has 4-6 MB free in play, so a
 // promotion (a page read whole into a packed copy) that wanted its size plus 8 MB free never happened, and a page first
 // drawn once the copies had filled the budget came from the SD card for good (nx_opera's page 24: tiles in 86-103 ms
 // rather than 4-9 ms). The reserve is now 4 MB there (ctr_tile_reader.c, CMakeLists.txt): within the budget idle copies
@@ -956,7 +1022,7 @@ UTFLPIN_TEXT void __wrap_RoomLoad_collect(CtrTextureCache* cache, bool drop) {
 // wrap): a page asks for promotion only when the SD card served it again within UTFLPK_REPEAT_FRAMES (a page drawn
 // once doesn't push a copy out), and the Old budget is the heap less the game's measured need instead of what was
 // free at startup less 12 MB (so a little more heap taken before startup doesn't shrink it). Need: heap used less
-// packed copies, worst over the hardware logs, 19.7 MB (Omega Flowey; battles 17.5-18.2), rounded up. The low-heap
+// packed copies, worst measured on hardware, 19.7 MB (Omega Flowey; battles 17.5-18.2), rounded up. The low-heap
 // drop (relieveHeap, 3 MB) stays the safety net. Nothing else is allocated.
 #define UTFLPK_TEXT __attribute__((noinline, section(".text.late.utflpk")))
 #define UTFLPK_CONST __attribute__((aligned(4), section(".rodata.utflpk_in_text")))
@@ -1010,12 +1076,12 @@ UTFLPK_TEXT void utflPkCollect(CtrTextureCache* cache, bool drop) {
 #endif
 }
 
-// ===[ change utflowey: the dialogue's code, read in the hidden room load ]===
+// ===[ utflowey: the dialogue's code, read in the hidden room load ]===
 // Where the bytecode lives on file (the Old models), a code entry's group is read the first time it runs
 // (DataWin_loadCodeBytes). The first textbox after the game starts runs the dialogue scripts, about 190 KB of bytecode
-// (SCR_TEXT alone 146 KB), read in that Step: 38 ms on Azahar, a 57-64 ms Step on the Old 3DS and 2DS (tour r17:
+// (SCR_TEXT alone 146 KB), read in that Step: 38 ms on Azahar, a 57-64 ms Step on the Old 3DS and 2DS (seen at
 // room_flowey_regret's first line, reached straight from the start by obj_time's Step; the first textbox of each
-// fresh tour session in tundra_sansroom, water_friendlyhub and fire_multitile). The room plan's scene code misses them,
+// fresh session in tundra_sansroom, water_friendlyhub and fire_multitile). The room plan's scene code misses them,
 // since its recordings had them in memory from earlier rooms. So at each room load, before the original (the prefetch
 // wrap above), the entries named here that aren't in memory are read as their first run would read them; nothing
 // evicts bytecode, so from the first room load after startup on they stay, and later room loads look at nothing.
@@ -1078,20 +1144,20 @@ UTFLPK_TEXT void utflDialogueCode(Runner* runner) {
                 all ? utflDlgNone : utflDlgShort);
     }
 }
-// ===[ change utflowey R4: a whole set's room load gets the time its big pages need ]===
+// ===[ utflowey R4: a whole set's room load gets the time its big pages need ]===
 // Item 5 gives a scene's whole set (or the start rule A keeps) UTSTALL_WHOLE_NANOS past the base deadline, and the room
 // load's last pass reads a page's tiles from its cache file only if its estimate, 45 ms plus 1 ms a KB, fits what is
 // left. Page 14 of the Omega Flowey fight (Flowey's body, 64 tiles, 4.1 MB) never fits 2.5 s, so with UNDERTALE Old's
 // 24.3 MB budget (ctr_memory.c, 1a) and no packed copy of it, its tiles came from the SD card in the fight's first
-// phases, in play (Azahar s4 run: 57 SD tiles in play against 23). Tile by tile it takes about 1.35 s on the o3DS
+// phases, in play (Azahar: 57 SD tiles in play against 23). Tile by tile it takes about 1.35 s on the o3DS
 // (21 ms a tile). So the room load of a scene with a whole set runs to UTFL_R4_NANOS past the deadline it was given
-// (maintainer, 10-20/10-21: a longer load at a transition is fine where it buys smooth play). The passes still stop once the
+// (a longer load at a transition is fine where it buys smooth play). The passes still stop once the
 // set is in, at the budget less the headroom, or at the linear floor; a room with nothing left to read takes no longer.
-// The round-16 wrap keeps its bytes as usFinish7 (tools/analysis/check_utflowey_wrap_move.py). Sections of its own,
+// The prefetch wrap keeps its bytes as usFinish7 (tools/analysis/check_utflowey_wrap_move.py). Sections of its own,
 // last in late_reserve.ld's lists, so that nothing linked before them moves.
 #define UTFLR4_TEXT __attribute__((noinline, section(".text.late.utflr4")))
 #define UTFLR4_CONST __attribute__((section(".rodata.utflr4_in_text")))
-// The Old models only (review decision 2026-10-25: 1a + R4 for UNDERTALE Old); New passes the deadline on as it was.
+// The Old models only (for UNDERTALE); New passes the deadline on as it was.
 #ifdef CTRPORT_TARGET_O3DS
 #define UTFL_R4_NANOS (3000ull * 1000000ull)
 #else
@@ -1125,17 +1191,17 @@ UTFLR4_TEXT void utflR4Finish(CtrTextureCache* cache, uint64_t deadline, uint32_
             (double) (nowNanos() - start) / 1e6, (unsigned) tiles, (unsigned) (cache->residentBytes / 1024));
 }
 
-// ===[ change utflowey: a whole set that fits the budget itself comes in whole (full-resolution Omega Flowey) ]===
-// Rule A (item 5, usWholeFits) brings in the start of a scene's set that fits the budget less UTSTALL_WHOLE_HEADROOM
+// ===[ utflowey: a whole set that fits the budget itself comes in whole (full-resolution Omega Flowey) ]===
+// Rule A (usWholeFits) brings in the start of a scene's set that fits the budget less UTSTALL_WHOLE_HEADROOM
 // (4 MB), the room left for tiles outside the set. The Omega Flowey fight's set is 132 tiles, 24.5 MB at full
-// resolution: with UNDERTALE Old's 26.3 MB budget (ctr_renderer.c's reserve, ctr_memory.c's 1a) rule A cut it at
+// resolution: with UNDERTALE Old's 26.3 MB budget (ctr_renderer.c's reserve, ctr_memory.c) rule A cut it at
 // about 22 MB, and the rest came in during the fight, evicting and reloading tiles (548 reloads at 20.3 MB). When rule
-// A cut a set that fits the budget itself, the room load brings it all in: the R4 wrap above marks every tile of the
+// A cut a set that fits the budget itself, the room load brings it all in: the wrap above marks every tile of the
 // set (us.wholeCount) and runs the room load with the budget raised by the headroom, so that making room, the marks
 // and the passes stop at the budget itself; the linear floor still applies. The pages the set's tiles are on are
 // learnt first, as usRoomLoadFinish does for the start rule A kept, so that each tile counts at its format's size
-// (usTileBytes's rules, repeated). UNDERTALE Old only: a room whose set rule A didn't cut is left alone. review decision
-// 2026-10-26 (flowfull review, option c). Only what loads when changes, never what is drawn.
+// (usTileBytes's rules, repeated). UNDERTALE Old only: a room whose set rule A didn't cut is left alone.
+// Only what loads when changes, never what is drawn.
 #ifndef CTRPORT_TARGET_O3DS
 UTFLR4_TEXT bool utflWholeAll(CtrTextureCache* cache) {
     (void) cache;
@@ -1186,14 +1252,14 @@ UTFLR4_TEXT bool utflWholeAll(CtrTextureCache* cache) {
 }
 #endif
 
-// ===[ change utflowey2: packed copies in spare linear memory (option 4; UNDERTALE Old only): removed 11-11 ]===
+// ===[ CTRPORT_PKLIN: packed copies in spare linear memory (UNDERTALE Old only): removed ]===
 // The linear tier never ran on a console: it started only when the heap's packed share was above 0, and the UNDERTALE
-// Old split (20/38) leaves the heap at exactly the game's need, so the share is 0 on every Old 3DS (review decision 11-11,
-// letterdraw notes, "The utflowey2 linear tier on Old"). What is left are the five names the shared
-// files and z_utstall.c's own calls reach through the CTR_PKLIN_* names (ctr_textures.h, ctr_texture_pack.h,
-// ctr_wrap_chain.h), each a straight forward to the call it stood in for. They stay so that every existing caller
-// compiles as before: only its call's target moves. noipa: a caller in this file compiles as against an outside
-// function, as it did. CTRPORT_PKLIN itself stays: freewins L1 (ctr_memory.c, z_utstall_l2.c) keys on it.
+// Old split (20/38) leaves the heap at exactly the game's need, so the share is 0 on every Old 3DS. What is left are
+// the five names the shared files and z_utstall.c's own calls reach through the CTR_PKLIN_* names
+// (ctr_textures.h, ctr_texture_pack.h, ctr_wrap_chain.h), each a straight forward to the call it stood in for.
+// They stay so that every existing caller compiles as before: only its call's target moves. noipa: a caller in
+// this file compiles as against an outside function, as it did. CTRPORT_PKLIN itself stays: ctr_memory.c and
+// z_utstall_l2.c key on it.
 #if defined(CTRPORT_PKLIN)
 #ifndef CTRPORT_TARGET_O3DS
 #error "CTRPORT_PKLIN is for UNDERTALE Old builds only"
@@ -1226,18 +1292,17 @@ UTFL2_ENTRY uint32_t CtrAudioSystem_chainPklin(uint32_t bytes) {
 UTFL2_ENTRY void CtrPkLin_keepPlanned(CtrTextureCache* cache, uint32_t room) {
     usKeepPlanned(cache, room);
 }
-#line 1781
 #endif
 #endif
 
-// ===[ change omegaflowey sfxshed: a whole set's room load sheds cached sound effects at the linear floor (Old only) ]===
+// ===[ sfxshed: a whole set's room load sheds cached sound effects at the linear floor (Old only) ]===
 // The room load's passes (ctr_textures.c) stop at the linear floor (LINEAR_FLOOR_BYTES free) without shedding anything,
 // while the floor keeper in play sheds the cached sound effects first, as they are the quicker to load again. After a
 // long session the sound cache holds more linear memory, so a whole set whose tiles fit the texture budget came in short:
-// the Omega Flowey fight room entered a second time (sweep ut_flowey then ut_flowey6, Azahar Old and o2ds alike) loaded
+// the Omega Flowey fight room entered a second time (Azahar Old and Old 2DS alike) loaded
 // 66 of its 73 missing tiles with 4.33 MB of cached sounds (1.57 MB on the first entry: 44 of 44), and the 7 left came
 // from the SD card in play, one each at their first draw (27-47 ms frames, a held image each). So once usFinish7 is done
-// with a whole set (item 5), the set's tiles still missing are sorted by what the passes would do with them again:
+// with a whole set, the set's tiles still missing are sorted by what the passes would do with them again:
 // the set's missing tiles are marked as usRoomLoadFinish marks them, and CtrTextures_shedWalk (ctr_textures.c, beside the
 // passes) goes through what the passes would load with memory no object, with their own page and tile conditions in their
 // own order: the budget's 4 MiB headroom past pass 0 and its stop, a page's retry frame, the sources, pass 2's estimate of
@@ -1248,8 +1313,8 @@ UTFL2_ENTRY void CtrPkLin_keepPlanned(CtrTextureCache* cache, uint32_t room) {
 // return counts only the sounds). The chain's own list keeps the room's first 8 planned sounds; for this shed and its
 // passes every planned sound counts as just played (CtrAudioSystem_keepPlan, a plan too long to note: no shed), so a sound
 // the room is about to play stays cached, and what can't be shed around them stays missing, as without this code. The
-// budget, the passes and their checks are as before: the walk decides only whether to shed. UNDERTALE Old only: R4's call
-// goes here instead of usFinish7 (its only change, the decoded call target); every other build calls usFinish7 as before.
+// budget, the passes and their checks are as before: the walk decides only whether to shed. UNDERTALE Old only: the call
+// goes here instead of usFinish7; every other build calls usFinish7 as before.
 // Inside ENABLE_WAD16, as the rest of the file: DELTARUNE compiles it empty.
 #if defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS)
 #define SFXSHED_TEXT __attribute__((noinline, noipa, section(".text_sfxshed")))
@@ -1267,6 +1332,9 @@ void CtrTextures_shedWalk(const CtrTextureCache* cache, uint64_t deadline, const
 const uint8_t* UtSfx_planNow(uint32_t* count);
 void CtrAudioSystem_keepPlan(const uint8_t* plan, uint32_t count, uint64_t* played);
 void CtrAudioSystem_keepPlanEnd(const uint8_t* plan, uint32_t count, const uint64_t* played);
+#ifdef CTRPORT_STORYFILL
+bool CtrBootfast_storyActive(void);
+#endif
 // The set's tile at entry i, or null (a tile of a page whose grid isn't known can't be marked, as usRoomLoadFinish skips it).
 SFXSHED_TEXT static CtrTile* utshedTile(CtrTextureCache* cache, const uint8_t* entries, uint32_t i) {
     uint32_t entry;
@@ -1299,7 +1367,16 @@ SFXSHED_TEXT void utshedFinish(CtrTextureCache* cache, uint64_t deadline, uint32
     const uint8_t* scene = ours ? us.scene : nullptr;
     uint32_t count = ours ? us.wholeCount : 0;
     usFinish7(cache, deadline, nowTiles, otherTiles);
-    if (scene == nullptr || nowNanos() >= deadline) return;
+    // The whole set's passes ran to its own window, UTSTALL_WHOLE_NANOS past this deadline (usRoomLoadFinish),
+    // so the shed and its passes get that window too. Checked against the deadline alone, a set whose passes stopped at
+    // the floor after it shed nothing: the Omega Flowey fight in a long session (5 MB of cached sounds) loaded 34 of 40
+    // at D + 422 ms, and the 6 left came from the SD card in play.
+    uint64_t limit = deadline + UTSTALL_WHOLE_NANOS;
+    if (scene == nullptr || nowNanos() >= limit) return;
+#ifdef CTRPORT_STORYFILL
+    // Storyfill deliberately skips the whole-set passes; leave its missing tiles for the fill-in.
+    if (CtrBootfast_storyActive()) return;
+#endif
     RoomPlanScene s;
     memcpy(&s, scene, sizeof(s));
     if (count > s.tileCount) count = s.tileCount;
@@ -1325,17 +1402,17 @@ SFXSHED_TEXT void utshedFinish(CtrTextureCache* cache, uint64_t deadline, uint32
     uint64_t eligible = 0;
     uint32_t eligibleTiles = 0;
     bool ofSet = false;
-    CtrTextures_shedWalk(cache, deadline, entries, count, &eligible, &eligibleTiles, &ofSet);
+    CtrTextures_shedWalk(cache, limit, entries, count, &eligible, &eligibleTiles, &ofSet);
     uint32_t freeBytes = linearSpaceFree();
     uint32_t planCount = 0;
     const uint8_t* plan = UtSfx_planNow(&planCount);
-    // None of the set's tiles would load, or linear memory is enough for what would: the budget, the time or a retry frame
-    // stopped the passes, not the floor. Or the room's sounds can't all be kept. Nothing is shed.
-    if (!ofSet || freeBytes >= (uint64_t) SFXSHED_FLOOR + eligible || planCount > SFXSHED_PLAN_MAX) {
+    // Nothing to gain, no safe way to keep the room's sounds, or the walk used up the window. Don't evict sounds
+    // for a rerun we can no longer start.
+    uint64_t start = nowNanos();
+    if (!ofSet || freeBytes >= (uint64_t) SFXSHED_FLOOR + eligible || planCount > SFXSHED_PLAN_MAX || start >= limit) {
         utshedUnmark(cache, entries, count, mine);
         return;
     }
-    uint64_t start = nowNanos();
     uint32_t ask = (uint32_t) ((uint64_t) SFXSHED_FLOOR + eligible + SFXSHED_MARGIN - freeBytes);
     uint64_t played[SFXSHED_PLAN_MAX];
     CtrAudioSystem_keepPlan(plan, planCount, played);
@@ -1343,7 +1420,7 @@ SFXSHED_TEXT void utshedFinish(CtrTextureCache* cache, uint64_t deadline, uint32
     uint32_t after = linearSpaceFree();
     uint32_t freed = after > freeBytes ? after - freeBytes : 0;
     // Marked as usRoomLoadFinish marks them, so the passes take them as the room's (not drawn first).
-    if (freed > 0 && nowNanos() < deadline) __real_CtrTextures_roomLoadFinish(cache, deadline, nowTiles, otherTiles);
+    if (freed > 0 && nowNanos() < limit) __real_CtrTextures_roomLoadFinish(cache, limit, nowTiles, otherTiles);
     CtrAudioSystem_keepPlanEnd(plan, planCount, played);
     uint32_t left = utshedUnmark(cache, entries, count, mine);
     uint32_t loaded = tiles > left ? tiles - left : 0;
@@ -1353,7 +1430,7 @@ SFXSHED_TEXT void utshedFinish(CtrTextureCache* cache, uint64_t deadline, uint32
             (double) (nowNanos() - start) / 1e6, (unsigned) planCount);
 }
 #if defined(CTRPORT_TILENAMES) && defined(CTRPORT_TARGET_O3DS)
-// ===[ tilenames (change tilemiss, 2026-11-08): a log line for each tile a draw reads from the SD card ]===
+// ===[ tilenames: a log line for each tile a draw reads from the SD card ]===
 //
 // A tile that a draw finds missing is read on the game thread, in play (the "Textures: page ... from SD cache" line).
 // The plan can only take such a tile into the room load once it is named, so each one gets a line after the read: its
@@ -1536,7 +1613,7 @@ void CtrTilenames_ensureTiles(CtrTextureCache* cache, CtrPage* page, int32_t tx0
 #endif
 
 #if defined(ENABLE_WAD16)
-// ===[ bootahead (first update, change bootmask, review decision 11-07): the menu level's tiles behind the loading bar ]===
+// ===[ bootahead (first update): the menu level's tiles behind the loading bar ]===
 // The story's room load is the first of a boot (just after the loading bar, its picture still the full bar). It names
 // the menu's song to the music spare (z_bootahead.c, which works the menu's level out from the save files the way the
 // menu's Create does), and after its own set it loads the plan's tiles of that level's menu picture (room 3's scene

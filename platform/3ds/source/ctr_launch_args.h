@@ -138,4 +138,12 @@ void CtrLaunchArgs_describe(const CtrLaunchArgs* args, char* out, size_t size);
 // How many MB of the run's files go to the PC at the end: 0 unless --send-files, --autoshot or --statehash.
 int CtrLaunchArgs_sendFilesMB(const CtrLaunchArgs* args);
 
+#ifdef CTRPORT_ROW_SETTINGS
+// The argument remains in the loader's argv storage for the session.
+const char* CtrLaunchArgs_settingsBlob(void);
+bool CtrRowSettings_install(const char* blob);
+const char* CtrRowSettings_text(size_t* size);
+unsigned CtrRowSettings_keyCount(void);
+#endif
+
 #endif

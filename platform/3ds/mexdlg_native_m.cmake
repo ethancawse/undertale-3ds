@@ -1,5 +1,5 @@
 # Native-M writer adapter, included directly by CMakeLists.txt.
-# Dev and release default ON (review MF-4); cached overrides remain valid.
+# Dev and release default ON; cached overrides remain valid.
 option(CTRPORT_MEXDLG_NATIVE_M "Native writer M escape with checked ordered stores" ON)
 if(CTRPORT_MEXDLG_NATIVE_M AND CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
     get_target_property(mexdlg_native_delegate ctrport C_COMPILER_LAUNCHER)

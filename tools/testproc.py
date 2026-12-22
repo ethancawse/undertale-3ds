@@ -2,9 +2,9 @@
 
 subprocess.run(..., capture_output=True, timeout=N) kills only the process it started. When that process started
 children of its own (bash starting python, a launcher starting a compiler), a child still holding the pipe keeps
-run()'s second wait (communicate after the kill) open for as long as the child lives. integrate21 found one such
-child that never ran (created suspended on a loaded machine): the release suite then sat for hours
-(test_build_python ...survives_empty_path, 11-12).
+run()'s second wait (communicate after the kill) open for as long as the child lives. If one such
+child never runs (created suspended on a loaded machine), the release suite sits for hours
+(seen in test_build_python ...survives_empty_path).
 
 What run() does differently, to bound every wait:
 - Output goes to temporary files, never pipes, so nothing a child inherits can hold the call open.
@@ -51,9 +51,9 @@ KILL_WAIT = 10  # seconds the killed process gets to exit before run() gives up 
 
 # Timeouts by class. A test timeout is a hang detector, not a speed gate: the tree kill above makes a generous one
 # free when the test passes. Each class is one constant so it comes back down in one edit.
-# BASH_TIMEOUT: tests that start bash, which starts python (and sometimes more). Sized 11-12 to a loaded machine
-# (900-1,900 live python.exe) where one python CreateProcess took 0.5-10.3 s; the old 10-30 s limits failed there
-# with nothing wrong. Once a python start is back under 1 s (toolfix launch_chain lands), set it to 30.
+# BASH_TIMEOUT: tests that start bash, which starts python (and sometimes more). Sized for a loaded machine
+# (900-1,900 live python.exe) where one python CreateProcess took 0.5-10.3 s; limits of 10 to 30 s failed there
+# with nothing wrong. Once a python start is back under 1 s, set it to 30.
 BASH_TIMEOUT = 120
 # A process start slower than this prints one line to stderr (it never fails the test), so a generous timeout
 # cannot hide the next slowdown: the line says what is slow while the tests still pass.

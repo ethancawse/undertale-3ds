@@ -1,21 +1,18 @@
 """Link-free N handover sequences; host service spies, no native OS/SD/GPU proof.
 
 This supplemental audit uses the E-prime renderer's APT and screenshot/notice
-prefix, with the unchanged N helper. It never invokes a 3DS compiler or build.
+prefix with the current handover helpers. It never invokes a 3DS compiler or build.
 """
 from pathlib import Path
 import hashlib,json,re,shutil,subprocess,sys,unittest
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from gameoverscreen_host_fixture import ROOT,SOURCE,PRELUDE,body
+from gameoverscreen_host_fixture import ROOT,SOURCE,PRELUDE,QUICK_ROOM,body
 from gameoverscreen_frozen import FREEZE,frozen
 
 BASE='ecbcd6e1a4590f085a11dfd72286d22c9b096913'  # read from committed excerpts (gameoverscreen_frozen)
 assert BASE==FREEZE
-HELPER_SHA='62448c29dd2ad1b56d7b875b81dfb6e3ad8f7d480c0b95f40c731cd4caf59f3b'
 
-def fixture(mutant=None):
-    go=(SOURCE/'ctr_gameoverscreen.inc').read_text()
-    assert hashlib.sha256((SOURCE/'ctr_gameoverscreen.inc').read_bytes()).hexdigest()==HELPER_SHA
+def fixture(go, mutant=None):
     renderer=frozen('ctr_renderer.c')
     text=PRELUDE.replace('bool displayDirty,inFrame,bottomYielded;',
         '''bool displayDirty,inFrame,bottomYielded,bottomBacklightOff;
@@ -37,7 +34,7 @@ enum {APTHOOK_ONSUSPEND,APTHOOK_ONRESTORE,APTHOOK_ONWAKEUP};
 static bool gfxIsWide(void){return false;}
 static void leaveWideMode(void){abort();}
 static void goResolve(Runner* r){(void)r;abort();}
-static void goEnter(CtrRenderer* r){(void)r;abort();}
+static void CtrGameover_prepare(CtrRenderer* r){(void)r;abort();}
 static void CtrLayout_chain18(Renderer* r){(void)r;chainBegins++;}
 static void CtrDlgtop_begin(Renderer* r){(void)r;dlgtopBegins++;}
 static void configureScreens(CtrRenderer* r){configured++;r->displayDirty=false;}
@@ -46,17 +43,18 @@ static bool saveScreenshot(CtrRenderer* r,void* p,bool screens,bool player){
 static uint64_t osGetTime(void){return 10;}
 '''
     text+=body(renderer,'onAptEvent')+'\n'
-    # The frame's input take while N holds the screens (inputlate's link; 11-14 ruling 1).
+    # The frame's input take while N holds the screens (inputlate's link).
     text+='''static unsigned inputTakes;static const CtrDisplaySettings* takenDisplay;
 static void __real_CtrRenderer_chainDisplayInputlate(Renderer* r,const CtrDisplaySettings* s){
  (void)r;inputTakes++;takenDisplay=s;}
 '''
+    text+=QUICK_ROOM
     for name in ('CtrGameover_beginFrame','CtrGameover_display','CtrGameover_yield',
                  'CtrGameover_configure','CtrGameover_pendingRoom'):
         value=body(go,name)
         if mutant=='flags' and name=='CtrGameover_pendingRoom':
-            assert value.count('            go.flags = 0;')==1
-            value=value.replace('            go.flags = 0;','            /* mutation: flags retained */')
+            assert value.count('            go.flags &= GO_KEEP;')==1
+            value=value.replace('            go.flags &= GO_KEEP;','            /* mutation: flags retained */')
         if mutant=='restore' and name=='CtrGameover_pendingRoom':
             needle='            CtrRenderer_bsMoveGame(runner->renderer, false, go.display);'
             assert value.count(needle)==1
@@ -104,7 +102,8 @@ int main(void){
    CHECK(CtrScreens_game==1&&CtrScreens_gameGiven&&CtrScreens_onBottom);
    shotBegin(&r);CHECK(configured==0);
   }else{
-   CHECK(go.flags==0);CHECK(CtrScreens_game==original&&CtrScreens_gameGiven==given);
+   bool kept=destinations[dest]>=0; // the room exit (134) holds the Bottom (no title seen); a restart (-200) not
+   CHECK(go.flags==(kept?GO_KEEP:0));CHECK(CtrScreens_game==original&&CtrScreens_gameGiven==given);
    CHECK(restores==1&&restoreDisplay==0x135724&&r.displayDirty);
    CHECK(orderN==2&&order[0]=='r'&&order[1]=='d');CHECK(go.frame==-4&&!r.dlg.shown);
    CHECK(CtrScreens_onBottom==(original&&given));
@@ -124,9 +123,11 @@ class Handover(unittest.TestCase):
     def test_deferred_setup_and_handover_mutations(self):
         out=ROOT/'scratch/gameoverscreen-handover-host-r47';out.mkdir(parents=True,exist_ok=True)
         cc=shutil.which('gcc') or shutil.which('clang');self.assertTrue(cc)
+        helper=(SOURCE/'ctr_gameoverscreen.inc').read_bytes()
+        go=helper.decode('utf-8').replace('\r\n','\n')
         receipts=[]
         for arm in ('baseline','flags','restore','configure','dlgtop'):
-            source=out/(arm+'.c');source.write_text(fixture(None if arm=='baseline' else arm))
+            source=out/(arm+'.c');source.write_text(fixture(go, None if arm=='baseline' else arm))
             exe=source.with_suffix('.exe')
             p=subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-Wno-unused-function',
                 '-Wno-unused-variable','-Wno-unused-parameter','-Wno-misleading-indentation',
@@ -141,7 +142,7 @@ class Handover(unittest.TestCase):
             if arm=='baseline':self.assertEqual(json.loads(result.stdout)['sequence_cases'],80)
             receipts.append(dict(arm=arm,exit=result.returncode,stdout=result.stdout,stderr=result.stderr,
                                  source_sha256=hashlib.sha256(source.read_bytes()).hexdigest()))
-        (out/'results.json').write_text(json.dumps(dict(base=BASE,helper_sha256=HELPER_SHA,
+        (out/'results.json').write_text(json.dumps(dict(base=BASE,helper_sha256=hashlib.sha256(helper).hexdigest(),
             host_cases=80,mutants_killed=4,arms=receipts,product_builds=0,console_claim=False),indent=2)+'\n')
 
 if __name__=='__main__':unittest.main()

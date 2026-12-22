@@ -7,8 +7,8 @@
 // applet opens with it as the hint. The typed text then goes in the way PC delivers it, one character per step: the
 // character's key goes down (keyboard_check_pressed(vk_anykey)) with keyboard_lastchar set to it, and comes up on the
 // next step. The essay's own Step does the rest, so its timer, rating and Mettaton's replies are the game's. Cancel,
-// HOME and anything but OK type nothing, which is what the build did before. X and Z are refused in the applet with
-// the prompt's own "(No X or Z)": the game cannot take them (on PC they are confirm and cancel).
+// HOME and anything but OK type nothing. X and Z are refused in the applet with the prompt's own closing line, which
+// rules those two letters out: the game cannot take them (on PC they are confirm and cancel).
 //
 // The applet stops the game while it is open (libctru runs the same suspend and restore hooks as the HOME menu), so
 // the player gets unlimited thinking time, unlike PC. After feeding it, hold 15 frames then expire the game's alarm.
@@ -62,7 +62,7 @@ static const char kTestFile[] RO = "swkbd_test.txt";
 static const char kAppletMarker[] RO = "#applet";  // a test file starting with this opens the real applet
 static const char kFromTest[] RO = "test file";
 
-static char refusal[64] BSS;    // the prompt's last line, "(No X or Z)"
+static char refusal[64] BSS;    // the prompt's last line, which rules out the letters X and Z
 static uint16_t textPos BSS;
 static uint16_t textLen BSS;
 static int32_t capChars BSS;
@@ -80,7 +80,6 @@ static uint32_t essayId BSS;
 static char hint[200] BSS;      // the prompt, UTF-8 (the applet keeps 64 UTF-16 units)
 static bool resetDelta BSS;
 
-#line 85
 void __real_Runner_step(Runner* runner);
 void __real_CtrRenderer_endFrame(Renderer* renderer);
 
@@ -203,11 +202,7 @@ SLOT(takeText) CODE static void takeText(const char* source) {
     if (textLen != 0) phase = SWKBD_FEEDING;
 }
 
-// Keep the original 60 B entry so every existing late symbol retains its address.
-SLOT(finishFeed) CODE __attribute__((naked)) static void finishFeed(Runner*) {
-    __asm__("b essayendFinish\n.fill 14, 4, 0xe7f000f0\n");
-}
-#line 206
+static void finishFeed(Runner* runner);
 
 SLOT(feedStep) CODE static void feedStep(Runner* runner) {
     RunnerKeyboardState* kb = runner->keyboard;
@@ -286,11 +281,7 @@ SLOT(CTR_STEP_SWKBD) CODE void CTR_STEP_SWKBD(Runner* runner) {
     __real_Runner_step(runner);
 }
 
-// Keep the original 208 B entry, including its unexecuted tail (same size on Old and New).
-SLOT(openKeyboard) CODE __attribute__((naked)) static void openKeyboard(void) {
-    __asm__("b essayendOpen\n.fill 51, 4, 0xe7f000f0\n");
-}
-#line 301
+static void openKeyboard(void);
 
 SLOT(CTR_ENDFRAME_SWKBD) CODE void CTR_ENDFRAME_SWKBD(Renderer* renderer) {
     CTR_ENDFRAME_AFTER_SWKBD(renderer);
@@ -302,7 +293,7 @@ SLOT(CTR_ENDFRAME_SWKBD) CODE void CTR_ENDFRAME_SWKBD(Renderer* renderer) {
 // therefore reaches the original finish path, without changing the game's alarm. No new data or BSS.
 #define ESSAYEND __attribute__((used, noinline, section(".text.late.essayend")))
 
-ESSAYEND static void essayendFinish(Runner* runner) {
+ESSAYEND static void finishFeed(Runner* runner) {
     if (heldKey != 0) RunnerKeyboard_simulateRelease(runner->keyboard, heldKey);
     heldKey = 0;
     runner->keyboard->lastChar[0] = 0;
@@ -322,7 +313,7 @@ ESSAYEND static void essayendFinish(Runner* runner) {
     if (essay->alarm[0] > 1) essay->alarm[0] = 1;
 }
 
-ESSAYEND static void essayendOpen(void) {
+ESSAYEND static void openKeyboard(void) {
     phase = SWKBD_IDLE;
     logInfo(logOpen, (unsigned long) essayId, (int) capChars);
     SwkbdState swkbd;

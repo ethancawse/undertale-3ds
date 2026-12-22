@@ -1,7 +1,6 @@
 #include "ctr_release_branding.h"
-#include "ctr_r216_ut.h" // R216: UNDERTALE only (R216_PICK, R216_UT)
-#line 2
-#define CtrExitFiles_labExit R216_PICK(CtrSaveguard_exit, CtrExitFiles_labExit) // R216b: the crash exit settles the saves first (file end)
+#include "ctr_r216_ut.h" // UNDERTALE only (R216_PICK, R216_UT)
+#define CtrExitFiles_labExit R216_PICK(CtrSaveguard_exit, CtrExitFiles_labExit) // the crash exit settles the saves first (file end)
 // Lab mode: unattended test runs on the consoles that end cleanly whatever happens, and hand the console back to
 // the lab host, which waits for the next .3dsx, so overnight tests need nobody to press a button.
 //
@@ -52,15 +51,15 @@
 // The exception handler itself can only be tried on a console.
 #include "ctr_lab.h"
 #include "ctr_exit.h"
-#line 52
-#define svcSleepThread R216_PICK(CtrArgcrash_labSleep, svcSleepThread) // R216b: a sleep for good lets go of the painter claim (file end)
+#define svcSleepThread R216_PICK(CtrArgcrash_labSleep, svcSleepThread) // a sleep for good lets go of the painter claim (file end)
 #include <3ds.h>
 #include <stdlib.h>
 #include <string.h>
 #define LabProto_append R216_PICK(CtrSaveguard_labAppend, LabProto_append) // R216b2: the claimer's first report line starts the claim's clock
 #include "ctr_hbldr.h"
 #include "ctr_lab_proto.h"
-R216_UT(void CtrLab_entryWrap(ERRF_ExceptionInfo* info, CpuRegisters* regs) __attribute__((noreturn)); void CtrLab_guardWake(long long ns);) // R216b4 (file end)
+void CtrLab_entryWrap(ERRF_ExceptionInfo* info, CpuRegisters* regs) __attribute__((noreturn));
+R216_UT(void CtrLab_guardWake(long long ns);) // R216b4 (file end)
 #define REPORT_SIZE 8192
 #define WORK_STACK_SIZE (16 * 1024)
 #define MAIN_ENTRY_STACK_SIZE 512
@@ -504,7 +503,7 @@ bool CtrLab_start(const CtrLabConfig* config) {
     LightEvent_Init(&leaveEvent, RESET_STICKY);
     active = true;
     // The main thread's handler is also the one for threads without their own.
-    threadOnException(R216_PICK(CtrLab_entryWrap, entryHandler), mainEntryStack + sizeof(mainEntryStack), WRITE_DATA_TO_HANDLER_STACK);
+    threadOnException(CtrLab_entryWrap, mainEntryStack + sizeof(mainEntryStack), WRITE_DATA_TO_HANDLER_STACK);
     fallbackThread = threadCreate(fallbackMain, NULL, FALLBACK_STACK_SIZE, GUARD_PRIORITY, -2, true);
     guardThread = threadCreate(guardMain, NULL, GUARD_STACK_SIZE, GUARD_PRIORITY, -2, true);
     atexit(onExit);
@@ -529,7 +528,7 @@ void CtrLab_runThread(void (*entry)(void*), void* arg) {
         return;
     }
     u8 area[THREAD_ENTRY_STACK_SIZE] __attribute__((aligned(8)));
-    threadOnException(R216_PICK(CtrLab_entryWrap, entryHandler), area + sizeof(area), WRITE_DATA_TO_HANDLER_STACK);
+    threadOnException(CtrLab_entryWrap, area + sizeof(area), WRITE_DATA_TO_HANDLER_STACK);
     entry(arg);
     // The area goes with this frame; the main thread's handler covers the rest of the thread's life.
     threadOnException(NULL, NULL, NULL);
@@ -538,6 +537,11 @@ void CtrLab_runThread(void (*entry)(void*), void* arg) {
 
 void CtrLab_setExitNote(const char* note) {
     exitNote = note;
+}
+
+__attribute__((noinline, section(".text_exitsafe_exit"))) void CtrLab_holdErrorScreen(void) {
+    // Reuse the exit claim so the lab guard leaves the acknowledged screen alone.
+    (void) claim();
 }
 
 void CtrLab_exiting(int seconds) {
@@ -594,11 +598,11 @@ void CtrLab_crashTest(const char* kind) {
 static const char* const relprepLabLegacy
     __attribute__((used, section(".rodata.late.relprep"))) = "\n=== ctrport lab: ";
 
-// o2crash (2026-10-22): the guard's one-second sleep, and what it does on waking when the process is already being
+// o2crash: the guard's one-second sleep, and what it does on waking when the process is already being
 // torn down. libctru's __libctru_exit unmaps the heap (where threadCreate put this thread's stack and
 // CtrLab_runThread's handler area) before svcExitProcess. A guard that wakes in between faults on its first stack
-// write, and Luma3DS, finding the thread's handler stack unmapped, shows its crash screen instead (o2DS dump
-// 00000002: guardMain, data abort writing at sp 0x08012058, after a clean "Exit: done"). So after the sleep the
+// write, and Luma3DS, finding the thread's handler stack unmapped, shows its crash screen instead (Old 2DS dump:
+// guardMain, data abort writing at sp 0x08012058, after a clean "Exit: done"). So after the sleep the
 // guard asks the kernel about its own stack page, in registers only, and parks for good in the kernel if the page
 // is gone; process exit ends it there. It touches no stack and keeps r4-r11 (r4/r5 via CtrLab_guardSave).
 // docs/3ds-hardware.md, "A thread that wakes after libctru unmaps the heap crashes the console".
@@ -630,15 +634,15 @@ __asm__(
     "    .size CtrLab_guardSleep, . - CtrLab_guardSleep\n"
     "    .previous\n");
 
-// leavekeep (change credfix, 2026-10-27): points hb:ldr at the lab host. own: for a thread that ends the run itself
+// leavekeep: points hb:ldr at the lab host. own: for a thread that ends the run itself
 // through _exit, without newlib's exit and its atexit handlers (ctr_exit_files.c's filesRecover when the exit's file
 // batch stalls): it takes the leave first and says "--after <exit note>" as onExit would, so the main thread's
-// onExit, should it still run, can't point hb:ldr at the Homebrew Launcher (aptShouldClose) or race this one. The
-// o2DS's et3 row (2026-10-27 11:48) fell back to the Homebrew Launcher after exactly such an exit. A lab leave already
+// onExit, should it still run, can't point hb:ldr at the Homebrew Launcher (aptShouldClose) or race this one. An
+// Old 2DS fell back to the Homebrew Launcher after exactly such an exit. A lab leave already
 // in progress keeps its own target. Not own: "--after died" again, unless a leave is under way. CtrLab_start's
 // "died" target never reached hb:ldr in a release build: z_argcrash.c's CtrHbldr_setNext wrap drops every target
-// until CtrMemory_markGameThread has seen lab mode (realLabMode), which main calls after CtrLab_start; the lab host's
-// log showed 0 "after died" in 391 starts. z_leavekeep.c calls this on the main loop's first CtrLab_poll.
+// until CtrMemory_markGameThread has seen lab mode (realLabMode), which main calls after CtrLab_start, so "after
+// died" never reached the lab host. z_leavekeep.c calls this on the main loop's first CtrLab_poll.
 // active, exitNote and leaver are read through plain pointers: a volatile read here makes GCC name a temporary,
 // which renumbers crashMain's switch table (CSWTCH.110) and fails check_layout --full; so does a ?: here.
 __attribute__((noinline, section(".text.leavekeep_late"))) void CtrLab_aimHost(bool own) {
@@ -660,21 +664,19 @@ __attribute__((noinline, section(".text.leavekeep_late"))) void CtrLab_aimHost(b
     CtrHbldr_setNext(hostPath, args, 3);
 }
 
-#ifdef ENABLE_WAD16 // R216b..R216b4: UNDERTALE only (ctr_r216_ut.h)
-#line 659
-// R216b (change auditfixe2, c26rev2 R216 and R216b). The three renames on this file's line 2, the line after #line 52 and
-// the line before ctr_hbldr.h's include (before the includes that declare them, so the declarations are renamed with
-// the calls, and GCC's call graph keeps its shape: a callee changed or added in a body reorders this file's output):
+#ifdef ENABLE_WAD16 // UNDERTALE only (ctr_r216_ut.h)
+// The three renames at this file's top (before the includes that
+// declare them, so the declarations are renamed with the calls, and GCC's call graph keeps its shape: a callee changed or added in a body reorders this file's output):
 //  - svcSleepThread is CtrArgcrash_labSleep (z_argcrash.c's end), which sleeps the same way. A sleep of a second or
 //    more lets go of the crash screen's painter claim if this thread holds it: standAside's and CtrLab_poll's sleeps
-//    for good (R216 finding 1: a thread that held the claim, then faulted while another thread was leaving, kept it
+//    for good (a thread that held the claim, then faulted while another thread was leaving, would keep it
 //    for good, and the thread that left could only light the screens); fallbackMain's never holds it.
 //  - CtrExitFiles_labExit is CtrSaveguard_exit (ctr_file_system.c's end): the saves queued before the fatal claim get
-//    up to their deadline to reach the card, then the exit as before (R216 finding 2; leave, standAside, fallbackMain).
+//    up to their deadline to reach the card, then the exit as before (leave, standAside, fallbackMain).
 //  - LabProto_append is CtrSaveguard_labAppend (ctr_file_system.c's end), which asks the claim's clock
 //    (CtrLab_claimMark, below), then appends as before: the claimer's own report fixes the clock early.
-// R216b4 (c26rev2 R216b3 finding 1; the ruling: a save queued before the fault gets 2 s from the claim itself,
-// and no write starts later). Each way in to a claim reads the clock first, a few instructions before its claim:
+// A save queued before the fault gets 2 s from the claim itself,
+// and no write starts later. Each way in to a claim reads the clock first, a few instructions before its claim:
 // claim() itself can't change (it is inlined into its callers, and the exception handler's starts with it), so the
 // entries are wrapped instead, each a trampoline below that reads the clock (CtrLab_entryMark) and goes on:
 //  - the exception handler: both threadOnException registrations name CtrLab_entryWrap in place of entryHandler (the
@@ -689,9 +691,9 @@ __attribute__((noinline, section(".text.leavekeep_late"))) void CtrLab_aimHost(b
 // before the claim's compare-exchange. The claimer's own read is kept (it sees no claim yet), so the latest is no
 // earlier than its read, a few instructions before its claim: the latest of them, not the earliest, so another
 // thread's older read (a thread that read the clock and never claimed, the guard's pass a second ago) can't cut the
-// claimer's 2 s short. No look by an observer counts any more: R216b3's labClearAt, the last clock seen by any
-// CtrLab_fatalAt before the claim, could be seconds old at the claim (a card write stalled before the fault), and
-// dropped a save queued before it (c26rev2's production_stale fixture).
+// claimer's 2 s short. No look by an observer counts: the last clock seen by any
+// CtrLab_fatalAt before the claim could be seconds old at the claim (a card write stalled before the fault), and
+// would drop a save queued before it.
 // labFatalAt: the fatal claim's clock: 0 before the claim, then labEntryAt in svcGetSystemTick() >> 18 (about 1 ms:
 // 1,023 a second; odd, at most 1 early, never 0), fixed by the first CtrLab_fatalAt after the claim (the claimer's
 // report, a save's stamp, the writer, the crash screen; compare-exchange from 0). It reads leaver with an acquire load
@@ -758,7 +760,8 @@ __asm__(
     "    .type __wrap_CtrLab_fail, %function\n"
     "__wrap_CtrLab_fail:\n"
     "    push {r0, r1, r2, lr}\n"
-    "    bl CtrLab_entryMark\n"
+    "    mov r2, lr\n"
+    "    bl CtrLab_postFailure\n"
     "    pop {r0, r1, r2, lr}\n"
     "    b __real_CtrLab_fail\n"
     "    .size __wrap_CtrLab_fail, . - __wrap_CtrLab_fail\n"
@@ -780,11 +783,46 @@ __asm__(
     "    .size CtrLab_guardWake, . - CtrLab_guardWake\n"
     "    .previous\n");
 
-// The exception handler's trampoline, as the three above. In C (naked: no code of GCC's own), so that entryHandler is
+#else
+__asm__(
+    "    .pushsection .text_exitsafe_fatal,\"ax\",%progbits\n"
+    "    .arm\n"
+    "    .align 2\n"
+    "    .global __wrap_CtrLab_fail\n"
+    "    .type __wrap_CtrLab_fail, %function\n"
+    "__wrap_CtrLab_fail:\n"
+    "    push {r0, r1, r2, lr}\n"
+    "    mov r2, lr\n"
+    "    bl CtrLab_postFailure\n"
+    "    pop {r0, r1, r2, lr}\n"
+    "    b __real_CtrLab_fail\n"
+    "    .size __wrap_CtrLab_fail, . - __wrap_CtrLab_fail\n"
+    "    .popsection\n");
+#endif
+
+__attribute__((noipa, used, section(".text_exitsafe_fatal"))) void CtrLab_postFailure(
+    const char* kind, const char* detail, uintptr_t caller) {
+    (void)kind;
+    (void)detail;
+    CtrExit_postWorkerCrash(CTR_WORKER_ABORT, caller, 0, 0);
+    R216_UT(CtrLab_entryMark();)
+}
+
+__attribute__((noipa, used, section(".text_exitsafe_fatal"))) void CtrLab_postException(
+    const ERRF_ExceptionInfo* info, const CpuRegisters* regs) {
+    enum CtrWorkerFatal kind = CTR_WORKER_UNDEFINED;
+    if (info->type == ERRF_EXCEPTION_DATA_ABORT) kind = CTR_WORKER_DATA;
+    else if (info->type == ERRF_EXCEPTION_PREFETCH_ABORT) kind = CTR_WORKER_PREFETCH;
+    else if (info->type == ERRF_EXCEPTION_VFP) kind = CTR_WORKER_VFP;
+    const uintptr_t far = kind == CTR_WORKER_DATA || kind == CTR_WORKER_PREFETCH ? info->far : 0;
+    CtrExit_postWorkerCrash(kind, regs->pc, regs->lr, far);
+    R216_UT(CtrLab_entryMark();)
+}
+
+// The exception handler's trampoline is naked so entryHandler is
 // still a C reference of this file's, as it was the registrations': GCC keeps it, with the same code and statics in
 // the same order (with `used` in its place, GCC emits it earlier, and this file's statics move).
-__attribute__((naked, target("arm"), section(".text_labfatal"))) void CtrLab_entryWrap(
+__attribute__((naked, target("arm"), section(R216_PICK(".text_labfatal", ".text_exitsafe_fatal")))) void CtrLab_entryWrap(
     __attribute__((unused)) ERRF_ExceptionInfo* info, __attribute__((unused)) CpuRegisters* regs) {
-    __asm__("push {r0, r1, r2, lr}\n\tbl CtrLab_entryMark\n\tpop {r0, r1, r2, lr}\n\tb %c0\n" : : "i"(entryHandler));
+    __asm__("push {r0, r1, r2, lr}\n\tbl CtrLab_postException\n\tpop {r0, r1, r2, lr}\n\tb %c0\n" : : "i"(entryHandler));
 }
-#endif

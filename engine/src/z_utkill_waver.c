@@ -10,6 +10,7 @@
 #if defined(ENABLE_WAD16)
 
 #include "aot/vm_aot.h"
+#include "ctr_waverbatch.h"
 #include "data_win.h"
 #include "instance.h"
 #include "log.h"
@@ -69,6 +70,10 @@ static const char utkWaverLogOn[] = "utkill: waving rows native\n";
 #define UTKW_MAX_ROWS 640
 bool CtrUtk_waverRows(Renderer* renderer, int32_t spriteIndex, int32_t subimg, float left, float width, uint32_t colour,
                       float alpha, int32_t n, const float* tops, const float* xs, const float* ys);
+#if defined(__3DS__) && defined(ENABLE_WAD16) && defined(CTRPORT_TWOCAM) && defined(CTRPORT_M0B)
+int32_t CtrM0b_utkWaverSplit(Renderer* renderer, int32_t spriteIndex, int32_t subimg, float left, float width,
+                             uint32_t colour, float alpha, int32_t n, const float* tops, const float* xs, const float* ys);
+#endif
 static float utkRowTop[UTKW_MAX_ROWS] UTK_BSS_W, utkRowX[UTKW_MAX_ROWS] UTK_BSS_W, utkRowY[UTKW_MAX_ROWS] UTK_BSS_W;
 #endif
 
@@ -82,11 +87,9 @@ static inline Instance* utkSelf(VMContext* ctx) {
 
 #define utkDigest UtFlames_waverDigest // z_utflames_waver.c's FNV-1a of the code bytes (freebytes: was a 72 B copy)
 uint32_t utkDigest(const uint8_t* bytes, uint32_t length);
-#line 91
 
 #define utkOperandVar UtFlames_waverOperandVar // z_utflames_waver.c's: the varID the Push.v/Pop.v operand at off names
 int32_t utkOperandVar(VMContext* ctx, const uint8_t* bytes, uint32_t off);
-#line 101
 
 static inline RValue* utkFind(Instance* inst, int32_t varID) {
     return IntRValueHashMap_findSlot(&inst->selfVars, varID);
@@ -235,6 +238,13 @@ static RValue utkWaver(VMContext* ctx, RValue* args, int32_t argCount) {
     // i starts at sprite_height and drops by 1 a row: fewer rows than the arrays hold when it is below their size.
     const bool batch = renderer != nullptr && (GMLReal) (UTKW_MAX_ROWS - 2) > i.real;
     int32_t rows = 0;
+#ifdef CTR_WAVER_LAB
+    CtrWaverRow* waveRows = nullptr;
+    if (renderer != nullptr && CtrWaver_mode == CTR_WAVER_BATCH) {
+        if (batch) waveRows = CtrWaver_collectSprite(renderer, spriteIndex, subimg);
+        else CtrWaver_fallback(CTR_WAVER_CAPACITY, renderer);
+    }
+#endif
 #endif
 
 #if defined(UTKW_PROF)
@@ -329,9 +339,22 @@ static RValue utkWaver(VMContext* ctx, RValue* args, int32_t argCount) {
         __asm__("" : "+m"(i));
     }
 #if defined(UTKW_BATCH)
+#ifdef CTR_WAVER_LAB
+    if (waveRows != nullptr) {
+        for (int32_t k = 0; k < rows; ++k)
+            waveRows[k] = (CtrWaverRow){ utkRowTop[k], 1.0f, utkRowX[k], utkRowY[k] };
+        if (rows != 0) CtrWaver_draw(renderer, spriteIndex, subimg, left, width, 1, colour, alpha, (unsigned) rows, waveRows);
+    } else
+#endif
     if (batch && !CtrUtk_waverRows(renderer, spriteIndex, subimg, left, width, colour, alpha, rows, utkRowTop, utkRowX,
                                    utkRowY)) {
-        for (int32_t k = 0; rows > k; k++)
+        // R19 (Split, Neon-X bit 14): the rows it leaves (all, none, or those after a refused bracket's head).
+        int32_t from = 0;
+#if defined(__3DS__) && defined(ENABLE_WAD16) && defined(CTRPORT_TWOCAM) && defined(CTRPORT_M0B)
+        from = CtrM0b_utkWaverSplit(renderer, spriteIndex, subimg, left, width, colour, alpha, rows, utkRowTop, utkRowX,
+                                    utkRowY);
+#endif
+        for (int32_t k = from; rows > k; k++)
             Renderer_drawSpritePartExt(renderer, spriteIndex, subimg, left, utkRowTop[k], width, 1.0f, utkRowX[k],
                                        utkRowY[k], 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, colour, alpha);
     }

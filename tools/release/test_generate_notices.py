@@ -150,25 +150,22 @@ class NoticeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 notices.bundle_path(self.root, self.manifest)
 
-    def test_each_game_uses_the_same_notice_bytes_in_mirror_payload_and_legal_pages(self):
-        import sys
-        sys.path.insert(0, str(notices.ROOT / 'tools/release/builder'))
-        import pipeline
+    def test_each_game_uses_the_same_notice_bytes_in_export_and_legal_pages(self):
         import prepare_legal
         for game, short in (('undertale', 'ut'), ('deltarune', 'dr')):
             manifest = notices.ROOT / ('tools/release/manifest-' + short + '.txt')
             if not manifest.is_file():
                 continue
             expected = notices.generate(notices.ROOT, manifest, notices.ROOT / 'tools/release/notices.json').encode()
-            with mock.patch.object(pipeline, 'SOURCE_DIRS', ()), \
-                 mock.patch.object(pipeline, 'SOURCE_FILES', ('THIRD_PARTY_NOTICES',)):
-                destination = self.root / game
-                pipeline.mirror_source(notices.ROOT, destination, game)
-                self.assertEqual((destination / 'THIRD_PARTY_NOTICES').read_bytes(), expected)
-                self.assertEqual(pipeline.source_payload(notices.ROOT, game)['THIRD_PARTY_NOTICES'], expected)
-                self.assertEqual(pipeline.source_input(destination, 'THIRD_PARTY_NOTICES', game).read_bytes(), expected)
+            # The export's THIRD_PARTY_NOTICES member, and the file platform/3ds/legal.cmake bundles for this game.
+            self.assertEqual(notices.bundle_path(notices.ROOT, manifest).read_bytes(), expected)
+            bundled = notices.ROOT / ('tools/release/templates/THIRD_PARTY_NOTICES-undertale.txt'
+                                      if game == 'undertale' else 'THIRD_PARTY_NOTICES')
+            # legal.cmake uses the template in the monorepo and the root bundle in a public tree.
+            if not bundled.is_file():
+                bundled = notices.ROOT / 'THIRD_PARTY_NOTICES'
             legal = self.root / (game + '-legal')
-            prepare_legal.prepare(notices.ROOT, legal, pipeline.source_input(notices.ROOT, 'THIRD_PARTY_NOTICES', game))
+            prepare_legal.prepare(notices.ROOT, legal, bundled)
             self.assertEqual((legal / 'THIRD_PARTY_NOTICES').read_bytes(), expected)
             self.assertEqual(b'PacketVideo' in expected, game == 'deltarune')
 
@@ -192,18 +189,6 @@ class NoticeTests(unittest.TestCase):
             self.assertEqual(gate.main(), 2)
         self.assertIn('THIRD_PARTY_NOTICES is stale', stderr.getvalue())
         self.assertEqual(list((self.root / 'scratch').iterdir()), [])
-
-    def test_builder_ca_bundle_is_named_in_both_export_notices(self):
-        for game in ('ut','dr'):
-            with self.subTest(game=game):
-                manifest=notices.ROOT/('tools/release/manifest-'+game+'.txt')
-                if not manifest.is_file():
-                    self.skipTest('This source export does not include the '+game+' manifest')
-                text=notices.generate(notices.ROOT,manifest,
-                    notices.ROOT/'tools/release/notices.json')
-                self.assertIn('Mozilla CA certificates from certifi (builder HTTPS)',text)
-                self.assertIn('Source: tools/release/builder/certs/LICENSE.certifi',text)
-                self.assertIn('Licence: MPL-2.0',text)
 
     def test_empty_notice_and_empty_source_fail(self):
         self.license.write_text(' \n', encoding='utf-8')

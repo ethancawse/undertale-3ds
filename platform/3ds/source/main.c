@@ -16,7 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-
+#include "silentaudit.h"
 #include "common.h"
 #include "data_win.h"
 #include "gettime.h"
@@ -32,7 +32,13 @@
 #include "vm.h"
 #include "vm_surface_readers.h"
 #include "cli/state_hash.h"
+#ifdef CTRPORT_M0REC
+#include "cli/m0rec.h"
+#endif
 #define CTRPORT_CTR_ARGUI_REDIRECT
+#if defined(CTRPORT_M0REC) || defined(CTRPORT_M0B)
+#include "ctr_battlesplit.h"
+#endif
 #include "ctr_aot_module.h"
 #include "ctr_audio_system.h"
 #include "ctr_benchmark.h"
@@ -57,10 +63,14 @@
 #include "ctr_apt_trace.h"
 #include "ctr_menu.h"
 #include "ctr_notice.h"
+#include "ctr_drop_notice.h"
 #include "ctr_data_version.h"
 #include "ctr_safe_save.h"
 #include "ctr_open_files.h"
 #include "ctr_renderer.h"
+#ifdef ENABLE_WAD16
+#include "ctr_layout.h"
+#endif
 #include "ctr_texture_pack.h"
 #include "ctr_textures.h"
 #include "ctr_texture_pack_screen.h"
@@ -70,7 +80,9 @@
 #include "ctrport_build_id.h" // CTRPORT_COMMIT_TEXT, generated on every build
 #include "ctr_release_branding.h"
 #include "ctr_fps_clock.h"
-#line 72
+#ifdef CTRPORT_STOREPACK_BOOT
+#include <dirent.h>
+#endif
 #include "drawskip_txt.h"       // bench/drawskip_<game>.txt: deep frame skip's Draw classes
 
 #define GAME_DIR CTRPORT_GAME_DIR
@@ -90,6 +102,21 @@ const char ctrportBuildId[CTRPORT_BUILD_ID_SIZE] = "\0" CTRPORT_COMMIT_TEXT;
 // How long the exit may take in lab mode before it counts as a hang.
 #define LAB_EXIT_SECONDS 40
 #define SETTINGS_PATH GAME_DIR "/settings.ini"
+#ifdef CTRPORT_STOREPACK_BOOT
+static char bootTrialRoot[64];
+static char bootTrialSaves[80];
+static char bootTrialSettings[80];
+static char bootTrialComplete[80];
+static bool bootTrialWarm;
+const char* CtrStorepackBoot_root(void) { return bootTrialRoot[0] != '\0' ? bootTrialRoot : nullptr; }
+const char* CtrStorepackBoot_settings(const char* path) {
+    return bootTrialRoot[0] != '\0' && strcmp(path, SETTINGS_PATH) == 0 ? bootTrialSettings : path;
+}
+#define BOOT_TRIAL_PATH(original, trial) (trial)
+#define BOOT_TRIAL_CODE __attribute__((noipa, section(".text_storepackboot")))
+#else
+#define BOOT_TRIAL_PATH(original, trial) (original)
+#endif
 // Test hooks for automated runs: a list of frame numbers to screenshot, and a
 // recorded input file in the desktop runner's --playback-inputs JSON format.
 #define AUTOSHOT_PATH GAME_DIR "/autoshot.txt"
@@ -279,6 +306,10 @@ static void moveBytecodeToCache(DataWin* dataWin, const char* dataWinPath) {
     const char* slash = strrchr(dataWinPath, '/');
     int dirLength = slash != nullptr ? (int) (slash - dataWinPath) : 0;
     char path[256];
+#ifdef CTRPORT_STOREPACK_BOOT
+    dataWinPath = bootTrialRoot;
+    dirLength = (int) strlen(bootTrialRoot);
+#endif
     int written = snprintf(path, sizeof(path), "%.*s/cache", dirLength, dataWinPath);
     if (0 > written || written >= (int) sizeof(path) - 16) return;
     mkdir(path, 0777);
@@ -300,6 +331,13 @@ static void flushBottomScreen(void) {
     CtrScreens_flushConsoleScreen(fb, (u32) w * h * 2);
 }
 
+#if defined(ENABLE_WAD16) // optkeep: whether the menu's published page stayed (after CtrRgb8_copyKept)
+void CtrRgb8_noteReclaim(const void* shown, size_t bytes, bool keepText);
+#define BLANK_RECLAIMED CtrRgb8_noteReclaim
+#else
+#define BLANK_RECLAIMED(shown, bytes, keepText) ((void) 0)
+#endif
+
 // Dialogue on the bottom screen (ctr_renderer.c) draws over the consoles' framebuffer, and a screenshot turns double
 // buffering back on (CtrPacer_shownFramebuffer). When the dialogue goes, the consoles move to the buffer on screen, made
 // single (BLANK_SINGLE; not the game's own screen after a move to the bottom, ctr_gpu_queue.c's end), with what the menu
@@ -308,30 +346,95 @@ static void flushBottomScreen(void) {
 void* CtrBlank_copyShown(void* to, const void* from, size_t bytes); // ctr_gpu_queue.c, dlgblank
 bool CtrBlank_dialogueShown(void* renderer);
 void CtrBlank_yieldBottom(void* renderer, bool yield);
-void CtrBlank_consolesSingle(gfxScreen_t screen, bool on); // ctr_gpu_queue.c, the end (bonepulse 11-09)
-#define BLANK_COPY CtrBlank_copyShown
+void CtrBlank_consolesSingle(gfxScreen_t screen, bool on); // ctr_gpu_queue.c, the end
+void* CtrRgb8_copyKept(void* to, const void* from, size_t bytes);
+#define BLANK_COPY CtrRgb8_copyKept
 #define BLANK_SHOWN CtrBlank_dialogueShown
 #define BLANK_YIELD CtrBlank_yieldBottom
 #define BLANK_SINGLE CtrBlank_consolesSingle
+#include "ctr_bottomrgb8.h"
+#define BLANK_BOTTOM_BPP() CtrRgb8_consoleBpp(GFX_BOTTOM)
+// Leave one blank row on either side of the strip. In the tilted LCD
+// framebuffer these keep its cache lines away from the writer's text.
+enum { LOG_CONSOLE_END = CTR_STATS_LIVE_ROW - 1 };
 #else
 #define BLANK_COPY memcpy
 #define BLANK_SHOWN CtrRenderer_dialogueShown
 #define BLANK_YIELD CtrRenderer_yieldBottomScreen
 #define BLANK_SINGLE gfxSetDoubleBuffering
+#define BLANK_BOTTOM_BPP() (gfxGetScreenFormat(GFX_BOTTOM) == GSP_RGB565_OES ? 2u : 0u)
+enum { LOG_CONSOLE_END = BOTTOM_CONSOLE_ROWS };
+#endif
+#if defined(ENABLE_WAD16)
+// Leave the console transition out of the pinned main body.
+__attribute__((noipa, optimize("Os"), section(".text_touchorig")))
 #endif
 static void reclaimBottomForConsoles(bool keepText) {
-    CtrLog_beginConsole();
+    // The page on screen is the one the consoles take, so the Bottom settles first: no swap owed, held or pending
+    // (CtrGpu_bottomDrained). Only a borrowed close can come here undrained (the menu's page, the game paused); the
+    // drained hand-back passes at once. 80 ms in 2 ms sleeps, as presentpub's retire; past that, said once by name.
+    bool CtrGpu_bottomDrained(void);
+    unsigned settled = 0;
+    while (!CtrGpu_bottomDrained() && 40 > settled++) svcSleepThread(2000000LL);
+    if (settled > 40) logWarn("Consoles: Bottom flip not shown after 80 ms; console page taken undrained\n");
+    void CtrLog_holdConsole(void);
+    CtrLog_holdConsole(); // the lock alone: never waits for the log writer's storage
     u16 w = 0, h = 0;
     u16* shown = (u16*) CtrPacer_shownFramebuffer(GFX_BOTTOM, GFX_LEFT, &w, &h);
     BLANK_SINGLE(GFX_BOTTOM, false);
-    if (shown != nullptr && gfxGetScreenFormat(GFX_BOTTOM) == GSP_RGB565_OES) {
-        size_t bytes = (size_t) w * h * 2u;
+    unsigned bpp = BLANK_BOTTOM_BPP();
+    if (shown != nullptr && bpp) {
+        size_t bytes = (size_t) w * h * bpp;
         if (!keepText) memset(shown, 0, bytes);
         else if (statsConsole.frameBuffer != shown) BLANK_COPY(shown, statsConsole.frameBuffer, bytes);
+        BLANK_RECLAIMED(shown, bytes, keepText); // before the rebind: did the menu's published page stay?
+#if defined(ENABLE_WAD16)
+        void CtrScreens_bindConsolePage(void* page);
+        CtrScreens_bindConsolePage(shown); // the page on screen, as the Trackpad's spare give-back binds it
+#else
         statsConsole.frameBuffer = logConsole.frameBuffer = menuConsole.frameBuffer = shown;
+#endif
         GSPGPU_FlushDataCache(shown, (u32) bytes);
     }
+    // The consoles' own hand-back: the log's lines kept meanwhile print now (ctr_log.c), into the log console
+    // (Options leaves its menu console selected). A borrowed close leaves the menu's selection alone.
+    if (!keepText) consoleSelect(&logConsole);
+    void CtrLog_returnPanel(void);
+    CtrLog_returnPanel();
     CtrLog_endConsole();
+}
+
+// statslog: the one hand-back of the Bottom to the stats and log consoles, after each Step. Asked by the game's
+// claim (a frame end sent the Bottom a picture: an Original fight, Split, a dialogue box, Other screen changed) or by
+// the Trackpad's spare give-back (CtrGpu_ppConsoleReturn). Served only once the Bottom is drained: the game's last
+// picture shown, a presented frame since sent none, no Bottom swap owed, held or pending (CtrGpu_bottomReleased).
+// The Trackpad's give-back keeps the consoles' page as it stands; a claim's clears it. Returns 0 (nothing handed
+// back), 1 (page preserved) or 2 (page cleared). Nothing prints while claimed, so no clear waits on printed text.
+bool CtrLog_panelTaken(void);
+static int handBackBottom(bool statsShown) {
+    bool CtrGpu_bottomReleased(void);
+#ifdef CTRPORT_PRESENTPUB
+    bool asked = __atomic_load_n(&CtrGpu_ppConsoleReturn, __ATOMIC_RELAXED) != 0; // a cheap look; decided below
+#else
+    const bool asked = false;
+#endif
+    if (!statsShown || !(asked || CtrLog_panelTaken()) || !CtrGpu_bottomReleased()) return 0;
+#ifdef CTRPORT_PRESENTPUB
+    // Decided once, after the drain: the give-back read and consumed under the gate it is posted under.
+    int give = CtrGpu_presentpubConsoleReturn();
+    if (give < 0) return 0;
+    if (give > 0) {
+        void CtrLog_returnPanel(void), CtrLog_holdConsole(void);
+        CtrLog_holdConsole();
+        consoleSelect(&logConsole); // the kept lines replay into the log console, as the reclaim's
+        CtrLog_returnPanel();
+        CtrLog_endConsole();
+        return 1;
+    }
+#endif
+    if (!CtrLog_panelTaken()) return 0;
+    reclaimBottomForConsoles(false);
+    return 2;
 }
 
 #if defined(ENABLE_WAD16) // scanout (UNDERTALE): the notice page composed off the LCD, copied at its vblank (z_scanout.c)
@@ -342,7 +445,6 @@ void CtrScanout_noticeClear(void); void CtrScanout_noticeScan(void);
 #define NOTICE_CLEAR consoleClear
 #define NOTICE_SCAN hidScanInput
 #endif
-#line 337 // scanout: the numbering before it (the __LINE__ trap)
 // Only entered for a newly reported problem. The renderer keeps the top
 // screen's last frame; no game frame or playback input advances here.
 static void setupNotices(Renderer* renderer) {
@@ -428,6 +530,10 @@ static void exitStep(const char* step) {
 // does (threads and NDSP left running can keep the console from getting back
 // to the menu), then exits.
 static __attribute__((noreturn)) void exitAfterScreen(void) {
+#ifdef CTRPORT_FIGHTGAL
+    FightgalExit_seal(); // no new deadline if the main exit already sealed it
+    FightgalExit_revoke(); // the fatal owner remains responsible for save diagnosis
+#endif
     CtrLab_setExitNote("error");
     CtrExit_begin(LAB_EXIT_SECONDS);
     // The console draws into framebuffers that gfxExit frees.
@@ -440,6 +546,9 @@ static __attribute__((noreturn)) void exitAfterScreen(void) {
         exitStep("writing saves");
         CtrFileSystem_flush(liveSaves);
     }
+#ifdef CTRPORT_FIGHTGAL
+    FightgalExit_finish(false);
+#endif
     if (runner != nullptr) {
         exitStep("closing the video");
         Video_closeAll(runner);
@@ -476,6 +585,8 @@ void fatalSummary(const char* fmt, va_list va) {
     CtrLog_emergencyKeepLink(summary, 2000);
 }
 
+// saveFailedAtQuit: an automatic quit whose final save failed. Late data, so main's statics keep their places.
+__attribute__((section(".bss.late.screens"))) static bool quitUnanswered;
 // Shows an error and waits for the user to exit with START.
 static __attribute__((noreturn, noinline, section(".fatalflush"))) void fatalScreen(const char* fmt, ...) {
     va_list va;
@@ -491,18 +602,19 @@ static __attribute__((noreturn, noinline, section(".fatalflush"))) void fatalScr
     CtrLog_flush();
 
     // The log console's lines print first; nothing prints there after this.
-    CtrLog_beginConsole();
+    CtrLog_sealConsole();
     consoleSelect(&statsConsole);
     consoleClear();
-    printf("\x1b[1;31mCannot continue.\x1b[0m See below or\n" LOG_PATH "\nPress START to exit.\n");
+    printf("\x1b[1;31mThe game cannot continue.\x1b[0m\nPress START to exit.\nLog " LOG_PATH "\n");
     consoleSelect(&logConsole);
     uint64_t shownAt = realMs();
     while (aptMainLoop()) {
         hidScanInput();
         if (hidKeysDown() & KEY_START) break;
-        if (unattended && realMs() - shownAt > UNATTENDED_SCREEN_SECONDS * 1000ULL) break;
+        if ((unattended | quitUnanswered) && realMs() - shownAt > UNATTENDED_SCREEN_SECONDS * 1000ULL) break;
         flushBottomScreen();
         gspWaitForVBlank();
+        if (!(unattended | quitUnanswered)) CtrExit_screenPass(); // answered: a running exit clock waits for START
     }
     exitAfterScreen();
 }
@@ -535,7 +647,7 @@ static __attribute__((noreturn, noinline, section(".fatalflush"))) void outOfMem
     CtrMemory_logHeapLayout("out of memory", 0);
     CtrLog_flush();
     CtrLog_setConsoleEnabled(false);
-    CtrLog_beginConsole();
+    CtrLog_sealConsole();
     consoleSelect(&menuConsole);
     consoleClear();
     printf("\x1b[8;0H  \x1b[1;31mOut of memory\x1b[0m\n\n");
@@ -574,7 +686,8 @@ void forceSelfTestOom(void) {
 void __real_abort(void) __attribute__((noreturn));
 void __wrap_abort(void) __attribute__((noreturn));
 void __wrap_abort(void) {
-    size_t wanted = CtrMemory_failedAllocation();
+    extern size_t CtrExit_abortAllocation(void);
+    size_t wanted = CtrExit_abortAllocation();
     if (wanted != 0) outOfMemoryScreen(wanted);
     if (CtrLab_active()) CtrLab_fail("abort", "abort() was called (a failed assert, or the engine giving up)");
     __real_abort();
@@ -592,37 +705,109 @@ static void* allocStringsBuffer(size_t size) {
 
 // game_end closes the game as on PC: main returns, which takes a
 // .3dsx back to the Homebrew Launcher and a CIA to the HOME Menu (see the exit below).
-// UNDERTALE's notice that said so first is gone (ENABLE_WAD16 is UNDERTALE's build). Its
-// code in main is nop padding of the same size, run once at the exit, and the padding
-// names the notice's strings, so that main, everything after it and the merged string
-// pool keep their addresses.
-#if defined(ENABLE_WAD16)
-#if defined(CTRPORT_TARGET_O3DS)
-#define GAME_ENDED_NOPS "nop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop"
-#else
-#define GAME_ENDED_NOPS "nop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop"
-#endif
-#define GAME_ENDED_SLOT(ended) \
-    if ((ended) && !unattended) \
-        __asm__ volatile(GAME_ENDED_NOPS :: "i"("\x1b[11;0H"), "i"("  " CTRPORT_GAME_TITLE " closed itself, as it"), \
-                         "i"("  does on PC.\n"), "i"("  Start it again to continue.\n\n"), \
-                         "i"("              \x1b[1;36mPress A\x1b[0m"), "i"("game ended notice"))
-#define GAME_ENDED_TAIL() __asm__ volatile("" :: "i"("Exiting at frame %d%s\n"), "i"("save flush"))
-#else
-#define GAME_ENDED_SLOT(ended) do { } while (0)
-#define GAME_ENDED_TAIL() do { } while (0)
-#endif
-#line 599
+
+// main's quit when the final save failed. Nobody answers the screen after an
+// automatic quit: a self-test or boot trial, or the game ending itself while an input replay was still playing.
+// A replay with no recorded frames never drove anything, even before its first frame ended it. A player's quit,
+// during a replay or after it handed back control, still waits for START.
+static __attribute__((noreturn, noipa, section(".text_exitsafe_quit")))
+void saveFailedAtQuit(bool gameEnded, const InputRecording* playback) {
+    quitUnanswered = remoteQuit || (gameEnded && playback != nullptr && playback->isPlayback &&
+                                    playback->playbackFrameCount > 0 && !playback->playbackEnded);
+    fatalScreen("Saving failed. Latest progress may not be saved.\n"
+                "Copy saves/ to your PC before repairs.\n"
+                "Previous saves are at their normal names or in .bak files.\n");
+}
 
 // Keep these call sites and their stack use the same size as stat/fopen.
 // Cache implementation lives after warm text; no per-frame observer is added.
 
 
 
+#ifdef CTRPORT_STOREPACK_BOOT
+BOOT_TRIAL_CODE
+#endif
 static bool fileExists(const char* path) {
+#ifdef CTRPORT_STOREPACK_BOOT
+    // Other lab rows leave optional controls in GAME_DIR. Only the PC bundle is shared with this row.
+    if (bootTrialRoot[0] != '\0' && strncmp(path, GAME_DIR "/", sizeof(GAME_DIR)) == 0 &&
+        strcmp(path, GAME_DIR "/data.win") != 0) return false;
+#endif
     struct stat st;
     return bootHookStat(path, &st) == 0;
 }
+
+#ifdef CTRPORT_STOREPACK_BOOT
+// Use the existing numeric test-cache override. Even values create a new trial, and the following odd value
+// resumes it. The boot records an intro before allowing that second use. No paths are supplied by argv.
+static BOOT_TRIAL_CODE void bootTrial_begin(void) {
+    static const char key[] = "texture_cache_run=";
+    // The bench I/O wrapper has added its log-only noshots word by this point.
+    if (launch.iniCount != 2 || strncmp(launch.ini[0], key, sizeof(key) - 1) != 0 ||
+        strcmp(launch.ini[1], "text_place=0") != 0 ||
+        strcmp(launch.bench, "noshots noshots") != 0 || !launch.exitAfter || launch.timeoutSeconds == 0 ||
+        launch.problems != 0) {
+        fatalScreen("Storepack boot needs texture_cache_run, text_place=0, --bench noshots, --exit-after and --timeout.\n");
+    }
+    const char* value = launch.ini[0] + sizeof(key) - 1;
+    char* end;
+    long run = strtol(value, &end, 10);
+    if (strspn(value, "0123456789") != strlen(value) || *end != '\0' || 2 > run || run > 1000000000L)
+        fatalScreen("Storepack boot: invalid private run number.\n");
+    bootTrialWarm = (run % 2) != 0;
+    snprintf(bootTrialRoot, sizeof(bootTrialRoot), "sdmc:/3ds/ut-storepack-%ld", run / 2);
+    snprintf(bootTrialSaves, sizeof(bootTrialSaves), "%s/saves", bootTrialRoot);
+    snprintf(bootTrialSettings, sizeof(bootTrialSettings), "%s/settings.ini", bootTrialRoot);
+    snprintf(bootTrialComplete, sizeof(bootTrialComplete), "%s/intro.complete", bootTrialRoot);
+    if (bootTrialWarm) {
+        struct stat st;
+        if (stat(bootTrialComplete, &st) != 0 || !S_ISREG(st.st_mode))
+            fatalScreen("Storepack boot: cold intro receipt missing at %s.\n", bootTrialComplete);
+    } else if (mkdir(bootTrialRoot, 0777) != 0 || mkdir(bootTrialSaves, 0777) != 0) {
+        fatalScreen("Storepack boot: need a new writable directory at %s.\n", bootTrialRoot);
+    }
+    DIR* saves = opendir(bootTrialSaves);
+    if (saves == nullptr) fatalScreen("Storepack boot: cannot open %s.\n", bootTrialSaves);
+    struct dirent* entry;
+    while ((entry = readdir(saves)) != nullptr) {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+        closedir(saves);
+        fatalScreen("Storepack boot: the private save directory must be empty.\n");
+    }
+    closedir(saves);
+    logInfo("Storepack boot: %s, state %s\n", bootTrialWarm ? "warm" : "cold", bootTrialRoot);
+    // The existing GOG selector needed --bench. Startup itself is ordinary gameplay through the intro.
+    launch.bench[0] = '\0';
+    launch.exitAfter = false;
+    memcpy(launch.ini[0], launch.ini[1], sizeof(launch.ini[0]));
+    launch.iniCount = 1;
+}
+
+static BOOT_TRIAL_CODE bool bootTrial_finish(const Runner* runner, bool frameSkipped, bool roomChanging) {
+    if (frameSkipped || roomChanging || 92 > runner->frameCount ||
+        strcmp(runner->currentRoom->name, "room_introstory") != 0) return false;
+    if (!bootTrialWarm) {
+        FILE* f = fopen(bootTrialComplete, "wb");
+        if (f == nullptr || fclose(f) != 0) fatalScreen("Storepack boot: cannot write the cold intro receipt.\n");
+    }
+    logInfo("Storepack boot: %s intro complete\n", bootTrialWarm ? "warm" : "cold");
+    return true;
+}
+
+static BOOT_TRIAL_CODE void bootTrial_checkBundle(const char* bundle) {
+    // The save overlay falls back to the bundle root. A PC folder copied with
+    // its saves would otherwise turn this trial into a Continue boot.
+    static const char* const saveNames[] = {
+        "file0", "file8", "file9", "undertale.ini", "system_information_962", "system_information_963",
+    };
+    char path[1024];
+    for (size_t i = 0; i < sizeof(saveNames) / sizeof(saveNames[0]); i++) {
+        struct stat st;
+        snprintf(path, sizeof(path), "%s/%s", bundle, saveNames[i]);
+        if (stat(path, &st) == 0) fatalScreen("Storepack boot: PC folder contains a save at %s.\n", path);
+    }
+}
+#endif
 
 static void dataVersionProgress(void) {
     CtrWatchdog_mark("checking data.win version");
@@ -640,9 +825,9 @@ static void checkDataVersion(const CtrGameSession* session) {
         part = slash == nullptr ? session->bundleDir : slash + 1;
     }
     char cachePath[1024];
-    snprintf(cachePath, sizeof(cachePath), "%s/cache", session->bundleDir);
+    snprintf(cachePath, sizeof(cachePath), "%s/cache", BOOT_TRIAL_PATH(session->bundleDir, bootTrialRoot));
     mkdir(cachePath, 0777);
-    snprintf(cachePath, sizeof(cachePath), "%s/cache/data-version.txt", session->bundleDir);
+    snprintf(cachePath, sizeof(cachePath), "%s/cache/data-version.txt", BOOT_TRIAL_PATH(session->bundleDir, bootTrialRoot));
     char digest[65];
     bool cached;
     logInfo("Checking data.win version: %s\n", session->dataWinPath);
@@ -652,36 +837,142 @@ static void checkDataVersion(const CtrGameSession* session) {
                                                       dataVersionProgress, &cached, digest);
     logInfo("Data version: %s, %s, %.1f ms, SHA-256 %s\n", result == CTR_DATA_KNOWN ? "known" : "unverified",
             cached ? "cached" : "hashed", (double) (svcGetSystemTick() - started) / CPU_TICKS_PER_MSEC, digest);
-    if (result == CTR_DATA_KNOWN) return;
+#ifdef CTRPORT_STOREPACK_BOOT
+    if (bootTrialRoot[0] != '\0' && (result != CTR_DATA_KNOWN || cached != bootTrialWarm))
+        fatalScreen("Storepack boot: wrong data version or cache state.\n");
+#endif
+    CTR_UNDYNE_MUSIC_DATA(result == CTR_DATA_KNOWN, digest); if (result == CTR_DATA_KNOWN) return;
     char kind[100];
     if (result == CTR_DATA_UNKNOWN) snprintf(kind, sizeof(kind), "Unknown data.win (%s)", digest);
-    else snprintf(kind, sizeof(kind), "Could not verify data.win");
+    // Keep the 25-character notice key so the compiler emits the same copy.
+    else snprintf(kind, sizeof(kind), "data.win was not readable");
 #ifdef ENABLE_WAD16 // UNDERTALE warns or stops in the call below (z_datarefuse.c); same length: nothing moves
     logWarn("%s: %s; data.win not verified\n", kind, session->dataWinPath);
+    const char* advice = "This file version has not been checked.\nIt may work; you can continue.\nIf it fails, verify your PC game files\nand copy data.win again.";
 #else
     logWarn("%s: %s; continuing is allowed\n", kind, session->dataWinPath);
+    const char* advice = result == CTR_DATA_UNKNOWN ? "This data.win is not a supported\nversion. The game may crash or glitch.\nUse the game files from Steam." : "Copy data.win to the SD card again.";
 #endif
-    CtrNotice_report(kind, session->dataWinPath,
-                     "This file version has not been checked.\nIt may work; you can continue.\nIf it fails, verify your PC game files\nand copy data.win again.");
+    CtrNotice_report(kind, session->dataWinPath, advice);
     if (CtrNotice_pending) setupNotices(nullptr);
 }
-
 // statehash.txt in the game folder, or --statehash.
 static bool stateHashWanted(void) {
     return launch.stateHash || fileExists(STATE_HASH_PATH);
 }
+
+#ifdef CTRPORT_M0REC
+// Substitute the existing calls in main. The frozen loader slot keeps its
+// call signatures and locals, and the diagnostic work lives in late text.
+#define M0REC_LATE __attribute__((noipa, section(".text_m0rec")))
+static CtrGameSession* m0recSession;
+static uint32_t m0recSeed;
+static int m0recFrames;
+static bool m0recExecuted, m0recComplete;
+
+static M0REC_LATE void m0recChaptersInit(CtrGameSession* session, const char* dir) {
+    CtrChapters_init(session, dir);
+    m0recSession = session;
+}
+
+static M0REC_LATE Runner* m0recCreateRunner(DataWin* data, VMContext* vm, Renderer* renderer,
+                                           FileSystem* files, AudioSystem* audio, uint32_t seed) {
+    m0recSeed = seed;
+    return Hitcheck_createRunner(data, vm, renderer, files, audio, seed);
+}
+
+static M0REC_LATE void m0recSessionStarted(const CtrBenchSession* bench) {
+    CtrBench_sessionStartedLate(bench);
+    const char* plan = GAME_DIR "/m0rec-probes.txt";
+    const char* config = GAME_DIR "/m0rec-frames.txt";
+    const char* cardPack = GAME_DIR "/m0b-test.cpk";
+    if (!fileExists(config) && !fileExists(plan)) return;
+    FILE* f = fopen(config, "r");
+    int frames = 0, touch = 0;
+    char extra;
+    int fields = f ? fscanf(f, "%d %d %c", &frames, &touch, &extra) : 0;
+    if (f) fclose(f);
+    if (fields != 2 || frames <= 0 || (touch != 0 && touch != 1) || !fileExists(plan) ||
+        bench->display.frameSkip != FRAME_SKIP_OFF || stateHashWanted()) {
+        logError("m0rec: M0REC_CONFIG_ERROR; expected positive frame limit and touch 0/1, a probe plan, "
+                 "frameskip off and state-hash off\n");
+        return;
+    }
+    extern bool CtrM0Rec_touchOn(void);
+    int touchNow = CtrM0Rec_touchOn();
+    if (touch != touchNow) {
+        logError("m0rec: M0REC_TOUCH_MISMATCH (capture %d, adapter %d)\n", touch, touchNow);
+        return;
+    }
+    bool card = fileExists(cardPack);
+    logInfo("m0rec: pack from %s\n", card ? "SD" : "RomFS");
+    M0Rec_begin3ds(GAME_DIR "/capture.m0rec", plan, card ? cardPack : "romfs:/layout/undertale.cpk",
+                   bench->runner, m0recSession->dataWinPath, m0recSeed, launch.fixedSeed || fileExists(FIXED_SEED_PATH),
+                   frames, touch != 0, CtrBattlesplit_hingeRows());
+    if (M0Rec_active()) m0recFrames = frames;
+}
+
+static M0REC_LATE void m0recStep(Runner* runner) {
+    int32_t before = runner->frameCount;
+    if (m0recFrames) M0Rec_hold3ds(false);
+    Runner_step(runner);
+    if (!m0recFrames) return;
+    m0recExecuted = runner->frameCount != before;
+    M0Rec_hold3ds(!m0recExecuted);
+    if (m0recExecuted) M0Rec_frameProbes(runner);
+}
+
+static M0REC_LATE void m0recRoomChange(Runner* runner) {
+    if (m0recFrames && m0recExecuted) {
+        M0Rec_endStep(runner);
+        if (--m0recFrames == 0) {
+            m0recComplete = true;
+            M0Rec_hold3ds(true); // The final present is outside the capture.
+            return;
+        }
+    }
+    UTSW_ROOMCHANGE(runner);
+}
+
+static M0REC_LATE bool m0recStopRequested(Runner* runner) {
+    // The benchmark can consume Runner.shouldExit. The capture limit exits
+    // independently so shutdown can drain the SD worker after the main loop.
+    return m0recComplete || CtrChapters_changeRequested(runner);
+}
+
+static M0REC_LATE bool m0recTakeGameChange(CtrGameSession* session, Runner* runner) {
+    M0Rec_end(m0recComplete);
+    return !m0recComplete && CtrChapters_takeGameChange(session, runner);
+}
+
+#define CtrChapters_init m0recChaptersInit
+#undef Hitcheck_createRunner
+#define Hitcheck_createRunner m0recCreateRunner
+#define CtrBench_sessionStartedLate m0recSessionStarted
+#define Runner_step m0recStep
+#undef UTSW_ROOMCHANGE
+#define UTSW_ROOMCHANGE m0recRoomChange
+#define CtrChapters_changeRequested m0recStopRequested
+#define CtrChapters_takeGameChange m0recTakeGameChange
+#endif
 
 // Preserve fileExists' inlined stat call and stack use in main. The launch
 // argument check lives after warm text, alongside the video fix.
 static int __attribute__((noipa, no_reorder, section(".vidfix"))) videoStateHashStat(const char* path, struct stat* st);
 
 static inline __attribute__((always_inline)) bool videoStateHashWanted(const char* path) {
+#ifdef CTRPORT_STOREPACK_BOOT
+    if (bootTrialRoot[0] != '\0') return false;
+#endif
     struct stat st;
     return videoStateHashStat(path, &st) == 0;
 }
 
 // Reads whitespace-separated frame numbers. Returns an stb_ds array.
 static int32_t* loadAutoshotFrames(const char* path) {
+#ifdef CTRPORT_STOREPACK_BOOT
+    if (bootTrialRoot[0] != '\0') return nullptr;
+#endif
     int32_t* frames = nullptr;
     FILE* f = openBootHook(path, "r");
     if (f == nullptr) return nullptr;
@@ -703,29 +994,62 @@ static int32_t* loadAutoshotFrames(const char* path) {
 #endif
 
 // The launch arguments' --ini settings, on top of settings.ini. Only the second call (log = true) reports them.
+#ifdef CTRPORT_PLAY_TEST_BOOT
+#include "play/play_change.h"
+uint8_t CtrM0b_holdsOn(void) __attribute__((weak)); // compose_m0b_hold in force (ctr_m0b_hold.inc)
+#endif
+#ifdef CTRPORT_OMEGASTEP
+#include "play/omega_step.h" // Omega's knife SOUL Step: bound at load, switched by omega_step, births after Draw GUI
+#endif
 static void applyIniOverrides(CtrDisplaySettings* settings, CtrDisplayCaps caps, bool log) {
+#ifdef CTRPORT_PLAY_TEST_BOOT
+    // Each playtest for flight fights (any number) starts the composed renderer on a normal Homebrew Launcher boot:
+    // the player boots it with his own settings.ini and no launch arguments. The player's layout still decides at
+    // each fight's entry. One line per flight fight names it: its group, or its room for a room's own play, logged
+    // after the launch's --ini with the hold setting then in force (gates read it).
+    // Holds are honoured as in release (compose_m0b_hold = 1): with them off a hold hands the fight to the existing
+    // route, which is Original since the legacy Split's deletion.
+    //
+    bool mode = false, backend = false;
+    if (CtrPlay_hasFlight(&CtrPlay_catalog)) {
+        mode = CtrDisplay_override(settings, "compose_m0b=9", caps);
+        backend = CtrDisplay_override(settings, "compose_m0b_backend=2", caps);
+        CtrDisplay_override(settings, "compose_m0b_hold=1", caps);
+    }
+#endif
     for (int i = 0; launch.iniCount > i; i++) {
         bool known = CtrDisplay_override(settings, launch.ini[i], caps);
         if (!log) continue;
         if (known) logInfo("Remote: setting %s for this run\n", launch.ini[i]);
         else logWarn("Remote: --ini %s is not a setting this build knows (or the value is out of range)\n", launch.ini[i]);
     }
+#ifdef CTRPORT_PLAY_TEST_BOOT
+    for (uint32_t i = 0; log && CtrPlay_catalog.count > i; i++) {
+        const CtrPlayFight* f = &CtrPlay_catalog.fights[i];
+        if (f->flight == nullptr) continue;
+        const char* kind = f->group < 0 ? "Room " : "G";
+        int id = (int) (f->group < 0 ? f->room : f->group);
+        bool holds = &CtrM0b_holdsOn != nullptr && CtrM0b_holdsOn() != 0;
+        logInfo("%s%d prototype renderer: placed mode %s, flight backend %s, holds %s\n", kind, id,
+            mode ? "selected" : "unavailable", backend ? "selected" : "unavailable", holds ? "honoured" : "off");
+    }
+#endif
 }
 
 #ifdef CTRPORT_FAKE_3DSLINK
 // Emulator tests of remote runs (tools/remote/run3ds.sh): Azahar starts a .3dsx without the Homebrew Launcher, so
 // there are no arguments and no 3dslink host. A build configured with
 //   -DCMAKE_C_FLAGS='-DCTRPORT_FAKE_3DSLINK="\"--bench ruins --exit-after\""'
-// acts as if 3dslink on 127.0.0.1 had started it with those arguments.
+// acts as if 3dslink on 127.0.0.1 had started it with those arguments (fakeParse, in CtrLaunchArgs_parse's place).
 #include <arpa/inet.h>
 static char fakeArgsText[] = CTRPORT_FAKE_3DSLINK;
 static char* fakeArgv[32];
-static int fakeArgs(char** argv0) {
-    int argc = 0;
-    fakeArgv[argc++] = argv0 != nullptr ? *argv0 : (char*) "3dslink:/fake.3dsx";
+static __attribute__((noinline, noclone)) bool fakeParse(CtrLaunchArgs* out, int argc, char** argv) {
+    fakeArgv[0] = argc > 0 ? argv[0] : (char*) "3dslink:/fake.3dsx";
+    argc = 1;
     for (char* p = strtok(fakeArgsText, " "); p != nullptr && argc < 32; p = strtok(nullptr, " ")) fakeArgv[argc++] = p;
     __3dslink_host.s_addr = htonl(0x7F000001);
-    return argc;
+    return CtrLaunchArgs_parse(out, argc, fakeArgv);
 }
 #endif
 
@@ -759,15 +1083,59 @@ static void startLab(void) {
 static uint64_t loadTicks(void) { return svcGetSystemTick(); }
 static double loadMs(uint64_t start) { return (double) (loadTicks() - start) * 1000.0 / (double) SYSCLOCK_ARM11; }
 
+#ifdef ENABLE_WAD16
+void CtrMain_quitEndFrame(Renderer* renderer);
+
+// This runs on room entry only. Keep space in the retained main slot for its frame-end write-back.
+// The alias keeps the added call edge out of GCC's ordering of the retained functions.
+void callLogStartupScreen(const Runner*, unsigned) __asm__("logStartupScreen");
+void callLogStartupReady(const Runner*, unsigned, uint64_t, uint64_t, bool) __asm__("logStartupReady");
+void callAuditedStartupReady(const Runner*, unsigned, uint64_t, uint64_t, bool) __asm__("auditedStartupReady");
+#define STARTUP_SCREEN_CODE __attribute__((used, noinline, noipa, section(".text_statsline")))
+static STARTUP_SCREEN_CODE void logStartupReady(const Runner* runner, unsigned loadCount,
+                                               uint64_t loadEnteredAt, uint64_t appEnteredAt, bool loadTrace) {
+    logInfo("Startup ready: load=%u room=%ld frame=%ld %.3f ms since load, %.3f ms since app entry%s\n",
+            loadCount, (long) runner->currentRoomIndex, (long) runner->frameCount,
+            loadMs(loadEnteredAt), loadMs(appEnteredAt), loadTrace ? " (includes diagnostic output)" : "");
+}
+
+static STARTUP_SCREEN_CODE void logStartupScreen(const Runner* runner, unsigned loadCount) {
+    const char* name = runner->currentRoom->name;
+    if (strcmp(name, "room_introstory") == 0 || strcmp(name, "room_introimage") == 0 ||
+        strcmp(name, "room_intromenu") == 0 || strcmp(name, "PLACE_CHAPTER_SELECT_2x") == 0 ||
+        strcmp(name, "PLACE_MENU") == 0) {
+        logInfo("Startup screen: load=%u %s room=%ld frame=%ld submitted (not LCD scan-out)\n",
+                loadCount, name, (long) runner->currentRoomIndex, (long) runner->frameCount);
+    }
+}
+#undef STARTUP_SCREEN_CODE
+
+static __attribute__((used, noinline, noipa, section(".text_bootreads")))
+void auditedStartupReady(const Runner* runner, unsigned loadCount,
+                         uint64_t loadEnteredAt, uint64_t appEnteredAt, bool loadTrace) {
+    Sa_finishStartup();
+    callLogStartupReady(runner, loadCount, loadEnteredAt, appEnteredAt, loadTrace);
+}
+#endif
+
 int main(int argc, char** argv) {
     uint64_t appEnteredAt = loadTicks();
     uint64_t mainEnteredUs = CtrStartup_elapsedUs();
-    CtrOpenFiles_track();
+    CtrPacer_bootAndTrackFiles();
     // Audio streams, cache files, saves and the log are open at once.
     CtrMemory_reserveFileSlots(48);
 #ifdef CTRPORT_FAKE_3DSLINK
-    argc = fakeArgs(argc > 0 ? argv : nullptr);
-    argv = fakeArgv;
+// The fake launch harness substitutes its parser for the normal launch parser.
+#define CtrLaunchArgs_parse fakeParse
+#endif
+#ifdef CTRPORT_ROW_SETTINGS // rowsettings (z_settingsline.c): a lab row's settings snapshot, installed by the parse and
+    bool CtrRowSettings_parse(CtrLaunchArgs* args, int argc, char** argv); // installs the snapshot
+    void CtrRowSettings_load(CtrDisplaySettings* settings, const char* path, CtrDisplayCaps caps); // checks and logs it
+#ifndef CTRPORT_FAKE_3DSLINK // The fake parser installs nothing, so a snapshot there stops the boot.
+#define CtrLaunchArgs_parse CtrRowSettings_parse
+#endif
+#undef CtrDisplay_load
+#define CtrDisplay_load CtrRowSettings_load // calls CtrArgui_load, ctr_display.h's redirect
 #endif
     // First, so lab mode catches crashes from the start; the log reports them later.
     bool launchArgs = CtrLaunchArgs_parse(&launch, argc, argv);
@@ -784,7 +1152,7 @@ int main(int argc, char** argv) {
     consoleInit(GFX_BOTTOM, &logConsole);
     // libctru window positions are 1-based, just like its cursor positions.
     consoleSetWindow(&statsConsole, 1, 1, 40, STATS_CONSOLE_ROWS);
-    consoleSetWindow(&logConsole, 1, STATS_CONSOLE_ROWS + 1, 40, BOTTOM_CONSOLE_ROWS - STATS_CONSOLE_ROWS);
+    consoleSetWindow(&logConsole, 1, STATS_CONSOLE_ROWS + 1, 40, LOG_CONSOLE_END - STATS_CONSOLE_ROWS);
     consoleInit(GFX_BOTTOM, &menuConsole);
     consoleSelect(&logConsole);
 
@@ -797,9 +1165,13 @@ int main(int argc, char** argv) {
 
     CtrBootTrail_mark("mkdir");
     mkdir("sdmc:/3ds", 0777);
+#ifndef CTRPORT_STOREPACK_BOOT
     { extern const char ctrSdLegacyDir[]; extern int CtrSdMigrate_run(const char*, int); CtrSdMigrate_run(ctrSdLegacyDir, 0777); }
+#endif
     mkdir(GAME_DIR, 0777);
+#ifndef CTRPORT_STOREPACK_BOOT
     mkdir(SAVE_DIR, 0777);
+#endif
     CtrBootTrail_mark("CtrLog_openFile");
     CtrExitFiles_openLog(LOG_PATH);
     // Launched by the network loader: the log goes to the PC as well, from the first line.
@@ -845,6 +1217,9 @@ int main(int argc, char** argv) {
         logInfo("Remote: launch arguments %s\n", described);
         if (launch.problems > 0) logWarn("Remote: %s\n", launch.messages);
     }
+#ifdef CTRPORT_STOREPACK_BOOT
+    bootTrial_begin();
+#endif
     if (sendFilesMB > 0 && linked) {
         logInfo("Remote: the files this run writes (screenshots, state_hash.log) go to the PC when it ends, up to %d MB\n",
                 sendFilesMB);
@@ -873,7 +1248,11 @@ int main(int argc, char** argv) {
     // DELTARUNE's game_change() swaps data.win files; each one starts again
     // here. Input playback carries on across the switch.
     CtrGameSession session;
-    CtrNotice_init(SETTINGS_PATH);
+#ifdef CTRPORT_LABGUARD // settingsline (z_settingsline.c): which settings.ini this boot starts with, before anything reads it
+    void CtrSettingsLine_noticeInit(const char* path); // logs the file before calling CtrNotice_init
+#define CtrNotice_init CtrSettingsLine_noticeInit // use the logging wrapper in lab builds
+#endif
+    CtrNotice_init(BOOT_TRIAL_PATH(SETTINGS_PATH, bootTrialSettings));
     CtrChapters_init(&session, GAME_DIR);
     InputRecording* playback = nullptr;
     int32_t inputFrame = 0;
@@ -889,16 +1268,26 @@ startGame:
             CtrChapters_returnToLauncher(&session, GAME_DIR);
             goto startGame;
         }
-        fatalScreen("data.win not found at %s\n", session.dataWinPath);
+        CtrDrop_missing("data.win not found at %s\n", session.dataWinPath);
     }
     CtrPack_setDataWinPath(session.dataWinPath);
+#ifdef CTRPORT_STOREPACK_BOOT
+    bootTrial_checkBundle(session.bundleDir);
+#endif
     checkDataVersion(&session);
 
     // Read diagnostics before parsing; applying these settings still happens at
     // the original point after parsing. No display or loading policy changes.
     CtrDisplaySettings early;
     CtrDisplay_defaults(&early);
-    CtrDisplay_load(&early, SETTINGS_PATH, (CtrDisplayCaps) { true, true });
+#ifdef ENABLE_WAD16
+    extern void CtrBenchSettings_load(CtrDisplaySettings*, const char*, CtrDisplayCaps);
+    CtrBenchSettings_load(&early, BOOT_TRIAL_PATH(SETTINGS_PATH, bootTrialSettings), (CtrDisplayCaps) { true, true });
+    extern void UtSfx_setSongFolder(const char* folder);
+    UtSfx_setSongFolder(session.bundleDir);
+#else
+    CtrDisplay_load(&early, BOOT_TRIAL_PATH(SETTINGS_PATH, bootTrialSettings), (CtrDisplayCaps) { true, true });
+#endif
     applyIniOverrides(&early, (CtrDisplayCaps) { true, true }, false);
     logInfo("Startup phase: load=%u entry-to-parse %.3f ms\n", (unsigned) session.loadCount, loadMs(loadEnteredAt));
 
@@ -1020,6 +1409,10 @@ startGame:
     int32_t surfaceReaderCount = 0;
     bool* surfaceReaders = VM_findSurfaceReaders(vm, &surfaceReaderCount);
     logInfo("VM: %d objects read surfaces back (found in %.0f ms)\n", (int) surfaceReaderCount, msSince(t0));
+#ifdef CTRPORT_OMEGASTEP
+    // Each data.win, while its patched bytecode is still in memory (before it can move to the cache file below).
+    OmegaStep_load(vm);
+#endif
     loadStart = loadTicks();
     moveBytecodeToCache(dataWin, session.dataWinPath);
     logInfo("Startup phase: load=%u bytecode-cache %.3f ms\n", (unsigned) session.loadCount, loadMs(loadStart));
@@ -1082,15 +1475,19 @@ startGame:
     // The game's files go through a sandbox the performance test switches on (ctr_benchmark.h); it shows the game
     // folder's own files through bundleFs while it is on.
     loadStart = loadTicks();
-    FileSystem* saveFs = CtrFileSystem_create(session.bundleDir, SAVE_DIR);
+    FileSystem* saveFs = CtrFileSystem_create(session.bundleDir, BOOT_TRIAL_PATH(SAVE_DIR, bootTrialSaves));
     liveSaves = saveFs;
     OverlayFileSystem* bundleFs = OverlayFileSystem_create(session.bundleDir, session.bundleDir);
     FileSystem* fileSystem = SandboxFileSystem_create(saveFs, (FileSystem*) bundleFs);
+#ifdef ENABLE_WAD16
+    CtrSavereceipt_bind(fileSystem, saveFs);
+    SandboxFileSystem_observeSaves(fileSystem, CtrSavereceipt_endpointEvent);
+#endif
     logInfo("Startup phase: load=%u filesystem %.3f ms\n", (unsigned) session.loadCount, loadMs(loadStart));
     loadStart = loadTicks();
     Renderer* renderer = CtrRenderer_create(saveFs, appW, appH, GAME_DIR);
     logInfo("Startup phase: load=%u renderer %.3f ms\n", (unsigned) session.loadCount, loadMs(loadStart));
-    CtrPacer_loadStress(PACE_STRESS_PATH);
+    CtrPacer_loadStress(BOOT_TRIAL_PATH(PACE_STRESS_PATH, ""));
     if (launch.noSurfaceReaders || fileExists(NO_SURFACE_READERS_PATH)) {
         free(surfaceReaders);
         surfaceReaders = nullptr;
@@ -1103,12 +1500,15 @@ startGame:
         logInfo("Renderer: every surface starts recorded and is materialized at its first draw (%s)\n",
                 launch.forceMaterialize ? "--force-materialize" : FORCE_MATERIALIZE_PATH);
     }
-    if (!CtrRenderer_loadFlickerProbe(renderer, FLICKER_PROBE_PATH) && launch.flickerProbe[0] != '\0')
+    if (!CtrRenderer_loadFlickerProbe(renderer, BOOT_TRIAL_PATH(FLICKER_PROBE_PATH, "")) && launch.flickerProbe[0] != '\0')
         CtrRenderer_startFlickerProbe(renderer, launch.flickerProbe, "--flicker-probe");
     CtrDisplaySettings display;
     CtrDisplay_defaults(&display);
-    CtrDisplay_load(&display, SETTINGS_PATH, CtrRenderer_capsAuditfixh(renderer));
+    CtrDisplay_load(&display, BOOT_TRIAL_PATH(SETTINGS_PATH, bootTrialSettings), CtrRenderer_capsAuditfixh(renderer));
     applyIniOverrides(&display, CtrRenderer_capsAuditfixh(renderer), session.loadCount == 1);
+#ifdef CTRPORT_OMEGASTEP
+    OmegaStep_setOn(display.omegaStep); // settings.ini, then --ini (never the options menu's)
+#endif
     CtrBtnprompt_setDisplay(renderer, &display);
     logInfo("Display: top %s, drawing %s, 3D %s, smoothing %s, bottom %s\n", CtrDisplay_topModeName(display.topMode),
             CtrDisplay_drawingName(display.drawing), CtrDisplay_stereoModeName(display.stereoMode), CtrDisplay_smoothingName(display.smoothing),
@@ -1148,7 +1548,7 @@ startGame:
     logMemory("after runner");
     // After the renderer and NDSP have hooked APT and the DSP, so its hooks run first.
     CtrAptTrace_init();
-    CtrWatchdog_watch(runner);
+    CtrWatchdog_watch(runner); CtrDrop_checkSaves(saveFs); // before the game, or a test, reads a save
     // Before the first room, so a chapter the test starts never sees the player's saves.
     CtrBenchSession benchSession = {
         .runner = runner,
@@ -1235,7 +1635,7 @@ startGame:
     }
     char selftest[sizeof(launch.selftest)];
     snprintf(selftest, sizeof(selftest), "%s", launch.selftest);
-    FILE* selftestFile = selftest[0] == 0 ? openBootHook(SELFTEST_PATH, "r") : nullptr;
+    FILE* selftestFile = selftest[0] == 0 ? openBootHook(BOOT_TRIAL_PATH(SELFTEST_PATH, ""), "r") : nullptr;
     if (selftestFile != nullptr) {
         if (fscanf(selftestFile, "%23s", selftest) != 1) selftest[0] = 0;
         fclose(selftestFile);
@@ -1267,9 +1667,8 @@ startGame:
         logInfo("Hashing every frame's state into %s\n", STATE_HASH_OUT_PATH);
     }
 #ifdef CTRPORT_OFFDRAW
-    { extern void CtrOffdraw_init(Runner*, const char*); CtrOffdraw_init(runner, GAME_DIR "/offdraw.txt"); }
+    { extern void CtrOffdraw_init(Runner*, const char*); CtrOffdraw_init(runner, BOOT_TRIAL_PATH(GAME_DIR "/offdraw.txt", "")); }
 #endif
-#line 1244
 
     // ===[ Main loop ]===
     CtrBootTrail_mark("the main loop");
@@ -1284,6 +1683,9 @@ startGame:
     double stepMsSum = 0.0, drawMsSum = 0.0, stepMsMax = 0.0, drawMsMax = 0.0;
     int32_t statsFrames = 0;
     int32_t statsWindows = 0;
+#ifdef ENABLE_VM_GML_PROFILER
+    ProfilerFrames profileFrames = { 0 }; // the frames the profiler has seen since its last reset, for its report
+#endif
 #ifdef CTRPORT_TYPED_FRAMELOG
     static uint16_t ftStep[128], ftDraw[128];
     int ftCount = 0, ftFirst = 0;
@@ -1344,11 +1746,15 @@ startGame:
 
         // Waits for the frame slot (vsync paced to the room speed).
         CtrWatchdog_mark("wait for frame"); FW_MARK(1);
+#ifdef ENABLE_WAD16
+        CtrMidfight_beginFrame(renderer); FW_MARK(2);
+#else
         CtrRenderer_beginFrame(renderer); FW_MARK(2);
+#endif
         bool frameSkipped = CtrRenderer_frameSkipped(renderer);
 
         // A test's screenshot taken after the wait belongs to this frame, not the one before (ctr_renderer.h).
-        uint64_t frameStart = nowNanos() - (uint64_t) (CtrRenderer_surfaceShotMs(renderer) * 1e6);
+        uint64_t frameStart = CtrBench_frameStart(renderer);
         runner->deltaTime = (double) (frameStart - lastFrameStart) / 1000.0;
         lastFrameStart = frameStart;
 
@@ -1357,34 +1763,66 @@ startGame:
         u32 down = hidKeysDown();
         u32 gameHeld = CtrChordGuard_filter(&chordGuard, held, down, CtrInputMap_sendsFromL(&display.controls));
         // The performance test and picker own their input while active.
+#ifdef CTRPORT_BENCH_HID
+        // benchhid (lab builds, diag/ctr_bench_hid.c): the lines below, and the Options decision after them, in one
+        // late call (this loop's loader slot is fixed), where a running test's scene script may also open Options with
+        // its own SELECT, pressed alone, as the player would; its SELECT closes it (the menu's own update below).
+        CtrInputComboAction CtrBenchHid_mainCombo(CtrInputCombo* state, u32 held, u32 down, u32 up, bool menuOpen);
+        CtrInputComboAction combo = CtrBenchHid_mainCombo(&inputCombo, held, down, hidKeysUp(), menu.open);
+#else
         bool benchActive = CtrBench_pickerOpen() || CtrBench_running();
         CtrInputComboAction combo = CtrInputCombo_step(&inputCombo, held, down, hidKeysUp());
         if (benchActive || menu.open) inputCombo.selectAlone = false;
+#endif
         if (combo.quit) {
+#ifdef ENABLE_WAD16
+            CtrMain_quitEndFrame(renderer);
+#else
             CtrRenderer_endFrame(renderer);
+#endif
             break;
         }
         if (combo.screenshot) CtrRenderer_requestPlayerScreenshot(renderer);
+#ifdef CTRPORT_BENCH_HID
+        bool openMenu = combo.menu; // CtrBenchHid_mainCombo's decision
+#else
         bool openMenu = !menu.open && !benchActive && combo.menu;
+#endif
         if (openMenu) {
             CtrLog_setConsoleEnabled(false);
             displayAtMenuOpen = display;
+#ifdef ENABLE_WAD16
+            CtrMidfight_open(&menu, &menuConsole, &display, CtrRenderer_capsAuditfixh(renderer));
+#else
             CtrMenu_open(&menu, &menuConsole, &display, CtrRenderer_capsAuditfixh(renderer));
+#endif
             down = 0; // the release that opened it isn't a menu input
         } else if (menu.open) {
+#ifdef ENABLE_WAD16
+            CtrMenuAction action = CtrMidfight_update(&menu, down);
+#else
             CtrMenuAction action = CtrMenu_update(&menu, down);
+#endif
             if (action == MENU_ACTION_CHANGED) {
                 display = menu.settings;
             } else if (action == MENU_ACTION_RESUME || action == MENU_ACTION_QUIT || action == MENU_ACTION_PERF_TEST) {
                 if (menu.edited && CTR_MENU_SAVES) {
                     // Only the menu's changes: settings given with --ini stay for this run.
+#ifdef ENABLE_WAD16
+                    CtrMidfight_save(&displayAtMenuOpen, &display, SETTINGS_PATH, CtrRenderer_capsAuditfixh(renderer));
+#else
                     CtrBtnprompt_saveEdits(&displayAtMenuOpen, &display, SETTINGS_PATH, CtrRenderer_capsAuditfixh(renderer));
-                    logInfo("Display settings saved to %s\n", SETTINGS_PATH);
+#endif
+                    logInfo("Display settings checked for %s\n", SETTINGS_PATH);
                 }
                 CtrMenu_close(&menu);
                 ignoredButtons = held;
                 if (action == MENU_ACTION_QUIT) {
+#ifdef ENABLE_WAD16
+                    CtrMain_quitEndFrame(renderer);
+#else
                     CtrRenderer_endFrame(renderer);
+#endif
                     break;
                 }
                 if (action == MENU_ACTION_PERF_TEST) {
@@ -1395,7 +1833,11 @@ startGame:
         }
         if (autopauseLeft < 0 && arrlen(autopause) >= 2 && autopause[0] == runner->frameCount && !menu.open) {
             displayAtMenuOpen = display;
+#ifdef ENABLE_WAD16
+            CtrMidfight_open(&menu, &menuConsole, &display, CtrRenderer_capsAuditfixh(renderer));
+#else
             CtrMenu_open(&menu, &menuConsole, &display, CtrRenderer_capsAuditfixh(renderer));
+#endif
             autopauseLeft = autopause[1] > 2 ? autopause[1] : 2;
             logInfo("Menu opened as scheduled (%s)\n", AUTOPAUSE_PATH);
         }
@@ -1421,13 +1863,22 @@ startGame:
             remoteQuit = true;
         }
         if (remoteQuit) {
+#ifdef ENABLE_WAD16
+            CtrMain_quitEndFrame(renderer);
+#else
             CtrRenderer_endFrame(renderer);
+#endif
             break;
         }
         bool paused = menu.open || benchPaused;
         // The renderer owns the bottom screen in magnifier mode; the consoles
         // draw there otherwise, and the menu and the test borrow it.
+#ifdef ENABLE_WAD16
+        bool CtrSavewarn_visible(void);
+        bool saveFailed = CtrSavewarn_visible();
+#else
         bool saveFailed = __atomic_load_n(&CtrSave_failed, __ATOMIC_ACQUIRE);
+#endif
         bool bottomBorrowed = menu.open || CtrBench_wantsBottomScreen() || saveFailed;
         if (drawingFullAt > 0 && drawingFullAt == runner->frameCount && display.drawing != DRAWING_FULL) {
             display.drawing = DRAWING_FULL;
@@ -1441,8 +1892,14 @@ startGame:
         BLANK_YIELD(renderer, bottomBorrowed);
         bool dialogueShown = BLANK_SHOWN(renderer);
         bool consoleShown = bottomBorrowed || (display.bottomMode == BOTTOM_MODE_CONSOLE && !dialogueShown);
+#ifdef ENABLE_WAD16
+        if (consoleShown && !bottomBorrowed && CtrLayout_originalBottom(renderer)) consoleShown = false;
+#endif
         bool statsShown = consoleShown && !bottomBorrowed; // the stats and log consoles
-        if (dialogueWasShown && !dialogueShown && consoleShown) reclaimBottomForConsoles(bottomBorrowed);
+        // A box the game sent the Bottom left a claim: handBackBottom serves it, drained. The menu's page keeps its
+        // own path (its text kept); an unclaimed close has no picture in flight.
+        if (dialogueWasShown && !dialogueShown && consoleShown && (bottomBorrowed || !CtrLog_panelTaken()))
+            reclaimBottomForConsoles(bottomBorrowed);
         dialogueWasShown = dialogueShown;
         CtrLog_setConsoleEnabled(statsShown); FW_MARK(18);
 
@@ -1469,10 +1926,17 @@ startGame:
         CtrWatchdog_mark("step");
         Runner_step(runner);
         double stepMs = msSince(stepStart); FW_MARK(4);
+#ifdef ENABLE_WAD16
+        if (CtrMidfight_afterStep(renderer, bottomBorrowed) && consoleShown) {
+            consoleShown = statsShown = false;
+            CtrLog_setConsoleEnabled(false);
+        }
+#endif
+        handBackBottom(statsShown);
 
 #ifdef ENABLE_VM_GML_PROFILER
         // Diagnostic reports isolate Draw; Step and audio must not inflate the beam attribution.
-        if (launch.knightDiagnostic) Profiler_reset(vm->profiler);
+        if (launch.knightDiagnostic) { Profiler_reset(vm->profiler); ProfilerFrames_reset(&profileFrames); }
 #endif
         uint64_t drawStart = nowNanos();
         CtrWatchdog_mark("draw");
@@ -1480,16 +1944,23 @@ startGame:
         if (parkedProfiler != nullptr) vm->profiler = nullptr;
         // Deep frame skip: an unshown frame's Draw events go by their classes (Runner_loadDrawSkip).
         runner->drawSkip.active = frameSkipped && drawSkipDepth(&display) > 0;
-        Runner_drawPre(runner, windowW, windowH);
-        Runner_beginFrame(runner, appW, appH, windowW, windowH, appW, appH);
-        Runner_drawViews(runner, appW, appH, false);
-        renderer->vtable->endFrameInit(renderer);
-        Runner_drawPost(runner, windowW, windowH);
-        renderer->vtable->endFrameEnd(renderer);
+#if defined(CTRPORT_ASG_PROBE) && !defined(CTRPORT_FREEWINS)
+        CtrAsgprobe_draw(runner, renderer, appW, appH, windowW, windowH);
+#else
+        Runner_drawPre(runner, windowW, windowH); FW_MARK(21);
+        Runner_beginFrame(runner, appW, appH, windowW, windowH, appW, appH); FW_MARK(22);
+        Runner_drawViews(runner, appW, appH, false); FW_MARK(24);
+        renderer->vtable->endFrameInit(renderer); FW_MARK(25);
+        Runner_drawPost(runner, windowW, windowH); FW_MARK(26);
+        renderer->vtable->endFrameEnd(renderer); FW_MARK(27);
         Runner_drawGUI(runner, windowW, windowH, appW, appH);
+#endif
         if (parkedProfiler != nullptr) vm->profiler = parkedProfiler;
         runner->drawSkip.active = false;
         renderer->drawMuted = false;
+#ifdef CTRPORT_OMEGASTEP
+        OmegaStep_afterDraw(runner); // Split's band-aid births in the help frame's quiet time
+#endif
         double drawMs = msSince(drawStart); FW_MARK(5);
 
 #ifdef ENABLE_VM_GML_PROFILER
@@ -1522,7 +1993,7 @@ startGame:
         float dt = roomSpeed > 0 ? 1.0f / (float) roomSpeed : 0.0f;
         if (dt > 0.1f) dt = 0.1f;
         CtrWatchdog_mark("audio update"); FW_MARK(6);
-        runner->audioSystem->vtable->update(runner->audioSystem, dt); FW_MARK(7);
+        runner->audioSystem->vtable->update(runner->audioSystem, dt); FW_MARK(7); CTR_UNDYNE_MUSIC_FRAME(runner);
 
         // A frame that called room_goto (or game_restart) ran no events after
         // the call, Draw included, so it shows the old room without the fade
@@ -1534,12 +2005,15 @@ startGame:
 #ifdef CTRPORT_OFFDRAW
         { extern void CtrOffdraw_frameEnd(Runner*); CtrOffdraw_frameEnd(runner); }
 #endif
-#line 1505
         if (stateHash) UTSW_STATEHASH(runner);
         CtrWatchdog_mark("room change");
         UTSW_ROOMCHANGE(runner);
 
         CtrWatchdog_mark("present"); FW_MARK(8);
+#ifdef CTRPORT_PLAY_TEST_BOOT
+        extern void CtrHeldslow_playWork(double stepMs, double drawMs);
+        if (!frameSkipped && !roomChanging) CtrHeldslow_playWork(stepMs, drawMs);
+#endif
         CtrRenderer_endFrame(renderer); FW_MARK(9);
 #ifdef CTRPORT_SPDCOUNT
         {
@@ -1549,8 +2023,18 @@ startGame:
             ctrSpdCalls = ctrSpdHits = ctrSpdHits2 = ctrSpdSkip = 0;
         }
 #endif
-#line 1519
-        if (benchRunning) CtrBench_endFrameTimed(stepMs, drawMs, frameSkipped); FW_MARK(10);
+        if (benchRunning) CtrBench_endFrameTimed(stepMs, drawMs, frameSkipped);
+        FW_MARK(10);
+#ifdef ENABLE_WAD16
+        if (firstFramePending && !frameSkipped && !roomChanging) {
+            firstFramePending = false;
+            callAuditedStartupReady(runner, (unsigned) session.loadCount, loadEnteredAt, appEnteredAt, early.loadTrace);
+        }
+        if (!frameSkipped && !roomChanging && runner->currentRoomIndex != lastPresentedRoom) {
+            lastPresentedRoom = runner->currentRoomIndex;
+            callLogStartupScreen(runner, (unsigned) session.loadCount);
+        }
+#else
         if (firstFramePending && !frameSkipped && !roomChanging) {
             firstFramePending = false;
             logInfo("Startup ready: load=%u room=%ld frame=%ld %.3f ms since load, %.3f ms since app entry%s\n",
@@ -1567,18 +2051,37 @@ startGame:
                         (unsigned) session.loadCount, name, (long) runner->currentRoomIndex, (long) runner->frameCount);
             }
         }
-        if (saveFailed) saveFailureWarning(!CtrBench_wantsBottomScreen()); FW_MARK(11);
+#endif
+#ifdef CTRPORT_STOREPACK_BOOT
+        if (bootTrial_finish(runner, frameSkipped, roomChanging)) remoteQuit = true;
+#endif
+        if (saveFailed) saveFailureWarning(!CtrBench_wantsBottomScreen());
+        FW_MARK(11);
         // An open on another thread that failed may be waiting for the texture cache's files.
-        if (!FW_SKIP(4)) CtrOpenFiles_poll(); FW_MARK(12);
+        if (!FW_SKIP(4)) CtrOpenFiles_poll();
+        FW_MARK(12);
 
         if (runner->currentRoomIndex != lastRoomIndex) {
+#ifdef ENABLE_WAD16
+            bool firstRoom = lastRoomIndex < 0;
+#endif
             lastRoomIndex = runner->currentRoomIndex;
             CtrPacer_levelRoomChanged();
             logInfo("Room %d: %s\n", lastRoomIndex, runner->currentRoom->name);
             CtrHeapProfile_roomChanged(lastRoomIndex);
             CtrOpenFiles_log("room", false);
+#ifdef ENABLE_WAD16
+            CtrMidfight_roomLoadedLogged(renderer, firstRoom);
+#else
             CtrRenderer_prefetchRoom(renderer);
+#endif
         } ROOMLOAD_TRACE_FRAME(runner, renderer, frameStart, stepMs, drawMs);
+#ifdef ENABLE_WAD16
+        {   // A room's entry is done (its prefetch above): a door's black still held goes (z_utfade.c).
+            void CtrUtfade_roomEntered(void);
+            CtrUtfade_roomEntered();
+        }
+#endif
 
         // Only every fifth stats window is logged, so a hitch is logged on
         // its own as well.
@@ -1592,6 +2095,9 @@ startGame:
         if (stepMs > stepMsMax) stepMsMax = stepMs;
         if (drawMs > drawMsMax) drawMsMax = drawMs;
         statsFrames++; FW_MARK(13);
+#ifdef ENABLE_VM_GML_PROFILER
+        ProfilerFrames_count(&profileFrames, runner->frameCount);
+#endif
 #ifdef CTRPORT_TYPED_FRAMELOG
         // typedaot prototype: every frame's step and draw time (10 us units), printed once a stats window, so A/B arms
         // can be compared over the same game frames even when the bench window (wall-clock based) covers different ones.
@@ -1667,7 +2173,7 @@ startGame:
                 }
                 CtrRenderer_logStats(renderer);
                 CtrPacer_logStats();
-                CtrPacer_logLevelStats();
+                SA_PICK(Sa_reportWindow, CtrPacer_logLevelStats)();
                 if (dataWin->bytecodeFile != nullptr) {
                     DataWinCodeStats* cs = &dataWin->codeStats;
                     logInfo("[code] %lu reads (%lu KB in %.1f ms), %lu of %lu KB resident\n", (unsigned long) cs->loads,
@@ -1675,7 +2181,12 @@ startGame:
                             (unsigned long) (cs->residentBytes / 1024), (unsigned long) (cs->totalBytes / 1024));
                 }
                 if (statsWindows % 30 == 0) CtrHeapProfile_dump("running", 40);
+#ifdef ENABLE_VM_GML_PROFILER
+                // Over the frames since the last reset (profden): statsFrames counts only the last of the five windows.
+                char* profile = vm->profiler != nullptr ? Profiler_createReportFrames(vm->profiler, 30, &profileFrames) : nullptr;
+#else
                 char* profile = vm->profiler != nullptr ? Profiler_createReport(vm->profiler, 30, statsFrames * 5) : nullptr;
+#endif
                 if (profile != nullptr) {
                     // A line at a time: the report (30 scripts and the total) is longer than a log line holds
                     // (LOG_BUFFER_SIZE), which cut it off after about 25 scripts.
@@ -1688,6 +2199,9 @@ startGame:
                     }
                     free(profile);
                     Profiler_reset(vm->profiler);
+#ifdef ENABLE_VM_GML_PROFILER
+                    ProfilerFrames_reset(&profileFrames);
+#endif
                 }
                 CtrLog_setConsoleEnabled(statsShown);
             }
@@ -1696,13 +2210,27 @@ startGame:
             statsFrames = 0;
             CtrLog_flushSoon();
         } FW_MARK(14);
-        if (consoleShown && !FW_SKIP(1)) flushBottomScreen(); FW_MARK(15);
+#ifdef ENABLE_WAD16
+        if (consoleShown && !FW_SKIP(1)) CtrStats_flushFrame(statsShown ? &statsConsole : nullptr, stepMs, drawMs);
+#else
+        if (consoleShown && !FW_SKIP(1)) flushBottomScreen();
+#endif
+        FW_MARK(15);
     }
 
+#ifdef ENABLE_WAD16
+    SA_PICK(Sa_reportExit(renderer), (void) 0);
+#else
     CtrRenderer_endFlickerProbe(renderer);
     if (stateHash) StateHash_end();
+#endif
     uint64_t switchAt = loadTicks();
     if (CtrChapters_takeGameChange(&session, runner)) {
+#ifdef ENABLE_WAD16
+        CtrMidfight_endSession(renderer);
+        CTR_PP_SAY_END();
+        if (stateHash) StateHash_end();
+#endif
         loadEnteredAt = switchAt;
         arrfree(autoshotFrames);
         arrfree(autopause);
@@ -1711,6 +2239,9 @@ startGame:
         runner->fileSystem = saveFs; // unloadGame closes the CtrFileSystem
         liveRunner = nullptr;
         liveSaves = nullptr;
+#ifdef ENABLE_WAD16
+        CtrSavereceipt_unbind(fileSystem);
+#endif
         CtrChapters_unloadGame(runner);
         SandboxFileSystem_destroy(fileSystem);
         OverlayFileSystem_destroy(bundleFs);
@@ -1727,6 +2258,9 @@ startGame:
     // shouldExit is only set by the game (game_end); SELECT+START and the
     // menu's quit leave the loop without it.
     bool gameEnded = runner->shouldExit;
+#ifdef CTRPORT_FIGHTGAL
+    FightgalExit_seal();
+#endif
     CtrExit_logBegin("Exiting at frame %d%s\n", runner->frameCount, gameEnded ? " (the game ended itself)" : "");
     CtrExit_begin(LAB_EXIT_SECONDS);
     // Saves are written in the background; finish them before the notice in
@@ -1734,12 +2268,20 @@ startGame:
     CtrWatchdog_mark("save flush");
     CtrFileSystem_flush(saveFs);
     if (__atomic_load_n(&CtrSave_failed, __ATOMIC_ACQUIRE)) {
-        fatalScreen("Saving failed. Latest progress may not be saved.\n"
-                    "Copy saves/ to your PC before repairs.\n"
-                    "Previous saves are at their normal names or in .bak files.\n");
+#ifdef CTRPORT_FIGHTGAL
+        FightgalExit_revoke(); // no terminal trace on a failed player save
+#endif
+        saveFailedAtQuit(gameEnded, playback);
     }
-    GAME_ENDED_SLOT(gameEnded);
-#line 1716
+#ifdef CTRPORT_FIGHTGAL
+    FightgalExit_finish(true);
+#endif
+#ifdef ENABLE_WAD16
+    // Unlike the audit, these diagnostic finishers may write or close files directly.
+    CtrMidfight_endSession(renderer);
+    CTR_PP_SAY_END();
+    if (stateHash) StateHash_end();
+#endif
     CtrWatchdog_stop();
     CtrAptTrace_stop();
     // Shut everything down before returning: threads and NDSP left running
@@ -1750,7 +2292,7 @@ startGame:
     liveRunner = nullptr;
     liveSaves = nullptr;
     // The writer prints what is queued for the console, then never again.
-    CtrLog_beginConsole();
+    CtrLog_sealConsole();
     exitStep("closing the video");
     Video_closeAll(runner);
     exitStep("stopping audio");
@@ -1759,6 +2301,9 @@ startGame:
     exitStep("stopping texture work");
     CtrRenderer_stopBackgroundWork(renderer);
     exitStep("closing the file system");
+#ifdef ENABLE_WAD16
+    CtrSavereceipt_unbind(fileSystem);
+#endif
     CtrFileSystem_destroy(saveFs);
     SandboxFileSystem_destroy(fileSystem);
     OverlayFileSystem_destroy(bundleFs);
@@ -1771,8 +2316,16 @@ startGame:
     gfxExit();
     exitStep("done");
     CtrExit_closeFilesLog();
-    GAME_ENDED_TAIL(); return 0;
+    return 0;
 }
+
+#ifdef ENABLE_WAD16
+__attribute__((noipa, section(".text_exitsafe_quit"))) void CtrMain_quitEndFrame(Renderer* renderer) {
+    extern void CtrSavewarn_chargeQuitFrame(void);
+    CtrSavewarn_chargeQuitFrame();
+    CtrRenderer_endFrame(renderer);
+}
+#endif
 
 // An external assembler name refers to the existing private launch object but
 // keeps this cold reference out of GCC's local BSS anchor grouping. Otherwise
@@ -1819,7 +2372,7 @@ void CtrScreens_flushConsoles(void); Result CtrScreens_noteConsoles(const void* 
 // DELTARUNE keeps the menu on the unseen spare until the game moves up for it.
 #ifdef ENABLE_WAD16
 SCREENS_LATE CTR_COLD_OS void CtrScreens_moveConsoles(bool top) {
-    extern PrintConsole screensStats __asm__("statsConsole"); void* CtrFpsbox_moveCopy(void*, const void*, size_t);
+    extern PrintConsole screensStats __asm__("statsConsole");
     extern PrintConsole screensLog __asm__("logConsole");
     extern PrintConsole screensMenu __asm__("menuConsole");
     gfxScreen_t screen = top ? GFX_TOP : GFX_BOTTOM;
@@ -1830,17 +2383,19 @@ SCREENS_LATE CTR_COLD_OS void CtrScreens_moveConsoles(bool top) {
     screensStats.frameBuffer = screensLog.frameBuffer = shown;
     screensStats.consoleWidth = screensLog.consoleWidth = columns;
     consoleSetWindow(&screensStats, 1, 1, columns, STATS_CONSOLE_ROWS);
-    consoleSetWindow(&screensLog, 1, STATS_CONSOLE_ROWS + 1, columns, BOTTOM_CONSOLE_ROWS - STATS_CONSOLE_ROWS);
+    consoleSetWindow(&screensLog, 1, STATS_CONSOLE_ROWS + 1, columns, LOG_CONSOLE_END - STATS_CONSOLE_ROWS);
     if (top) {
         screensMenu.frameBuffer = shown;
 
     } else {
         size_t bytes = (size_t) GSP_SCREEN_WIDTH * GSP_SCREEN_HEIGHT_BOTTOM * 2u;
-        if (screensMenu.frameBuffer != shown) CtrFpsbox_moveCopy(shown, screensMenu.frameBuffer, bytes); // z_gofps.c
+        if (screensMenu.frameBuffer != shown) CtrRgb8_restoreBottomMenu(shown, screensMenu.frameBuffer, bytes);
         screensMenu.frameBuffer = shown;
         GSPGPU_FlushDataCache(shown, (u32) bytes);
     }
     CtrScreens_consolesOnTop = top;
+    void CtrLog_returnPanel(void);
+    CtrLog_returnPanel(); // the screen without the game is theirs (statslog)
 }
 #else
 SCREENS_LATE CTR_COLD_OS void CtrScreens_moveConsoles(bool top) {
@@ -1866,9 +2421,10 @@ SCREENS_LATE CTR_COLD_OS void CtrScreens_moveConsoles(bool top) {
         GSPGPU_FlushDataCache(shown, (u32) bytes);
     }
     CtrScreens_consolesOnTop = top;
+    void CtrLog_returnPanel(void);
+    CtrLog_returnPanel(); // the screen without the game is theirs (statslog)
 }
 #endif
-#line 1818
 
 
 // The consoles draw into their framebuffer with the CPU: on the top screen, flushBottomScreen writes it back for the
@@ -1906,9 +2462,13 @@ SCREENS_LATE bool CtrScreens_benchLaunched(void) {
 // bottom screen's while waiting for each frame (ctr_renderer.c's waitWithScreenshotNotice, which leaves an RGB8
 // screen alone), the same row and letters, across the 400 columns. The first paint keeps what it covers, and
 // !paint puts that back (the row is the stats' second line, which doesn't change).
+static inline __attribute__((always_inline)) u16* screensNoticePixels(void) {
+    static u16 saved[400 * 8] SCREENS_BSS;
+    return saved;
+}
 SCREENS_LATE CTR_COLD_OS void CtrScreens_screenshotNotice(bool paint) {
     extern PrintConsole screensStats __asm__("statsConsole");
-    static u16 saved[400 * 8] SCREENS_BSS;
+    u16* saved = screensNoticePixels();
     static const char message[20] SCREENS_RO = "Screenshot saved";
     u16* fb = (u16*) screensStats.frameBuffer;
     if (!CtrScreens_consolesOnTop || fb == nullptr || gfxGetScreenFormat(GFX_TOP) != GSP_RGB565_OES) {
@@ -2004,13 +2564,13 @@ CtrLaunchArgs* CtrBenchIo_launch(void) { return &launch; }
 // no shipped file sets it; tests set bottom_mode = 2 in their files or with --ini, and keep the log.
 //
 // Here, late code only (platform/3ds/late_reserve.ld, "bootlog"; main's code and constants stay where they were):
-// - CtrSdMigrate_run (z_sdmigrate.c, a stub since 2026-10-27), which main calls once the consoles are set up and
+// - CtrSdMigrate_run (z_sdmigrate.c, a stub), which main calls once the consoles are set up and
 //   before the log's first line, points the stats and log consoles at the bottom screen's other buffer, never shown
 //   (the screen is single buffered for the consoles, so that buffer is free until the game takes the screen). The
-//   menu's console stays on the shown buffer: notices print there. (Until 10-29 this waited for CtrLab_booted, after
-//   the log file opened: the game folder's two lines, which the log's opening prints again (z_gamedir.c), stayed on
-//   the bottom screen through the whole load with the log Off. maintainer, play-test 10-29: "even with logs off, i still
-//   saw boot logs for a few seconds while the game was starting".)
+//   menu's console stays on the shown buffer: notices print there. (If this waited for CtrLab_booted, after
+//   the log file opened, the game folder's two lines, which the log's opening prints again (z_gamedir.c), would stay on
+//   the bottom screen through the whole load with the log Off.)
+//
 // - CtrLab_booted, which main calls just before the boot header (argcrash's own guard may call it earlier, before the
 //   consoles: then nothing happens), reads Other screen as main's settings will (other_screen, or bottom_mode, the
 //   later line winning), from settings.ini and then the --ini lines. Stats and log points the consoles back at the
@@ -2018,7 +2578,7 @@ CtrLaunchArgs* CtrBenchIo_launch(void) { return &launch; }
 // - With the game on the bottom screen, the renderer moves the consoles to the top screen while it starts, before the
 //   first frame (ctr_renderer.c's screensMoveGame, CtrScreens_moveConsoles above). Still unseen, they then print into
 //   a buffer of their own (the top screen's other buffer is the menu console's there), freed at the first frame.
-//   (Also seen in the 10-29 Azahar proof: the log on the top screen from the renderer's start to the first frame.)
+//   (Also seen in Azahar: the log on the top screen from the renderer's start to the first frame.)
 // - The first CtrLog_setConsoleEnabled (the main loop's first frame, or a notice or out-of-memory screen before it)
 //   points them back at the shown buffer, without the boot's text unless it enables them (it doesn't with Off).
 // - A fatal error (CtrLog_emergencyKeepLink, from the error screens, before they print) points them back with the
@@ -2035,7 +2595,7 @@ CtrLaunchArgs* CtrBenchIo_launch(void) { return &launch; }
 #define BOOTLOG_LATE __attribute__((noinline, section(".text.late.bootlog")))
 #define BOOTLOG_RO __attribute__((aligned(4), section(".rodata.bootlog_in_text")))
 #define BOOTLOG_BSS __attribute__((section(".bss.late.bootlog")))
-// Once a run each, compiled for size on every target (on UNDERTALE Old, CTR_COLD_OS's flag; freebytes 10-29).
+// Once a run each, compiled for size on every target (on UNDERTALE Old, CTR_COLD_OS's flag).
 #define BOOTLOG_OS __attribute__((optimize("Os")))
 
 void __real_CtrLab_booted(void);
@@ -2053,6 +2613,9 @@ static struct {
     u32 bytes;
     bool looked;
     bool owned; // hidden is their own (malloc), after a move of the consoles
+#ifdef ENABLE_WAD16
+    bool mainConsole;
+#endif
 #ifdef CTRPORT_PLAYER_SHOTS
     u8 capture; // 1 the boot, 2 the bottom screen all run
     bool legacy;
@@ -2062,7 +2625,7 @@ static struct {
 } bootlog BOOTLOG_BSS;
 
 #ifdef ENABLE_WAD16
-// UNDERTALE: z_loadscreen.c's copy of SETTINGS_PATH (freebytes 2026-10-31).
+// UNDERTALE: z_loadscreen.c's copy of SETTINGS_PATH.
 #define bootlogPath LoadScreen_settingsPath
 extern const char bootlogPath[];
 #else
@@ -2103,14 +2666,14 @@ static void bootcapStart(void);
 BOOTLOG_LATE BOOTLOG_OS int CtrBootlog_hide(int status) {
     gfxScreen_t screen = CtrScreens_consolesOnTop ? GFX_TOP : GFX_BOTTOM; extern PrintConsole bootStats __asm__("statsConsole");
     extern PrintConsole bootLog __asm__("logConsole");
-    if (bootlog.looked || bootStats.frameBuffer == nullptr || gfxGetScreenFormat(screen) != GSP_RGB565_OES) return status;
+    if (bootlog.looked || bootStats.frameBuffer == nullptr || !CtrRgb8_consoleBpp(screen)) return status;
     u16 w = 0, h = 0;
     u16* shown = (u16*) CtrPacer_shownFramebuffer(screen, GFX_LEFT, &w, &h);
     extern u8* Loadgame_consoleBack(gfxScreen_t, gfx3dSide_t); u16* hidden = (u16*) Loadgame_consoleBack(screen, GFX_LEFT);
     // shownFramebuffer enables double buffering; the cold helper restores the consoles' single buffer.
     if (shown != nullptr && hidden != nullptr && hidden != shown && bootStats.frameBuffer == shown && bootLog.frameBuffer == shown) {
         bootlog.bytes = (u32) w * h * 2u;
-        memset(hidden, 0, bootlog.bytes); // as consoleInit cleared the shown one
+        CtrRgb8_clearBootSpare(hidden, 0, bootlog.bytes);
         bootlog.shown = shown;
         bootlog.hidden = hidden;
         bootStats.frameBuffer = bootLog.frameBuffer = hidden;
@@ -2136,7 +2699,6 @@ BOOTLOG_LATE BOOTLOG_OS int CtrBootlog_hide(int status) {
     return status;
 }
 #endif
-#line 2064
 
 
 // The renderer's move of the consoles (to the top screen with the game on the bottom one) while they print unseen:
@@ -2156,13 +2718,77 @@ BOOTLOG_LATE BOOTLOG_OS void __wrap_CtrScreens_moveConsoles(bool top) {
     bootStats.frameBuffer = bootLog.frameBuffer = bootlog.hidden;
 }
 
+#ifdef ENABLE_WAD16
+void CtrLog_releaseBootConsole(void);
+void* CtrBootlog_prepareConsole(void);
+
+#if !defined(CTRPORT_PLAYER_SHOTS) && !defined(CTRPORT_PACER_CSV_DIAG) && !defined(CTRPORT_STOREPACK_BOOT)
+bool CtrGamedir_visitBootSettings(void (*line)(const char*, void*), void* context);
+int CtrGamedir_listed(const char* path);
+bool CtrBenchIo_bootActive(void);
+
+typedef struct {
+    int boot, bottom, game;
+} BootlogModes;
+
+static bool bootlogModeOff(int mode) {
+    return mode == BOTTOM_MODE_OFF || mode == BOTTOM_MODE_MAGNIFIER;
+}
+
+static void bootlogCachedMode(const char* line, void* context) {
+    BootlogModes* mode = context;
+    mode->boot = bootlogLine(line, mode->boot);
+    // Match screensLoad's key grammar and last valid line, including its
+    // distinction between a space and a tab within a key.
+    char key[64];
+    int value;
+    if (sscanf(line, " %63[^= ] = %d", key, &value) != 2) return;
+    if (strcmp(key, "game_screen") == 0) {
+        if (value == 0 || value == 1) mode->game = value;
+    } else if (0 <= value && value < BOTTOM_MODE_COUNT &&
+               (strcmp(key, "other_screen") == 0 || strcmp(key, "bottom_mode") == 0)) {
+        mode->bottom = value;
+    }
+}
+#endif
+
+BOOTLOG_LATE BOOTLOG_OS void* CtrBootlog_prepareConsole(void) {
+#if defined(CTRPORT_PLAYER_SHOTS) || defined(CTRPORT_PACER_CSV_DIAG) || defined(CTRPORT_STOREPACK_BOOT)
+    return nullptr;
+#else
+    // Before any writer can take a console record: use only the snapshot
+    // already read by the loading screen, or keep the entire stock path.
+    extern PrintConsole bootStats __asm__("statsConsole");
+    extern PrintConsole bootLog __asm__("logConsole");
+    if (bootlog.looked || bootlog.hidden == nullptr || bootlog.owned ||
+        bootStats.frameBuffer != bootlog.hidden || bootLog.frameBuffer != bootlog.hidden ||
+        CtrScreens_consolesOnTop || bootlog.bytes != 240u * 320u * 2u ||
+        launch.lab || launch.exitAfter || launch.timeoutSeconds > 0 ||
+        launch.iniCount != 0 || launch.shots || launch.autoshotCount != 0 || launch.stateHash ||
+        launch.bench[0] != '\0' || CtrBenchIo_bootActive() ||
+        CtrGamedir_listed(BENCHRUN_PATH) != 0 || CtrGamedir_listed(AUTOSHOT_PATH) != 0 ||
+        CtrGamedir_listed(STATE_HASH_PATH) != 0) return nullptr;
+    BootlogModes mode = {BOTTOM_MODE_MAGNIFIER, BOTTOM_MODE_MAGNIFIER, 0};
+    if (!CtrGamedir_visitBootSettings(bootlogCachedMode, &mode) ||
+        mode.game != 0 || !bootlogModeOff(mode.boot) || !bootlogModeOff(mode.bottom)) return nullptr;
+    bootlog.mainConsole = true;
+    return bootlog.hidden;
+#endif
+}
+#endif
+
 BOOTLOG_LATE BOOTLOG_OS void __wrap_CtrLab_booted(void) {
     extern PrintConsole bootStats __asm__("statsConsole");
     extern __typeof__(launch) bootLaunch __asm__("launch");
     __real_CtrLab_booted();
     if (bootlog.looked || bootStats.frameBuffer == nullptr) return;
     bootlog.looked = true;
-    // As main reads them (CtrDisplay_defaults, settings.ini, the --ini lines), bottom_mode alone.
+#ifdef ENABLE_WAD16
+    if (bootlog.mainConsole) {
+        logInfo(bootlogHidden);
+        return;
+    }
+#endif
     int mode = BOTTOM_MODE_MAGNIFIER;
     FILE* f = fopen(bootlogPath, bootlogRead);
     if (f != nullptr) {
@@ -2194,8 +2820,14 @@ BOOTLOG_LATE BOOTLOG_OS void CtrBootlog_reveal(bool keepText) {
     if (!keepText) CtrLog_beginConsole();
     if (bootStats.frameBuffer == bootlog.hidden) {
         if (keepText) {
+#ifdef ENABLE_WAD16
+            u32 bytes = bootlog.bytes;
+            void* shown = CtrRgb8_copyMenu(bootlog.shown, bootlog.hidden, bytes);
+            CtrRgb8_flushMenu(shown, bytes);
+#else
             memcpy(bootlog.shown, bootlog.hidden, bootlog.bytes);
             GSPGPU_FlushDataCache(bootlog.shown, bootlog.bytes);
+#endif
         }
         bootStats.frameBuffer = bootlog.shown;
     }
@@ -2203,10 +2835,21 @@ BOOTLOG_LATE BOOTLOG_OS void CtrBootlog_reveal(bool keepText) {
     if (bootlog.owned) { // their own buffer, not freed on an error's path
         if (!keepText) free(bootlog.hidden);
     } else { // the boot's text gone from the other buffer too, should the screen ever show it
+#ifdef ENABLE_WAD16
+        CtrRgb8_clearBootSpare(bootlog.hidden, 0, bootlog.bytes);
+        CtrRgb8_flushBootSpare(bootlog.hidden, bootlog.bytes);
+#else
         memset(bootlog.hidden, 0, bootlog.bytes);
         GSPGPU_FlushDataCache(bootlog.hidden, bootlog.bytes);
+#endif
     }
     bootlog.hidden = nullptr;
+#ifdef ENABLE_WAD16
+    if (bootlog.mainConsole) {
+        bootlog.mainConsole = false;
+        CtrLog_releaseBootConsole();
+    }
+#endif
     if (!keepText) CtrLog_endConsole();
 }
 
@@ -2344,8 +2987,8 @@ BOOTLOG_LATE static void bootcapStart(void) {
 }
 #endif
 
-// ===[ The stats block's heap figures (change freewins) ]===
-// mallinfo walks the heap: about 0.1 ms on UNDERTALE and 0.4 ms on DELTARUNE (console rows, cheaplevers), once a
+// ===[ The stats block's heap figures ]===
+// mallinfo walks the heap: about 0.1 ms on UNDERTALE and 0.4 ms on DELTARUNE (measured on the console), once a
 // second. main's stats block reads its figures in the stats console's line (when statsShown, which main gave
 // CtrLog_setConsoleEnabled this frame) and in the [perf] line (every fifth stats window). This is called once per
 // stats window where main called mallinfo, so its count follows main's statsWindows. Other windows get the last
@@ -2360,11 +3003,11 @@ __attribute__((noinline, section(".text.freewins_late"))) struct mallinfo CtrSta
 }
 
 #ifdef ENABLE_WAD17
-// gsfix (ctr_renderer.c's end, c26rev R130 F1): a borrow of the bottom screen refused for want of VRAM leaves the game
+// gsfix (ctr_renderer.c's end): a borrow of the bottom screen refused for want of VRAM leaves the game
 // there, and the menu console printing for the borrower (a failed save's warning, a test's screens) into the top
 // screen's spare buffer, unseen. `on`: it prints into the shown one instead, in the middle 320 columns as the options
 // page does (ctr_optmenu.c's optPlace); off: back into the spare one. The screen is cleared either way, so gsfix calls
-// this only while the options menu is closed (its page would be cleared, c26rev R133 F1). While the borrow lasts the
+// this only while the options menu is closed (its page would be cleared). While the borrow lasts the
 // consoles' write-back (flushBottomScreen, z_pacerflush.c) writes the shown buffer back each frame.
 // Placed with gsfix, last in the late text; it calls none of this file's functions, so GCC's order for them stays.
 void CtrScreens_menuOnShown(bool on);
@@ -2388,17 +3031,35 @@ __attribute__((noinline, noipa, used, section(".text.gsfix_late"))) void CtrScre
 }
 #endif
 
-// z_overlayread.c fail-stops through the error screen (R195b): a global name for it, no code.
+// z_overlayread.c fail-stops through the error screen: a global name for it, no code.
 __asm__(".globl CtrMain_fatalScreen\n.set CtrMain_fatalScreen, fatalScreen");
+
+#ifdef ENABLE_WAD16
+// Keep the notice flag in its original layout slot.
+__asm__(".set .LdropUnattended, noticesUnattended");
+extern bool dropUnattended __asm__(".LdropUnattended");
+bool CtrDrop_isUnattended(void);
+__attribute__((noipa, section(".text_dropin"))) bool CtrDrop_isUnattended(void) {
+    return dropUnattended;
+}
+#endif
+
+#ifdef ENABLE_WAD16
+// A launch permission, not the setup notices' broader rule and not a temporary script owner.
+bool CtrMain_unattendedLaunch(void);
+__attribute__((noipa, section(".text.savewarn_late"))) bool CtrMain_unattendedLaunch(void) {
+    return unattended;
+}
+#endif
 
 #ifdef ENABLE_WAD16
 // Pointer identity survives additions/reordering of consoleInit calls. The menu
 // prints/copies a 320 px page; stats/log alone use 50 columns on the top LCD.
-PrintConsole* __real_consoleInit(gfxScreen_t, PrintConsole*);
+PrintConsole* CtrRgb8_initConsole(gfxScreen_t, PrintConsole*);
 extern bool CtrScreens_onBottom;
 __attribute__((noinline, noipa, section(".text.late.dlgtop")))
 PrintConsole* __wrap_consoleInit(gfxScreen_t screen, PrintConsole* console) {
-    PrintConsole* result = __real_consoleInit(CtrScreens_onBottom ? GFX_TOP : screen, console);
+    PrintConsole* result = CtrRgb8_initConsole(CtrScreens_onBottom ? GFX_TOP : screen, console);
     if (console == &menuConsole) {
         result->consoleWidth = result->windowWidth = 40;
         if (CtrScreens_onBottom) {
@@ -2444,7 +3105,7 @@ DLGTOP_GUARD void* Loadgame_guardedCarry(void* dst, const void* src, size_t byte
             Loadgame_backupRan = true;
         }
     }
-    return memcpy(dst, src, bytes);
+    return CtrFpscarry_gameCopy(dst, src, bytes);
 }
 DLGTOP_GUARD void* Loadgame_guardedRestore(void* dst, const void* src, size_t bytes) {
     bool backedUp = Loadgame_backupRan;
@@ -2454,7 +3115,7 @@ DLGTOP_GUARD void* Loadgame_guardedRestore(void* dst, const void* src, size_t by
 
 #endif
 
-// heldslow (change scanout, logaudit G1; UNDERTALE only): the live runner, for the appended pacer code. A function in
+// heldslow (UNDERTALE only): the live runner, for the appended pacer code. A function in
 // heldslow's late text: a new name at liveRunner's own address would be a new symbol in the main bss.
 #ifdef CTRPORT_HELDSLOW
 Runner* CtrHeldslow_liveRunner(void);
@@ -2471,11 +3132,98 @@ __attribute__((noinline, noipa, section(".text.late.dimlight"))) Result CtrDimli
 #endif
 
 #ifdef ENABLE_WAD16
+// Caller holds the console lock. Rebind only; no clear, copy, or flip.
+void CtrScreens_bindConsolePage(void* shown);
+__attribute__((noinline, noipa, section(".text_dlgretire_late"), optimize("Os")))
+void CtrScreens_bindConsolePage(void* shown) {
+    statsConsole.frameBuffer = logConsole.frameBuffer = menuConsole.frameBuffer = shown;
+}
+
 // S4's adopted black page, under the existing nonblocking console claim.
-// Only pointer rebinding: preserve painters; never clear or copy LCD pixels.
 __attribute__((noinline, noipa, used, section(".text_dlgretire_late"), optimize("Os")))
 void CtrDlgtop_bindConsoles(void* shown) {
-    statsConsole.frameBuffer = logConsole.frameBuffer = menuConsole.frameBuffer = shown;
+    CtrScreens_bindConsolePage(shown);
     CtrScreens_noteConsoles(shown, GSP_SCREEN_WIDTH * GSP_SCREEN_HEIGHT_TOP * 2u);
+}
+
+// Only the secondary LCD carries this notice. When that LCD is the bottom,
+// the top notice's 6,400-byte save area is free for the third colour channel.
+BOTTOMRGB8_CODE u8* CtrRgb8_noticeRed(void) {
+    _Static_assert(2 * 320 * 8 <= 400 * 8 * sizeof(u16), "both bottom red strips fit");
+    return (u8*)screensNoticePixels();
+}
+
+BOTTOMRGB8_CODE void* CtrRgb8_copyKept(void* to, const void* from, size_t bytes) {
+    extern __typeof__(bootlog) keptBootlog __asm__("bootlog");
+    if (bytes != 320u * 240u * 3u) return CtrBlank_copyShown(to, from, bytes);
+    if (from != keptBootlog.hidden && CtrRgb8_isBottomPage(from)) {
+        // A flip can leave stats pointing at the menu's RGB565 work page.
+        // Keep its published BGR8 image; reclaim still rebinds and flushes it.
+        if (menuConsole.frameBuffer == from && CtrRgb8_menuOwnsPage(to, from)) return to;
+        return CtrBlank_copyShown(to, from, bytes);
+    }
+    // Settle the transfer before the copy. The hidden boot text and other
+    // off-screen text buffers contain one packed word per pixel.
+    size_t pixels = bytes / 3;
+    CtrBlank_copyShown(to, from, pixels * sizeof(u16));
+    for (size_t i = pixels; i > 0; --i)
+        rgb8MenuPixel((u8*)to + 3 * (i - 1), ((const u16*)to)[i - 1]);
+    return to;
+}
+
+// optkeep: reclaimBottomForConsoles after its copy, before its rebind. The shown page still holds the Options
+// page the menu published clean when the menu owns this pair and the copy left the page alone: stats already on the
+// shown page, or on the menu's spare, which copyKept above returns from without copying (the same test). Every
+// reclaim tells ctr_optmenu.c, whose next placement keeps only a proved page clean (CtrOptmenu_noteReclaim).
+void CtrOptmenu_noteReclaim(const void* shown, const void* spare, bool kept);
+BOTTOMRGB8_CODE void CtrRgb8_noteReclaim(const void* shown, size_t bytes, bool keepText) {
+    extern __typeof__(bootlog) keptBootlog __asm__("bootlog");
+    const void* from = statsConsole.frameBuffer;
+    const void* spare = menuConsole.frameBuffer;
+    CtrOptmenu_noteReclaim(shown, spare, keepText && bytes == 320u * 240u * 3u && CtrRgb8_menuOwnsPage(shown, spare) &&
+        (from == shown || (from == spare && from != keptBootlog.hidden && CtrRgb8_isBottomPage(from))));
+}
+
+// Called under the console lock, which also covers releasing the boot allocation.
+BOTTOMRGB8_CODE bool CtrRgb8_isTextPage(const void* fb) {
+    extern PrintConsole textStats __asm__("statsConsole"), textLog __asm__("logConsole"), textMenu __asm__("menuConsole");
+    return fb == textStats.frameBuffer || fb == textLog.frameBuffer || fb == textMenu.frameBuffer;
+}
+
+// Give the store preflight access to the boot-error teardown in its existing slot.
+__asm__(".pushsection .text.cold.storepack, \"ax\", %progbits\n"
+        ".arm\n"
+        ".balign 4\n"
+        ".globl CtrMain_exitAfterScreen\n"
+        ".type CtrMain_exitAfterScreen, %function\n"
+        "CtrMain_exitAfterScreen:\n"
+        "b exitAfterScreen\n"
+        ".size CtrMain_exitAfterScreen, . - CtrMain_exitAfterScreen\n"
+        ".popsection\n");
+#endif
+// main.c's settings calls (CtrDisplay_load/override) must reach the CtrArgui chain through ctr_display.h's redirect,
+// which only holds when CTRPORT_CTR_ARGUI_REDIRECT is defined before the header's first include. At the file's end,
+// after its last include, so no line number moves.
+#if !defined(CtrDisplay_load) || !defined(CtrDisplay_override)
+#error "ctr_display.h was included before CTRPORT_CTR_ARGUI_REDIRECT: main.c's settings calls would skip the CtrArgui chain"
+#endif
+
+// hintsafe: the log console for z_battletouch.c's hsLogAbove, as an assembler symbol only (its address plus
+// 4, so it stays unsized), so main.o adds no code or data. At the file's end, after its last include.
+__asm__(".global CtrScreens_logConsole4\n.set CtrScreens_logConsole4, logConsole + 4\n");
+
+#ifdef ENABLE_WAD16
+// Keep the console itself private. This is the bound stats page, not another lookup of the shown buffer.
+__attribute__((noinline, noipa, optimize("Os"), section(".text_scanout")))
+const void* CtrScreens_topStatsPage(void) {
+    return CtrScreens_consolesOnTop ? statsConsole.frameBuffer : nullptr;
+}
+
+// The backend and renderer are live, but main's factory call has not returned to publish the runner yet.
+__attribute__((noreturn, noipa, section(".text.late.audhandle")))
+void CtrMain_failAudioStartup(Runner* runner, const char* path, size_t oomBytes) {
+    liveRunner = runner;
+    if (oomBytes != 0) outOfMemoryScreen(oomBytes);
+    CtrDrop_badAudioPackage(path);
 }
 #endif

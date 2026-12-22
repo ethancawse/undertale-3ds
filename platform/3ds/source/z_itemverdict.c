@@ -1,8 +1,8 @@
-// change smartcut: Smart smoothing's item verdicts from the build.
+// smartcut: Smart smoothing's item verdicts from the build.
 //
 // ctr_renderer.c's itemVerdict looks at each texture page item once, at its first draw under Smart smoothing: several
-// milliseconds an item on the Old 3DS, eight items on UNDERTALE's first battle frame (about 11 ms on Azahar, the
-// smartcut probe). The build works the same verdicts out from the game data (tools/aot/itemverdict.py, through
+// milliseconds an item on the Old 3DS, eight items on UNDERTALE's first battle frame (about 11 ms on Azahar).
+// The build works the same verdicts out from the game data (tools/aot/itemverdict.py, through
 // fontverdict.py's build mode) into romfs:/fonts/<data.win folder>.dtiv: "DTIV", version 1 (2 for GOG, below), the
 // CtrPackKey, the item count, then 10 bytes per item: with rounded colours the state byte itemVerdict would store
 // (0 = not known, looked at on the console as before) and the ink box smartInk would leave, then the same with exact
@@ -44,10 +44,10 @@
 #define IV_HEADER 28
 // The table's version: 1, or 2 for the measured GOG container, whose build compares decoded colours
 // (fontverdict.Page's gog_smart, as the GOG font table's version 2 does). A GOG build refuses a version 1 table: one
-// built with Steam's packed comparison on GOG's tile formats (gogqa, 11-05). A build constant, not the font loader's
+// built with Steam's packed comparison on GOG's tile formats. A build constant, not the font loader's
 // ctrGogutSmartDecoded test: build.sh makes a GOG build only from the GOG digest, which is when itemverdict.py writes
 // version 2, and the table's CtrPackKey binds it to that data.win; reading the flag cost the Old 3DS GOG link 12 B of
-// late code its H1 holes don't have.
+// late code its memory holes don't have.
 #if defined(CTRPORT_GOG_COMPAT) && defined(ENABLE_WAD16)
 #define IV_VERSION 2u
 #else

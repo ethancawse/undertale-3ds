@@ -37,6 +37,7 @@ def bridges(model):
         out+=f'.global {name}\n.type {name}, %function\n{name}:\n b {target}\n.size {name}, .-{name}\n'
     return out+'.popsection\n'
 
+
 def route_renderer(text,diagnostic=False,model="o3ds"):
     rows=[]
     entries=[('CtrDlgflash_init','__real_CtrDialogue_init','CtrUndlg_init',1),
@@ -49,11 +50,11 @@ def route_renderer(text,diagnostic=False,model="o3ds"):
     else:entries.append(('ctrDestroy','CtrDialogue_free','CtrUndlg_free',1))
     for args in entries:
         text,row=scoped(text,*args);rows.append(row)
-    # N12's retained-loan wake/record/submit chain also queries logical box
-    # ownership. All ten queries must share the standalone-speech predicate.
-    for caller,count in [('CtrDlgtop_topBusy',1),('dlgtopTake',1),('dlgtopPrepare',1),
-                         ('dlgtopDrawBirth',1),('CtrDlgtop_end',1),('dlgtopRecord',1),
-                         ('dlgtopPresentTarget',1),('dlgtopWake',2),('CtrDlgtop_idleChain',1)]:
+    # The Take caller checks the list-only alternative separately, so these
+    # edges still ask exactly the same ordinary/standalone dialogue question.
+    for caller,count in [('CtrDlgtop_topBusy',1),('dlgtopTake',1),('dlgtopPrepare',1),('dlgtopDrawBirth',1),
+                         ('CtrDlgtop_end',1),('dlgtopRecord',1),('dlgtopPresentTarget',1),('dlgtopWake',2),
+                         ('CtrDlgtop_idleChain',1)]:
         text,row=scoped(text,caller,'dlgtopBoxOpen','CtrUndlg_boxOpen',count)
         rows.append(row)
     assert not re.search(r'(?m)^\s+b(?:l)?'+CONDITION+r'\s+dlgtopBoxOpen(?:\(PLT\))?\s*$',text), 'Unregistered speech box query'
@@ -61,7 +62,7 @@ def route_renderer(text,diagnostic=False,model="o3ds"):
 
 def digest_accessor(model):
     # z_roomplan.c's rp begins with char digest[65]. This is exactly the
-    # owning-TU accessor compiled and disassembled in R198/R204 (12 B).
+    # owning-TU accessor, as compiled and disassembled (12 B).
     return ('''
 .pushsection SECTION,"ax",%progbits
 .arm
@@ -82,7 +83,7 @@ def route_unit(text,model):
     assert count==1,('speech zero-fill section',count)
     return text
 
-def run(command):return subprocess.run(command,stdin=subprocess.DEVNULL,timeout=1800).returncode
+def run(command):return subprocess.run(command,stdin=subprocess.DEVNULL,timeout=14400).returncode
 
 def compile_extra(delegate,command):
     names=('ctr_dialogue.c','z_popbot2.c','z_touchui.c','z_roomplan.c','z_undlg_speech.c')

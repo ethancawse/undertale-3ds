@@ -1,4 +1,4 @@
-// glyphsafe (change auditfixe, DEEP-02, both games): the FPS counter and the first-boot hint never read a font page or
+// glyphsafe (both games): the FPS counter and the first-boot hint never read a font page or
 // tile that isn't there.
 //
 // argui's painter draws its text with two samplers that read the font's texels straight from the texture cache:
@@ -59,8 +59,14 @@ typedef struct {
 
 extern ArguiState CtrArgui_state;
 
+#ifdef ENABLE_WAD16
+#include "ctr_argui_paint.h" // A'': UNDERTALE's two texts draw with their paint's context (the first argument)
+void __real_CtrFps_drawText(ArguiPaint* p, int32_t x, int32_t y, const char* text, uint32_t colour);
+void __real_CtrFpsbox_drawDigits(ArguiPaint* p, int32_t x, int32_t y, const char* text, uint32_t colour);
+#else
 void __real_CtrFps_drawText(int32_t x, int32_t y, const char* text, uint32_t colour);
 void __real_CtrFpsbox_drawDigits(int32_t x, int32_t y, const char* text, uint32_t colour);
+#endif
 
 // Whether the sampler can read every texel of text. arguiSampleGlyph (digits false) reads the counter's font
 // (assetIds[2]) in cells of 6 columns, or with the options menu open the menu's (assetIds[3]) in cells of 9 columns
@@ -68,6 +74,32 @@ void __real_CtrFpsbox_drawDigits(int32_t x, int32_t y, const char* text, uint32_
 // are 12 rows; a texel outside the glyph, or a char with no glyph (the console font), reads no page. arguiSampleGlyph
 // draws char 1 as the small heart sprite instead: only the options page draws it, which calls arguiDrawText inside
 // ctr_argui.c, never through these names, so a heart here just leaves the text out.
+#ifdef ENABLE_WAD16
+// gspglyph: in UNDERTALE the samplers read only the table main built
+// (ctr_gspglyph.h), always in the counter's font, so the text is ready when the table is there for this font and holds
+// every char. Nothing is acquired or loaded: this runs on the GSP event thread. A text the table can't draw is left
+// out of this paint and counted UNEXPECTED. argui's menuIsOpen plays no part: the paint no longer sets it, and
+// the counter and hint draw in the counter's font whether the menu is open or not, as they did under the base's
+// forced menuIsOpen = false.
+#include "ctr_gspglyph.h"
+const GspglyphTable* CtrGspglyph_table(void); void CtrGspglyph_miss(uint32_t what);
+__attribute__((used)) GLYPHSAFE_CODE static bool glyphsafeReady(const char* text, bool digits) {
+    (void) digits;
+    if (CtrArgui_state.texCache == nullptr) return false;
+    const GspglyphTable* t = CtrGspglyph_table();
+    if (t == nullptr) {
+        CtrGspglyph_miss(GSPGLYPH_MISS_TABLE);
+        return false;
+    }
+    for (const char* s = text; *s != '\0'; s++) {
+        if (!gspglyphHas(t, (uint8_t) *s)) {
+            CtrGspglyph_miss(GSPGLYPH_MISS_CHAR + (uint8_t) *s);
+            return false;
+        }
+    }
+    return true;
+}
+#else
 __attribute__((used)) GLYPHSAFE_CODE static bool glyphsafeReady(const char* text, bool digits) {
     CtrTextureCache* cache = CtrArgui_state.texCache;
     if (cache == nullptr) return false;
@@ -103,22 +135,38 @@ __attribute__((used)) GLYPHSAFE_CODE static bool glyphsafeReady(const char* text
     }
     return true;
 }
+#endif
 
+#if defined(__arm__) && defined(ENABLE_WAD16)
+// The RGB8 gameplay counter reads these same digit cells.
+__asm__(".global CtrRgb8_glyphsReady\n.set CtrRgb8_glyphsReady,glyphsafeReady");
+#endif
+#ifdef ENABLE_WAD16
+#define GLYPHSAFE_TEXT_REG "r3" // A'': (p, x, y, text) in r0-r3, colour on the stack, left where the caller put it
+#else
+#define GLYPHSAFE_TEXT_REG "r2" // (x, y, text, colour) in r0-r3
+#endif
 #if defined(__arm__)
-// Each wrapper keeps r0-r3 (x, y, text, colour) and lr as its caller left them, asks glyphsafeReady about the text
-// (r2), and then returns or branches to the sampler's function. Six words pushed: sp stays 8-byte aligned. Declared
-// without parameters: only the assembly reads them.
+// Each wrapper keeps r0-r3 and lr as its caller left them (and the stack, which holds UNDERTALE's fifth argument),
+// asks glyphsafeReady about the text (r2, or r3 in UNDERTALE), and then returns or branches to the sampler's function.
+// Six words pushed: sp stays 8-byte aligned. Declared without parameters: only the assembly reads them.
 #define GLYPHSAFE_WRAP(name, digits)                                                                                  \
     void __wrap_##name(void);                                                                                         \
     __attribute__((naked, noinline, section(".text_glyphsafe"))) void __wrap_##name(void) {                          \
         __asm__("push {r0-r3, ip, lr}\n\t"                                                                            \
-                "mov r0, r2\n\t"                                                                                      \
+                "mov r0, " GLYPHSAFE_TEXT_REG "\n\t"                                                                  \
                 "mov r1, #" #digits "\n\t"                                                                            \
                 "bl glyphsafeReady\n\t"                                                                               \
                 "cmp r0, #0\n\t"                                                                                      \
                 "pop {r0-r3, ip, lr}\n\t"                                                                             \
                 "bxeq lr\n\t"                                                                                         \
                 "b __real_" #name "\n");                                                                              \
+    }
+#elif defined(ENABLE_WAD16)
+#define GLYPHSAFE_WRAP(name, digits)                                                                                  \
+    void __wrap_##name(ArguiPaint* p, int32_t x, int32_t y, const char* text, uint32_t colour);                      \
+    void __wrap_##name(ArguiPaint* p, int32_t x, int32_t y, const char* text, uint32_t colour) {                     \
+        if (glyphsafeReady(text, digits)) __real_##name(p, x, y, text, colour);                                       \
     }
 #else
 #define GLYPHSAFE_WRAP(name, digits)                                                                                  \

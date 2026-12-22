@@ -56,5 +56,18 @@ void CtrReadAhead_takeStats(CtrReadAheadStats* out);
 // utpolish (late code, z_utpolish_audio.c): CtrReadAhead_attach, with the descriptor of a file no ring took put
 // back where the FILE left it.
 CtrReadAhead* CtrReadAhead_attachLate(FILE* file, void* fileBuffer, long pos);
+#if defined(ENABLE_WAD16) && defined(CTRPORT_HAVE_TREMOR)
+// castnext (late code, ctr_read_ahead.c's end): whether a ring is free, under the rings' lock.
+bool CtrReadAhead_anyFree(void);
+bool CtrReadAhead_isPrimed(const CtrReadAhead* ring);
+// musopen (ctr_read_ahead.c's end; z_musopen.c): an attach given the file's descriptor and the bytes the opener still
+// holds from pos on (seed NULL when seedLen is 0), which seed the ring; it asks the size as attach does.
+CtrReadAhead* CtrReadAhead_attachSeeded(FILE* file, void* fileBuffer, int fd, long pos, const void* seed, long seedLen);
+bool CtrReadAhead_failed(const CtrReadAhead* ring);
+// A kept ring schedules no more I/O until a decoder reads again; does not cancel a read already in flight.
+void CtrReadAhead_park(CtrReadAhead* ra);
+// Detaches a kept ring without blocking its caller on the file close, even if the deferred list is full.
+void CtrReadAhead_detachLater(CtrReadAhead* ra);
+#endif
 
 #endif

@@ -22,7 +22,7 @@
 
 #include "ctr_textures.h"
 #include "ctr_memory.h"
-#line 24
+#include "silentaudit.h"
 #include "data_win.h"
 #include "gettime.h"
 #include "log.h"
@@ -83,6 +83,14 @@ static RL_CODE uint64_t rlNanosSince(uint64_t start) {
     uint64_t now = nowNanos();
     return now > start ? now - start : 0;
 }
+
+#ifdef SA_ENABLED
+static __attribute__((noipa, section(".text_silentaudit_code"))) uint64_t saPlanElapsed(uint64_t start) {
+    uint64_t elapsed = rlNanosSince(start);
+    Sa_planDuration(elapsed);
+    return elapsed;
+}
+#endif
 
 static RL_CODE int rlCompareU32(const void* a, const void* b) {
     uint32_t x = *(const uint32_t*) a;
@@ -147,21 +155,9 @@ static RL_CODE uint32_t rlGroupEnd(const DataWin* dw, uint32_t first, uint32_t* 
 #define RL_ARENA_BLOCK (32u * 1024u)
 #if defined(ENABLE_WAD16)
 static uint8_t* upd1ArenaBlock(DataWin* dw, uint32_t size);
-static uint8_t* upd1Arena(DataWin* dw, uint32_t size);
+static uint8_t* rlArena(DataWin* dw, uint32_t size);
 #endif
-#line 146
-#if defined(ENABLE_WAD16)
-#if defined(__arm__)
-// S2 rlArena is 276 B in all four UT targets; retain its entire slot.
-__attribute__((naked, noinline, section(".text.late.roomload")))
-static uint8_t* rlArena(DataWin* dw __attribute__((unused)), uint32_t size __attribute__((unused))) {
-    __asm__("b upd1Arena\n.space 272");
-}
-#else
-static RL_CODE uint8_t* rlArena(DataWin* dw, uint32_t size) { return upd1Arena(dw, size); }
-#endif
-#else
-#line 146
+#if !defined(ENABLE_WAD16)
 static RL_CODE uint8_t* rlArena(DataWin* dw, uint32_t size) {
     size = (size + 3u) & ~3u;
     if (size > RL_ARENA_BLOCK / 4) {
@@ -186,7 +182,6 @@ static RL_CODE uint8_t* rlArena(DataWin* dw, uint32_t size) {
 }
 
 #endif
-#line 169
 // Forgets the memory given to groups rl.groups[from..to) (it stays in the arena until the unload).
 static RL_CODE void rlUnplace(DataWin* dw, uint32_t from, uint32_t to) {
     for (uint32_t g = from; to > g; g++) {
@@ -282,12 +277,12 @@ static RL_CODE void rlReadCode(DataWin* dw, uint32_t count, uint64_t deadline, u
 #endif
         uint64_t start = nowNanos();
         long at = rl.headerBytes + (long) (spanStart - (uint32_t) dw->bytecodeBufferBase);
-        if (fseek(dw->bytecodeFile, at, SEEK_SET) != 0 || fread(bytes, 1, size, dw->bytecodeFile) != size) {
+        if (fseek(dw->bytecodeFile, at, SEEK_SET) != 0 || SA_PICK(Sa_planFread, fread)(bytes, 1, size, dw->bytecodeFile) != size) {
             free(bytes);
             rlUnplace(dw, i, last);
             break;
         }
-        uint64_t took = rlNanosSince(start);
+        uint64_t took = SA_PICK(saPlanElapsed, rlNanosSince)(start);
         uint64_t copyStart = nowNanos();
         for (uint32_t g = i; last > g; g++) {
             uint32_t group = rl.groups[g];
@@ -330,9 +325,25 @@ static RL_CODE uint32_t rlAddSprite(uint32_t count, int32_t sprite) {
     return count + 1;
 }
 
+// UNDERTALE Old: in Create code (create), a constant stored to sprite_index itself isn't marked. Create
+// has run by the room load, and the instance pass marked the current sprite of each visible instance still in the
+// room. A shared prop object picks one of 40 sprites by room in Create, so marking them all read 13 other rooms' tiles
+// in R139's pass 2. Not every Create store is covered that way (an invisible instance, another instance's store, a
+// sprite a later spawn picks): such a sprite loads when first drawn. Other games and profiles mark them as before.
+#if defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS)
+static const char rlSpriteIndex[] RL_RODATA = "sprite_index";
+#define RL_CREATE_PARAM , bool create
+#define RL_CREATE_ARG(i) , 0 > rl.codeIds[i]
+#define RL_CREATE_KEEP(name) !(create && strcmp((name), rlSpriteIndex) == 0)
+#else
+#define RL_CREATE_PARAM
+#define RL_CREATE_ARG(i)
+#define RL_CREATE_KEEP(name) true
+#endif
+
 // Sprites the code assigns as constants to a variable named like a sprite: "pushi.e <sprite>" (or push.i) right
-// before "pop.v <...sprite...>".
-static RL_CODE uint32_t rlScanSprites(const DataWin* dw, const uint8_t* bytes, uint32_t length, uint32_t count) {
+// before "pop.v <...sprite...>" (but RL_CREATE_KEEP's).
+static RL_CODE uint32_t rlScanSprites(const DataWin* dw, const uint8_t* bytes, uint32_t length, uint32_t count RL_CREATE_PARAM) {
     bool havePush = false;
     int32_t pushed = 0;
     uint32_t ip = 0;
@@ -361,7 +372,7 @@ static RL_CODE uint32_t rlScanSprites(const DataWin* dw, const uint8_t* bytes, u
                            ((uint32_t) bytes[ip + 7] << 24);
             uint32_t var = ref & 0x07FFFFFFu;
             if (dw->vari.variableCount > var && dw->vari.variables[var].name != nullptr &&
-                strstr(dw->vari.variables[var].name, rlSprite) != nullptr) {
+                strstr(dw->vari.variables[var].name, rlSprite) != nullptr && RL_CREATE_KEEP(dw->vari.variables[var].name)) {
                 count = rlAddSprite(count, pushed);
             }
         }
@@ -417,7 +428,7 @@ RL_CODE void CtrRoomload_prefetchRoom(CtrTextureCache* cache, Runner* runner) {
         int32_t id = 0 > rl.codeIds[i] ? -1 - rl.codeIds[i] : rl.codeIds[i];
         const CodeEntry* code = &dw->code.entries[id];
         const uint8_t* code_bytes = rlResidentBytes(dw, code);
-        if (code_bytes != nullptr) sprites = rlScanSprites(dw, code_bytes, code->length, sprites);
+        if (code_bytes != nullptr) sprites = rlScanSprites(dw, code_bytes, code->length, sprites RL_CREATE_ARG(i));
     }
     // Only within the budget's headroom (ctr_textures.c, ROOMLOAD_SPRITE_HEADROOM_BYTES); "sprites" counts those marked.
     uint32_t room = CtrTextures_roomLoadSpriteRoom(cache);
@@ -541,22 +552,22 @@ RL_CODE void RoomLoad_collect(CtrTextureCache* cache, bool drop) {
     CtrTextures_collectWholeRead(cache, drop);
 }
 
-// ===[ codeclose F1/F6 (UNDERTALE Old only): the plan's code after the tiles, coalesced and never aborting ]===
-// utstall item 7 (z_utstall.c usReadCode) reads the plan scene's code that rlReadCode above left (its 120 ms) after the
+// ===[ codeclose (UNDERTALE Old only): the plan's code after the tiles, coalesced and never aborting ]===
+// utstall (z_utstall.c usReadCode) reads the plan scene's code that rlReadCode above left (its 120 ms) after the
 // tiles, one DataWin_loadCodeBytes a group: one SD read each (about 8.5 ms on the o3DS), into the code arena through
 // safeMalloc, which aborts when no block fits, while the check before it counts the heap's total free, not its largest
-// block (argclosereview F1, F6). The room plan's in-play code closure (tools/roomplan/codeclose.py) lists more code
+// block. The room plan's in-play code closure (tools/roomplan/codeclose.py) lists more code
 // there. RoomPlan_roomCode is wrapped (CMakeLists.txt, UNDERTALE Old): the call that fills rl.codeIds (the room load
 // above) goes on as it was; usReadCode's call reads the same list here with rlReadCode (file order, neighbouring groups
 // in one read, rlArena's memory, which gives up instead of aborting) within usReadCode's limits, and hands usReadCode
 // nothing, so its loop and its log stay quiet. A pass of rlReadCode stops at ROOMLOAD_CODE_BYTES; another starts only
 // after a pass that reached it. Only when the bytecode is on file: usReadCode returns before its call otherwise. Code
 // loads only: no game state changes.
-// A pass is best effort and touches nothing else (argcfreview F1-F4): the heap's reliever (packed copies) and its
+// A pass is best effort and touches nothing else: the heap's reliever (packed copies) and its
 // overflow into linear memory are off for it (CtrMemory_allowRelief, as CtrMemory_allocWork), so its allocations
 // fail instead; rlArena's block list gets its room in each pass, after the heap check and probe, from a realloc that
 // may fail (lcReserve, leftcode's; an arrput that grew it inside the pass would abort on failure, and so did the
-// first body's own arrsetcap, review R300b: ccRoomCode at this file's end); and a pass starts only when one heap block holds the most it can
+// first body's own arrsetcap: the wrap at this file's end); and a pass starts only when one heap block holds the most it can
 // take (CC_PASS_NEED, from the largest unread group: one larger than ROOMLOAD_SPAN_BYTES is a read of its own) with
 // 2 MB still free after it. Its allocations then fit in that block, carved in order, the transient buffer last and
 // given back each read, so none fails; one that did anyway would leave its read's code memory unused in the arena
@@ -582,21 +593,11 @@ uint32_t __wrap_RoomPlan_roomCode(Runner* runner, int32_t* out, uint32_t max);
 static const char ccLog[] CC_RODATA =
     "Room load (codeclose): %s: the plan's code after the tiles, %u groups in %u reads, %u KB in %.0f ms; %u entries not read\n";
 
-// The wrap's first body (744 B) was replaced after review R300b (its list growth could stop the game, below). Its place
-// is kept so that no late address after it moves: a branch to the body now in use, ccRoomCode (appended, at this
-// file's end), and the rest of the old size unused, at the old section's 8-byte alignment.
-uint32_t ccRoomCode(Runner* runner, int32_t* out, uint32_t max);
-__attribute__((naked, aligned(8), section(".text.codeclose_late")))
-uint32_t __wrap_RoomPlan_roomCode(Runner* runner __attribute__((unused)), int32_t* out __attribute__((unused)),
-                                  uint32_t max __attribute__((unused))) {
-    __asm__ volatile("b ccRoomCode\n.space 740");
-}
-
-// ===[ leftcode (change auditfixe R295, UNDERTALE Old only): the room's object code that step 1 left, after the tiles ]===
+// ===[ leftcode (UNDERTALE Old only): the room's object code that step 1 left, after the tiles ]===
 // Step 1 above stops reading at ROOMLOAD_CODE_NANOS (120 ms). On a slow SD card it stopped there in Snowdin's
 // cont_snowz entry (6 of 29 Old console rows: 9-10 of the 13 groups read), and the rest (the player object's Step and
 // Draw among it) loaded on the game thread in the room's first frames, one group a read: 5 of those 6 rows went over
-// 33 ms at f158, none of the 23 whose read finished (R295). Here, at the end of
+// 33 ms at f158, none of the 23 whose read finished. Here, at the end of
 // the whole room load (ctr_argui.c's call of CtrTextures_roomLoadedOld is pointed at this, CMakeLists.txt), the same
 // list is made again from the room's instances and whatever of it is still not in memory is read with codeclose's
 // pass and guards above (file order, neighbouring groups in one read, a heap check and probe before each pass). That
@@ -605,11 +606,14 @@ uint32_t __wrap_RoomPlan_roomCode(Runner* runner __attribute__((unused)), int32_
 // constants of their own, appended (late_reserve.ld), and rl's own statics: nothing that existed moves.
 // The pass is optional (what it leaves loads lazily, as before), so nothing in it may stop the game or take memory
 // meant for something else: relief and linear overflow are off for all of it, and the code memory list's room for the
-// pass is made with a realloc that may fail (lcReserve), not stb_ds's growth, whose failure is fatal (review R300).
-// Its limits are checked between reads, not during one (review R300): CC_CODE_NANOS (400 ms, timed from after the
+// pass is made with a realloc that may fail (lcReserve), not stb_ds's growth, whose failure is fatal.
+// Its limits are checked between reads, not during one: CC_CODE_NANOS (400 ms, timed from after the
 // list walk) and CC_CODE_BYTES (512 KB) stop the next read, and a read under way finishes. Neighbouring groups join up
 // to 64 KB a read, but one group larger than that is read whole (UNDERTALE's largest is 707 KB), and there are two
 // passes at most, so a call reads at most CC_CODE_BYTES and two of its largest reads, in a time no limit here cuts.
+#ifdef CTRPORT_FIGHTLOAD
+#include "ctr_fightload.h"
+#endif
 #define LC_CODE __attribute__((noinline, optimize("Os"), section(".text_leftcode")))
 #define LC_RODATA __attribute__((aligned(4), section(".rodata.leftcode_in_text")))
 
@@ -619,11 +623,11 @@ void CtrLeftcode_roomLoaded(CtrTextureCache* cache, Runner* runner);
 static const char lcLog[] LC_RODATA =
     "Room load (leftcode): %s: object code after the tiles, %u groups in %u reads, %u KB in %.0f ms; %u entries not read before, %u after\n";
 
-// Room in the code memory list for CC_ARENA_ENTRIES more blocks, so that rlArena's arrput (stb_ds's growth, the
+// Room in the code memory list for the pass's new blocks, so that rlArena's arrput (stb_ds's growth, the
 // checked realloc) does not grow it during the pass. Grown here with the plain realloc instead; when that fails the
 // list is kept as it was and false is returned. The header is stb_ds's own, as its growth leaves it.
-LC_CODE static bool lcReserve(DataWin* dw) {
-    size_t want = (size_t) arrlen(dw->codeArenaBlocks) + CC_ARENA_ENTRIES;
+LC_CODE static bool lcReserve(DataWin* dw, size_t extra) {
+    size_t want = (size_t) arrlen(dw->codeArenaBlocks) + extra;
     if (arrcap(dw->codeArenaBlocks) >= want) return true;
     stbds_array_header* old = dw->codeArenaBlocks != nullptr ? stbds_header(dw->codeArenaBlocks) : nullptr;
     stbds_array_header* list = (stbds_array_header*) realloc(old, sizeof(stbds_array_header) + want * sizeof(uint8_t*));
@@ -676,7 +680,7 @@ LC_CODE static void lcRead(Runner* runner, DataWin* dw) {
         void* volatile room = malloc(need); // volatile, or GCC drops the malloc/free pair and the probe with it
         if (room == nullptr) break;
         free(room);
-        if (!lcReserve(dw)) break;
+        if (!lcReserve(dw, CC_ARENA_ENTRIES)) break;
         uint32_t was = bytes;
         rlReadCode(dw, count, deadline, &groups, &reads, &bytes, &nanos);
         if (ROOMLOAD_CODE_BYTES > bytes - was) break;
@@ -694,25 +698,38 @@ LC_CODE void CtrLeftcode_roomLoaded(CtrTextureCache* cache, Runner* runner) {
     CtrTextures_roomLoadedOld(cache, runner);
     if (runner == nullptr || runner->dataWin == nullptr || runner->currentRoom == nullptr) return;
     DataWin* dw = runner->dataWin;
-    if (dw->bytecodeFile == nullptr || dw->codeBlobs == nullptr || dw->codeBlobCount == 0) return;
+    if (dw->bytecodeFile == nullptr || dw->codeBlobs == nullptr || dw->codeBlobCount == 0) {
+#ifdef CTRPORT_FIGHTLOAD
+        CtrFightload_entryEnd(runner, cache);
+#endif
+        return;
+    }
     bool relief = CtrMemory_allowRelief(false);
     lcRead(runner, dw);
     CtrMemory_allowRelief(relief);
+#ifdef CTRPORT_FIGHTLOAD
+    CtrFightload_entryEnd(runner, cache); // fightload: the entry's audio wait and line, after the whole room load
+#endif
 }
 
-// ===[ codeclose's wrap after review R300b (change auditfixe, UNDERTALE Old only): the same pass, never stopping the game ]===
-// The first body (its place above, __wrap_RoomPlan_roomCode) grew rlArena's block list with stb_ds's arrsetcap, whose
+// ===[ codeclose's wrap (UNDERTALE Old only): the same pass, never stopping the game ]===
+// The first body grew rlArena's block list with stb_ds's arrsetcap, whose
 // realloc is the checked one (abort on failure), with relief still on and before the heap check, and did so even when
-// the plan listed nothing (R300b-1). This one reads the same list in the same passes with the same guards; relief and
+// the plan listed nothing. This one reads the same list in the same passes with the same guards; relief and
 // linear overflow are off for every allocation the pass makes, the list's room is made in each pass after the heap
 // check and the probe by leftcode's lcReserve (a realloc that may fail: the pass then stops and what it left loads
-// lazily, as before), and nothing is reserved or read when no listed entry is missing. Appended (AFTER_GOGUT), so
-// every earlier late symbol keeps its place.
+// lazily, as before), and nothing is reserved or read when no listed entry is missing.
+#ifdef CTRPORT_FIGHTLOAD
+bool flcPass(Runner* runner); // fightload (c): a fight's code read whole, sized exactly (this file's end)
+#endif
 #define CCFIX_CODE __attribute__((noinline, optimize("Os"), section(".text_ccfix")))
 
-CCFIX_CODE uint32_t ccRoomCode(Runner* runner, int32_t* out, uint32_t max) {
+CCFIX_CODE uint32_t __wrap_RoomPlan_roomCode(Runner* runner, int32_t* out, uint32_t max) {
     // The room load's call fills rl.codeIds from its objects' count on, which may be its end (max 0).
     if ((uintptr_t) out - (uintptr_t) rl.codeIds <= sizeof(rl.codeIds)) return __real_RoomPlan_roomCode(runner, out, max);
+#ifdef CTRPORT_FIGHTLOAD
+    if (CtrFightload_mode != FIGHTLOAD_OFF && CtrFightload_fight() && flcPass(runner)) return 0;
+#endif
     DataWin* dw = runner->dataWin;
     uint32_t count = __real_RoomPlan_roomCode(runner, rl.codeIds, ROOMLOAD_CODE_MAX);
     uint64_t start = nowNanos();
@@ -739,7 +756,7 @@ CCFIX_CODE uint32_t ccRoomCode(Runner* runner, int32_t* out, uint32_t max) {
         void* volatile room = malloc(need); // volatile, or GCC drops the malloc/free pair and the probe with it
         if (room == nullptr) break;
         free(room);
-        if (!lcReserve(dw)) break;
+        if (!lcReserve(dw, CC_ARENA_ENTRIES)) break;
         uint32_t before = bytes;
         rlReadCode(dw, count, deadline, &groups, &reads, &bytes, &nanos);
         if (ROOMLOAD_CODE_BYTES > bytes - before) break;
@@ -797,7 +814,7 @@ static uint8_t* upd1ArenaBlock(DataWin* dw, uint32_t size) {
 }
 
 __attribute__((noinline, noipa, used, section(".text.late.upd1")))
-static uint8_t* upd1Arena(DataWin* dw, uint32_t size) {
+static uint8_t* rlArena(DataWin* dw, uint32_t size) {
     size = (size + 3u) & ~3u;
     if (size > RL_ARENA_BLOCK / 4) {
         uint8_t* own = upd1ArenaBlock(dw, size);
@@ -820,4 +837,283 @@ static uint8_t* upd1Arena(DataWin* dw, uint32_t size) {
     return at;
 }
 
+#endif
+
+#if defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS)
+// ===[ newgame's code read (UNDERTALE Old only) ]===
+// The story's load on a boot with no save (z_newgame.c) reads a list of code entries with codeclose's pass and guards
+// (__wrap_RoomPlan_roomCode above): rlReadCode's reads in file order into rlArena's memory, which gives up instead of aborting; relief
+// off; each pass only when one heap block holds the most it can take with CC_HEAP_FREE still free after it (mallinfo
+// and a probe), and with the code memory list's room made beforehand (lcReserve). Each pass is handed only the entries
+// whose groups fit what is left of cap (and of a pass), each counted with the most a merged read adds between groups
+// (ROOMLOAD_GAP_BYTES), so the reads never pass cap. What it leaves loads at its first run, as before. The caller hands
+// the path rooms' own code first and the scripts they call in a second call, only when the first read everything.
+// Returns why it stopped (z_newgame.c's ngCodeStops: 0 every entry in memory, 1 the heap floor or the probe, 2 the
+// list's room, 3 the time, 4 the bytes: no unread group fits what is left, 5 a pass that left an entry it was handed:
+// a read or an allocation in it failed). In .text_newgame, after every existing late symbol.
+int CtrRoomload_readCodeList(DataWin* dw, const int32_t* ids, uint32_t count, uint64_t deadline, uint32_t cap,
+                             uint32_t* outReads, uint32_t* outBytes, uint32_t* outLeft);
+#define RL_NEWGAME_CODE __attribute__((noinline, noipa, optimize("Os"), section(".text_newgame")))
+
+// The bytes of entry id's group when rlReadCode would read it (its code not in memory, the entry at its group's start:
+// rlReadCode's own rule), else 0.
+RL_NEWGAME_CODE static uint32_t rlNewgameUnread(DataWin* dw, int32_t id) {
+    if (0 > id || dw->code.count <= (uint32_t) id) return 0;
+    const CodeEntry* code = &dw->code.entries[id];
+    if (!code->present || code->bytecode != nullptr) return 0;
+    uint32_t blob = rlBlobOf(dw, code->bytecodeAbsoluteOffset);
+    if (dw->codeBlobCount <= blob || dw->codeBlobs[blob].bytes != nullptr) return 0;
+    if (dw->codeBlobs[blob].absoluteOffset != code->bytecodeAbsoluteOffset) return 0;
+    uint32_t group = dw->codeBlobs[blob].group, after = 0;
+    return rlGroupEnd(dw, group, &after) - dw->codeBlobs[group].absoluteOffset;
+}
+
+RL_NEWGAME_CODE int CtrRoomload_readCodeList(DataWin* dw, const int32_t* ids, uint32_t count, uint64_t deadline, uint32_t cap,
+                                             uint32_t* outReads, uint32_t* outBytes, uint32_t* outLeft) {
+    uint32_t over = count > ROOMLOAD_CODE_MAX ? count - ROOMLOAD_CODE_MAX : 0;
+    count -= over;
+    uint32_t span = ROOMLOAD_SPAN_BYTES;
+    for (uint32_t i = 0; count > i; i++) {
+        uint32_t size = rlNewgameUnread(dw, ids[i]);
+        if (size > span) span = size;
+    }
+    uint32_t groups = 0, reads = 0, bytes = 0;
+    uint64_t nanos = 0, copyNanos = rl.copyNanos;
+    uint32_t need = CC_PASS_NEED(span);
+    int stop = 0;
+    bool relief = CtrMemory_allowRelief(false);
+    for (;;) {
+        // This pass's entries: in list order, each whose group fits what is left of cap and of a pass.
+        uint32_t room = cap - bytes;
+        if (room > ROOMLOAD_CODE_BYTES - 1u) room = ROOMLOAD_CODE_BYTES - 1u; // rlReadCode reads all of it in one pass
+        uint32_t unread = 0, handed = 0, budget = 0;
+        for (uint32_t i = 0; count > i; i++) {
+            uint32_t size = rlNewgameUnread(dw, ids[i]);
+            rl.codeIds[i] = -1;
+            if (size == 0) continue;
+            unread++;
+            if (room >= budget + size + ROOMLOAD_GAP_BYTES) {
+                budget += size + ROOMLOAD_GAP_BYTES;
+                rl.codeIds[i] = ids[i];
+                handed++;
+            }
+        }
+        if (unread == 0) break;
+        if (handed == 0) {
+            stop = 4;
+            break;
+        }
+        if (nowNanos() >= deadline) {
+            stop = 3;
+            break;
+        }
+        struct mallinfo mi = mallinfo();
+        void* volatile probe = (uint32_t) mi.uordblks + CC_HEAP_FREE + need > __ctru_heap_size ? nullptr : malloc(need);
+        if (probe == nullptr) {
+            stop = 1;
+            break;
+        }
+        free(probe);
+        if (!lcReserve(dw, CC_ARENA_ENTRIES)) {
+            stop = 2;
+            break;
+        }
+        rlReadCode(dw, count, deadline, &groups, &reads, &bytes, &nanos);
+        for (uint32_t i = 0; count > i && stop == 0; i++) {
+            if (0 <= rl.codeIds[i] && rlNewgameUnread(dw, rl.codeIds[i]) != 0) stop = nowNanos() >= deadline ? 3 : 5;
+        }
+        if (stop != 0) break;
+    }
+    CtrMemory_allowRelief(relief);
+    rl.copyNanos = copyNanos;
+    uint32_t left = over;
+    for (uint32_t i = 0; count > i; i++) {
+        int32_t id = ids[i];
+        if (0 <= id && dw->code.count > (uint32_t) id && rlResidentBytes(dw, &dw->code.entries[id]) == nullptr) left++;
+    }
+    *outReads = reads;
+    *outBytes = bytes;
+    *outLeft = left;
+    return left == 0 ? 0 : stop != 0 ? stop : 5;
+}
+#endif
+
+#if defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS) && defined(CTRPORT_FIGHTLOAD)
+// ===[ fightload (c): a fight's code, read whole before its first frame (UNDERTALE Old; z_fightload.c) ]===
+// A fight entry's call from usReadCode lands here first (__wrap_RoomPlan_roomCode, fightload on): the plan's list and every live
+// instance's object code (leftcode's list) in one list, its missing groups' memory worked out exactly as rlReadCode
+// and rlArena take it (flcNeed: file order; a group over a quarter block in a block of its own, the others carved
+// from the current block's tail and new 32 KB blocks; plus the largest transient read buffer; each block's header),
+// in place of codeclose's worst case for a pass (CC_PASS_NEED, 535 KB with a 64 KB span). When all of it fits with
+// the unchanged CC_HEAP_FREE floor still free, the passes run until every listed group is in memory, with no time or
+// byte cut short of a ceiling (FLC_CEILING_NANOS), and each pass keeps codeclose's guards: the heap floor for what is
+// still missing, a probe of the largest block it takes, and the block list's room (lcReserve). When the whole set
+// doesn't fit, the line says by how much and false hands the call to codeclose's own bounded pass, as before.
+// Relief and linear overflow stay off for every allocation here (the list's too), as in codeclose and leftcode.
+#include "ctr_watchdog.h"
+#define FLC_CODE __attribute__((noinline, optimize("Os")))
+#define FLC_CEILING_NANOS (6000ull * 1000000ull)
+#define FLC_MARK_NANOS (1000ull * 1000000ull) // the hang watchdog's mark, once a second
+#define FLC_OVERHEAD 16u                      // newlib's chunk header and alignment, per block at most
+
+typedef struct {
+    uint32_t groups, bytes, largest, own, ownCount, blocks, contiguous, need;
+} FlcNeed;
+
+static const char flcLog[] =
+    "Fightload code: %s: %lu entries (%lu planned), %lu groups missing (%lu B, %lu new blocks), need %lu B; heap used %lu "
+    "of %lu B, floor %lu B; read %lu groups in %lu reads, %lu B in %.0f ms; %lu groups left: %s\n";
+static const char flcShortLog[] =
+    "Fightload code: %s: %lu groups missing (%lu B) need %lu B, %lu B short of the heap floor (used %lu of %lu B); "
+    "codeclose's pass instead\n";
+static const char flcDone[] = "complete";
+static const char flcHeap[] = "heap floor";
+static const char flcContig[] = "no contiguous block";
+static const char flcList[] = "block list";
+static const char flcCeiling[] = "ceiling";
+static const char flcFailed[] = "a read or an allocation failed";
+static const char flcMark[] = "fightload code";
+
+// The group rlReadCode would read for entry id (its rule), plus one; 0 when none.
+FLC_CODE static uint32_t flcGroupOf(DataWin* dw, int32_t id) {
+    if (0 > id || dw->code.count <= (uint32_t) id) return 0;
+    const CodeEntry* code = &dw->code.entries[id];
+    if (!code->present || code->bytecode != nullptr) return 0;
+    uint32_t blob = rlBlobOf(dw, code->bytecodeAbsoluteOffset);
+    if (dw->codeBlobCount <= blob || dw->codeBlobs[blob].absoluteOffset != code->bytecodeAbsoluteOffset) return 0;
+    if (dw->codeBlobs[blob].bytes != nullptr) return 0;
+    return dw->codeBlobs[blob].group + 1u;
+}
+
+// What rlReadCode's passes take from the heap for the first count entries of rl.codeIds.
+FLC_CODE static void flcNeed(DataWin* dw, uint32_t count, FlcNeed* n) {
+    memset(n, 0, sizeof(*n));
+    uint32_t groups = 0;
+    for (uint32_t i = 0; count > i; i++) {
+        uint32_t g = flcGroupOf(dw, rl.codeIds[i]);
+        if (g != 0) rl.groups[groups++] = g - 1u;
+    }
+    if (groups == 0) return;
+    qsort(rl.groups, groups, sizeof(rl.groups[0]), rlCompareU32);
+    uint32_t left = dw->codeArenaLeft;
+    uint32_t last = UINT32_MAX;
+    for (uint32_t i = 0; groups > i; i++) {
+        uint32_t first = rl.groups[i];
+        if (first == last) continue;
+        last = first;
+        uint32_t after = 0;
+        uint32_t size = rlGroupEnd(dw, first, &after) - dw->codeBlobs[first].absoluteOffset;
+        uint32_t s = (size + 3u) & ~3u;
+        n->groups++;
+        n->bytes += size;
+        if (size > n->largest) n->largest = size;
+        if (s > RL_ARENA_BLOCK / 4) {
+            n->own += s + FLC_OVERHEAD;
+            n->ownCount++;
+            if (s > n->contiguous) n->contiguous = s;
+        } else {
+            if (s > left) {
+                n->blocks++;
+                left = RL_ARENA_BLOCK;
+            }
+            left -= s;
+        }
+    }
+    // The transient buffer: one read, a group larger than a span alone, else neighbouring groups up to a span.
+    uint32_t spanned = n->bytes + n->groups * ROOMLOAD_GAP_BYTES;
+    uint32_t transient = n->largest > ROOMLOAD_SPAN_BYTES ? n->largest : spanned > ROOMLOAD_SPAN_BYTES ? ROOMLOAD_SPAN_BYTES : spanned;
+    if (n->blocks > 0 && RL_ARENA_BLOCK > n->contiguous) n->contiguous = RL_ARENA_BLOCK;
+    if (transient > n->contiguous) n->contiguous = transient;
+    n->need = n->own + n->blocks * (RL_ARENA_BLOCK + FLC_OVERHEAD) + transient + FLC_OVERHEAD;
+    // realloc can need the entire new list while the old list is still allocated.
+    size_t want = (size_t) arrlen(dw->codeArenaBlocks) + n->blocks + n->ownCount;
+    if (want > arrcap(dw->codeArenaBlocks)) {
+        uint32_t listBytes = sizeof(stbds_array_header) + want * sizeof(uint8_t*);
+        n->need += listBytes + FLC_OVERHEAD;
+        if (listBytes > n->contiguous) n->contiguous = listBytes;
+    }
+}
+
+// true: the fight's code was handled here (whole, or as far as the ceiling and the guards let it); false: the set
+// doesn't fit above the floor, and codeclose's pass runs instead.
+FLC_CODE bool flcPass(Runner* runner) {
+    DataWin* dw = runner->dataWin;
+    uint64_t start = nowNanos();
+    bool relief = CtrMemory_allowRelief(false);
+    uint32_t count = __real_RoomPlan_roomCode(runner, rl.codeIds, ROOMLOAD_CODE_MAX);
+    uint32_t planned = count;
+    size_t seenBytes = (dw->objt.count + 7u) / 8u + 1u;
+    uint8_t* seen = (uint64_t) mallinfo().uordblks + CC_HEAP_FREE + seenBytes + FLC_OVERHEAD > __ctru_heap_size
+                        ? nullptr : (uint8_t*) calloc(seenBytes, 1);
+    if (seen == nullptr) {
+        CtrMemory_allowRelief(relief);
+        logInfo("Fightload code: object list unavailable above heap floor; codeclose's pass instead\n");
+        return false;
+    }
+    for (ptrdiff_t i = 0; arrlen(runner->instances) > i; i++) {
+        const Instance* instance = runner->instances[i];
+        if (!instance->destroyed) count = rlAddObjectCode(dw, instance->objectIndex, seen, count);
+    }
+    free(seen);
+    uint64_t copyNanos = rl.copyNanos; // the room load's, for its log line
+    FlcNeed all;
+    flcNeed(dw, count, &all);
+    uint32_t used = (uint32_t) mallinfo().uordblks;
+    const char* name = runner->currentRoom->name; // usReadCode runs in a room load: the wrap's line takes it too
+    if ((uint64_t) used + CC_HEAP_FREE + all.need > __ctru_heap_size) {
+        CtrMemory_allowRelief(relief);
+        logInfo(flcShortLog, name, (unsigned long) all.groups, (unsigned long) all.bytes, (unsigned long) all.need,
+                (unsigned long) ((uint64_t) used + CC_HEAP_FREE + all.need - __ctru_heap_size), (unsigned long) used,
+                (unsigned long) __ctru_heap_size);
+        CtrFightload_noteCode(0, all.groups, all.groups, flcHeap);
+        return false;
+    }
+    const char* stop = flcDone;
+    uint32_t groups = 0, reads = 0, bytes = 0;
+    uint64_t nanos = 0, deadline = start + FLC_CEILING_NANOS, mark = 0; // marked at once: the tiles may have taken seconds
+    for (;;) {
+        FlcNeed n;
+        flcNeed(dw, count, &n);
+        if (n.groups == 0) break;
+        uint64_t now = nowNanos();
+        if (now >= deadline) {
+            stop = flcCeiling;
+            break;
+        }
+        if (now - mark >= FLC_MARK_NANOS) {
+            CtrWatchdog_mark(flcMark);
+            mark = now;
+        }
+        if ((uint64_t) mallinfo().uordblks + CC_HEAP_FREE + n.need > __ctru_heap_size) {
+            stop = flcHeap;
+            break;
+        }
+        void* volatile probe = malloc(n.contiguous); // volatile, or GCC drops the malloc/free pair
+        if (probe == nullptr) {
+            stop = flcContig;
+            break;
+        }
+        free(probe);
+        if (!lcReserve(dw, n.blocks + n.ownCount)) {
+            stop = flcList;
+            break;
+        }
+        uint32_t was = groups;
+        rlReadCode(dw, count, deadline, &groups, &reads, &bytes, &nanos);
+        if (groups == was) {
+            stop = nowNanos() >= deadline ? flcCeiling : flcFailed;
+            break;
+        }
+    }
+    CtrMemory_allowRelief(relief);
+    rl.copyNanos = copyNanos;
+    FlcNeed after;
+    flcNeed(dw, count, &after);
+    logInfo(flcLog, name, (unsigned long) count, (unsigned long) planned, (unsigned long) all.groups, (unsigned long) all.bytes,
+            (unsigned long) all.blocks, (unsigned long) all.need, (unsigned long) used, (unsigned long) __ctru_heap_size,
+            (unsigned long) CC_HEAP_FREE, (unsigned long) groups, (unsigned long) reads, (unsigned long) bytes,
+            (double) (nowNanos() - start) / 1e6, (unsigned long) after.groups, stop);
+    CtrFightload_noteCode(groups, all.groups, after.groups, stop);
+    return true;
+}
 #endif

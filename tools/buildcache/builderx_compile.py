@@ -1,7 +1,7 @@
-"""Keep original menu/chapter slots; route only named cold call operands to appended helpers.
+"""Keep original menu, settings and chapter slots while routing to appended helpers.
 
-No source, instruction, data or pool is replaced. The original local functions remain callable through
-qualified aliases. Full layout and decoded-call audits verify the emitted result independently.
+Call routes change only named operands. Retired settings entries replace one ARM instruction with a tail branch.
+Full layout and decoded-call audits verify the emitted result independently.
 """
 from pathlib import Path
 import json
@@ -21,10 +21,8 @@ def route(text, source, chapter_prefix='BxN'):
         assert not re.search(r'(?m)^optRowMain\.(?:isra|part)\.', text), 'Row ABI changed'
         entries = [(rows[0], 'Bx_menuRow', 'Bx_menuRowOriginal'),
                    ('optActivate', 'Bx_menuActivate', 'Bx_menuActivateOriginal'),
-                   # battletouch (11-08): the main page's keys and draw go through its Battle layout and Battle
-                   # stylus rows (z_battletouch.c), which call the originals; optRow and the menu's state by name only.
-                   # optplan (11-15): now the 3DS Options page's main page and page (CtrOpt3ds_*, z_battletouch.c's
-                   # end), which call the same originals; CtrOptbattle_keys/compose stay in place, unreached.
+                   # The main page's keys and draw go through the 3DS Options page (CtrOpt3ds_*, z_battletouch.c's end),
+                   # which calls the originals; optRow and the menu's state by name only.
                    ('optKeys', 'CtrOpt3ds_keys', 'CtrOptbattle_keysOriginal'),
                    ('optCompose', 'CtrOpt3ds_compose', 'CtrOptbattle_composeOriginal'),
                    ('optRow', None, 'CtrOptbattle_row'),
@@ -51,7 +49,7 @@ def route(text, source, chapter_prefix='BxN'):
 
 
 def run(command):
-    return subprocess.run(command, stdin=subprocess.DEVNULL, timeout=1800).returncode
+    return subprocess.run(command, stdin=subprocess.DEVNULL, timeout=14400).returncode
 
 
 def emit_assembly(delegate, command, output, old_guard):
@@ -80,7 +78,8 @@ def emit_assembly(delegate, command, output, old_guard):
 def main(args):
     split = args.index(MARKER)
     delegate, command = [arg for arg in args[:split] if arg], args[split + 1:]
-    candidates = [arg for arg in command if arg.replace('\\', '/').endswith(('/ctr_optmenu.c', '/z_builderx_chapters.c', '/main.c'))]
+    candidates = [arg for arg in command if arg.replace('\\', '/').endswith(
+        ('/ctr_optmenu.c', '/z_builderx_chapters.c', '/main.c', '/z_smalltext.c'))]
     new_guard = bool(candidates and candidates[0].replace('\\', '/').endswith('/main.c') and
                      '-DENABLE_WAD17' in command and '-DCTRPORT_TARGET_N3DS' in command)
     old_guard = bool(candidates and candidates[0].replace('\\', '/').endswith('/main.c') and
@@ -99,11 +98,16 @@ def main(args):
     if old_guard:
         with original_file.open('w', encoding='utf-8', newline='\n') as stream:
             stream.write(original_text)
-    text, counts = route(original_text, Path(candidates[0]).name,
-                         'BxO' if old_guard else 'BxN')
-    if ('-DENABLE_WAD16' in command and '-DCTRPORT_NO_BOTTOMFRAME' not in command
+    source = Path(candidates[0]).name
+    if source == 'z_smalltext.c':
+        assert '-DENABLE_WAD16' in command, 'Smoothing settings route is UNDERTALE-only'
+        text, counts = route_smoothing_settings(original_text)
+    else:
+        text, counts = route(original_text, source, 'BxO' if old_guard else 'BxN')
+    if ('-DENABLE_WAD16' in command and '-DENABLE_WAD17' not in command
             and Path(candidates[0]).name == 'ctr_optmenu.c'):
-        text, counts['bottomframe'] = route_bottomframe(text)
+        text, counts['optbugs'] = route_optbugs(text)
+        text, counts['smoothing'] = route_smoothing_menu(text)
     with routed_file.open('w', encoding='utf-8', newline='\n') as stream:
         stream.write(text)
     assemble, i = [command[0]], 1
@@ -123,24 +127,34 @@ def main(args):
     return result
 
 
-def route_bottomframe(text):
-    """Route two menu entry operands, retaining GCC's old graph and every other byte.
-
-    The appended adapters call the old bodies through opaque assembler names.
-    Match the exact caller and original callee; never globally replace those
-    callees, since doing so would turn the adapters' continuations into recursion.
-    """
-    edges = (('optKeysHeard', 'CtrOptbattle_keys', 'CtrBottomframe_menuKeys'),
-             ('optComposeShown', 'CtrOptbattle_compose', 'CtrBottomframe_menuCompose'))
-    assert all(re.search(r'(?m)^' + new + r':$', text) for _, _, new in edges), 'missing bottomframe menu adapters'
+def route_optbugs(text):
+    """Two Options-only operands; leave the original call graph and pools intact."""
+    rows = re.findall(r'(?m)^(optRowSmooth(?:\.constprop\.\d+)?):$', text)
+    assert len(rows) == 1 and not re.search(r'(?m)^optRowSmooth\.(?:isra|part)\.', text), 'smoothing row ABI changed'
+    edges = (('optRow', rows[0], 'CtrOptbugs_smoothRow', 'CtrOptbugs_smoothOriginal'),
+             ('optCompose', 'optPreview', 'CtrOptbugs_preview', 'CtrOptbugs_previewOriginal'))
+    mapped = ('CtrOptmenu_smoothingRow', 'CtrOptmenu_smoothingPreview')
+    present = tuple(bool(re.search(r'(?m)^' + name + r':$', text)) for name in mapped)
+    assert present in ((False, False), (True, True)), 'incomplete Smoothing row mapping'
+    if all(present):
+        edges = tuple((caller, old, new, alias) for (caller, old, _, alias), new in zip(edges, mapped))
     before, edits = text, []
-    for caller, old, new in edges:
-        bodies = list(re.finditer(r'^' + caller + r':\n.*?^\s*\.size\s+' + caller + r',[^\n]*', text, re.M | re.S))
-        assert len(bodies) == 1, ('bottomframe caller inventory', caller)
+    for caller, old, new, alias in edges:
+        originals = list(re.finditer(r'(?ms)^' + re.escape(old) + r':\n(.*?)^\s*\.size\s+' + re.escape(old) + r',', text))
+        assert len(originals) == 1, ('smoothing original inventory', old)
+        # Both originals call an ordinary external function, so callers cannot
+        # rely on extra scratch-register preservation from a private leaf clone.
+        contract = 'CtrSmooth_get' if caller == 'optRow' else 'CtrSmooth_preview'
+        assert re.search(r'(?m)^\s*bl\s+' + contract + r'(?:\(PLT\))?\s*$', originals[0][1]), 'smoothing scratch ABI changed'
+        if caller == 'optRow':
+            assert re.search(r'(?m)^\s*cmp\s+r0,\s*#4\s*$', originals[0][1])
+            assert re.search(r'(?m)^\s*mov\s+r\d+,\s*r1\s*$', originals[0][1])
+        bodies = list(re.finditer(r'(?ms)^' + caller + r':\n.*?^\s*\.size\s+' + caller + r',[^\n]*', text))
+        assert len(bodies) == 1, ('smoothing caller inventory', caller)
         body = bodies[0]
-        calls = list(re.finditer(r'(?m)^([ \t]+b(?:l)?' + CONDITION + r'[ \t]+)(?P<target>' + old +
-                                r')(?:\(PLT\))?[ \t]*$', body[0]))
-        assert len(calls) == 1, ('bottomframe call inventory', caller, old, len(calls))
+        calls = list(re.finditer(r'(?m)^([ \t]+b(?:l)?' + CONDITION + r'[ \t]+)(?P<target>' +
+                                 re.escape(old) + r')(?:\(PLT\))?[ \t]*$', body[0]))
+        assert len(calls) == 1, ('smoothing call inventory', caller, old)
         call = calls[0]
         edits.append((body.start() + call.start('target'), body.start() + call.end('target'), old, new))
     for start, end, old, new in sorted(edits, reverse=True):
@@ -149,8 +163,56 @@ def route_bottomframe(text):
     for start, end, old, new in sorted(edits):
         assert restored[start:start + len(new)] == new
         restored = restored[:start] + old + restored[start + len(new):]
-    assert restored == before, 'non-operand bottomframe assembly change'
-    return text, dict(calls=2, edges=[dict(caller=c, old=o, new=n) for c, o, n in edges])
+    assert restored == before, 'non-operand smoothing assembly change'
+    aliases = ['\t.global ' + alias + '\n\t.set ' + alias + ', ' + old for _, old, _, alias in edges]
+    return text + '\n' + '\n'.join(aliases) + '\n', dict(calls=2, aliases=2,
+        edges=[dict(caller=c, old=o, new=n, alias=a) for c, o, n, a in edges])
+
+
+def assembly_body(text, name):
+    pattern = r'(?ms)^' + re.escape(name) + r':\n.*?^\s*\.size\s+' + re.escape(name) + r',.*?$'
+    bodies = list(re.finditer(pattern, text))
+    assert len(bodies) == 1, ('Smoothing function inventory', name, len(bodies))
+    return bodies[0]
+
+
+def route_smoothing_menu(text):
+    """Keep the compiled graph while redirecting Smoothing at its live call sites."""
+    edges = (
+        ('fpsghostActivate', 'Bx_menuActivate', 'CtrOptmenu_smoothingActivate'),
+        ('mfActivate', 'Bx_menuActivate', 'CtrOptmenu_smoothingActivate'),
+        ('CtrMidfight_markSubpage', 'mfPendingSubpage', 'optSmoothingPending'),
+        ('CtrOptmenu_helpText', 'optRecommendedHelp', 'optRecommendedNumbers'),
+        ('optHoldTick', 'optHoldMoves', 'optSmoothingHoldMoves'),
+    )
+    for caller, old, target in edges:
+        assembly_body(text, target)
+        body = assembly_body(text, caller)
+        pattern = (r'(?m)^([ \t]+b(?:l)?' + CONDITION + r'[ \t]+)' + re.escape(old) +
+                   r'(?=(?:\(PLT\))?[ \t]*(?:@[^\n]*)?$)')
+        patched, count = re.subn(pattern, lambda call: call[1] + target, body[0])
+        assert count == 1, ('Smoothing call inventory', caller, old, count)
+        text = text[:body.start()] + patched + text[body.end():]
+    return text, [dict(caller=caller, old=old, target=target) for caller, old, target in edges]
+
+
+def route_smoothing_settings(text):
+    """Retarget the frozen ARM entries without changing their instruction count or pools."""
+    assert re.search(r'(?m)^\s*\.arm\s*$', text) and not re.search(r'(?m)^\s*\.thumb\s*$', text)
+    entries = (
+        ('stResolve', 'stResolveNumbers'),
+        ('CtrArgui_chainSaveEditsSmalltext', 'stSaveEditsNumbers'),
+        ('CtrSmooth_get', 'stGetNumbers'),
+        ('CtrSmooth_set', 'stSetNumbers'),
+    )
+    for old, target in entries:
+        assembly_body(text, target)
+        body = assembly_body(text, old)
+        first = re.search(r'(?m)^[ \t]+([a-z][a-z0-9.]*)(?:[ \t]+[^\n]*)?$', body[0])
+        assert first and first[1] == 'push', ('Smoothing ARM entry changed', old)
+        start, end = body.start() + first.start(), body.start() + first.end()
+        text = text[:start] + '\tb\t' + target + text[end:]
+    return text, {old: dict(target=target, instructions=1) for old, target in entries}
 
 
 if __name__ == '__main__':

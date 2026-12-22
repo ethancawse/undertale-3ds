@@ -1,9 +1,9 @@
-// bulletsplit (change creddodge; UNDERTALE Old 3DS writerfront builds only): the credits pinwheel's run of bullets draws
+// bulletsplit (UNDERTALE Old 3DS writerfront builds only): the credits pinwheel's run of bullets draws
 // its text after the run's last Draw event, in one loop, instead of inside each event.
 //
 // Why: a bullet's Draw event is about 11 KB of code (dispatch, the event's regions, collision_line, sin and cos) and
 // its text about 16-20 KB more (drawTextImpl, the glyph emit, the batch flush, citro3d). Taken in turn, once per bullet,
-// the two together miss a 16 KB I-cache on nearly every line (P46's 40k misses a frame, about 6 ms of the pinwheel's
+// the two together miss a 16 KB I-cache on nearly every line (40k misses a frame, about 6 ms of the pinwheel's
 // Draw on the o3DS); taken apart, each loop stays in the cache after its first bullet. The peak frames have no other
 // exact lever left.
 //
@@ -12,7 +12,7 @@
 // loop will run is another bullet at the same depth, the copies wait for it; otherwise they are all drawn now, in order,
 // each with its own draw fields, and those fields are put back.
 //
-// Exactness (the full argument is in the results file):
+// Exactness:
 // - The event and its hit event are pinned by their bytecode's FNV-1a 64 digests. Between them they call only
 //   draw_set_halign, draw_set_font, draw_set_color (each only stores a renderer field), lengthdir_x / y, abs,
 //   collision_line, event_user(1) and draw_text_transformed: so nothing but the text draws, no RNG, no sound, no
@@ -21,7 +21,7 @@
 //   reads the instance only through the current object (the same object here) and the draw depth (the same depth: the
 //   wait requires it).
 // - Nothing else draws while copies wait. The wait is taken only where the room loop's next step is this code: no list
-//   change pending, no draw skip, the entries up to the next bullet are ones the loop passes over (an instance not
+//   update pending, no draw skip, the entries up to the next bullet are ones the loop passes over (an instance not
 //   active or not visible). utkDrawArmed runs between the two but arms nothing for an object with a Draw event.
 //   Any other entry, a span, a tile, the list's end or another object means the copies are drawn before the event
 //   returns. So a menu, a room change, Draw End or a frame's end never meet a waiting copy; bsLate counts it if they did.
@@ -30,7 +30,7 @@
 //
 // Binding: at each room change through the prefetchRoom chain, after writerfirst's link, over the generated function
 // (VM_aotSwapFront, as writerfront). bsSwitch[1] is the one test switch: 0 leaves the wrapper unbound. Test builds flip
-// that word in the 3dsx so an off arm is the same binary. Late text, constants and bss only.
+// that word in the 3dsx (scratch/split/flip.py) so an off arm is the same binary. Late text, constants and bss only.
 
 #if defined(CTRPORT_WRITERFRONT) && defined(CTRPORT_DODGEFRONT) && defined(ENABLE_WAD16) && defined(__3DS__)
 
@@ -71,7 +71,7 @@ typedef void (*BsDrawText)(Renderer* renderer, const char* text, float x, float 
                            float lineSeparation);
 
 // The event, then its hit event: length, the name's FNV-1a 32, the digest's low and high words (UNDERTALE 1.08, Steam
-// and GOG).
+// and GOG; scratch/pin_bs.py).
 static const uint32_t bsPin[2][4] BS_RO = {{2300u, 0x81282B11u, 0xD3E7E710u, 0x5B1F010Au},
                                            {116u, 0x75FF07DDu, 0x854BD334u, 0xFD181C52u}};
 // A marker and the switch: flip.py finds the marker in the 3dsx to set the word after it to 0 (an off arm).

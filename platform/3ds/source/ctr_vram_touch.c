@@ -91,9 +91,9 @@ __asm__(".globl CtrVramTouch_touch\n.type CtrVramTouch_touch, %function\n.set Ct
 #endif
 
 #ifdef CTRPORT_KNIGHTGPU_COMPACT_ON
-// Knight GPU A (change knightgpu): a surface moved within VRAM (ctr_renderer.c's kgcRun) and a spilled surface moved
+// A surface moved within VRAM (ctr_renderer.c's kgcRun) and a spilled surface moved
 // into a gap the moves made (kgcPromote) take VRAM through CtrMemory_vramMoveTo and CtrMemory_vramAllocNow, which
 // libctru's allocator serves directly, so they are touched through this alias of vramTouch (code and statics as they
-// were). Without it, a later GX copy out of a moved surface returned dead surfaces' pixels in Azahar's full DR44.
+// were). Without it, a later GX copy out of a moved surface returned dead surfaces' pixels in Azahar.
 __asm__(".globl CtrVramTouch_touch\n.type CtrVramTouch_touch, %function\n.set CtrVramTouch_touch, vramTouch\n");
 #endif

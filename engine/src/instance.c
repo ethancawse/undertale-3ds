@@ -24,6 +24,11 @@ Instance* Instance_create(uint32_t instanceId, int32_t objectIndex, GMLReal x, G
     inst->y = (float) y;
     inst->xprevious = (float) x;
     inst->yprevious = (float) y;
+#if defined(CTRPORT_M0B) || defined(ENABLE_M0REC)
+    inst->xprevious2 = (float) x;
+    inst->yprevious2 = (float) y;
+    inst->landedIn = 0;
+#endif
     inst->xstart = (float) x;
     inst->ystart = (float) y;
     inst->maskIndex = -1;
@@ -65,6 +70,9 @@ Instance* Instance_create(uint32_t instanceId, int32_t objectIndex, GMLReal x, G
         inst->alarm[i] = -1;
     }
 
+#if defined(GM14_RULES_HOST)
+    if (Gm14Rules_on) inst->drawElementOrder = --Utorder_counter; // its draw order key (utorder, instance.h)
+#endif
     return inst;
 }
 
@@ -109,6 +117,13 @@ void Instance_copyFields(Instance* source, Instance* destination) {
     destination->y = source->y;
     destination->xprevious = source->xprevious;
     destination->yprevious = source->yprevious;
+#if defined(CTRPORT_M0B) || defined(ENABLE_M0REC)
+    destination->xprevious2 = source->xprevious2;
+    destination->yprevious2 = source->yprevious2;
+    destination->anglePrevious = source->anglePrevious;
+    destination->prevSaves = source->prevSaves;
+    // landedIn is not copied: a copy is a new instance (its own id), which the composer has seen land in no draw.
+#endif
     destination->xstart = source->xstart;
     destination->ystart = source->ystart;
     destination->persistent = source->persistent;
@@ -198,6 +213,12 @@ void Instance_computeSpeedFromComponents(Instance* inst) {
 
 // Compute hspeed/vspeed from speed/direction; UT 3DS release replaces this body via parity_motion_compile.py (parity_motion_body.inc).
 void Instance_computeComponentsFromSpeed(Instance* inst) {
+#if defined(GM14_RULES_HOST) && defined(__GNUC__) && !defined(__clang__)
+    if (Gm14Rules_on) {
+        Instance_computeComponentsFromSpeedGm14(inst); // GameMaker 1.4's arithmetic (this file's end)
+        return;
+    }
+#endif
     inst->hspeed = (float) (inst->speed * clampFloat(GMLReal_cos(inst->direction * (M_PI / 180.0))));
     inst->vspeed = (float) (-inst->speed * clampFloat(GMLReal_sin(inst->direction * (M_PI / 180.0))));
 
@@ -276,3 +297,12 @@ char* Instance_toStringFancy(Instance* inst, DataWin* dataWin) {
     pos += snprintf(buf + pos, bufSize - pos, " }");
     return buf;
 }
+#if defined(GM14_RULES_HOST) && defined(__GNUC__) && !defined(__clang__)
+// GameMaker 1.4's motion arithmetic for a GameMaker 1.x game off the 3DS: parity_motion_body.inc, the body the UT 3DS
+// build compiles into Instance_computeComponentsFromSpeed's slot (tools/buildcache/parity_motion_compile.py), under
+// its own name here. Its attributes keep the float stages exact under -ffast-math (GCC; other compilers keep the
+// body above).
+#define Instance_computeComponentsFromSpeed Instance_computeComponentsFromSpeedGm14
+#include "parity_motion_body.inc"
+#undef Instance_computeComponentsFromSpeed
+#endif

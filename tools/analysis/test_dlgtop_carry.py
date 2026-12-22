@@ -28,6 +28,7 @@ static struct {u16* frameBuffer;} menuConsole;
 static void gfxSetDoubleBuffering(int screen,bool on) {assert(screen==0);doubleBuffer=on;toggles++;}
 static void* CtrPacer_backFramebuffer(int screen,int eye) {assert(screen==0&&eye==0);return doubleBuffer?spare:top;}
 #define DLGTOP_FIX
+#define CtrFpscarry_gameCopy memcpy // this fixture uses the original game page without a counter
 static struct {bool firstBelow;unsigned pictures;uint64_t loadStart;} ls;
 static uint64_t tick;
 static uint64_t svcGetSystemTick(void) {return tick;}

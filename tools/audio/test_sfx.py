@@ -2,7 +2,7 @@
 
 The source extraction avoids a second implementation of the adapter under test.
 Only platform services and channel publication are stubbed; PCM is independently
-rendered by the approved Python decoder. All fixtures are synthetic.
+rendered by the Python decoder. All fixtures are synthetic.
 """
 from pathlib import Path
 import re
@@ -38,7 +38,7 @@ class SfxTests(unittest.TestCase):
         adapter = adapter.replace('#include "ctr_adpcm_sfx_pieces.inc"',
             (ROOT / 'platform/3ds/source/ctr_adpcm_sfx_pieces.inc').read_text())
         types_start = audio.index('typedef struct {\n    const uint8_t* data;', audio.index('#define UTA_RING'))
-        # 7519a7395 also enabled the pinned state include for SFXPACK. Extract
+        # The pinned state include is also enabled for SFXPACK. Extract
         # through the final type, independent of the following feature guard.
         types_end = audio.index('} UtaSeamSound;', types_start) + len('} UtaSeamSound;')
         types = audio[types_start:types_end]

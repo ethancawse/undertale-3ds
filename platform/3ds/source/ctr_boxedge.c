@@ -166,7 +166,7 @@ static BOXEDGE_TEXT void boxedgeDrawSprite(Renderer* renderer, int32_t tpagIndex
 void __real_CtrBtnprompt_setDisplay(Renderer* renderer, const CtrDisplaySettings* settings);
 #ifdef ENABLE_WAD17
 // DELTARUNE: natsurf6 wraps CtrBtnprompt_setDisplay too, and a symbol can be wrapped once: its wrapper puts its table in
-// front and then calls this, so the drawSprite hook still goes in last, on natsurf6's table (integrate12).
+// front and then calls this, so the drawSprite hook still goes in last, on natsurf6's table.
 #define BOXEDGE_SET_DISPLAY Boxedge_setDisplay
 #else
 #define BOXEDGE_SET_DISPLAY __wrap_CtrBtnprompt_setDisplay
@@ -182,3 +182,63 @@ BOXEDGE_TEXT void BOXEDGE_SET_DISPLAY(Renderer* renderer, const CtrDisplaySettin
     vt->drawSprite = boxedgeDrawSprite;
     logInfo(boxedgeLog, boxedgeSaved != nullptr);
 }
+
+#ifndef ENABLE_WAD17
+// smartcompact's fold (z_smartcompact.c) checks that boxedgeDrawSprite and its next entry
+// are where it skips them. Symbols only, set by the assembler: no code or data here changes.
+__asm__(".global CtrSc_boxedgeDraw\n\t.set CtrSc_boxedgeDraw, boxedgeDrawSprite\n\t"
+        ".global CtrSc_boxedgeSaved\n\t.set CtrSc_boxedgeSaved, boxedgeSaved");
+#endif
+
+#ifdef CTRPORT_M0B
+bool CtrM0b_boxedgeCouldFit(Renderer* renderer, int32_t item, float ox, float oy, float xs, float ys);
+__attribute__((noinline, section(".text_m0b")))
+bool CtrM0b_boxedgeCouldFit(Renderer* renderer, int32_t item, float ox, float oy, float xs, float ys) {
+    float x = 0.0f, y = 0.0f;
+#ifndef ENABLE_WAD17
+    // Populate the live hook's exemption cache without fitting a sprite. An invalid item leaves the operands alone.
+    DataWin* dw = renderer->dataWin;
+    if (thinartEdge.data != dw || thinartEdge.sprites != dw->sprt.sprites)
+        thinartEdgeFit(renderer, -1, &x, &y, ox, oy, &xs, &ys);
+    if (item >= 0 && item == thinartEdge.item) return false;
+#endif
+    // The fit decision uses the real origin. Translation is applied only after the fitter accepts the bar.
+    return boxedgeFit(renderer, item, &x, &y, ox, oy, &xs, &ys);
+}
+#ifndef ENABLE_WAD17
+// Neon-X's admission (ctr_neonx_m0b.inc, nxAdmitS): whether boxedgeDrawSprite leaves this item as it came on every
+// target, whatever the panel's projection, viewport or surface shift: the battle border's semantic item (the fitter's
+// own exemption above), so the draw may be recorded. Any other item's fit reads the panel it is drawn on.
+bool CtrM0b_boxedgeBorder(Renderer* renderer, int32_t item);
+__attribute__((noinline, section(".text_m0b")))
+bool CtrM0b_boxedgeBorder(Renderer* renderer, int32_t item) {
+    float x = 0.0f, y = 0.0f, xs = 1.0f, ys = 1.0f;
+    DataWin* dw = renderer->dataWin;
+    if (thinartEdge.data != dw || thinartEdge.sprites != dw->sprt.sprites)
+        thinartEdgeFit(renderer, -1, &x, &y, 0.0f, 0.0f, &xs, &ys);
+    return item >= 0 && item == thinartEdge.item;
+}
+#endif
+#endif
+
+#ifndef ENABLE_WAD17
+// origdust (UNDERTALE): whether boxedgeDrawSprite would change this draw (its test, then its fit on a
+// copy of the operands: true when the fit moves any of them), for ctr_renderer.c's runs of monster dust's wide pixels
+// (CtrUtk_wideReady, CtrUtk_plainBatchWide), which draw only what boxedge leaves as it is. Appended late code
+// (late_reserve.ld's origdust); the fitter is reached by its assembler name, so nothing here changes existing code.
+void Boxedge_fitAt(Renderer* renderer, int32_t tpagIndex, float* x, float* y, float originX, float originY, float* xscale, float* yscale)
+    __asm__("thinartEdgeFit");
+bool Boxedge_moves(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale,
+                   float angleDeg, float alpha);
+__attribute__((noinline, section(".text_origdust"))) bool Boxedge_moves(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX,
+                                                                         float originY, float xscale, float yscale, float angleDeg, float alpha) {
+    const BlendFactors* f = &renderer->blendFactors;
+    if (!(angleDeg == 0.0f && alpha >= 1.0f && (boxedgeAbs(xscale) > 2.5f || boxedgeAbs(yscale) > 2.5f) && f->src == bm_src_alpha &&
+          f->dst == bm_inv_src_alpha)) {
+        return false;
+    }
+    float v[4] = { x, y, xscale, yscale }, w[4] = { x, y, xscale, yscale };
+    Boxedge_fitAt(renderer, tpagIndex, &w[0], &w[1], originX, originY, &w[2], &w[3]);
+    return __builtin_memcmp(v, w, sizeof(v)) != 0;
+}
+#endif

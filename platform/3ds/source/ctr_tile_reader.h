@@ -32,6 +32,19 @@
 
 // Where a tile that wasn't read is in CtrTileRead.tileAt.
 #define CTR_READ_NOT_READ UINT32_MAX
+#define CTR_PRIVATE_MAX_BYTES (512u * 1024u)
+
+enum {
+    CTR_PRIVATE_READ = 1,
+    CTR_PRIVATE_HEAP_REFUSED,
+};
+
+// CtrTileRead.ordinaryPage: an ordinary page read made in play, or the room's read-ahead at a room change, which
+// UNDERTALE Old's reader takes with heapTake's floor (CtrTileReader_heapReserve) instead of the stock one.
+enum {
+    CTR_READ_IN_PLAY = 1,
+    CTR_READ_ROOM_CHANGE,
+};
 
 typedef struct CtrTileRead {
     // Filled in by the caller before queueing.
@@ -54,6 +67,13 @@ typedef struct CtrTileRead {
     // thread waiting for a read never performs one of these itself, and
     // nothing is decoded.
     bool whole;
+#ifdef CTRPORT_STORYFILL
+    uint8_t ordinaryPage; // queueRead's ordinary page read (CTR_READ_*), never btlentry/flowstream/whole-file reads
+    // Quick ahead's table read (z_btlentry.c's end; CtrTileReader_queuePrivate's mailbox): 1 made, 2 its file opened,
+    // 3 its header and table read and checked (headerOk then says how), 4 its file's handle not released.
+    uint8_t quickTable;
+    uint32_t quickPayload; // z_btlentry.c's quick ahead: the most its tiles' bytes may take (0: not its read); set once
+#endif
     // Filled in by the threads, for the caller once finished.
     bool performed;        // the reader got to it (it wasn't taken back)
     bool headerOk;         // view holds the page's header and tile table
@@ -70,6 +90,7 @@ typedef struct CtrTileRead {
     uint8_t state;
     bool abandoned;
     bool cancel;
+    uint8_t privateState; // uses the byte before the aligned next pointer
     struct CtrTileRead* next;
 } CtrTileRead;
 
@@ -90,11 +111,25 @@ bool CtrTileReader_decodes(const CtrTileReader* reader);
 // Heap retained in addition to a read's compressed bytes. Promotion admission
 // uses the same reserve as the worker; the worker checks again before allocating.
 uint32_t CtrTileReader_heapReserve(void);
+// READER_WHOLE_START_RESERVE: the heap a whole-file read leaves free when it starts (CTRPORT_FLOWSTREAM_READ builds;
+// quick ahead's floor, z_btlentry.c's end).
+uint32_t CtrTileReader_wholeStartReserve(void);
+// UNDERTALE Old (CTRPORT_FLOWSTREAM_READ): heap bytes with the promotion reserve still free after them as allocated,
+// tested and allocated under the malloc lock; nullptr otherwise.
+void* CtrTileReader_heapTake(uint32_t bytes);
 
 // A read to fill in and queue; all tiles start not read.
 CtrTileRead* CtrTileReader_newRead(void);
 // Queues a read; reads are done in the order queued.
 void CtrTileReader_queue(CtrTileReader* reader, CtrTileRead* read);
+// Old UNDERTALE's private work waits behind its ordinary queue.
+bool CtrTileReader_queuePrivate(CtrTileReader* reader, CtrTileRead* read);
+void CtrTileReader_releasePrivate(CtrTileReader* reader, CtrTileRead* read);
+#ifdef CTRPORT_STORYFILL
+// Quick ahead's table read released: still in the mailbox (taken back) or never taken, freed; being read, abandoned
+// to the thread, which frees it once finished; finished, freed. Never waits.
+void CtrTileReader_releaseQuickTable(CtrTileReader* reader, CtrTileRead* read);
+#endif
 // Queues the decoding of tiles already in RAM (src). Returns false, queueing
 // nothing, if the reader doesn't decode.
 bool CtrTileReader_queueDecode(CtrTileReader* reader, CtrTileRead* read);
@@ -123,5 +158,9 @@ void CtrTileReader_writeFile(CtrTileReader* reader, const char* path, uint8_t* d
 // closehand (UNDERTALE Old): hands a file the game thread is done with to the thread, which closes it once no read
 // is queued; closes it at once if the thread can't take it (none running, quitting, its list full, a crowded card).
 void CtrTileReader_closeOrHand(CtrTileReader* reader, FILE* f);
+// quickslot (UNDERTALE Old): hands the thread a file to close, as closeOrHand does but without its crowded-card
+// check; false, with nothing done, when the thread can't take it (none running, quitting, its list full). It never
+// closes the file itself.
+bool CtrTileReader_takeToClose(CtrTileReader* reader, FILE* f);
 
 #endif

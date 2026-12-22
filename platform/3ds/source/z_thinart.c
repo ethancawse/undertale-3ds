@@ -293,4 +293,13 @@ TA_LINK void Thinart_slotEndFrame(Renderer* r) {
     taMakeRoom(r);
     Thinart_endFrame(r);
 }
+
+#ifdef CTRPORT_M0B
+// The boot check's digest also binds offline opaque-frame certificates to the loaded data.
+const char* Thinart_verifiedDataDigest(void);
+__attribute__((noinline, section(".text_m0b")))
+const char* Thinart_verifiedDataDigest(void) {
+    return ta.known ? ta.digest : nullptr;
+}
+#endif
 #endif

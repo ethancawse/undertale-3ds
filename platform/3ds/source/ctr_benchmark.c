@@ -27,16 +27,14 @@
 #ifdef CTRPORT_HEAP_PROFILE
 #include "ctr_heap_profile.h" // heap marks at the bench scene boundaries (heap builds only)
 #endif
-#line 27
 #include "ctr_log.h"
 #include "ctr_renderer.h"
 #include "ctr_menu.h"
-#line 29
 
 #include "ctr_benchromfs.h"
 #include "ctr_build_id.h" // CTRPORT_COMMIT
 #include "ctr_benchmark_rows.h"
-#line 32
+#include "ctr_waverbatch.h"
 static BenchScriptState benchPreTick(BenchScript*, Runner*); static void benchPreOpen(void); static BenchScriptState benchRoomsTick(BenchScript*, Runner*); static void benchRoomsOpen(void); static bool benchRoomsTakeShot(BenchScript*); static void benchfidRoomsOpen(void); static void benchfidRoomsCollect(Runner*); static void benchfidRoomsReport(void); static void benchshownRoomsOpen(void); static void benchshownRoomsCollect(Runner*); static void benchshownRoomsReport(void);
 #define WARMUP_SECONDS 3.0
 #define MEASURE_SECONDS 20.0
@@ -218,8 +216,8 @@ static struct {
     int32_t queuePos;
     BenchScript* script;
     SceneResult* results; // stb_ds array
-    uint64_t phaseStart;
-    uint64_t lastStatus;
+    uint64_t phaseStart; // wall nanoseconds for setup/results, game nanoseconds for warm-up/measure
+    uint64_t lastStatus; // DELTARUNE's status clock; the ready adapter also writes this field.
     int32_t readyFrame, measureStartFrame; // the game frames the scene was ready at and measuring began at
     bool changeRequested; // a game_change of ours is on its way
     // Measuring
@@ -327,6 +325,13 @@ static struct {
     int32_t rows;
     double minFps, minLow, worstMs;
     char worstSegment[96];
+#ifdef ENABLE_WAD16
+    BenchRef* before; // "sweep before": global.mnfight, and the pins are written only while it is 0 (the menu)
+#endif
+#ifdef CTRPORT_SWEEP_PEAK_FRAME
+    float peakWallMs;
+    int32_t peakWallFrame, peakDrawFrame, peakGpuFrame;
+#endif
 } sweep;
 
 static const char* const sweepSegmentNames[] = { "enter", "player", "attack", "transition" };
@@ -355,6 +360,9 @@ static bool fileExists(const char* path) {
 static double secondsSince(uint64_t start) {
     return (double) (nowNanos() - start) / 1e9;
 }
+
+// Keep the clock read an out-of-line call like nowNanos in the pinned bench slots.
+uint64_t benchWallNanos(void) __asm__("CtrBench_wallNanos");
 
 // The DELTARUNE chapter a data.win folder holds (…/chapter3_windows/), or 0 (the launcher, UNDERTALE).
 static int32_t chapterOf(const char* bundleDir) {
@@ -517,9 +525,30 @@ static void drawPicker(void) {
     CtrLog_endConsole();
 }
 
+#ifdef CTRPORT_BENCH_STATUS_FLUSH
+void CtrBench_selectStatusConsole(PrintConsole* console);
+void CtrBench_endStatusConsole(void);
+#else
+#define CtrBench_selectStatusConsole consoleSelect
+#define CtrBench_endStatusConsole CtrLog_endConsole
+#endif
+#ifdef CTRPORT_BENCH_STATUS_FLUSH
+static void appendStatus(const SceneResult* result);
+static void finishStatus(void);
+#define BENCH_APPEND_RESULT(r) appendStatus(&(r))
+#define BENCH_FINISH_RESULT() finishStatus()
+#else
+#define BENCH_APPEND_RESULT(r) arrput(bench.results, (r))
+#define BENCH_FINISH_RESULT() do { bench.queuePos++; bench.phase = PHASE_NEXT; } while (0)
+#endif
+
+#ifdef CTRPORT_BENCH_STATUS_FLUSH
+// UNDERTALE has no clock-driven caller. Retain this slot and its shared constant pool for the pinned layout.
+__attribute__((used))
+#endif
 static void drawStatus(void) {
     CtrLog_beginConsole();
-    consoleSelect(bench.console);
+    CtrBench_selectStatusConsole(bench.console);
     int32_t total = (int32_t) arrlen(bench.queue);
     const BenchScene* s = !tour.on && bench.queuePos < total ? &bench.scenes[bench.queue[bench.queuePos]] : nullptr;
     const SceneResult* current = arrlen(bench.results) > 0 ? &arrlast(bench.results) : nullptr;
@@ -533,7 +562,7 @@ static void drawStatus(void) {
     printf(" %-38.38s\x1b[K\n", s != nullptr ? s->title : tour.on && tour.booting ? "Starting the chapter" : tour.on && tour.ending ? "Ending the battle" : tour.on && current != nullptr ? current->title : "");
     switch (bench.phase) {
         case PHASE_LOADING: printf(" Loading chapter %ld...\x1b[K\n", (long) (s != nullptr ? s->chapter : tour.chapter)); break;
-        case PHASE_SETUP: printf(" Setting up (%.0f s)\x1b[K\n", secondsSince(bench.phaseStart)); break;
+        case PHASE_SETUP: printf(" Setting up (%.0f s)\x1b[K\n", (double) (benchWallNanos() - bench.phaseStart) / 1e9); break;
         case PHASE_WARMUP:
             if (frameWindow() > 0) printf(" Settling (%d game frames)\x1b[K\n", BENCH_SETTLE_FRAMES);
             else printf(" Settling (%.0f of %.0f s)\x1b[K\n", secondsSince(bench.phaseStart), warmupSeconds());
@@ -554,9 +583,8 @@ static void drawStatus(void) {
         else printf(" %-20.20s \x1b[2m%-17.17s\x1b[0m\x1b[K\n", r->title, r->status);
     }
     printf("\x1b[28;0H\x1b[2m The bottom screen goes back to your\x1b[K\n setting while measuring. START: cancel\x1b[0m\x1b[K");
-    CtrLog_endConsole();
+    CtrBench_endStatusConsole();
 }
-
 static void drawResults(void) {
     CtrLog_beginConsole();
     consoleSelect(bench.console);
@@ -639,7 +667,7 @@ static void saveResults(void) {
     bench.saved = f != nullptr;
     if (f == nullptr) {
         logWarn("Bench: could not write %s\n", path);
-        if (!CtrLog_linkOpen()) return;
+        if (!CtrLog_linkOpen()) { BENCH_FALLBACK_SAVE(f) return; }
     }
     const CtrDisplaySettings* d = &bench.session.display;
     emit(f, "== 3DS %s performance test, %s, build %s%s\n", CTRPORT_GAME_TITLE, bench.startedAt, CTRPORT_COMMIT,
@@ -687,7 +715,7 @@ static void saveResults(void) {
         emit(f, "* decoded texture pages from their images while measuring: the texture cache wasn't ready, and each such page\n");
         emit(f, "  stalls the game for a second or more. Run the test again once the cache is built.\n");
     }
-    emit(f, "\n");
+    BENCH_FALLBACK_SAVE(f) emit(f, "\n");
     if (f == nullptr) return;
     fclose(f);
     logInfo("Bench: results appended to %s\n", path);
@@ -706,6 +734,22 @@ static void dropScript(void) {
     bench.script = nullptr;
 }
 
+#ifdef ENABLE_WAD16
+// The game's files the scene left in the sandbox, for tools/splitcheck's outcome: one line at the scene's end, after its
+// window or close line and before anything clears the sandbox. The game writes saves and ini files only there during
+// a bench, and nothing of them reaches the card, so this is the only evidence of them. The map's canonical bytes
+// (SandboxFileSystem_walkMap) go through the data check's SHA-256; "off" when the sandbox is not on. Not timed: the
+// window has closed.
+static __attribute__((noinline)) void logSandboxMap(const char* id) {
+    int32_t CtrDataVersion_sha256Walk(int32_t (*walk)(void*, void (*)(void*, const void*, size_t), void*), void* source,
+                                      char digest[65]);
+    char digest[65];
+    int32_t count = CtrDataVersion_sha256Walk(SandboxFileSystem_walkMap, bench.session.sandbox, digest);
+    long frame = bench.session.runner != nullptr ? (long) bench.session.runner->frameCount - 1 : -1;
+    if (count < 0) logInfo("Bench: %s sandbox at frame %ld: off\n", id, frame);
+    else logInfo("Bench: %s sandbox at frame %ld: %ld file(s), map sha256 %s\n", id, frame, (long) count, digest);
+}
+#endif
 // Ends the current scene; reason is nullptr when it was measured.
 static void endScene(const char* reason) {
     if (tour.booting) {
@@ -734,11 +778,14 @@ static void endScene(const char* reason) {
         }
         if (tour.on) tourRecord(r);
     }
+#ifdef ENABLE_WAD16
+    if (r != nullptr) logSandboxMap(r->id);
+#endif
     dropScript();
     ((void) (bench.frameMs ? benchRoomsRelease(stbds_header(bench.frameMs)) : (void)0), bench.frameMs = nullptr);
     bench.frameMs = nullptr;
-    bench.queuePos++;
-    bench.phase = PHASE_NEXT;
+    BENCH_FINISH_RESULT();
+
     if (tour.on && tour.battles && tour.booted) tourStartBattleEnd();
 }
 
@@ -797,7 +844,6 @@ static void computeResult(SceneResult* r) {
 #ifdef CTRPORT_HEAP_PROFILE
     CtrHeapProfile_mark("measure end");
 #endif
-#line 789
     r->heapPeakMB = (double) bench.heapPeak / (1024.0 * 1024.0);
     r->linearMinFreeMB = (double) bench.linearMinFree / (1024.0 * 1024.0);
     r->vramMinFreeKB = (double) bench.vramMinFree / 1024.0;
@@ -824,7 +870,7 @@ static void computeResult(SceneResult* r) {
     double flipVar = r->flips.flips > 0 ? (double) r->flips.sumSq / r->flips.flips - r->flipMean * r->flipMean : 0.0;
     r->flipSd = flipVar > 0.0 ? sqrt(flipVar) : 0.0;
     r->gpuWaitMs = (double) (CtrGpu_waitTotalTicks() - bench.gpuWaitAtStart) / CPU_TICKS_PER_MSEC / frames;
-    CtrPacer_logLevels(r->id, &bench.levelsAtStart, (double) (svcGetSystemTick() - bench.levelsTick) / CPU_TICKS_PER_MSEC / 1000.0);
+    CtrPacer_logLevels(r->id, &bench.levelsAtStart, (double) (svcGetSystemTick() - bench.levelsTick) / CPU_TICKS_PER_MSEC / 1000.0); BENCH_FALLBACK_REPORT(r->id)
     if (!r->measured) copyText(r->status, sizeof(r->status), "no frames measured");
 }
 
@@ -857,12 +903,15 @@ static void finish(void) {
     if (sweep.on) sweepFreeRecipe();
     dropScript();
     bench.phase = PHASE_RESULTS;
-    bench.phaseStart = nowNanos();
+    bench.phaseStart = benchWallNanos();
     bench.cursor = 0;
     bench.scroll = 0;
     benchRowsSave();
+#ifdef CTR_WAVER_LAB
+    CtrWaver_report("bench");
+#endif
     bench.finished = true;
-    CtrLog_beginConsole();
+    BENCH_BEGIN_CONSOLE();
     consoleSelect(bench.console);
     consoleClear();
     CtrLog_endConsole();
@@ -913,7 +962,7 @@ static void startScript(const char* text) {
         return;
     }
     bench.phase = PHASE_SETUP;
-    bench.phaseStart = nowNanos();
+    bench.phaseStart = benchWallNanos();
 }
 
 // ===[ Room tour ]===
@@ -1186,8 +1235,8 @@ static void tourNext(void) {
             SceneResult r = {0};
             snprintf(r.id, sizeof(r.id), "c%ldb%ld", (long) tour.chapter, (long) tour.room);
             copyText(r.title, sizeof(r.title), tour.enemies);
-            arrput(bench.results, r);
-            logInfo("Bench: scene %s (%s)\n", r.id, tour.enemies);
+            BENCH_APPEND_RESULT(r);
+            BENCH_TOUR_SCENE("Bench: scene %s (%s)\n", r.id, tour.enemies);
             tourBattleScript();
             tourSavePosition("started", tour.enemies);
             startScript(tour.script);
@@ -1207,8 +1256,8 @@ static void tourNext(void) {
         SceneResult r = {0};
         snprintf(r.id, sizeof(r.id), "c%ldr%ld", (long) tour.chapter, (long) tour.room);
         copyText(r.title, sizeof(r.title), name);
-        arrput(bench.results, r);
-        logInfo("Bench: scene %s (%s)\n", r.id, name);
+        BENCH_APPEND_RESULT(r);
+        BENCH_TOUR_SCENE("Bench: scene %s (%s)\n", r.id, name);
         // As corpus.py's sweep: a marker for the log, the room's Dark World flag, then room_goto.
         if (tour.deltarune) {
             bool dark = tourRoomIsDark(tour.room, name);
@@ -1236,11 +1285,10 @@ static void startNextScene(void) {
     SceneResult r = {0};
     copyText(r.id, sizeof(r.id), scene->id);
     copyText(r.title, sizeof(r.title), scene->title);
-    arrput(bench.results, r);
+    BENCH_APPEND_RESULT(r);
 #ifdef CTRPORT_HEAP_PROFILE
     CtrHeapProfile_mark("scene start");
 #endif
-#line 1228
     void CtrBench_lateSceneStart(const char* format, ...); CtrBench_lateSceneStart("Bench: scene %s (%s)\n", scene->id, scene->title);
     if (sweep.on) sweepSavePosition("started", bench.queuePos == 0 ? sweepFirstTries + 1 : 1);
     if (scene->chapter > 0) {
@@ -1270,6 +1318,10 @@ static void resetMeasuring(void) {
     bench.skippedFrames = 0;
     bench.stepSum = bench.drawSum = bench.gpuSum = 0.0;
     bench.stepMax = bench.drawMax = bench.gpuMax = 0.0;
+#ifdef CTRPORT_SWEEP_PEAK_FRAME
+    sweep.peakWallMs = 0.0f;
+    sweep.peakWallFrame = sweep.peakDrawFrame = sweep.peakGpuFrame = -1;
+#endif
     bench.statsAtStart = CtrRenderer_getStats(bench.session.renderer);
     bench.droppedAtStart = CtrRenderer_getSkipTotals(bench.session.renderer).dropped;
     bench.skipAtStart = CtrRenderer_getSkipTotals(bench.session.renderer);
@@ -1283,10 +1335,9 @@ static void resetMeasuring(void) {
 #ifdef CTRPORT_HEAP_PROFILE
     CtrHeapProfile_mark("measure start");
 #endif
-#line 1267
     bench.linearMinFree = linearSpaceFree();
     bench.vramMinFree = vramSpaceFree();
-    tour.warningsAtStart = CtrLog_warningCount();
+    tour.warningsAtStart = CtrLog_warningCount(); BENCH_FALLBACK_OPEN
 }
 
 static void beginMeasuring(void) {
@@ -1302,7 +1353,7 @@ static void beginMeasuring(void) {
     BENCH_PACE_OPEN();
     consoleSelect(bench.console);
     consoleClear();
-    CtrLog_endConsole();
+    CtrLog_endConsole(); BENCH_FALLBACK_OPEN
 }
 
 static void onAptEvent(APT_HookType hook, void* param) {
@@ -1372,6 +1423,9 @@ static void sweepFreeRecipe(void) {
     BenchRef_free(sweep.transition);
     BenchRef_free(sweep.endRef);
     BenchRef_free(sweep.follow);
+#ifdef ENABLE_WAD16
+    BenchRef_free(sweep.before);
+#endif
     Runner* runner = bench.session.runner;
     if (runner != nullptr && runner->createCounts == sweep.created) runner->createCounts = nullptr;
     free(sweep.created);
@@ -1550,6 +1604,11 @@ static bool sweepParseRecipe(const char* script) {
             long slot = -1;
             good = sscanf(rest, "%95s %95s %ld", a, b, &slot) >= 2 && sweepAddParty(a, b, (int32_t) slot);
             partySet = true;
+#ifdef ENABLE_WAD16
+        } else if (strcmp(word, "before") == 0) {
+            BenchRef_free(sweep.before);
+            sweep.before = BenchRef_parse("global.mnfight");
+#endif
         } else if (strcmp(word, "at") == 0) {
             long turn = 0;
             int n = 0;
@@ -1717,6 +1776,12 @@ static void sweepCut(const char* status) {
     sweepTopObjects(objects, sizeof(objects));
     const char* name = sweepSegmentNames[sweep.segment];
     sweepWriteRow(&r, name, status != nullptr ? status : r.measured ? (sweep.downed ? "ok (someone was downed)" : "ok") : r.status, objects);
+#ifdef CTRPORT_SWEEP_PEAK_FRAME
+    if (r.measured)
+        logInfo("Sweep peak: battle=%s turn=%ld segment=%s frames=%ld wall=%ld draw=%ld gpu=%ld\n",
+                r.id, (long) sweep.turn, name, (long) r.frames,
+                (long) sweep.peakWallFrame, (long) sweep.peakDrawFrame, (long) sweep.peakGpuFrame);
+#endif
     // The battle's entry pays for its loading: not a segment to compare.
     if (r.measured && sweep.segment != SEG_ENTER && r.frames >= SWEEP_MIN_SUMMARY_FRAMES) {
         if (sweep.minFps == 0.0 || r.fpsAvg < sweep.minFps) sweep.minFps = r.fpsAvg;
@@ -1785,9 +1850,11 @@ static void sweepBegin(const char* script) {
     sweepDescribePins();
     sweepTopUpParty();
     sweepSetKeys(sweep.playerMash);
+#ifndef CTRPORT_SWEEP_SETUP_MKDIR
     char mkdirPath[256];
     sweepPath(mkdirPath, sizeof(mkdirPath), SWEEP_SHOT_DIR);
     mkdir(mkdirPath, 0777);
+#endif
     logInfo("Sweep: %s (%s) begins: %ld pinned turn(s), %ld free, at most %ld turns, %ld party member(s)\n", currentResult()->id,
             currentResult()->title, (long) sweep.pinTurns, (long) sweep.freeTurns, (long) sweep.turnCap, (long) sweep.partyCount);
 }
@@ -1806,6 +1873,21 @@ static void sweepApplyPins(void) {
         BenchRef_setReal(pin->ref, bench.session.runner, pin->values[at]);
     }
 }
+#ifdef ENABLE_WAD16
+// The pins of the player's turn, from the frame's state: never while the enemy attacks (the state the battle's attack
+// is read from), and with "sweep before" only in the menu (global.mnfight 0), so a counter the monsters' talk steps
+// itself (So Sorry's myplot: his Alarm 6 adds one and sizes the box from it in that Step) makes the attack and its box
+// from one value. Called before the Step (sweepFrame) and again after it (CtrBench_afterStep, main.c's after-Step
+// point): a selector the game rolls in a Step (Knight Knight's mycommand at Alarm 6) is the pin again before the
+// frame's Draw and the composer's probes, as it is for every later Step (otherwise the box dropped on pinned
+// hammer turns, read from the roll the pin then overrode).
+static void sweepPinsLive(void) {
+    if (sweep.segment != SEG_PLAYER && sweep.segment != SEG_ENTER) return;
+    if (sweepRefIs(sweep.state, sweep.attackValue)) return;
+    if (sweep.before != nullptr && !sweepRefIs(sweep.before, 0.0)) return;
+    sweepApplyPins();
+}
+#endif
 
 static void sweepDescribePins(void) {
     sweep.pinText[0] = '\0';
@@ -2029,7 +2111,11 @@ static void sweepFrame(void) {
     if (sweep.segment == SEG_ATTACK && (sweep.follow != nullptr || sweep.segmentFrames % 8 == 0)) benchcutDescribeAttack();
     // The player's turn: the pins hold until the enemy's turn begins, and the keys play the menu.
     if (sweep.segment == SEG_PLAYER || sweep.segment == SEG_ENTER) {
-        sweepApplyPins();
+#ifdef ENABLE_WAD16
+        sweepPinsLive();
+#else
+        sweepApplyPins(); // DELTARUNE has no after-Step point: its pins go before the Step only
+#endif
         if (sweep.keyStep < sweep.playerKeyCount) {
             int32_t f = sweep.keyFrame++;
             if (f == 0) sweepSetKeys(sweep.playerKeys[sweep.keyStep]);
@@ -2079,7 +2165,6 @@ void CtrBench_sessionStarted(const CtrBenchSession* session) {
     void BenchScript_newDataFile(void);
     BenchScript_newDataFile();
 #endif
-#line 2056
     CtrDisplaySettings display = bench.session.display;
     bench.session = *session;
     // A chapter loaded for the test reads the same settings file, but keep what the test started with.
@@ -2177,6 +2262,13 @@ bool CtrBench_autorunList(const char* words, const char* source, PrintConsole* c
         sweep.on = true;
         // Worst-frame screenshots unless "noshots".
         bench.screenshots = !noShots;
+#ifdef CTRPORT_SWEEP_SETUP_MKDIR
+        if (bench.screenshots) {
+            char mkdirPath[256];
+            sweepPath(mkdirPath, sizeof(mkdirPath), SWEEP_SHOT_DIR);
+            mkdir(mkdirPath, 0777);
+        }
+#endif
         copyText(sweep.selection, sizeof(sweep.selection), sweepSpec[0] != '\0' ? sweepSpec : "all");
         logInfo("Bench: %s asks for a battle sweep (%s): %d battle(s), from %s\n", source, sweep.selection, (int) arrlen(bench.queue),
                 bench.scenes[bench.queue[0]].id);
@@ -2290,7 +2382,8 @@ CtrBenchFrame CtrBench_beginFrame(u32 down, double frameMs) {
                 bench.cursor = (bench.cursor + 1) % n;
                 redraw = true;
             }
-            if ((down & (KEY_A | KEY_B | KEY_START)) || (bench.autoDismiss && secondsSince(bench.phaseStart) > 5.0)) {
+            if ((down & (KEY_A | KEY_B | KEY_START)) ||
+                (bench.autoDismiss && (double) (benchWallNanos() - bench.phaseStart) / 1e9 > 5.0)) {
                 restore();
                 return BENCH_FRAME_RUN;
             }
@@ -2300,7 +2393,7 @@ CtrBenchFrame CtrBench_beginFrame(u32 down, double frameMs) {
         default: break;
     }
 
-    // Time spent in the HOME Menu or asleep isn't the game's: settle and measure again.
+    // Time spent in the HOME Menu or asleep isn't the game's.
     if (bench.interrupted) {
         bench.interrupted = false;
         if (sweep.on && bench.phase == PHASE_MEASURE) {
@@ -2308,9 +2401,21 @@ CtrBenchFrame CtrBench_beginFrame(u32 down, double frameMs) {
             logInfo("Sweep: %s was interrupted by the HOME Menu or sleep\n", currentResult()->id);
             sweepCut("interrupted by the HOME Menu or sleep");
         } else if (bench.phase == PHASE_WARMUP || bench.phase == PHASE_MEASURE) {
-            logInfo("Bench: %s was interrupted by the HOME Menu or sleep, measuring again\n", currentResult()->id);
-            bench.phase = PHASE_WARMUP;
-            bench.phaseStart = nowNanos();
+            if (frameWindow() > 0) {
+#ifdef CTRPORT_DRAWBASE_PMU
+                void DrawBase_benchInterrupted(const char* scene);
+                DrawBase_benchInterrupted(currentResult()->id);
+#endif
+                // An exact-frame window cannot move to a different part of the scene. START still cancels the queue.
+                if (!(down & KEY_START)) {
+                    endScene("interrupted by the HOME Menu or sleep");
+                    return BENCH_FRAME_PAUSE;
+                }
+            } else {
+                logInfo("Bench: %s was interrupted by the HOME Menu or sleep, measuring again\n", currentResult()->id);
+                bench.phase = PHASE_WARMUP;
+                bench.phaseStart = nowNanos();
+            }
         }
     }
     if ((down & KEY_START) && bench.phase != PHASE_LOADING) {
@@ -2332,10 +2437,12 @@ CtrBenchFrame CtrBench_beginFrame(u32 down, double frameMs) {
         if (bench.phase == PHASE_NEXT) return BENCH_FRAME_PAUSE; // that scene couldn't start; the next one goes next frame
     }
     if (bench.phase == PHASE_LOADING) {
-        if (nowNanos() - bench.lastStatus > 500000000ULL) {
-            bench.lastStatus = nowNanos();
+#ifndef CTRPORT_BENCH_STATUS_FLUSH
+        if (benchWallNanos() - bench.lastStatus > 500000000ULL) {
+            bench.lastStatus = benchWallNanos();
             drawStatus();
         }
+#endif
         return BENCH_FRAME_PAUSE;
     }
 
@@ -2361,7 +2468,7 @@ CtrBenchFrame CtrBench_beginFrame(u32 down, double frameMs) {
     } else if (bench.phase == PHASE_SETUP && state == BENCH_SCRIPT_MEASURING && tour.ending) {
         tourBattleEnded(nullptr);
     } else if (bench.phase == PHASE_SETUP && state == BENCH_SCRIPT_MEASURING) {
-        currentResult()->setupSeconds = secondsSince(bench.phaseStart);
+        currentResult()->setupSeconds = (double) (benchWallNanos() - bench.phaseStart) / 1e9;
         // The desktop runner's --bench-script logs the same frame, so a screenshot can be matched to its frame there.
         logInfo("Bench: %s ready at frame %d in %s\n", currentResult()->id, runner->frameCount, runner->currentRoom->name);
         bench.readyFrame = runner->frameCount;
@@ -2374,7 +2481,16 @@ CtrBenchFrame CtrBench_beginFrame(u32 down, double frameMs) {
             bench.phaseStart = nowNanos();
         }
     } else if (bench.phase == PHASE_MEASURE && sweep.on) {
-        if (bench.measureFrames > 0 && sweep.excludeIn != 1 && !captureTiming) arrput(bench.frameMs, (float) frameMs);
+        if (bench.measureFrames > 0 && sweep.excludeIn != 1 && !captureTiming) {
+            arrput(bench.frameMs, (float) frameMs);
+#ifdef CTRPORT_SWEEP_PEAK_FRAME
+            // This is the previous frame's wall interval, in the same domain as "Frame over".
+            if ((float) frameMs > sweep.peakWallMs) {
+                sweep.peakWallMs = (float) frameMs;
+                sweep.peakWallFrame = runner->frameCount - 1;
+            }
+#endif
+        }
         if (sweep.excludeIn > 0) sweep.excludeIn--;
         sweepFrame();
         // The sweep's own work (a row written to the card) isn't the game's: left out of the shot's measure here, and
@@ -2407,10 +2523,12 @@ CtrBenchFrame CtrBench_beginFrame(u32 down, double frameMs) {
             endScene(nullptr);
         }
     }
-    if (bench.phase != PHASE_MEASURE && nowNanos() - bench.lastStatus > 1000000000ULL) {
-        bench.lastStatus = nowNanos();
+#ifndef CTRPORT_BENCH_STATUS_FLUSH
+    if (bench.phase != PHASE_MEASURE && benchWallNanos() - bench.lastStatus > 1000000000ULL) {
+        bench.lastStatus = benchWallNanos();
         drawStatus();
     }
+#endif
     return BENCH_FRAME_RUN;
 }
 
@@ -2421,13 +2539,23 @@ void CtrBench_endFrame(double stepMs, double drawMs, bool skipped) {
         bench.stepSum += stepMs;
         bench.drawSum += drawMs;
         if (stepMs > bench.stepMax) bench.stepMax = stepMs;
-        if (drawMs > bench.drawMax) bench.drawMax = drawMs;
+        if (drawMs > bench.drawMax) {
+            bench.drawMax = drawMs;
+#ifdef CTRPORT_SWEEP_PEAK_FRAME
+            sweep.peakDrawFrame = runner->frameCount - 1;
+#endif
+        }
         if (skipped) {
             bench.skippedFrames++;
         } else {
             double gpuMs = (double) CtrRenderer_getStats(bench.session.renderer).gpuMs;
             bench.gpuSum += gpuMs;
-            if (gpuMs > bench.gpuMax) bench.gpuMax = gpuMs;
+            if (gpuMs > bench.gpuMax) {
+                bench.gpuMax = gpuMs;
+#ifdef CTRPORT_SWEEP_PEAK_FRAME
+                sweep.peakGpuFrame = runner->frameCount - 1;
+#endif
+            }
         }
         if (bench.measureFrames % 15 == 0) {
             struct mallinfo mi = mallinfo();
@@ -2464,15 +2592,7 @@ const char* CtrBench_lateSceneId(void) {
     return result != nullptr ? result->id : nullptr;
 }
 
-// Main 65726574's Release loadScenes slot is 576 B on all four targets. Subsection 1 follows its code and
-// literal pool, so none of this zero padding executes. Keep the sized symbol too, for the full layout guard.
-// Emit this after loadScenes (as in the other retained slots), without a scheduling barrier in its body.
-#include "ctr_benchmark_benchromfs_layout.inc"
-#if defined(__3DS__) && defined(NDEBUG)
-static void __attribute__((used, noinline, section(".text.late.benchromfs"))) benchRomfsSlot(void) {
-    __asm__(".pushsection .text.loadScenes, 1\n.space 576-(.-loadScenes),0\n.size loadScenes,576\n.popsection"); CTRPORT_BENCH_STATUS_RETAIN_SLOT
-}
-#endif
+#include "ctr_benchmark_benchromfs_layout.inc" // the object's section order
 
 // minigames: the bench's sandbox, which each scene start clears (ctr_bench_scene_start.h). Late code, appended
 // after everything else so nothing above it moves.
@@ -2535,14 +2655,14 @@ __attribute__((noinline, noipa, section(".text.late.smartcut"))) void CtrBench_l
 
 #include "ctr_benchmark_rows.inc"
 
-// Held-frame lines (change stallfix rev 3): late code only, hooked by link-time wraps, so it goes last. Not in
+// Held-frame lines: late code only, hooked by link-time wraps, so it goes last. Not in
 // DELTARUNE Old builds (CMakeLists.txt sets CTRPORT_BENCH_HELD with the wraps).
 #ifdef CTRPORT_BENCH_HELD
 #include "ctr_benchheld.inc"
 #endif
 
 #ifdef CTRPORT_BENCHFIX_PROBE
-// benchfix probe (review decision 2026-10-28; build.sh ... bfprobe, its own build directory, never a release). On every
+// benchfix probe (build.sh ... bfprobe, its own build directory, never a release). On every
 // console sweep the main thread loses 0.3-0.9 s between "[prewindow] <sweep>" and "Sweep: <sweep> ... begins" while
 // the battle music's stream opens on the audio thread; Azahar loses 3 ms. This times, on the main thread only and only
 // in a sweep (its setup and window), every wait it can make: CtrLog_beginConsole (the log writer's drain; harness
@@ -2551,7 +2671,7 @@ __attribute__((noinline, noipa, section(".text.late.smartcut"))) void CtrBench_l
 // the ready frame's bench call around CtrLog_beginConsole, with a CPU canary (a fixed loop; slower than in the setup
 // frames = the main thread lost its core). In the window, one "[bfprobe] frame" line for each frame with main-thread
 // FS, lock or condition-variable waits of 2 ms or more, or any console wait of 1 ms (at most 400 lines). Only call
-// targets change. Rev 2 (lead 10-28, maintainer's hunch: the main thread waits on something queued behind a stream open):
+// targets change. It also checks whether the main thread waits on something queued behind a stream open:
 // the main thread never waits on an audio loader/opener/worker request itself (it queues them and polls; no audio thread
 // holds a lock across a read or an open), so that can only show as an FS wait (the same fs:USER session or card), a
 // lock or condition-variable wait (CondVar: the save writer's idle wait, the read-ahead), or a slow canary. For each
@@ -2560,8 +2680,8 @@ __attribute__((noinline, noipa, section(".text.late.smartcut"))) void CtrBench_l
 // loader's, opener's, decode thread's... current job).
 // Its code is too big for UNDERTALE o3DS's late code reserve, so it sits in ordinary text after
 // ctr_benchmark.o's: a probe build's later text moves (its timings are for this probe only). Its constants sit in
-// ordinary .rodata with it (round 6, argstage47 F3: DELTARUNE Old's late constants had 410 B left after
-// integrate21's merges, and the probe's 867 B no longer fit).
+// ordinary .rodata with it (DELTARUNE Old's late constants have too little room left for
+// the probe's 867 B).
 #define BFP_LATE __attribute__((noinline, noclone, section(".text.bfprobe")))
 #define BFP_RO __attribute__((section(".rodata.bfprobe")))
 enum { BFP_CONSOLE, BFP_LOCK, BFP_EVENT, BFP_SLEEP, BFP_SYNC, BFP_FS, BFP_COND, BFP_KINDS };
@@ -2849,31 +2969,31 @@ BFP_LATE int __wrap_LightEvent_WaitTimeout(LightEvent* event, s64 timeout) {
     return r;
 }
 
-void __real_svcSleepThread(s64 ns);
+void CtrExitWait_svcSleepThread(s64 ns);
 BFP_LATE void __wrap_svcSleepThread(s64 ns) {
     if (!bfpOn()) {
-        __real_svcSleepThread(ns);
+        CtrExitWait_svcSleepThread(ns);
         return;
     }
     u64 t = svcGetSystemTick();
-    __real_svcSleepThread(ns);
+    CtrExitWait_svcSleepThread(ns);
     bfpAdd(BFP_SLEEP, t);
 }
 
-Result __real_svcWaitSynchronization(Handle handle, s64 ns);
+Result CtrExitWait_svcWaitSynchronization(Handle handle, s64 ns);
 BFP_LATE Result __wrap_svcWaitSynchronization(Handle handle, s64 ns) {
-    if (!bfpOn()) return __real_svcWaitSynchronization(handle, ns);
+    if (!bfpOn()) return CtrExitWait_svcWaitSynchronization(handle, ns);
     u64 t = svcGetSystemTick();
-    Result r = __real_svcWaitSynchronization(handle, ns);
+    Result r = CtrExitWait_svcWaitSynchronization(handle, ns);
     bfpAdd(BFP_SYNC, t);
     return r;
 }
 
-Result __real_svcWaitSynchronizationN(s32* out, const Handle* handles, s32 n, bool all, s64 ns);
+Result CtrExitWait_svcWaitSynchronizationN(s32* out, const Handle* handles, s32 n, bool all, s64 ns);
 BFP_LATE Result __wrap_svcWaitSynchronizationN(s32* out, const Handle* handles, s32 n, bool all, s64 ns) {
-    if (!bfpOn()) return __real_svcWaitSynchronizationN(out, handles, n, all, ns);
+    if (!bfpOn()) return CtrExitWait_svcWaitSynchronizationN(out, handles, n, all, ns);
     u64 t = svcGetSystemTick();
-    Result r = __real_svcWaitSynchronizationN(out, handles, n, all, ns);
+    Result r = CtrExitWait_svcWaitSynchronizationN(out, handles, n, all, ns);
     bfpAdd(BFP_SYNC, t);
     return r;
 }
@@ -2955,19 +3075,19 @@ BFP_FS_WRAP(FSFILE_Close, (Handle h), (h), h)
 BFP_FS_WRAP(FSDIR_Read, (Handle h, u32* got, u32 count, FS_DirectoryEntry* entries), (h, got, count, entries), h)
 #endif
 
-// benchfix (2026-10-28): a tour room whose warp frame alone outlasts the 1 s warm-up (a cold first room, such as
-// c0r145's 1455.6 ms and c0r112's 1286.3 ms on the New 3DS) opened its window on the very next frame, before the flip
-// that ends the old room's hold: room presentation 1 counted that hold (shown_3vb=1, shown_max_vb=89) and loadMs
-// missed the load. Its warm-up now starts after the warp, as it already does for a room whose warp is shorter, so
-// those rows change and no other does. Linked as --wrap=benchfidBeginFrame (z_utpolish_bench.c's one call), in a
+// benchfix: a tour room whose warp frame alone outlasts the 1 s warm-up (a cold first room, such as c0r145's
+// 1455.6 ms and c0r112's 1286.3 ms on the New 3DS) would open its window on the very next frame, before the flip
+// that ends the old room's hold: room presentation 1 would count that hold (shown_3vb=1, shown_max_vb=89) and loadMs
+// would miss the load. Its warm-up therefore starts after the warp, as it does for a room whose warp is shorter.
+// Linked as --wrap=benchfidBeginFrame (z_utpolish_bench.c's one call), in a
 // section of its own after all other late text, so nothing above moves.
 //
-// benchfix (2026-10-28, lead): the sweep-start stall (0.3-0.9 s on every console between "[prewindow] <sweep>" and
+// benchfix: the sweep-start stall (0.3-0.9 s on every console between "[prewindow] <sweep>" and
 // "Sweep: ... begins", Azahar ~20 ms). sweepBegin -> sweepParseRecipe asks chapterAvailable(1), a stat of
 // "<gameDir>/chapter1_windows/data.win" on the SD card (in UNDERTALE a path that never exists: libctru's archive_stat
 // then makes an FSUSER_OpenFile and an FSUSER_OpenDirectory), in the very frame the battle music's stream opens on the
-// opener thread, so the main thread's calls wait behind the stream's card reads (bfprobe: FSUSER_OpenDirectory from
-// archive_stat, the sweep start's longest wait). The answer is now taken once, on the bench's first frame (before its
+// opener thread, so the main thread's calls wait behind the stream's card reads (FSUSER_OpenDirectory from
+// archive_stat, the sweep start's longest wait). The answer is taken once, on the bench's first frame (before its
 // first scene's window), and while a bench runs a stat of that exact path answers from it (the file's presence does
 // not change in a run). Linked as --wrap=_stat_r (newlib's stat()'s one call), so only that call target moves.
 static struct {
@@ -2983,20 +3103,9 @@ static void bfStatFill(void);
 static void bfWindowLines(double frameMs);
 static void bfHeldAfter(void);
 
-// Round 6 (lead 10-28, argstage47 F1): these wraps run in every player's game, where no bench is active, so each now
+// These wraps run in every player's game, where no bench is active, so each
 // tests the bench phase first (one load and a branch) and otherwise goes straight to the real call. The bench's own
-// work moved to .text.benchfix_r6_late (the end of this file; late_reserve.ld, last), and each wrap keeps its stage
-// slot (cand24, 353db7f54): its body is padded to the old size with a fill reached only by a phase that never occurs
-// (BF_SLOT_PHASE), so no late code after it moves (check_layout.py --full against the stage: 0 failures).
-#define BF_SLOT_PHASE 255
-#define BF_SLOT_FILL(bytes) do { __asm__ volatile(".space " bytes); __builtin_unreachable(); } while (0)
-#ifdef CTRPORT_BENCHFIX_DRAWWAIT
-#define BF_FILL_BEGIN "192" // the stage body: 228 B with the held lines' bfHeldAfter call
-#else
-#define BF_FILL_BEGIN "180" // 216 B (DELTARUNE Old)
-#endif
-#define BF_FILL_STAT "112" // 148 B
-#define BF_FILL_FRAME "104" // bfBeginFrameBench without the held lines: 236 B
+// work moved to .text.benchfix_r6_late (the end of this file).
 CtrBenchFrame bfBeginFrameBench(u32 down, double frameMs);
 int bfStatAnswer(struct _reent* r, const char* path, struct stat* st);
 
@@ -3004,16 +3113,14 @@ CtrBenchFrame __real_benchfidBeginFrame(u32 down, double frameMs);
 __attribute__((noinline, noclone, section(".text.benchfix_late")))
 CtrBenchFrame __wrap_benchfidBeginFrame(u32 down, double frameMs) {
     if (__builtin_expect(bench.phase == PHASE_IDLE, 1)) return __real_benchfidBeginFrame(down, frameMs);
-    if (__builtin_expect(bench.phase != BF_SLOT_PHASE, 1)) return bfBeginFrameBench(down, frameMs);
-    BF_SLOT_FILL(BF_FILL_BEGIN);
+    return bfBeginFrameBench(down, frameMs);
 }
 
 int __real__stat_r(struct _reent* r, const char* path, struct stat* st);
 __attribute__((noinline, noclone, section(".text.benchfix_stat_late")))
 int __wrap__stat_r(struct _reent* r, const char* path, struct stat* st) {
     if (__builtin_expect(bench.phase == PHASE_IDLE, 1)) return __real__stat_r(r, path, st);
-    if (__builtin_expect(bench.phase != BF_SLOT_PHASE, 1)) return bfStatAnswer(r, path, st);
-    BF_SLOT_FILL(BF_FILL_STAT);
+    return bfStatAnswer(r, path, st);
 }
 
 // The bench's first frame: chapterAvailable(1)'s path, asked once.
@@ -3030,11 +3137,11 @@ static void bfStatFill(void) {
     bfStat.filled = true;
 }
 
-// benchfix (2026-10-28, gap 1): utpolish's "Frame over 33.4 ms" lines (z_utpolish_bench.c) stop after
+// benchfix: utpolish's "Frame over 33.4 ms" lines (z_utpolish_bench.c) stop after
 // SLOW_ROOM_LINES (16) a room visit, and its count starts again only at a room change. A scene whose room intro
-// already spent them (all four drsweep22 Knight logs: 16 lines by frame 60-63, before the window) logged no per-frame
+// already spent them (the Knight scenes: 16 lines by frame 60-63, before the window) logged no per-frame
 // line inside its measured window. While the bench measures, each frame now starts with utpolish's count at zero, so
-// every late frame (>= 41.8 ms, slowlog; legacy prefix unchanged) gets its line, up to BF_WINDOW_LINES a room visit
+// every late frame (>= 41.8 ms; legacy prefix unchanged) gets its line, up to BF_WINDOW_LINES a room visit
 // in that window (20 s is at most 599 frames; a sweep spans its rows, so the budget is per room visit). After the
 // window, utpolish's own count comes back as it was, so lines outside windows are as before. The line is utpolish's
 // (same text, same place: CtrBench_beginFrameTimed, right after this wrapper returns), queued to the log writer as
@@ -3080,17 +3187,17 @@ static void bfWindowLines(double frameMs) {
     utSlowFrame.lines = 0;
 }
 
-// benchfix (2026-10-28, gaps 2 and 3): the held_frame lines' gpu and gpuwait (ctr_benchheld.inc, change stallfix,
+// benchfix: the held_frame lines' gpu and gpuwait (ctr_benchheld.inc,
 // which must be included above this point: bfHeldAfter reads its benchHeld).
 // gpu: heldRead gives a frame its GPU time one read later (as frame F begins, the GPU's last finished frame is taken
 // to be F-2), but a hold whose late flip is frame F-1's is listed in the read where F-1's entry is made, before its
-// time is known, and kept 0.0 (302 of 340 movebench Knight lines). After each held read, a listed frame F-2 now takes
+// time is known, and kept 0.0 (302 of 340 Knight lines). After each held read, a listed frame F-2 now takes
 // the time its ring entry just got.
 // gpuwait: CtrGpu_waitTotalTicks counts CtrGpu_waitIdle only; CtrGpu_waitDraws (the spare-texture fence,
 // ctr_renderer.c initLinearTextureForCpu) slept without adding to it. Its waits (--wrap=CtrGpu_waitDraws, the one
 // call) are now added to the gpuwait of the frame they fell in, in the ring and in a listed frame. CtrGpu_waitTotalTicks
 // is unchanged, so the result line's gpu wait and the pacer's "waited" keep their meaning.
-// Both run after the held read, in bfHeldAfter after the bench's frame call, and (round 6, argstage47 F2) also right
+// Both run after the held read, in bfHeldAfter after the bench's frame call, and also right
 // before heldReport: the call that closes a window reads its last frame and prints the held lines inside the same
 // bench call (endScene -> computeResult -> CtrPacer_logLevels), so the after-call pass came too late for that read
 // (its frame B-1 kept gpu=0.0 and frame B lacked its waitDraws time). The wrap is on wherever the held lines are
@@ -3098,7 +3205,6 @@ static void bfWindowLines(double frameMs) {
 #ifdef CTRPORT_BENCHFIX_DRAWWAIT
 static uint32_t bfDrawWait __attribute__((no_reorder, section(".data.benchfix_lines_late"))) = 0; // ticks (low word)
 
-#define BF_FILL_DRAWS "12" // 48 B
 void __real_CtrGpu_waitDraws(void);
 void __wrap_CtrGpu_waitDraws(void);
 void bfDrawWaitTimed(void);
@@ -3108,11 +3214,7 @@ void __wrap_CtrGpu_waitDraws(void) {
         __real_CtrGpu_waitDraws();
         return;
     }
-    if (__builtin_expect(bench.phase != BF_SLOT_PHASE, 1)) {
-        bfDrawWaitTimed();
-        return;
-    }
-    BF_SLOT_FILL(BF_FILL_DRAWS);
+    bfDrawWaitTimed();
 }
 #endif
 
@@ -3144,14 +3246,24 @@ static void bfHeldAfter(void) {
 }
 #endif
 
-// ===== benchfix round 6 (lead 10-28): .text.benchfix_r6_late and .data.benchfix_r6_late (late_reserve.ld, last).
-// no_reorder (round 7): kept in source order, their cand24 order, whatever calls them (bfWin, bfDrawWait,
-// bfDrawWaitSeen and bfHeldSnap too: GCC emits statics in first-use order otherwise, and round 7 swapped two).
+#ifdef CTRPORT_BENCH_HELD
+__attribute__((noipa, optimize("Os"), section(".text_heldblack")))
+static void bfHeldAfterFrame(void) {
+    bfHeldAfter();
+    heldCheckClosed(bench.phase == PHASE_MEASURE);
+}
+#else
+#define bfHeldAfterFrame bfHeldAfter
+#endif
+
+// ===== benchfix: .text.benchfix_r6_late and .data.benchfix_r6_late (late_reserve.ld, last).
+// no_reorder: kept in source order, whatever calls them (bfWin, bfDrawWait,
+// bfDrawWaitSeen and bfHeldSnap too: GCC emits statics in first-use order otherwise, which swaps two).
 #define BF_R6 __attribute__((noinline, noclone, no_reorder, optimize("Os"), section(".text.benchfix_r6_late")))
 
-// c0r148 (lead round 6): a hold before the window. The window's first held read sees the flips still pending at its
-// start; a late one is a frame from before the window (c0r148 o3ds: held f987 for window 988-1287,
-// integ24-o3c-uthot-3B), and both the held lines and the presentation counts (shown_3vb, shown_max_vb, which the
+// A hold before the window. The window's first held read sees the flips still pending at its
+// start; a late one is a frame from before the window (Old 3DS: held f987 for window 988-1287),
+// and both the held lines and the presentation counts (shown_3vb, shown_max_vb, which the
 // boards judge) took it against the scene. Frames before the window's first measured frame never count: after the
 // bench's frame call, a hold heldAdd listed in it for such a frame (play or black; a hidden hold is presentation's own
 // case) leaves the list, its class count, and the visit's presentation counts it went into (a snapshot of the visit
@@ -3166,28 +3278,9 @@ static struct {
     BenchShownVisit v;
 } bfHeldSnap __attribute__((no_reorder, section(".data.benchfix_r6_late"))) = {0};
 
-// Round 7 (argbenchr6 M1-M4): the snapshot and the boundary are bfHeldBefore7 and bfHeldBoundary7 (the end of this
-// file). These keep their round 6 slots (cand24): padded to the old size with a fill reached only by a phase that never
-// occurs, so no late code after them moves.
-static void bfHeldBefore7(void);
-static void bfHeldBoundary7(void);
-#define BF_FILL_BEFORE "152"     // 176 B
-#define BF_FILL_BOUNDARY "524" // 548 B
-BF_R6 static void bfHeldBefore(void) {
-    if (__builtin_expect(bench.phase != BF_SLOT_PHASE, 1)) {
-        bfHeldBefore7();
-        return;
-    }
-    BF_SLOT_FILL(BF_FILL_BEFORE);
-}
-
-BF_R6 static void bfHeldBoundary(void) {
-    if (__builtin_expect(bench.phase != BF_SLOT_PHASE, 1)) {
-        bfHeldBoundary7();
-        return;
-    }
-    BF_SLOT_FILL(BF_FILL_BOUNDARY);
-}
+// The snapshot and the boundary are at the end of this file.
+static void bfHeldBefore(void);
+static void bfHeldBoundary(void);
 
 // ctr_benchheld.inc's logLevels wrap, at a scene's result: the window's last read completed, then the held lines.
 BF_R6 static void bfHeldReport(const char* id) {
@@ -3209,7 +3302,7 @@ BF_R6 static void bfHeldReport(const char* id) {
 #endif
 #endif
 
-// The bench's frame work (the frame wrap's body until round 6), when a bench is active.
+// The bench's frame work (called by the frame wrap), when a bench is active.
 BF_R6 CtrBenchFrame bfBeginFrameBench(u32 down, double frameMs) {
     const Runner* runner = bench.session.runner;
     if (!bfStat.filled && bench.phase != PHASE_PICKER) bfStatFill();
@@ -3221,10 +3314,8 @@ BF_R6 CtrBenchFrame bfBeginFrameBench(u32 down, double frameMs) {
     }
 #else
     // Without the held lines (DELTARUNE Old), bfHeldBefore's bfTourBefore restarts the warm-up at the frame after
-    // ready, this test's case among them. The fill (a phase that never occurs) keeps this function's cand24 size,
-    // 236 B, so no late code after it moves.
+    // ready, this test's case among them.
     (void) runner;
-    if (__builtin_expect(bench.phase == BF_SLOT_PHASE, 0)) BF_SLOT_FILL(BF_FILL_FRAME);
 #endif
     bfHeldBefore();
 #ifdef CTRPORT_BENCHFIX_PROBE
@@ -3236,7 +3327,7 @@ BF_R6 CtrBenchFrame bfBeginFrameBench(u32 down, double frameMs) {
     CtrBenchFrame result = __real_benchfidBeginFrame(down, frameMs);
 #endif
     bfHeldBoundary();
-    bfHeldAfter();
+    bfHeldAfterFrame();
     // The bench ended in this call: what the next calls (idle, the wrap's first test) would have done first.
     if (bench.phase == PHASE_IDLE) {
         bfWindowLines(frameMs);
@@ -3247,7 +3338,7 @@ BF_R6 CtrBenchFrame bfBeginFrameBench(u32 down, double frameMs) {
     return result;
 }
 
-// The stat wrap's answer (its body until round 6), when a bench is active.
+// The stat wrap's answer, when a bench is active.
 BF_R6 int bfStatAnswer(struct _reent* r, const char* path, struct stat* st) {
     if (bfStat.filled && bench.phase != PHASE_PICKER && strcmp(path, bfStat.path) == 0) {
         *st = bfStat.st;
@@ -3258,7 +3349,7 @@ BF_R6 int bfStatAnswer(struct _reent* r, const char* path, struct stat* st) {
 }
 
 #ifdef CTRPORT_BENCHFIX_DRAWWAIT
-// The fence wrap's timing (its body until round 6), when a bench is active.
+// The fence wrap's timing, when a bench is active.
 BF_R6 void bfDrawWaitTimed(void) {
     uint32_t start = (uint32_t) svcGetSystemTick();
     __real_CtrGpu_waitDraws();
@@ -3267,56 +3358,14 @@ BF_R6 void bfDrawWaitTimed(void) {
 #endif
 #undef BF_R6
 
-// ===== benchfix round 7 (lead 10-28, argbenchr6 M1-M4): .text.benchfix_r7_late and .bss.benchfix_r7_late
-// (late_reserve.ld, last). The held lines' window boundary, as round 6's with four edge cases fixed (bench only):
-// - M1: the window's first frame S had no ring entry (the read that opens the window sets no time baselines), so a
-//   hold that S's own slowness caused, seen at read S+1, went to frame S-1 and left as a hold before the window. The
-//   call that opens the window now sets the baselines the next read takes its times from: frame S is recorded.
-// - M2: a room change in frame S: round 6 skipped the boundary when the call opened a new room visit, but the read
-//   (before benchRoomsVisit) always adds to the snapshot's visit, so the boundary now runs whatever the call did after.
-// - M3: a window that closes in the call after its first read reports inside that call: the logLevels wrap
-//   (ctr_benchheld.inc) runs the boundary before the report.
-// - M4: a same-room restart (a restart of the room, or a goto to the room it is in) opens no room visit, so heldAdd took the
-//   visit's first frame for the room's start: the hidden load's hold went to frame first-1 with no times (the
-//   class=hidden frame=S-1 lines of integ24-o3-utcv-2B and integ24-o3-utnx-2B), and the room's first 3 frames after
-//   it counted as play. A room change seen as a call begins marks that frame as the room's start; holds listed after
-//   it are classed as heldAdd classes a new visit's start (hidden or entry, the same rules and times).
-// Rev 2 (argbenchr7, 10-28):
-// - F1.1: the call that opens the window also records frame S-1's interval in the ring (a read in the window would
-//   have), so the read at S+1 weighs S against S-1 as heldAdd does everywhere else; with S-1's slot empty, any S over
-//   a slot took S-1's hold (a hold from before the window kept as play). And a frame that changed room is never shown
-//   (main.c skips its present): a hold heldAdd gave it (not the hidden one) is the frame before's.
-// - F1.2: a window's start clears the room start (DELTARUNE starts frameCount again each scene, so an earlier scene's
-//   restart could match a later window's frames and class its play holds entry).
-// - F1.4: holds past HELD_MAX are only counted; the boundary now classes them too (their frames are heldAdd's, from
-//   the ring), so the counts the board judges get the same classes as the lines.
-// Rev 3 (argbenchr7b, 10-28):
-// - R7B-1.1, R7B-1.2: the window's flip baseline is read as frame S's call begins. A frame's flip normally comes
-//   between its own call and the next one, so frame S-1's is already in the baseline; when no flip came since S-1's
-//   call began, S-1's is still to come (its GPU work ran past S's slot start), or S-1 changed room outside the window
-//   (no hiddenPending outside PHASE_MEASURE) and was never shown. Room changed between the two calls: the window's
-//   first flip ends that hidden load (benchshownRead's skipNext, as a room change in the window sets it: hidden at
-//   S-1, or entry at S when S took over 2 vblanks of Step + Draw). Same room: the first hold read after the window
-//   opens, if that read is the first to see a flip, is S-1's and leaves as a hold before the window (with its
-//   presentation counts), whatever the intervals say. Not seen: S-1's flip pending while S-2's also came after
-//   S-1's call began (two late frames in a row before the window): S-1's hold is then classed as before.
-// - R7B-1.3: the room start before the latest is kept too: a hold of a frame before the latest start (read up to two
-//   calls later, as heldAdd reads them) is classed from the start it came after, and the hold that ends a hidden
-//   load is classed from its own load's start when another room change came before it was read.
-// - R7B-2.1: holds only counted (past HELD_MAX) of a frame before the window leave the counts and cut as the listed
-//   ones leave. Their presentation counts stay (the read does not say which flip was theirs); a list full in the
-//   window's first reads takes 25 holds of 3+ vblanks in one read, which 1 flip a vblank cannot give.
-// - The tour's warm-up (lead, argdtm F8): a tour room's warm-up starts again as the first frame presented after its
-//   room change begins (the frame after ready, or a later room change in the warm-up's first BF_TOUR_REDIRECT
-//   frames: a room that warps on), after the hidden load and the rooms.dtm write of the change frame. Before, it
-//   started on the change frame itself, and from round 6 again on the frame after only when the change frame alone
-//   had run out the warm-up (DELTARUNE Old, without the held lines, gets the same restart from bfTourBefore below).
+// Bench window edges and tour warm-up. This boundary adjusts only non-load holds: a visible hold attributed to
+// an unpresented change frame belongs to its predecessor; same-room restarts preserve the entry classes; and
+// pre-window visible holds do not enter the verdict. The pacer's load span needs no boundary reclassification.
 #if defined(CTRPORT_BENCH_HELD) && defined(CTRPORT_BENCHFIX_DRAWWAIT)
 #define BF_R7 __attribute__((noinline, noclone, no_reorder, optimize("Os"), section(".text.benchfix_r7_late")))
 #define BF_HELD_SLOT 33.4f // ctr_benchheld.inc's HELD_SLOT
 #define BF_TOUR_REDIRECT 90 // frames after ready in which a tour room's room change starts its warm-up again
 static struct {
-    bool hidden;        // the call's read ends a hidden load's hold (benchshownRead's skipNext as the call began)
     bool change;        // the frame before the call changed room (it was not shown)
     uint16_t counts[4]; // benchHeld.counts as the call began
     int32_t restartIn;  // the window (its first frame) the room start below is in; -1: none in this window
@@ -3332,10 +3381,10 @@ static struct {
     int32_t room[2];
 } bfHeldSeen __attribute__((no_reorder, section(".bss.benchfix_r7_late")));
 
-BF_R7 static void bfHeldBefore7(void) {
+BF_R7 static void bfHeldBefore(void) {
     const Runner* runner = bench.session.runner;
     CtrFlipStats t;
-    __real_CtrPacer_getFlipTotals(&t); // the pacer's totals, not the held read's wrap
+    CtrPacer_getFlipTotals(&t);
     bfHeldSeen.sum[0] = bfHeldSeen.sum[1];
     bfHeldSeen.sum[1] = (uint32_t) t.sum;
     bfHeldSeen.room[0] = bfHeldSeen.room[1];
@@ -3352,11 +3401,10 @@ BF_R7 static void bfHeldBefore7(void) {
     bfHeldSnap.visit = benchRooms.count - 1;
     bfHeldSnap.start = bench.measureStartFrame;
     bfHeldSnap.v = benchfidShown.visits[bfHeldSnap.visit];
-    bfHeld7.hidden = benchfidShown.skipNext;
-    bfHeld7.change = benchRooms.hiddenPending;
+    bfHeld7.change = benchRooms.loadWork;
     memcpy(bfHeld7.counts, benchHeld.counts, sizeof(bfHeld7.counts));
     // The frame before changed room (CtrBench_handleRoomChange): this frame is the room's first, same room or not.
-    if (benchRooms.hiddenPending) {
+    if (bfHeld7.change) {
         bfHeld7.restartPrevIn = bfHeld7.restartIn;
         bfHeld7.restartPrev = bfHeld7.restart;
         bfHeld7.restartIn = bench.measureStartFrame;
@@ -3379,37 +3427,32 @@ BF_R7 static void bfHeldMove(BenchHeld* r, uint32_t want, uint8_t cls) {
     r->visit = visit;
 }
 
-// A room start's class for the hold that ends its hidden load (heldAdd's rule): entry when the room's first frame
-// (start) took over 2 vblanks of Step + Draw, else hidden.
-BF_R7 static bool bfHeldSlowStart(uint32_t start) {
-    const BenchHeld* e = &benchHeld.ring[start & 3];
-    return e->frame == start && e->t[1] + e->t[2] > BF_HELD_SLOT;
+static BENCH_WINDOW_CODE void benchWindowOpenBoundary(Runner* runner) {
+    memset(&bfHeld7, 0, sizeof(bfHeld7));
+    bfHeld7.restartIn = bfHeld7.restartPrevIn = -1;
+    if (benchRooms.active && !sweep.on) {
+        benchHeld.started = true;
+        benchHeld.wait = (uint32_t) CtrGpu_waitTotalTicks();
+        benchHeld.snd = runner->audioSystem != nullptr ? (uint32_t) CtrAudioSystem_heldLoadTicks(runner->audioSystem) : 0;
+        benchHeld.texMs = CtrRenderer_getStats(bench.session.renderer).textureLoadMs;
+        BenchHeld* p = &benchHeld.ring[(uint32_t) (bench.measureStartFrame - 1) & 3];
+        p->frame = (uint32_t) (bench.measureStartFrame - 1);
+        p->t[0] = (float) runner->deltaTime * 0.001f;
+        // Rev 3 (R7B-1.1, R7B-1.2): no flip since frame S-1's call began: S-1's flip is still to come, or S-1
+        // changed room and was never shown.
+        if (benchfidShown.openHadFlips && benchfidShown.lastSum == bfHeldSeen.sum[0] &&
+            bfHeldSeen.room[1] == bfHeldSeen.room[0]) bfHeld7.pending = true;
+        bfHeld7.openSum = benchfidShown.lastSum;
+    }
 }
 
-BF_R7 static void bfHeldBoundary7(void) {
+BF_R7 static void bfHeldBoundary(void) {
     Runner* runner = bench.session.runner;
-    // M1: the call that opened the window (its read cleared benchHeld): heldRead's baselines, so that the next read
-    // records frame S, and (F1.1) frame S-1's interval, as the read would have recorded it. F1.2: no room start yet.
+    // M1: the opening read cleared benchHeld. Save its timing baselines so the next read can record frame S
+    // (and any load interval crossing the start). F1.2: no visible room start yet.
     if (benchHeld.open && !benchHeld.started && bench.phase == PHASE_MEASURE && runner != nullptr &&
         runner->frameCount == bench.measureStartFrame) {
-        memset(&bfHeld7, 0, sizeof(bfHeld7));
-        bfHeld7.restartIn = bfHeld7.restartPrevIn = -1;
-        if (benchRooms.active && !sweep.on) {
-            benchHeld.started = true;
-            benchHeld.wait = (uint32_t) CtrGpu_waitTotalTicks();
-            benchHeld.snd = runner->audioSystem != nullptr ? (uint32_t) CtrAudioSystem_heldLoadTicks(runner->audioSystem) : 0;
-            benchHeld.texMs = CtrRenderer_getStats(bench.session.renderer).textureLoadMs;
-            BenchHeld* p = &benchHeld.ring[(uint32_t) (bench.measureStartFrame - 1) & 3];
-            p->frame = (uint32_t) (bench.measureStartFrame - 1);
-            p->t[0] = (float) runner->deltaTime * 0.001f;
-            // Rev 3 (R7B-1.1, R7B-1.2): no flip since frame S-1's call began: S-1's flip is still to come, or S-1
-            // changed room and was never shown.
-            if (benchfidShown.lastSum == bfHeldSeen.sum[0]) {
-                if (bfHeldSeen.room[1] != bfHeldSeen.room[0]) benchfidShown.skipNext = true;
-                else bfHeld7.pending = true;
-            }
-            bfHeld7.openSum = benchfidShown.lastSum;
-        }
+        benchWindowOpenBoundary(runner);
     }
     if (!bfHeldSnap.on) return;
     bfHeldSnap.on = false;
@@ -3435,18 +3478,16 @@ BF_R7 static void bfHeldBoundary7(void) {
     const BenchHeld* f1 = &benchHeld.ring[(now - 1) & 3];
     uint32_t want = now - 2;
     if (f1->frame == now - 1 && f1->t[0] > BF_HELD_SLOT + 0.5f && (f2->frame != now - 2 || f1->t[0] > f2->t[0])) want = now - 1;
-    // F1.1: the frame before changed room, so was never shown: the flip read now is the frame before it's.
+    // The change frame was never drawn; a visible hold attributed to it is the preceding picture's.
     uint32_t to = bfHeld7.change && want == now - 1 ? now - 2 : want;
-    // M4: a room start after the visit's first frame (a same-room restart): heldAdd's classes from that start. R7B-1.3:
-    // the start the frame came after (a frame before the latest start: the one before); the hidden load's hold: its
-    // own load's start (the one before when this call saw another room change).
-    uint32_t start = bfHeld7.restart, hstart = bfHeld7.change ? bfHeld7.restartPrev : bfHeld7.restart;
-    int32_t in = bfHeld7.restartIn, hin = bfHeld7.change ? bfHeld7.restartPrevIn : bfHeld7.restartIn;
+    // Preserve entry classes after a same-room restart; a hold may belong to the preceding restart.
+    uint32_t start = bfHeld7.restart;
+    int32_t in = bfHeld7.restartIn;
     if (to < start) {
         start = bfHeld7.restartPrev;
         in = bfHeld7.restartPrevIn;
     }
-    bool m4 = in == bfHeldSnap.start && start > first, hm4 = hin == bfHeldSnap.start && hstart > first;
+    bool m4 = in == bfHeldSnap.start && start > first;
     // The class heldAdd would give a hold of frame `to` that it classed c at frame want (black kept, unless entry).
     uint8_t cls[4];
     for (uint32_t c = 0; c < 4; c++) {
@@ -3455,16 +3496,10 @@ BF_R7 static void bfHeldBoundary7(void) {
         if (m4 && k != 1 && k != 2 && to >= start && start + 3 > to) k = 1;
         cls[c] = k;
     }
-    bool hidden = bfHeld7.hidden;
     for (uint32_t i = bfHeldSnap.listed; i < benchHeld.listed; i++) {
         BenchHeld* r = &benchHeld.list[i];
-        if (hidden) {
-            hidden = false;
-            if (hm4) {
-                bool slow = bfHeldSlowStart(hstart);
-                bfHeldMove(r, slow ? hstart : hstart - 1, slow ? 1 : 2);
-            }
-        } else if (pend) {
+        if (r->cls == 2) { pend = false; continue; }
+        if (pend) {
             // R7B-1.1: frame S-1's (it leaves below, a play or black hold before the window).
             pend = false;
             bfHeld7.pending = false;
@@ -3475,15 +3510,6 @@ BF_R7 static void bfHeldBoundary7(void) {
             benchHeld.counts[r->cls]--;
             benchHeld.counts[cls[r->cls]]++;
             r->cls = cls[r->cls];
-        }
-    }
-    // F1.4: the holds only counted (the list was full), the same way.
-    if (hidden) {
-        uint8_t was = bfHeldSlowStart(first) ? 1 : 2, now7 = hm4 ? (bfHeldSlowStart(hstart) ? 1 : 2) : was;
-        if (more[was] > 0) {
-            more[was]--;
-            benchHeld.counts[was]--;
-            benchHeld.counts[now7]++;
         }
     }
     // R7B-2.1: of a frame before the window, they leave (the counts and cut).
@@ -3525,7 +3551,7 @@ BF_R7 static void bfHeldBoundary7(void) {
 #undef BF_R7
 #undef BF_HELD_SLOT
 #else
-// The tour's warm-up without the held lines (DELTARUNE Old; 10-28, droldcensus's tour benches): as bfHeldBefore7
+// The tour's warm-up without the held lines (DELTARUNE Old, for the census's tour benches): as bfHeldBefore
 // does with them, a tour room's warm-up starts again as the first frame presented after its room change begins (the
 // frame after ready, or a later room change in the warm-up's first BF_TOUR_REDIRECT frames), after the change frame's
 // hidden load and rooms.dtm write. The room each call began in is kept in any phase, as bfHeldSeen keeps it.
@@ -3558,7 +3584,7 @@ __attribute__((section(".text.frametrace_late"))) const CtrBenchSession* CtrBenc
 }
 #endif
 
-// benchcut (change flowend r30, GO 11-01; bench only): the sweep's per-frame work in CtrBench_beginFrameTimed is
+// benchcut (bench only): the sweep's per-frame work in CtrBench_beginFrameTimed is
 // the bench's own, never the game's (real play returns at PHASE_IDLE before any of it), yet Old bench frames carried
 // 0.3-2.1 ms of it (ut_flowey's late fight ~2.1 ms). Two of its pieces are cut here, exactly: what the sweep reads,
 // writes and reports is unchanged; only the work done to get there is less. Each existing caller changes only a call
@@ -3624,7 +3650,7 @@ __attribute__((noinline, optimize("Os"), section(".text.benchcut_late"))) void b
 }
 
 #ifdef CTRPORT_PACEALIGN
-// pacealign (change auditfixe, Option A; UNDERTALE only): for z_pacealign.c's window-edge lines, the game's frame count
+// pacealign (UNDERTALE only): for z_pacealign.c's window-edge lines, the game's frame count
 // now and the measured window's first frame. Late code after everything else, called from nothing in this file;
 // `bench` by its assembler name, so no function above changes.
 __attribute__((noinline, noclone, noipa, section(".text_pacealign"))) void CtrBench_paceFrames(int32_t* now, int32_t* first) {
@@ -3633,3 +3659,181 @@ __attribute__((noinline, noclone, noipa, section(".text_pacealign"))) void CtrBe
     *first = paceBench.measureStartFrame;
 }
 #endif
+
+#ifdef CTRPORT_BENCH_STATUS_FLUSH
+// The pending and measured formats both overwrite 39 columns without scrolling.
+static __attribute__((noinline, noclone, section(".text_benchstatus"))) void paintStatusRow(void) {
+#ifdef __3DS__
+    // Keep drawStatus reachable to the linker without a load or call at runtime.
+    __asm__(".reloc ., R_ARM_NONE, drawStatus");
+#endif
+    static const char measuredFormat[] __attribute__((section(".rodata_benchstatus"))) =
+        "\x1b[%d;1H %-18.18s %5.1f fps %5.1f low";
+    static const char pendingFormat[] __attribute__((section(".rodata_benchstatus"))) =
+        "\x1b[%d;1H %-15.15s %-22.22s";
+    static const char runningText[] __attribute__((section(".rodata_benchstatus"))) = "Running  START: cancel";
+    const SceneResult* result = &arrlast(bench.results);
+    int32_t row = 1 + bench.queuePos % CTRPORT_BENCH_STATUS_ROWS;
+    CtrLog_beginConsole();
+    CtrBench_selectStatusConsole(bench.console);
+    if (result->measured) {
+        printf(measuredFormat, (int) row, result->title, result->fpsAvg, result->fpsLow1);
+    } else {
+        const char* status = result->status[0] ? result->status : runningText;
+        printf(pendingFormat, (int) row, result->title, status);
+    }
+    CtrBench_endStatusConsole();
+}
+
+// The three setup paths append before measurement. Completion paints after the window closes.
+static __attribute__((noipa, section(".text_benchstatus")))
+void appendStatus(const SceneResult* result) {
+    arrput(bench.results, *result);
+    paintStatusRow();
+}
+
+static __attribute__((noipa, section(".text_benchstatus")))
+void finishStatus(void) {
+    bench.phase = PHASE_NEXT;
+    if (arrlen(bench.results) > 0) paintStatusRow();
+    bench.queuePos++;
+}
+#endif
+
+// Benchmark UI timers keep advancing when state hashing freezes the game clock.
+__attribute__((noipa, section(".text_benchclock")))
+uint64_t CtrBench_wallNanos(void) {
+    uint64_t ticks = svcGetSystemTick();
+    // Split before multiplying so the tick-to-nanosecond conversion cannot overflow.
+    return (ticks / SYSCLOCK_ARM11) * 1000000000ULL +
+           (ticks % SYSCLOCK_ARM11) * 1000000000ULL / SYSCLOCK_ARM11;
+}
+
+#ifdef CTRPORT_DRAWBASE_PMU
+#include "ctr_drawbase_pmu_sections.inc"
+
+// The sweep selects its segment before Step. Keep the actual frame mapping,
+// including boundaries where the timing CSV omits an interval.
+const CtrBenchSession* DrawBase_benchState(const char** id, int32_t* turn, int32_t* segment, int32_t* row);
+DRAWBASE_PMU_TEXT
+const CtrBenchSession* DrawBase_benchState(const char** id, int32_t* turn, int32_t* segment, int32_t* row) {
+    if (bench.phase != PHASE_MEASURE || bench.session.runner == nullptr) return nullptr;
+    const SceneResult* result = currentResult();
+    if (result == nullptr) return nullptr;
+    *id = result->id;
+    *turn = sweep.on ? sweep.turn : -1;
+    *segment = sweep.on ? (int32_t) sweep.segment : -1;
+    *row = sweep.on ? (int32_t) sweep.rows : -1;
+    return &bench.session;
+}
+
+// A wall-time measure the HOME Menu or sleep cut short goes back to warmup, so its PMU trace is also incomplete.
+bool DrawBase_benchRemeasuring(void);
+DRAWBASE_PMU_TEXT
+bool DrawBase_benchRemeasuring(void) {
+    return bench.phase == PHASE_WARMUP && arrlen(bench.results) > 0;
+}
+#endif
+
+// omegahold (UNDERTALE, its bench's scope index; bench_script.c's __wrap_SandboxFileSystem_setEnabled): the runner of
+// a running bench, or none, so a bench data session's index is built when its sandbox switches on. Its own late area
+// (.late.text.omegahold), at the end of this file, so nothing above it moves. The scope adapter's helper pass leaves it.
+#if defined(ENABLE_WAD16) && !defined(CTRPORT_BENCH_SCOPE_HELPERS)
+__attribute__((noinline, section(".text_omegahold"))) Runner* CtrBench_omegaholdRunner(void) {
+    return bench.phase == PHASE_IDLE || bench.phase == PHASE_PICKER ? nullptr : bench.session.runner;
+}
+#endif
+
+// omegahold (UNDERTALE's bench; asrholdbenchready's CtrBench_readyScriptTick calls it in consoleClear's place): the
+// ready transition's clear of the bench's bottom console. libctru's consoleClear prints a space into every cell, one
+// call each (1,200 for 40x30). UNDERTALE's bottom console is 24-bit: z_rgb8_console.c's PrintChar paints each cell
+// and flushes the frame buffers at every new row (29 times). That is about 11 ms on the Old 3DS, in the ready frame,
+// which on a sweep is the window's first (Omega Flowey's f3776 held a third vblank).
+// The same picture, without the per-cell work, for the default blank console at (1,1) and full height (palette
+// colour 0, no flags, the default font's blank space): every pixel of the window's columns zero, the cursor at (1,1),
+// the buffers flushed once.
+// - 16-bit (no PrintChar): the same clear as ctr_ctrlui.c's optbugsFastClear (CtrOptbugs_closeMenu), at most
+//   50 columns, 2 bytes a pixel.
+// - 24-bit (the RGB8 painter, the only PrintChar this build sets): only while it paints, that is the console is
+//   24-bit and its frame buffer is the bottom one shown (rgb8Print's own test), at most 40 columns (all on screen),
+//   3 bytes a pixel.
+// Any other console keeps libctru's clear.
+#if defined(ENABLE_WAD16) && !defined(CTRPORT_BENCH_SCOPE_HELPERS)
+unsigned CtrRgb8_consoleBpp(gfxScreen_t screen);
+u8* CtrRgb8_peekShown(gfxScreen_t screen, gfx3dSide_t side, u16* width, u16* height);
+__attribute__((noinline, noipa, section(".text_omegahold"))) void CtrBench_omegaholdClear(void) {
+    PrintConsole* c = bench.console;
+    bool blank = c != nullptr && c->flags == 0 && c->bg == 0 && c->frameBuffer != NULL && c->font.gfx != NULL &&
+                 c->font.asciiOffset == 0 && c->font.numChars >= 32 && c->windowX == 1 && c->windowY == 1 &&
+                 c->windowHeight == 30 && c->windowWidth >= 1;
+    for (int i = 0; blank && 8 > i; i++) blank = c->font.gfx[32 * 8 + i] == 0;
+    size_t bytes = 0;
+    if (blank && c->PrintChar == NULL && c->windowWidth <= 50) {
+        bytes = 2;
+    } else if (blank && c->PrintChar != NULL && c->windowWidth <= 40 && CtrRgb8_consoleBpp(GFX_BOTTOM) == 3 &&
+               (void*) c->frameBuffer == CtrRgb8_peekShown(GFX_BOTTOM, GFX_LEFT, NULL, NULL)) {
+        bytes = 3;
+    }
+    if (bytes == 0) {
+        consoleClear();
+        return;
+    }
+    memset(c->frameBuffer, 0, (size_t) c->windowWidth * 8u * 240u * bytes);
+    c->cursorX = 1;
+    c->cursorY = 1;
+    gfxFlushBuffers();
+}
+#endif
+
+#ifdef ENABLE_WAD16
+// main.c's after-Step point (the Original lower screen's CtrMidfight_afterStep, cold/ctr_midfight.c): the
+// sweep's pins again, after the game's own pick in this Step (sweepPinsLive says why).
+void CtrBench_afterStep(void) {
+    if (sweep.on && sweep.begun && bench.session.runner != nullptr) sweepPinsLive();
+}
+#endif
+
+#ifdef CTRPORT_PLAY_TEST_BOOT
+int32_t CtrTourTrackpad_offset(void);
+int32_t CtrTourTrackpad_offset(void) {
+    // sweepFrame classifies the attack and clears segmentFrames before this pass's input take.
+    if (bench.phase != PHASE_MEASURE || !sweep.on || !sweep.begun || sweep.segment != SEG_ATTACK) return -1;
+    // Reproduce the field-calibrated lift seven frames early at G100 T3/T14.
+    // All attacks, including those two if cut short, release at their actual segment transition.
+    const int32_t t = sweep.segmentFrames;
+    if (((sweep.turn == 3 && t >= 179 - 7) || (sweep.turn == 14 && t >= 189 - 7)) &&
+        strcmp(currentResult()->id, "ut_asgore100") == 0) return -1;
+    return t;
+}
+#endif
+
+#ifdef CTRPORT_BENCH_FPS
+// benchfps (UNDERTALE lab builds only, see bench_script.c): a scene's "fps on" shows the FPS
+// counter while that scene runs. CMake points ctr_argui.c's three bench checks (its paint, the prepared page and the
+// carried counter) here instead of CtrBench_running, so they hide the counter and first-boot hint as before unless the
+// running script asked for it. The script's own pointer marks it: "fps off" or its end (BenchScript_free) clears only
+// its own mark, so another script's free leaves it. The GSP thread's paints read the one word.
+static const void* volatile benchFpsScript;
+
+void CtrBench_scriptFps(const void* script, bool on);
+void CtrBench_scriptFps(const void* script, bool on) {
+    if (on) {
+        if (benchFpsScript != script) logInfo("Bench: the FPS counter shows during this scene (fps on)\n");
+        benchFpsScript = script;
+    } else if (benchFpsScript == script) {
+        benchFpsScript = nullptr;
+    }
+}
+
+bool CtrBench_hidesOverlays(void);
+bool CtrBench_hidesOverlays(void) {
+    return CtrBench_running() && benchFpsScript == nullptr;
+}
+#endif
+
+// Keep this calculation and the optional scanout read outside main's fixed slot.
+BENCH_WINDOW_CODE uint64_t CtrBench_frameStart(Renderer* renderer) {
+    uint64_t start = nowNanos() - (uint64_t) (CtrRenderer_surfaceShotMs(renderer) * 1e6);
+    CtrPacer_benchFrameStart(bench.phase != PHASE_IDLE);
+    return start;
+}

@@ -22,7 +22,7 @@ class BuildPythonTests(unittest.TestCase):
         (ROOT / 'scratch').mkdir(exist_ok=True)
 
     # A bash probe starts bash, then python (twice for discovery): testproc.BASH_TIMEOUT is a hang guard sized
-    # to the loaded PC (15 s failed 2 of 4 discovery runs there on load alone, 11-12), not a speed claim.
+    # to a loaded PC (15 s failed 2 of 4 discovery runs there on load alone), not a speed claim.
     def discover(self, path, override=None):
         env = dict(os.environ)
         env['PATH'] = str(path)
@@ -38,7 +38,7 @@ class BuildPythonTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=ROOT / 'scratch') as empty:
             result = self.discover(empty)
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn('ERROR: Python 3.8+ is required', result.stderr)
+        self.assertIn('ERROR: Python 3.11+ is required', result.stderr)
         self.assertNotIn('12345', result.stdout)
 
     def test_explicit_builder_python_survives_empty_path(self):
@@ -204,7 +204,7 @@ class BuildEnvironmentTests(unittest.TestCase):
         self.assertIn('user site-packages looked in: ' + user_site, result.stderr)
 
 
-# The hang shape (fix-hang-build-python-empty-path-1112). On Windows, subprocess.run(capture_output=True,
+# The hang shape. On Windows, subprocess.run(capture_output=True,
 # timeout=N) kills the process it started, then waits for pipe EOF with no deadline; a child of that process still
 # holding the pipe holds the wait (bash's python held it 2 h 56 min). HOLDER builds the shape with a finite child:
 # it starts a grandchild that inherits its output, records itself in `ready`, holds the output for HOLD seconds,

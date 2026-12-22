@@ -1,4 +1,4 @@
-"""UNDERTALE's text voices per scene, from the bytecode (change papvoice; read by build_sfxplan.py).
+"""UNDERTALE's text voices per scene, from the bytecode (read by build_sfxplan.py).
 
 Read-only. Numbers only leave this module.
 

@@ -253,11 +253,15 @@ BP_CODE void CtrBottomPaint_vblank1Lock(LightLock* gate) {
         else if (!*(const bool*) CtrBottomPaint_gpuState[0] && CtrPacer_screenReady(GFX_BOTTOM) && CtrBottomPaint_claimConsole()) {
             u32 line = 0;
             if (R_SUCCEEDED(GSPGPU_ReadHWRegs(0x400554, &line, sizeof(line))) && (line < 40u || line >= 403u)) {
-                memcpy(p->shown, p->spare, BP_BYTES);
-                GSPGPU_FlushDataCache(p->shown, BP_BYTES);
-                p->pending = false;
-                p->paintedGeneration = p->generation;
-                if (!p->claim) p->owed = false;
+                if (p->claim && p->idle.publish && !p->idle.publish(p->idle.user)) {
+                    bpRevoke(p);
+                } else {
+                    memcpy(p->shown, p->spare, BP_BYTES);
+                    GSPGPU_FlushDataCache(p->shown, BP_BYTES);
+                    p->pending = false;
+                    p->paintedGeneration = p->generation;
+                    if (!p->claim) p->owed = false;
+                }
             }
             CtrLog_endConsole();
         }
@@ -361,7 +365,7 @@ __attribute__((noinline, noclone, section(".text_noticegate_late"))) void CtrBot
     __real_CtrScreens_screenshotNotice(paint);
 }
 
-// r2 (shopsplit replay 07f5fef48, Game on Top): the renderer's own notice (ctr_renderer.c's waitWithScreenshotNotice)
+// With Game on Top: the renderer's own notice (ctr_renderer.c's waitWithScreenshotNotice)
 // paints "Screenshot saved" on the bottom screen's rows y 8..15 in each frame's wait while screenshotNoticeUntil is
 // set, and with the game on top the options menu is on that screen: the banner covered its Game row. Main calls the
 // yield (above) once a frame, after the menu's open or update and before the next frame's wait. With the menu open on

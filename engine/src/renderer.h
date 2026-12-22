@@ -214,11 +214,20 @@ typedef struct {
     void (*drawSurfaceColor)(Renderer* renderer, int32_t surfaceID, int32_t srcLeft, int32_t srcTop, int32_t srcWidth, int32_t srcHeight, float x, float y, float xscale, float yscale, float angleDeg, uint32_t color1, uint32_t color2, uint32_t color3, uint32_t color4, float alpha);
     // Tiles the whole surface across the room (always tileX=tileY=true). Only the modern GL renderer draws; legacy/console renderers stub it.
     void (*drawSurfaceTiled)(Renderer* renderer, int32_t surfaceID, float x, float y, float xscale, float yscale, float roomW, float roomH, uint32_t color, float alpha);
-    void (*surfaceResize)(Renderer* renderer, int32_t surfaceID, int32_t width, int32_t height);
+    // Application surface: true iff the backend took exactly width x height as the game's application size (its storage
+    // may be fixed or scaled), already that size included; otherwise false, and the runner keeps the old size.
+    // User (non-application) surface: true means the request was accepted and the surface now has the backend's
+    // effective extent for it, resized or already that extent. That extent can differ from width x height by the
+    // backend's physical floor: 3DS clamps a zero or negative extent to 1 pixel, and such a request still replaces and
+    // clears an existing 1-pixel surface; other backends refuse non-positive sizes. A backend that can't resize (PS2)
+    // is true only for the size the surface already has. Replacement must be guaranteed before discarding the old
+    // contents; on 3DS that guarantee includes recording user-surface draws when storage is unavailable. False leaves
+    // the surface, its contents and any binding as they were (no such surface, a refused size, no memory).
+    bool (*surfaceResize)(Renderer* renderer, int32_t surfaceID, int32_t width, int32_t height);
     void (*surfaceFree)(Renderer* renderer, int32_t surfaceID);
     void (*surfaceCopy)(Renderer* renderer, int32_t destSurfaceID, int32_t destX, int32_t destY, int32_t srcSurfaceID, int32_t srcX, int32_t srcY, int32_t srcW, int32_t srcH, bool part);
     bool (*surfaceGetPixels)(Renderer* renderer, int32_t surfaceID, uint8_t* outRGBA);
-    // Restores top-down RGBA8 pixels (as returned by surfaceGetPixels) to an existing surface.
+    // Restores surfaceGetPixels' layout (tight RGBA8, GameMaker's bottom row first) to an existing surface.
     // Optional: renderers without surface uploads leave this nullptr.
     bool (*surfaceSetPixels)(Renderer* renderer, int32_t surfaceID, const uint8_t* rgba);
     void (*surfaceUploadPixels)(Renderer* renderer, int32_t surfaceID, int32_t w, int32_t h, const uint8_t* rgba);
@@ -245,6 +254,9 @@ typedef struct {
     bool (*shaderIsCompiled)(Renderer* renderer, int32_t shader);
     bool (*shadersSupported)(void);
     void (*setMatrix)(Renderer* renderer, int32_t matrixType, Matrix4f matrix);
+    // Optional (nullptr: nothing to do). The runner calls it after GML destroys camera id, once no view, saved room or
+    // active state names it, so a backend drops anything it keeps under that id before the id can be reused.
+    void (*cameraDestroyed)(Renderer* renderer, int32_t id);
 } RendererVtable;
 
 // ===[ Renderer Base Struct ]===

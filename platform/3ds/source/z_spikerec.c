@@ -1,4 +1,4 @@
-// change spikerec: the spike recorder, for playtest builds only (build.sh ... spikerec; CMakeLists.txt compiles this file
+// spikerec: the spike recorder, for playtest builds only (build.sh ... spikerec; CMakeLists.txt compiles this file
 // and its three link wraps only then, so release builds are unchanged).
 //
 // Every frame that misses its slot in normal play gets one 32-byte record in a fixed RAM ring (SPIKEREC_RING records,
@@ -459,7 +459,8 @@ SR_TEXT void __wrap_CtrBench_handleRoomChange(Runner* runner) {
     uint32_t self = (uint32_t) (selfPause - selfStart + svcGetSystemTick() - selfResume);
     sr.selfTicks += self;
     sr.selfFrames++;
-    if (self > sr.selfMax) sr.selfMax = self; sr.roomOpen = false; if (sr.presentHeld) { sr.tPresent = sr.tPresentHeld; sr.presentHeld = false; }
+    if (self > sr.selfMax) sr.selfMax = self;
+    sr.roomOpen = false; if (sr.presentHeld) { sr.tPresent = sr.tPresentHeld; sr.presentHeld = false; }
 }
 
 SR_TEXT void __wrap_CtrWatchdog_mark(const char* phase) {

@@ -5,7 +5,6 @@
 #define CTRPORT_COLEXACT_OVERLAY_BBOX
 #define Collision_computeBBox Hitcheck_collisionBBox
 #endif
-#line 4
 #include "real_type.h"
 #include "utils.h"
 
@@ -91,8 +90,3 @@ void DebugOverlay_drawCollisionMasks(Runner* runner) {
         renderer->vtable->flush(renderer);
     }
 }
-
-// colexact: retain the original 2,312 B input slot after sharing the bbox helper.
-#if defined(CTRPORT_COLEXACT_OVERLAY_BBOX) && defined(CTRPORT_LAYERFIX_RELEASE_LAYOUT)
-__asm__(".pushsection .text.DebugOverlay_drawCollisionMasks,\"ax\",%progbits\n.subsection 1\n.org 2312, 0\n.popsection\n");
-#endif

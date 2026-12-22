@@ -2,10 +2,10 @@
 own top and bottom edges, and stops with its last name in the middle of the page.
 
 ctr_legal.c's luiDrawCredits draws a credits line only while all 12 of its rows are on the page (y 0 to 226), so as the
-roll moves up a row at a time each line appeared whole 14 rows above the bottom and vanished whole at the top
-(CREDPOP-001). The first fix kept the rows outside 12..225 black, which left bands the names vanished into and came
-out of, and hid the roll's last line, the port's own credit (maintainer, 11-06). z_credclip.c now draws the whole Credits
-page itself, the lines across the top and bottom edges a row at a time (CREDCLIP-002).
+roll moves up a row at a time each line appeared whole 14 rows above the bottom and vanished whole at the top.
+An earlier fix kept the rows outside 12..225 black, which left bands the names vanished into and came
+out of, and hid the roll's last line, the port's own credit. z_credclip.c now draws the whole Credits
+page itself, the lines across the top and bottom edges a row at a time.
 This compiles the shipping legalui section of ctr_legal.c (with stubs for the menu, the files and the console lock)
 with a painter that sets a per-letter pattern of pixels in the 320 x 240 column-major page and reports any write past
 a page edge (the console's painter has no clipping). The candidate routes the section's calls to z_credclip.c's
@@ -19,9 +19,9 @@ y 114 (rows 114..125, the middle of 240), both rolling and paging with R; held D
 painter is called at most once per line on the page; no write leaves the page; the Legal page and the no-credits
 message (credits NULL: z_credfail.c's page) are drawn exactly as the base draws them. The base must fail the canvas
 check (else the test no longer tells the arms apart). Also pins the wiring: the UNDERTALE wrap in CMakeLists.txt, the
-late sections (CREDPOP-001's retired wrap after wrapfix; the new code and state appended after pacealign), the
+late sections (the earlier fix's retired wrap after wrapfix; the new code and state appended after pacealign), the
 ctr_legal.c alias, credits.py's END_GAP, both manifests. Synthetic data only. Runs at -O0 and -O2.
-Steps (R208): CREDPOP-001's retired wrap (kept in its slot, never called), through its CREDCLIP_NEXT hook, for every
+Steps: the earlier fix's retired wrap (kept in its slot, never called), through its CREDCLIP_NEXT hook, for every
 line origin the old roll drew (y -11 to 226): every column step lands inside the page, and the rows it clears are the
 line's rows outside its old window, in all 320 columns.
 Run: py -3 -I tools/analysis/test_credclip.py
@@ -334,7 +334,11 @@ def legalui_section():
     start = text.index('// ===[ legalui')
     end = text.index('// luiDrawHub joins heading', start)
     # The press's sound hooks (menusound; at the file's end) only add the sound before these two.
-    return text[start:end].replace('luiDrawHeard', 'luiDraw').replace('luiLoadHeard', 'luiLoadCredits')
+    section = text[start:end].replace('luiDrawHeard', 'luiDraw').replace('luiLoadHeard', 'luiLoadCredits')
+    # uifix4's hub label (luiHubLabel's asm target, after this section), as test_credfail compiles it.
+    if '#define LUI_HUB_CODE' in text:
+        section += text[text.index('#define LUI_HUB_CODE'):text.index('static LUI_HUB_CODE void luiUpdateHubRight')]
+    return section
 
 
 def end_gap():

@@ -24,7 +24,7 @@ typedef enum {
 } MenuItem;
 
 static const char* const itemLabels[ITEM_COUNT] = {
-    "Top screen", "Drawing", "3D mode", "Smoothing", "Bottom screen", "Dialogue box", "Controls", "Frame skip", "Exact colours",
+    "Top screen", "Drawing", "3D mode", "Smoothing", "Bottom screen", "Dialogue box", "Controls", "Frame skip", "Exact colors",
     "Performance test", "Back to the game", "Quit game",
 };
 
@@ -38,7 +38,7 @@ static const char* const itemHelp[ITEM_COUNT] = {
     "Bottom: dialogue outside battles moves\nthere, leaving the scene clear.",
     "Which PC key each button sends. SELECT\nalways opens this menu.",
     "Auto: a late frame lets the next go\nundrawn so the game keeps its speed.",
-    "Unrounded colours; slower, +1/3 on SD.\nApplies at next chapter or restart.",
+    "Unrounded colors; slower, +1/3 on SD.\nApplies at next chapter or restart.",
     "Plays scenes from the game and measures\nthem. Your saves aren't touched.",
     "Also SELECT or B.",
     "Progress since your last save is lost.",
@@ -142,7 +142,6 @@ static const char* controlsHelp(int32_t item) {
 #else // release builds have no L+SELECT screenshot; the same length keeps .rodata in place (trailing spaces)
         case MAP_ROW_L: return "As a game button, L waits one frame\nwhen pressed with SELECT.              ";
 #endif
-#line 141
         case MAP_ROW_ZL:
         case MAP_ROW_ZR:
         case MAP_ROW_CSTICK: return "New 3DS only.";

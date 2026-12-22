@@ -1,6 +1,6 @@
 ---
 name: Idea or feature request
-about: Suggest a feature, an option or an improvement for the 3DS port or the builder
+about: Suggest a feature, an option or an improvement for the 3DS port
 labels: enhancement
 ---
 

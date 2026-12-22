@@ -64,4 +64,63 @@ int main(void) {
         self.assertNotIn('original:',result)
         self.assertNotIn('data:',result)
 
+    def test_late_section_directive_boundaries(self):
+        source = (
+            '\t.global helper\n'
+            '\t.type helper, %function\n'
+            '\t.global discarded\n'
+            '\t.section .text_dlgwhite,"ax",%progbits\n'
+            'helper:\n'
+            '\u00a0.file 1 "fixture.c"\n'
+            '\t.loc\t1 2 3\n'
+            '\t.cfi_startproc\n'
+            '\t.local kept\n'
+            'kept:\n'
+            '\t.loc_nearmiss\n'
+            '\t.filex\n'
+            '\t.cfi_\n'
+            '\t.sectionx\n'
+            '\t.textual\n'
+            '\t.pushsection .text_dlgwhite,"ax",%progbits\n'
+            '\tb .Lret\n'
+            '\t.popsection\n'
+            '\t.pushsection .rodata.unrelated,"a",%progbits\n'
+            'discarded:\n'
+            '\t.word 7\n'
+            '\t.popsection\n'
+            '.Lret:\n'
+            '\tbx lr\n'
+            '\t.cfi_endproc\n'
+            '\t.text\n'
+            '\t.word 99\n'
+        )
+        retained, sections = vine_extract.late_sections(source, 'dlgwhite')
+        self.assertEqual(sections, ['.text_dlgwhite'])
+        self.assertEqual(retained, (
+            '\t.global helper\n'
+            '\t.type helper, %function\n'
+            '\t.section .text_dlgwhite,"ax",%progbits\n'
+            'helper:\n'
+            '\t.local kept\n'
+            'kept:\n'
+            '\t.loc_nearmiss\n'
+            '\t.filex\n'
+            '\t.cfi_\n'
+            '\t.sectionx\n'
+            '\t.textual\n'
+            '\t.pushsection .text_dlgwhite,"ax",%progbits\n'
+            '\tb .LFlowery_ret\n'
+            '\t.popsection\n'
+            '.LFlowery_ret:\n'
+            '\tbx lr\n'
+        ))
+
+    def test_rejects_unbalanced_section_stack(self):
+        with self.assertRaisesRegex(AssertionError, 'Unbalanced helper section stack'):
+            vine_extract.late_sections('.section .text_dlgwhite\n.popsection\n', 'dlgwhite')
+
+    def test_rejects_reference_to_an_excluded_label(self):
+        with self.assertRaisesRegex(AssertionError, 'Late code references excluded local labels'):
+            vine_extract.late_sections('.section .text_dlgwhite\n\tb .Lgone\n.text\n.Lgone:\n', 'dlgwhite')
+
 if __name__=='__main__':unittest.main()

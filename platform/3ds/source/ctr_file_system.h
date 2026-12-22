@@ -37,9 +37,34 @@ void CtrFileSystem_flush(FileSystem* fs);
 // how many writes are still queued: 0 when all are done (written, or given up on with CtrSave_failed set); otherwise
 // the deadline came first, and they stay queued and are written after it.
 int CtrFileSystem_flushBy(FileSystem* fs, uint64_t deadline);
-// R195c (z_overlayread.c): readSaveFile's and readIndexed's read: readWhole, then z_overlayread.c's reader if that
+// z_overlayread.c: readSaveFile's and readIndexed's read: readWhole, then z_overlayread.c's reader if that
 // fails. The whole file at fullPath with a NUL after it; false only when it isn't there. On the main thread a file
 // that is there but can't be read whole stops the game.
 bool CtrFileSystem_readWhole(const char* fullPath, int32_t maxSize, uint8_t** outData, int32_t* outSize);
-// R195c (ctr_file_system.c): readWhole itself, strict (false on any failure, errno as it left it), maxSize INT32_MAX.
+// delerr1348 r2 (z_overlayread.c): true when no file is at fullPath, asked after a remove of it failed: a read-only open
+// says so, or a folder is there. The remove's errno and a failed stat never count.
+bool CtrFileSystem_nothingAt(const char* fullPath);
+// ctr_file_system.c: readWhole itself, strict (false on any failure, errno as it left it), maxSize INT32_MAX.
 bool CtrFileSystem_readStrict(const char* fullPath, uint8_t** outData, int32_t* outSize);
+
+#ifdef ENABLE_WAD16
+#include "sandbox_file_system.h"
+
+// Before the game's first read of a save, once savesRead: judges them, and restores a damaged one's backup.
+bool CtrFileSystem_savesRead(FileSystem* fs); // the writer has read ahead the files checkSaves judges
+void CtrFileSystem_checkSaves(FileSystem* fs);
+
+// Bind the exact boot sandbox and its CFS backing, then subscribe that sandbox to endpointEvent. Unbind before
+// teardown. All public receipt calls are on the game thread; only the writer publishes completion concurrently.
+void CtrSavereceipt_bind(FileSystem* endpoint, FileSystem* backing);
+void CtrSavereceipt_unbind(FileSystem* endpoint);
+void CtrSavereceipt_endpointEvent(FileSystem* endpoint, SandboxSaveEvent event);
+
+// Zero means no receipt. Around each original synchronous close write to this endpoint, set one role (1: primary,
+// 2: continuation, 4: summary) and clear it with role(generation, 0), even if the write never reached CFS.
+uint32_t CtrSavereceipt_begin(FileSystem* endpoint);
+void CtrSavereceipt_role(uint32_t generation, unsigned role);
+void CtrSavereceipt_seal(uint32_t generation);
+void CtrSavereceipt_abandon(uint32_t generation);
+bool CtrSavereceipt_succeeded(uint32_t generation);
+#endif

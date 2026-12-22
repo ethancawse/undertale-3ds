@@ -95,8 +95,15 @@ def ruled_out(item):
     return 0 > page or w != tw or h != th or (w & 1) != 0 or 4 > w
 
 
-def look(page, exact, sx, sy, w, h):
-    """symCopy on the item's texels in one colour mode: PLAIN or HALVED (when symMakeCopy has the memory)."""
+def phase1_plain(game):
+    """Whether art in 2x columns from column 1 is left plain (look's `inner`): UNDERTALE's Original choice (the red
+    damage 8). DELTARUNE keeps symCopy's own verdict: its New 3DS table is unchanged by it."""
+    return game != "deltarune"
+
+
+def look(page, exact, sx, sy, w, h, phase1):
+    """symCopy on the item's texels in one colour mode: PLAIN or HALVED (when symMakeCopy has the memory); `phase1`
+    (phase1_plain) also leaves art in 2x columns from column 1 plain."""
     fmt = None
     for ty in range(sy // page.th, (sy + h - 1) // page.th + 1):
         for tx in range(sx // page.tw, (sx + w - 1) // page.tw + 1):
@@ -122,10 +129,11 @@ def look(page, exact, sx, sy, w, h):
         return PLAIN  # an opaque format can't hold an empty tile's transparent texels
     visible = any(v != 0 for row in rows for v in row[:w // 2])
     doubled = all(row[x] == row[x + 1] for row in rows for x in range(0, w, 2))
-    return HALVED if visible and not doubled else PLAIN
+    inner = phase1 and all(row[x] == row[x + 1] for row in rows for x in range(1, w - 2, 2))  # 2x from column 1 (g20orig)
+    return HALVED if visible and not doubled and not inner else PLAIN
 
 
-def page_job(path, page_id, off, size, items):
+def page_job(path, page_id, off, size, items, phase1):
     """One page's items: (page_id, [indices left plain in both modes] or None if undecodable). Reads the page from the
     file itself, so it runs in a worker process as well."""
     with open(path, "rb") as f:
@@ -142,7 +150,7 @@ def page_job(path, page_id, off, size, items):
     for i, (sx, sy, w, h) in items:
         if sx + w > page.w or sy + h > page.h:
             continue  # past the page's edge: left to the console
-        if look(page, False, sx, sy, w, h) == PLAIN and look(page, True, sx, sy, w, h) == PLAIN:
+        if look(page, False, sx, sy, w, h, phase1) == PLAIN and look(page, True, sx, sy, w, h, phase1) == PLAIN:
             plain.append(i)
     return page_id, plain
 
@@ -170,7 +178,7 @@ def analyse(path, log=print, only=None, jobs=None, game=None):
         if it[6] >= len(blobs) or blobs[it[6]] is None:
             continue
         by_page.setdefault(it[6], []).append((i, it[:4]))
-    work = [(path, page_id) + blobs[page_id] + (idx,) for page_id, idx in sorted(by_page.items())]
+    work = [(path, page_id) + blobs[page_id] + (idx, phase1_plain(game)) for page_id, idx in sorted(by_page.items())]
     jobs = default_jobs() if jobs is None else max(1, jobs)
     results = None
     if jobs > 1 and len(work) > 1:

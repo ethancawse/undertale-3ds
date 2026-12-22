@@ -2,4 +2,6 @@
 *.png binary
 *.bmp binary
 *.wav binary
+tools/texprep/golden/** binary
 *.cmd text eol=crlf
+platform/3ds/census_source.txt export-subst

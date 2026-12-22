@@ -717,6 +717,7 @@ typedef struct {
     uint32_t height;
     uint32_t speed;
     bool persistent;
+    bool persistentData; // the data.win value: the game may change persistent, a restart puts this back (padding)
     uint32_t backgroundColor;
     bool drawBackgroundColor;
     int32_t creationCodeId;
@@ -750,6 +751,8 @@ typedef struct {
     uint32_t layerCount;
     RoomLayer* layers;
 } Room;
+// persistentData sits in the padding after persistent: no field moves.
+_Static_assert(offsetof(Room, backgroundColor) == offsetof(Room, speed) + 8, "Room layout changed");
 
 typedef struct {
     uint32_t count;

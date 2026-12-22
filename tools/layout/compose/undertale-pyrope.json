@@ -1,0 +1,154 @@
+{
+ "format": 2,
+ "game": "undertale",
+ "scenes": [
+  {
+   "room": "room_battle",
+   "group": 52,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       }
+      }
+     }
+    ],
+    "opaque_read_sprites": [
+     "spr_border"
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    },
+    "observers": [
+     {
+      "id": "UT.G52.heatwave",
+      "reader": "obj_heatwaver",
+      "plane": "arena",
+      "rows": [
+       92,
+       193
+      ],
+      "runtime_contributors": true,
+      "contributors": [
+       "obj_uborder",
+       "obj_lborder",
+       "obj_rborder",
+       "obj_dborder",
+       "obj_battlecontroller",
+       "obj_heart",
+       "obj_bombbul",
+       "obj_blastbul",
+       "OBJ_INSTAWRITER",
+       "OBJ_WRITER",
+       "obj_orangefire",
+       "obj_ropebul",
+       "obj_target",
+       "obj_targetchoice"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 78,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       }
+      }
+     }
+    ],
+    "opaque_read_sprites": [
+     "spr_border"
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    },
+    "observers": [
+     {
+      "id": "UT.G78.heatwave",
+      "reader": "obj_heatwaver",
+      "plane": "arena",
+      "rows": [
+       92,
+       193
+      ],
+      "runtime_contributors": true,
+      "contributors": [
+       "obj_uborder",
+       "obj_lborder",
+       "obj_rborder",
+       "obj_dborder",
+       "obj_battlecontroller",
+       "obj_heart",
+       "obj_bombbul",
+       "obj_blastbul",
+       "OBJ_INSTAWRITER",
+       "OBJ_WRITER",
+       "obj_orangefire",
+       "obj_ropebul",
+       "obj_target",
+       "obj_targetchoice"
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

@@ -17,10 +17,24 @@ typedef struct {
     TuState gesture;
     Runner* runner;
     Room* room;
+    Renderer* renderer;
     CtrBottomView view;
-    bool shown;
+    TmLift lift;
+    bool shown, reset;
 } TmLive;
 static TmLive* tmLive __attribute__((section(".bss.touchmenus_late")));
+
+// An ambiguous instance list blocks picking, but does not close an open owner.
+static TM_CODE bool Tm_openFloor(Runner* runner, const TmReader* state, int family, uint32_t id) {
+    if (!state->named || runner->instancesByObject == NULL || Tm_exists(runner, state->object[TM_BATTLE])) return false;
+    Instance** list = runner->instancesByObject[state->object[family]];
+    for (ptrdiff_t i = 0; i < arrlen(list); ++i) {
+        Instance* p = list[i];
+        if (p->instanceId == id && !p->destroyed && p->active && p->visible
+            && Tm_value(p, state->variable[TM_CON]) == 2) return true;
+    }
+    return false;
+}
 
 TM_CODE bool __wrap_CtrTouchExt_sample(const CtrTouchExtIn* in, uint32_t* pulse, uint32_t* hold) {
     Runner* runner = in->runner;
@@ -33,27 +47,59 @@ TM_CODE bool __wrap_CtrTouchExt_sample(const CtrTouchExtIn* in, uint32_t* pulse,
         if (live != NULL) { tmLive = live; Tu_reset(&live->gesture, in->pen); }
     }
     bool cut = in->reset;
-    bool shown = false;
+    bool shown = false, occupied = false;
     if (live != NULL) {
-        cut |= live->runner != runner || (runner != NULL && live->room != runner->currentRoom)
+        Room* room = runner != NULL ? runner->currentRoom : NULL;
+        Renderer* renderer = runner != NULL ? runner->renderer : NULL;
+        bool session = live->runner != runner || live->room != room || live->renderer != renderer
             || (eligible && live->reader.data != runner->dataWin);
-        shown = eligible && Tm_read(runner, &live->reader, &menu, &view);
-        cut |= shown != live->shown || view.roomX0 != live->view.roomX0
+        TmLift lift = {0};
+        shown = eligible && Tm_read(runner, &live->reader, &menu, &view, &occupied, &lift);
+        bool lost = false;
+        if (live->lift.selected) {
+            int k = live->lift.selected - 1;
+            uint32_t before = live->lift.open[k];
+            if (!lift.open[k] && !session && eligible
+                && Tm_openFloor(runner, &live->reader, TM_ELEVATOR + k, before)) {
+                lift.open[k] = before;
+                occupied |= !Tm_exists(runner, live->reader.object[TM_WRITER]);
+            }
+            lost = session || before != lift.open[k];
+            if (!lost && !lift.selected) lift.selected = live->lift.selected;
+        }
+        // Keep a native session even if the first query is not yet possible.
+        if (!lift.selected && (!!lift.open[0] != !!lift.open[1])) lift.selected = lift.open[0] ? 1 : 2;
+        // A reset edge revokes a floor list only while one is open. The lift slot is shared, and the other user, the
+        // SAVE page, has its own revocations (ctr_savepage.h): its prompt opening raises this reset (the overworld
+        // reader reserves it), and a forget there dropped the prompt's own first page.
+        if (lost || (in->reset && !live->reset && (lift.open[0] || lift.open[1]))) {
+            CtrLift_forget();
+            // The earlier query from this sample is no longer usable. A
+            // still-open list can arm again when the producer shows it.
+            if (lift.epoch) { shown = false; lift.epoch = lift.floors = 0; }
+        }
+        cut |= session || shown != live->shown || lift.epoch != live->lift.epoch
+            || ((lift.epoch || live->lift.epoch) && lift.selected != live->lift.selected)
+            || lift.floors != live->lift.floors || view.roomX0 != live->view.roomX0
             || view.roomY0 != live->view.roomY0 || view.roomPerPx != live->view.roomPerPx;
         live->runner = runner;
-        live->room = runner != NULL ? runner->currentRoom : NULL;
+        live->room = room;
+        live->renderer = renderer;
         live->shown = shown;
+        live->reset = in->reset;
         live->view = view;
+        live->lift = lift;
     }
     // Always call the original once: it clears audio provenance and owns its
-    // heap extension. A visible menu disarms background dialogue input.
+    // heap extension. A live menu disarms background dialogue input.
     CtrTouchExtIn ordinary = *in;
-    ordinary.reset |= shown;
+    ordinary.reset |= occupied;
     bool claimed = __real_CtrTouchExt_sample(&ordinary, pulse, hold);
     if (!shown) {
         if (live != NULL) Tu_reset(&live->gesture, in->pen);
-        if (in->reset) { *pulse = *hold = 0; return false; }
-        return claimed;
+        if (ordinary.reset) { *pulse = *hold = 0; return occupied && !in->reset; }
+        // No memory to read a popup: keep the dialogue's own keys, but never let a tap become ordinary Confirm.
+        return claimed || (eligible && live == NULL);
     }
     int x = (int) (view.roomX0 + ((float) in->px + 0.5f) * view.roomPerPx);
     int y = (int) (view.roomY0 + ((float) in->py + 0.5f) * view.roomPerPx);

@@ -2,9 +2,9 @@
 # AOT code, constants and statics, and to the string pool, so everything after them stays where the
 # base build had it. `late <file> <section> <bytes>`: bytes added after one late function, inside its
 # own section.
-text 393068
-rodata 164
-bss 64
+text 90920
+rodata 68
+bss 40
 str 548
 late aot_late .text.aotl_31 172
 late aot_late .text.aotl_62 60

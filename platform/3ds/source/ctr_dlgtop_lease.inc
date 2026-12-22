@@ -1,4 +1,4 @@
-// Layout commit D ABI (layout design, section 7b).
+// Layout ABI.
 // Keep the owner calls here; do not inspect or duplicate layout's target state.
 #ifdef ENABLE_WAD16
 C3D_RenderTarget* CtrLayout_lendTop(Renderer*, int holder, bool light);
@@ -15,6 +15,8 @@ static const char dlgtopBattleName[] DLGTOP_CONST = "room_battle";
 static const char dlgtopBusyLog[] DLGTOP_CONST = "dlgtop: top target busy; dialogue stays with the game\n";
 #endif
 
+enum { DLGTOP_NORMAL, DLGTOP_DENIED, DLGTOP_POPUP_ONLY };
+
 // A loan descriptor, not an owned target. Keeping it outside CtrRenderer avoids
 // growing/moving its frozen fields. No target, texture, frame copy or heap is
 // allocated. The owner identity prevents a later renderer using an old loan.
@@ -22,7 +24,8 @@ static struct {
     CtrRenderer* owner;
     C3D_RenderTarget* target;
     const Room* room;
-    bool battle, drawing, denied;
+    bool battle, drawing;
+    uint8_t admission; // Unlent refusal, ordinary loan, or loan made only for a list.
     uint8_t parked; // existing padding: 0=active, 1=black pending, 2=console rebound
 } dlgtopLease __attribute__((section(".bss.dlgtop4")));
 
@@ -30,6 +33,11 @@ static struct {
 bool CtrLayout_dialogueLease(Renderer*, C3D_RenderTarget*, int light);
 _Static_assert(sizeof(dlgtopLease) == ((3 * sizeof(void*) + 3 + sizeof(void*) - 1) /
                sizeof(void*)) * sizeof(void*), "deferred return must use existing padding");
+
+static inline __attribute__((always_inline)) void dlgtopForget(void) {
+    dlgtopLease.target = nullptr;
+    dlgtopLease.admission = DLGTOP_NORMAL;
+}
 
 DLGTOP_CODE static int dlgtopHolder(void) { return CtrLayout_topHolder(); }
 
@@ -40,6 +48,9 @@ DLGTOP_COLD static void dlgtopReturn(void) {
     }
     dlgtopLease.target = nullptr;
 }
+
+// A validated parked loan temporarily returned for R331. Every ordinary drain, even with no target, cancels it.
+static bool dlgtopSuspended __attribute__((section(".bss.dlgtop4")));
 
 // Keep the original cold body and its neighbours fixed. Boundary callers
 // retarget to the validating continuation appended in the late reserve.
@@ -89,9 +100,9 @@ DLGTOP_CODE static void dlgtopPrepare(CtrRenderer* r) {
         dlgtopReturn();
         dlgtopLease.owner = r;
         dlgtopLease.room = nullptr;
-        dlgtopLease.battle = dlgtopLease.denied = false;
+        dlgtopLease.battle = false;
     }
-    if (dlgtopHolder() != DLGTOP_DIALOGUE) dlgtopLease.target = nullptr;
+    if (dlgtopLease.target != nullptr && dlgtopHolder() != DLGTOP_DIALOGUE) dlgtopForget();
     Runner* runner = r->base.runner;
     const Room* room = runner != nullptr ? runner->currentRoom : nullptr;
     if (dlgtopLease.room != room) {
@@ -105,14 +116,16 @@ DLGTOP_CODE static void dlgtopPrepare(CtrRenderer* r) {
 }
 
 DLGTOP_CODE static void dlgtopTake(CtrRenderer* r) {
-    if (dlgtopLease.owner != r || !dlgtopWants(r) || dlgtopLease.target != nullptr ||
-        dlgtopLease.drawing || !dlgtopBoxOpen(r)) return;
+    if (dlgtopLease.owner != r || !dlgtopWants(r) || dlgtopLease.target != nullptr || dlgtopLease.drawing) return;
+    bool popupOnly = !dlgtopBoxOpen(r);
+    bool CtrPopbot2_listOpen(const Renderer*);
+    if (popupOnly && !CtrPopbot2_listOpen((Renderer*) r)) return;
     if (dlgtopHolder() == DLGTOP_FREE)
         dlgtopLease.target = CtrLayout_lendTop((Renderer*) r, DLGTOP_DIALOGUE, true);
 #ifdef CTRPORT_DLGFLASH_LOG
-    if (dlgtopLease.target == nullptr && !dlgtopLease.denied) logInfo(dlgtopBusyLog);
+    if (dlgtopLease.target == nullptr && dlgtopLease.admission != DLGTOP_DENIED) logInfo(dlgtopBusyLog);
 #endif
-    dlgtopLease.denied = dlgtopLease.target == nullptr;
+    dlgtopLease.admission = dlgtopLease.target == nullptr ? DLGTOP_DENIED : popupOnly ? DLGTOP_POPUP_ONLY : DLGTOP_NORMAL;
 }
 
 // An invalidated loan is never dereferenced. A move/owner change belongs to
@@ -149,7 +162,7 @@ DLGTOP_COLD void CtrDlgtop_destroy(Renderer* renderer) {
         dlgtopReturn();
         dlgtopLease.owner = nullptr;
         dlgtopLease.room = nullptr;
-        dlgtopLease.battle = dlgtopLease.drawing = dlgtopLease.denied = false;
+        dlgtopLease.battle = dlgtopLease.drawing = false;
     }
     CtrRenderer_releaseVideo(renderer);
 }
@@ -167,6 +180,36 @@ DLGTOP_CODE void CtrDlgtop_viewport(CtrRenderer* r, int32_t x, int32_t y, int32_
         if (dlgtopWants(r) && dlgtopBorrowed(r) == nullptr) r->dlg.armed = false;
     }
 }
+
+// R331's closed box lends its Top to the break. Remember permission to restore only if we returned this owner's
+// actual target; a busy query alone is not proof of a loan. The caller has already checked the shared box predicate.
+DLGTOP_COLD bool CtrDlgtop_suspend(Renderer* renderer) {
+    if (dlgtopLease.owner != (CtrRenderer*) renderer || dlgtopLease.target == nullptr ||
+        !CtrLayout_dialogueLease(renderer, dlgtopLease.target, -1)) return false;
+    dlgtopReturn();
+    dlgtopSuspended = true;
+    return true;
+}
+
+// Complete or cancel the temporary return once. Options, room change, yield and destroy use the ordinary drain:
+// after any of them a closed box has no loan to restore, even if the player resumes with identical settings.
+DLGTOP_COLD void CtrDlgtop_finishMove(Renderer* renderer, bool restore) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    if (dlgtopLease.owner != r || !dlgtopSuspended) return;
+    dlgtopSuspended = false;
+    if (restore && !dlgtopLease.drawing && dlgtopLease.target == nullptr && dlgtopWants(r) && dlgtopHolder() == DLGTOP_FREE)
+        dlgtopLease.target = CtrLayout_lendTop(renderer, DLGTOP_DIALOGUE, true);
+}
+// First popup-policy ask, or pure registration when an actual dialogue box
+// arrives during Draw. Real dialogue takes over the loan without a blank.
+DLGTOP_CODE bool CtrDlgtop_popupOnly(const Renderer* renderer, bool dialogue) {
+    if ((const Renderer*) dlgtopLease.owner != renderer || dlgtopLease.admission != DLGTOP_POPUP_ONLY ||
+        !dlgtopWants(dlgtopLease.owner)) return false;
+    if (!dialogue) return true;
+    dlgtopLease.admission = DLGTOP_NORMAL;
+    return false;
+}
+
 #undef DLGTOP_COLD
 #undef DLGTOP_CONST
 #endif // ENABLE_WAD16

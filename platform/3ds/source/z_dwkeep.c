@@ -1,11 +1,11 @@
-// dwkeep (change loadclass 10, UNDERTALE): data.win is looked up in the game folder once; every later open of it to read
+// dwkeep (UNDERTALE): data.win is looked up in the game folder once; every later open of it to read
 // is a sub-file of that one handle, which the FS service opens without a lookup.
 //
 // Why: an open on the SD card finds its name by reading the folder's entries in order, deleted ones included. Each
 // big sound inside data.win (the breaking SAVE's explosion, Flowey's laugh, the chime, Mettaton's heart burst) opens
-// data.win again as it starts, and so do the audio loader and the boot. On the lab cards that lookup is 5-15 ms; on a
+// data.win again as it starts, and so do the audio loader and the boot. On some cards that lookup is 5-15 ms; on a
 // card whose folder an installer rewrote (a new data.win lands behind the other names and the deleted entries) it was
-// 425-800 ms a sound on the o3DS of the 11-08 play (loadclass 10a).
+// 425-800 ms a sound on an Old 3DS.
 //
 // How: a layer over libctru's sdmc device, installed under ctr_open_files' (CtrOpenFiles_track's chain link, before
 // the real one: ctr_wrap_chain.h), so its list counts every open made here. The first open of a path ending in

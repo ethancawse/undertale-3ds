@@ -4,7 +4,6 @@
 #ifndef CTRPORT_LATERECLAIM_DLG_SECTION
 #define CTRPORT_LATERECLAIM_DLG_SECTION ".text_dlgcloseblack_late"
 #endif
-#line 4
 #define DLGTOP_CLOSEBLACK_CODE __attribute__((section(CTRPORT_LATERECLAIM_DLG_SECTION), noinline, noclone, noipa, used, optimize("Os")))
 
 DLGTOP_CLOSEBLACK_CODE static void dlgtopCloseBlack(void) {

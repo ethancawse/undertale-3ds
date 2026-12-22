@@ -5,8 +5,8 @@
 // entering a room that uses several such pages stalls it for many. That only
 // happens until every page has a cache file, so a run that finds pages not
 // packed yet packs them all first, while nothing else needs the CPU. Each
-// finished page is kept as it is done, so a run cut short (HOME, the power
-// button, B) carries on from there next time.
+// finished page is kept as it is done, so a run cut short (HOME or the power
+// button) carries on from there next time.
 //
 // The screen is drawn straight into the top framebuffer with the console
 // font: the renderer doesn't exist yet.
@@ -25,6 +25,9 @@
 #include "ctr_watchdog.h"
 #include "gettime.h"
 #include "log.h"
+#ifdef ENABLE_WAD16
+#include "ctr_firstboot_fill.h"
+#endif
 
 #define SCREEN_W 400
 #define SCREEN_H 240
@@ -116,7 +119,9 @@ static void drawEye(gfx3dSide_t side, uint32_t done, uint32_t total, bool blank,
     // Activity keeps moving while a large page is being decoded or written.
     fillRect(&c, BAR_X - 14, BAR_Y + 4, 6, 8, activity % 2 ? COLOR_BAR : COLOR_DIM);
     drawCentered(&c, 188, 1, "Only needed once; quitting keeps what's done.", COLOR_DIM);
+#ifndef ENABLE_WAD16
     drawCentered(&c, 204, 1, "B: play now, finish in the background", COLOR_DIM);
+#endif
 }
 
 static void present(uint32_t done, uint32_t total, bool blank, const char* estimate, unsigned activity) {
@@ -148,19 +153,26 @@ void CtrPackScreen_run(const DataWin* dataWin) {
     uint32_t done = 0;
     uint32_t total = 0;
     uint32_t built = 0;
+#ifndef ENABLE_WAD16
     bool skipped = false;
+#endif
     double bytesWritten = 0;
     double writingMs = 0; // on the SD card, not waiting for another thread
     double waitingMs = 0;
+#ifdef ENABLE_WAD16
+    FbStill still = {0};
+#endif
     logInfo("Textures: preparing texture pages on %u threads\n", (unsigned) CtrPackWorker_threadCount(worker));
     CtrLog_flush();
     while (aptMainLoop()) {
         CtrWatchdog_mark("preparing textures");
+#ifndef ENABLE_WAD16
         hidScanInput();
         if (hidKeysDown() & KEY_B) {
             skipped = true;
             break;
         }
+#endif
         CtrPackResult result;
         while (CtrPackWorker_poll(worker, &result)) {
             // Source bytes approximate decode work; a fixed allowance per page
@@ -202,6 +214,12 @@ void CtrPackScreen_run(const DataWin* dataWin) {
             double seconds = (double) (tick - displayStart) / SYSCLOCK_ARM11;
             char estimate[64];
             double remaining = estimatedSeconds - seconds;
+#ifdef ENABLE_WAD16
+            FbStill_step(&still, true, (uint32_t) (seconds * 1000), total > 0 ? (uint32_t) ((uint64_t) BAR_W * done / total) : 0);
+            if (still.visible) {
+                snprintf(estimate, sizeof(estimate), "Still loading...");
+            } else
+#endif
             if (finishedWork == 0 || seconds < 2.0) {
                 snprintf(estimate, sizeof(estimate), "Estimating time...  %.0f s elapsed", seconds);
             } else if (remaining > 0.0) {
@@ -228,7 +246,12 @@ void CtrPackScreen_run(const DataWin* dataWin) {
     logInfo("Textures: %u of %u pages ready (%u packed now) in %.1f s%s; heap peak %.1f MB, %u waits for memory, %u pages left to the "
             "background\n",
             (unsigned) (done - deferred), (unsigned) total, (unsigned) built, (double) (nowNanos() - start) / 1e9,
-            skipped ? ", the rest in the background" : "", (double) mi.arena / (1024.0 * 1024.0), (unsigned) memoryWaits, (unsigned) deferred);
+#ifdef ENABLE_WAD16
+            "",
+#else
+            skipped ? ", the rest in the background" : "",
+#endif
+            (double) mi.arena / (1024.0 * 1024.0), (unsigned) memoryWaits, (unsigned) deferred);
     if (built > 0) {
         logInfo("Textures: wrote %.1f MB of cache files in %.1f s on the SD card, %.2f MB/s; threads waited %.1f s to write\n",
                 bytesWritten / (1024.0 * 1024.0), writingMs / 1000.0, writingMs > 0 ? bytesWritten / (1024.0 * 1024.0) / (writingMs / 1000.0) : 0.0,

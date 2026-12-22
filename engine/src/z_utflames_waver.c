@@ -11,6 +11,7 @@
 #if defined(ENABLE_WAD16)
 
 #include "aot/vm_aot.h"
+#include "ctr_waverbatch.h"
 #include "data_win.h"
 #include "instance.h"
 #include "log.h"
@@ -65,6 +66,14 @@ typedef struct {
 } UtfWaver;
 static UtfWaver utfWaverInfo UTF_BSS_W;
 
+#if defined(__3DS__) && defined(CTRPORT_TWOCAM) && defined(CTRPORT_M0B)
+#define UTF_WAVER_SPLIT
+bool CtrM0b_heatWaverReady(Renderer* renderer, int32_t spriteIndex, int32_t subimg);
+int32_t CtrM0b_utkWaverSplit(Renderer* renderer, int32_t spriteIndex, int32_t subimg, float left, float width,
+                            uint32_t colour, float alpha, int32_t n, const float* tops, const float* xs, const float* ys);
+static float heatTop[CTR_WAVER_ROWS] UTF_BSS_W, heatX[CTR_WAVER_ROWS] UTF_BSS_W, heatY[CTR_WAVER_ROWS] UTF_BSS_W;
+#endif
+
 // 32 B, a whole number of words, so the late text after it (or its end) stays word-aligned.
 static const char utfWaverLogOn[32] = "utflames: heat shimmer native\n";
 
@@ -90,7 +99,6 @@ int32_t utfOperandVar(VMContext* ctx, const uint8_t* bytes, uint32_t off) {
 
 #define utfFind UtFlames_slot // z_utflames.c's IntRValueHashMap_findSlot copy: one for every UNDERTALE late file
 RValue* utfFind(Instance* inst, int32_t varID); // (freebytes: each file had its own byte-identical 108 B copy)
-#line 95
 
 static bool utfOwns(Instance* inst, int32_t varID) UTF_LATE_W;
 static bool utfOwns(Instance* inst, int32_t varID) {
@@ -163,6 +171,20 @@ static RValue utfWaver(VMContext* ctx, RValue* args, int32_t argCount) {
     // a different argument (the state hash's draw column saw it).
     float left = 0.0f;
     __asm__("" : "+m"(left));
+#ifdef CTR_WAVER_LAB
+    CtrWaverRow* waveRows = nullptr;
+    unsigned waveCount = 0;
+    if (renderer != nullptr && CtrWaver_mode == CTR_WAVER_BATCH) {
+        if (h.real <= CTR_WAVER_ROWS) waveRows = CtrWaver_collectSprite(renderer, spriteIndex, subimg);
+        else CtrWaver_fallback(CTR_WAVER_CAPACITY, renderer);
+    }
+#endif
+#ifdef UTF_WAVER_SPLIT
+    // Keep row arithmetic and order unchanged. Only collect while the live capture recorder owns this draw.
+    int32_t heatCount = 0;
+    const bool collectHeat = h.real > 0 && h.real <= CTR_WAVER_ROWS &&
+                             CtrM0b_heatWaverReady(renderer, spriteIndex, subimg);
+#endif
 
     // 0044-0134: the rows, down to the sprite's height (the interpreter's compare, with its epsilon).
     while (vmCmpNumbers(&i, &h, CMP_LT) != 0) {
@@ -183,6 +205,18 @@ static RValue utfWaver(VMContext* ctx, RValue* args, int32_t argCount) {
         AOT_SET_REAL(&xs, x, GML_TYPE_VARIABLE);
         vmArithNumbers(&xs, &q, VM_ARITH_ADD, GML_TYPE_VARIABLE);
         __asm__("" : "+m"(xs));
+#ifdef CTR_WAVER_LAB
+        if (waveRows != nullptr) {
+            waveRows[waveCount++] = (CtrWaverRow){ (float) i.real, 1.0f, (float) xs.real, (float) yi.real };
+        } else
+#endif
+#ifdef UTF_WAVER_SPLIT
+        if (collectHeat) {
+            heatTop[heatCount] = (float) i.real;
+            heatX[heatCount] = (float) xs.real;
+            heatY[heatCount++] = (float) yi.real;
+        } else
+#endif
         if (renderer != nullptr) {
             Renderer_drawSpritePartExt(renderer, spriteIndex, subimg, left, (float) i.real, width, 1.0f,
                                        (float) xs.real, (float) yi.real, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f,
@@ -191,6 +225,19 @@ static RValue utfWaver(VMContext* ctx, RValue* args, int32_t argCount) {
         vmArithNumbers(&i, &kv, VM_ARITH_ADD, GML_TYPE_VARIABLE);   // the next row (a weak copy of i, so typed a variable)
         __asm__("" : "+m"(i));
     }
+#ifdef CTR_WAVER_LAB
+    if (waveCount != 0) CtrWaver_draw(renderer, spriteIndex, subimg, left, width, 1, colour, alpha, waveCount, waveRows);
+#endif
+#ifdef UTF_WAVER_SPLIT
+    if (heatCount != 0) {
+        // The recorder returns the first undrawn row, including 0 on refusal.
+        int32_t from = CtrM0b_utkWaverSplit(renderer, spriteIndex, subimg, left, width, colour, alpha,
+                                            heatCount, heatTop, heatX, heatY);
+        for (int32_t k = from; k < heatCount; ++k)
+            Renderer_drawSpritePartExt(renderer, spriteIndex, subimg, left, heatTop[k], width, 1.0f,
+                                       heatX[k], heatY[k], 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, colour, alpha);
+    }
+#endif
     *utfFind(inst, w->varA) = a;
     *utfFind(inst, w->varI) = i;
     return aotx_scriptFallthroughReturnValue(ctx);
@@ -225,6 +272,9 @@ static void utfWaverLoad(VMContext* ctx) {
 void UtFlames_registerAll(VMContext* ctx) {
     Btnprompt_registerAll(ctx);
     utfWaverLoad(ctx);
+#ifdef CTR_WAVER_LAB
+    CtrWaver_registerScanline(ctx);
+#endif
 }
 #endif
 

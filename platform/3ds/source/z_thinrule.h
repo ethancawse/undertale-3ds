@@ -1,11 +1,11 @@
-// change thinrule (first update, UNDERTALE): the whole-rows table z_thinrule.c reads and ctr_renderer.c's Smart fallback
+// thinrule (UNDERTALE): the whole-rows table z_thinrule.c reads and ctr_renderer.c's Smart fallback
 // draws from (tools/aot/thinrule.py).
 #pragma once
 
 #include <stdint.h>
 
-// One fine item drawn sharp: its page (bits 24-31), source y (12-23) and x (0-11), its size, and where its rescues
-// start in bytes (THINRULE_NONE: none there).
+// One fine item drawn sharp: its page (bits 24 to 31), source y (12 to 23) and x (0 to 11), its size, and where
+// its rescues start in bytes (THINRULE_NONE: none there).
 typedef struct {
     uint32_t key;
     uint16_t off;

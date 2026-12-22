@@ -25,5 +25,19 @@ if(CTRPORT_SFXLATE_AUDIOBOOST)
     if(NOT CTRPORT_RELEASE_SOURCE_URL OR CTRPORT_SFXLATE_BOOST_TEST)
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_audioboost.c" APPEND PROPERTY
             COMPILE_DEFINITIONS CTRPORT_AUDIOBOOST_REPORT=1)
+        # audiolock: the game thread's take that carries that report is never skipped by its try.
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_audio_system.c" APPEND PROPERTY
+            COMPILE_DEFINITIONS CTRPORT_AUDIOLOCK_BOOSTREPORT)
+    endif()
+    # audiolock: every audio lock call above reaches ctr_audiolock.inc first, which counts the game thread's
+    # blocked takes; its [audit] lines are published with audioid's (CtrAudit_publishNext).
+    target_link_options(ctrport PRIVATE "-Wl,--wrap=CtrAudioBoost_lock")
+    option(CTRPORT_AUDIOLOCK_NOBOOST "Lab A/B only: audio workers take the audio locks without the boost" OFF)
+    if(CTRPORT_AUDIOLOCK_NOBOOST)
+        if(CTRPORT_RELEASE_SOURCE_URL)
+            message(FATAL_ERROR "CTRPORT_AUDIOLOCK_NOBOOST is a lab A/B word; a release recipe never takes it")
+        endif()
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_audio_system.c" APPEND PROPERTY
+            COMPILE_DEFINITIONS CTRPORT_AUDIOLOCK_NOBOOST)
     endif()
 endif()

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
 typedef enum CtrDataVersionResult {
     CTR_DATA_KNOWN,
@@ -9,7 +11,7 @@ typedef enum CtrDataVersionResult {
 } CtrDataVersionResult;
 
 // Boot/chapter-load only. Receipt identity: revision, full path, size, stat time and bound archive time.
-// A trusted builder receipt is not an independent per-boot content proof (see builder-version-receipts.md).
+// A trusted builder receipt is not an independent per-boot content proof.
 // Cache failure never prevents checking or running. progress keeps the watchdog alive.
 CtrDataVersionResult CtrDataVersion_check(const char* path, const char* game, const char* part,
                                         const char* cachePath, void (*progress)(void), bool* cached, char digest[65]);
@@ -25,4 +27,22 @@ CtrDataVersionResult CtrDataVersion_check(const char* path, const char* game, co
 #define DATA_VERSION_SIZE(size) ((size) == CTRPORT_DATA_SIZE ? (size) : (size) ^ 1ULL)
 #else
 #define DATA_VERSION_SIZE(size) (size)
+#endif
+
+#ifdef ENABLE_WAD16
+// SHA-256 (the check's own) of the bytes walk(source, feed, sink) feeds; digest gets 64 hex digits. Returns walk's
+// answer. UNDERTALE only: the bench's sandbox map (ctr_benchmark.c, SandboxFileSystem_walkMap).
+int32_t CtrDataVersion_sha256Walk(int32_t (*walk)(void*, void (*)(void*, const void*, size_t), void*), void* source,
+                                  char digest[65]);
+#endif
+
+#ifdef CTRPORT_G95BURST
+// Eligibility for this front only; never changes the loader's decision.
+typedef enum {
+    G95_DATA_ABSENT, G95_DATA_MISSING, G95_DATA_UNREADABLE, G95_DATA_UNKNOWN,
+    G95_DATA_OTHER_KNOWN, G95_DATA_CHANGED, G95_DATA_STEAM, G95_DATA_GOG
+} G95DataIdentity;
+struct DataWin;
+G95DataIdentity G95Burst_dataIdentity(const struct DataWin* data);
+void G95Burst_clearIdentity(const struct DataWin* data);
 #endif

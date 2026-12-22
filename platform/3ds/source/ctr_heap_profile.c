@@ -79,7 +79,7 @@ static uint32_t staleCount;
 static bool ready;
 static LightLock lock;
 
-// The heap's high water (change freewins, round 4): newlib's arena (the bytes sbrk has handed malloc, which can never
+// The heap's high water: newlib's arena (the bytes sbrk has handed malloc, which can never
 // pass the heap's end) after every recorded allocation, since boot and since the last dump. Its peak plus where
 // malloc's arena starts is the smallest heap this run would have fitted in: the same calls place the same blocks in
 // any heap that large, since only the top's end depends on the heap's size.
@@ -301,9 +301,12 @@ static void recordRealloc(void* old, uint32_t oldBytes, void* p, size_t size, vo
 // the heap are recorded.
 //
 // newlib's own functions call each other: calloc's _calloc_r calls _malloc_r, _realloc_r calls _malloc_r (realloc
-// of NULL, a move) and _free_r, and free calls _free_r. The link wraps the _r functions too (CMakeLists.txt), so
-// newlib's direct uses (number conversion caches, stdio buffers) are recorded. inWrapper is set while any wrapper
-// below runs; a _r wrapper reached inside another wrapper is part of that call and records nothing. Public malloc,
+// of NULL, a move) and _free_r, free calls _free_r, and _memalign_r calls _malloc_r and gives its leading piece back
+// through _free_r. The link wraps the _r functions too (CMakeLists.txt), so newlib's direct uses (number conversion
+// caches, stdio buffers) and memalign's blocks (instpool's Instance blocks, z_instpool.c) are recorded. inWrapper is set
+// while any wrapper below runs; a _r wrapper reached inside another wrapper is part of that call and records nothing.
+// Without memalign's wrapper its inner _malloc_r recorded the larger block it carved from, and the block memalign
+// returned was never recorded, so its free dropped nothing: a freed Instance block stayed live in the census. Public malloc,
 // calloc, realloc and free nested inside a wrapper (libctru's allocator nodes, malloc'd while linear memory is
 // allocated) are separate blocks, and record as usual.
 static __thread int inWrapper;
@@ -389,6 +392,17 @@ void* __wrap__realloc_r(struct _reent* reent, void* ptr, size_t size) {
     void* p = __real__realloc_r(reent, ptr, size);
     inWrapper--;
     recordRealloc(ptr, oldBytes, p, size, __builtin_return_address(0));
+    return p;
+}
+
+void* __real__memalign_r(struct _reent* reent, size_t align, size_t size);
+void* __wrap__memalign_r(struct _reent* reent, size_t align, size_t size);
+void* __wrap__memalign_r(struct _reent* reent, size_t align, size_t size) {
+    if (inWrapper != 0) return __real__memalign_r(reent, align, size);
+    inWrapper++;
+    void* p = __real__memalign_r(reent, align, size);
+    inWrapper--;
+    recordAllocTagged(p, __builtin_return_address(0), (uint32_t) (uintptr_t) reent);
     return p;
 }
 

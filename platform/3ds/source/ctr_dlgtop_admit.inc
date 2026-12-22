@@ -3,7 +3,6 @@
 #ifndef CTRPORT_LATERECLAIM_DLG_SECTION
 #define CTRPORT_LATERECLAIM_DLG_SECTION ".text_dlgcloseblack_late"
 #endif
-#line 3
 #define DLGTOP_ADMIT_CODE __attribute__((section(CTRPORT_LATERECLAIM_DLG_SECTION), noinline, noclone, noipa, used, optimize("Os")))
 DLGTOP_ADMIT_CODE static C3D_RenderTarget* dlgtopPresentTarget(CtrRenderer* r, const CtrSurface* app) {
     if (!r->display.dialogueBottom || r->bottomYielded) return nullptr;
@@ -27,7 +26,7 @@ DLGTOP_ADMIT_CODE static C3D_RenderTarget* dlgtopPresentTarget(CtrRenderer* r, c
     y1 = minF(y1, (float) appH);
     if (dlgtopBoxOpen(r) && n > 0 && x0 < x1 && y0 < y1) {
         if (!CtrLayout_dialogueLease((Renderer*) r, target, 1)) {
-            dlgtopLease.target = nullptr;
+            dlgtopForget();
             dlgtopLease.parked = 0;
             return nullptr;
         }

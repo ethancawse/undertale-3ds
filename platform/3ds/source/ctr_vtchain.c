@@ -1,4 +1,4 @@
-// vtchain (change flowerhw, 2026-11-03): test builds only (CMake CTRPORT_VTCHAIN_CHECK); never in a Release build.
+// vtchain: test builds only (CMake CTRPORT_VTCHAIN_CHECK); never in a Release build.
 //
 // The renderer's table is a chain of copies: each wrapper copies the table in front (or the renderer's own) and puts
 // its own in front of it (smalltext, natsurf6, nslice, the tower decorations). A copy cannot be followed, so each

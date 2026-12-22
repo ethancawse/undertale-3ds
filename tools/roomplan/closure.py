@@ -22,14 +22,15 @@ For a scene the closure adds:
 - for a battle group, the other sprites of each numbered series it draws from (series_of): UNDERTALE's scripts pick a
   pose from a numbered run of sprites (Mettaton EX's arm poses are eight sprites that differ in their last digit), and
   a recording of one run saw some of the numbers. A series is the sprites whose names are the same but for the digits
-  they end in, two at least (change utmett: the pose a run first drew late in the fight was one the record never saw, a
+  they end in, two at least (in the Mettaton EX fight, a pose first drawn late was one the record never saw, a
   14 KB tile read on the game thread in the middle of an attack).
 - for an ordinary room, the art its own objects can draw that the record did not see (placed art rule, a partial
   preload: codeclose.CodeClosure.placed_art_sprites, build_plan.placed_art): the lab's Alphys, her portraits and
   Mettaton in the quiz, the floor's Napstablook on the headphones. Every room but build_plan.PLACED_ART_SKIP_ROOMS.
 - for every battle group, the spare puffs (spare_items; build_plan.spare_art): any fight can end in a spare, and no
-  group's record saw them (the playtest's spared first fight, 11-07: a 21 ms load on the game thread at the spare).
-- the speech bubbles' font (bubble_font_items; build_plan.bubble_font), for the battle groups build_plan names.
+  group's record saw them (a spared first fight had a 21 ms load on the game thread at the spare).
+- for every battle group, the speech bubbles' font (bubble_font_items; build_plan.bubble_font): a monster's words,
+  often only at its fight's end, where the recordings stopped.
 - sprite_hash: each sprite's number by the FNV-1a hash of its name (build_plan.fnv1a), for build_plan.py's menu
   levels, which name their sprites by those hashes only; a hash two names share maps to None.
 """
@@ -103,7 +104,10 @@ class Closure:
                 raise ValueError('count')
             return [_u32(d, inside(base + 4 + 4 * i, name)) for i in range(c)]
 
-        tindex = {p: i for i, p in enumerate(plist(b'TPAG'))}
+        tpags = plist(b'TPAG')
+        tindex = {p: i for i, p in enumerate(tpags)}
+        # Each item's targetX, targetY: where its (possibly trimmed) content starts in its bounding rectangle.
+        targets = [struct.unpack_from('<HH', d, inside(p + 8, b'TPAG')) for p in tpags]
         self.sprite_items = []
         for p in plist(b'SPRT'):
             at = inside(p + 14 * 4, b'SPRT')
@@ -184,7 +188,12 @@ class Closure:
             for q in plist(b'ROOM', tiles):
                 _x, _y, index, sx, sy, w, h = struct.unpack_from('<7i', d, inside(q, b'ROOM', 28))
                 if 0 <= index < len(backgrounds) and backgrounds[index] >= 0:
-                    parts.append((backgrounds[index], sx, sy, w, h))
+                    # A tile's source rect is in the background's bounding rectangle; the renderer (renderer.h's
+                    # Renderer_drawTile) clips it to the item's content and draws from its offset past targetX, targetY.
+                    # Parts are item-relative, as drawSpritePart's offsets and recorded parts are.
+                    item = backgrounds[index]
+                    tx, ty = targets[item]
+                    parts.append((item, sx - tx, sy - ty, w, h))
             self.plan_items.append(sorted(items))
             self.plan_parts.append(sorted(set(parts)))
             self.walk_objects.append(sorted(walkers))

@@ -1,9 +1,9 @@
 // The first draw of a bone wall (UNDERTALE, Old 3DS): the call of draw_self_border_true that finds its variables missing.
 //
-// The script has a native body (z_asgborder.c, asgore30). The body reads ten instance variables, and on the first call
+// The script has a native body (z_asgborder.c). The body reads ten instance variables, and on the first call
 // on an instance they aren't there yet, so it hands that call to the generated function: 15,576 B of code on a 16 KB
 // instruction cache. A frame draws one such call per new instance, and Sans's attacks 17 and 18 make 70 bone walls in
-// one frame. Draw on that frame is 4 to 5 ms over the frames after it, in both bone modes (sansspawn, 11-06).
+// one frame. Draw on that frame is 4 to 5 ms over the frames after it, in both bone modes.
 //
 // Here the first call makes the ten variables and takes the native body. Same result: when the checks below pass, the
 // generated function overwrites each one's old value before it first reads it (bytecode 0000-0120), making them in this

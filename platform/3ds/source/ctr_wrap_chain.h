@@ -28,7 +28,7 @@ uint32_t CtrAudioSystem_chainPklin(uint32_t bytes);
 #endif
 
 // CtrAudioSystem_beginSfxPlan (UNDERTALE): flowend -> papvoice -> flowhitch -> real.
-//   papvoice (z_utsfx.c's end): the plan's text voices with a small WAV are read at their play (change papvoice).
+//   papvoice (z_utsfx.c's end): the plan's text voices with a small WAV are read at their play.
 //   flowhitch (ctr_audio_system.c, before flowend's wrap): the sounds the last room shed may be decoded into the cache again.
 #define CTR_BEGINSFXPLAN_AFTER_FLOWEND UtSfx_chainPlanVoices
 void UtSfx_chainPlanVoices(void);
@@ -125,19 +125,20 @@ CtrDataVersionResult CTR_DATAVERSION_CRISPART(CTR_DATAVERSION_CHAIN_PARAMS);
 CtrDataVersionResult CTR_DATAVERSION_UTSFX(CTR_DATAVERSION_CHAIN_PARAMS);
 #endif
 
-// CtrRenderer_prefetchRoom: roomplan -> [flowhitch, UNDERTALE] -> [textfront -> (writerfront -> trailfront ->
-// itemfront -> writerfirst) -> textcase -> dodgefront, UNDERTALE Old 3DS only] -> real.
+// CtrRenderer_prefetchRoom: roomplan -> [flowhitch, UNDERTALE] -> [textfront -> (writerfront -> strnum ->
+// itemfront -> writerfirst -> bulletsplit -> [stripfront]) -> textcase -> dodgefront, UNDERTALE Old 3DS only] -> real.
 //   roomplan (z_roomplan.c): reads the room's planned code entries back.
-//   textfront (z_textfront.c): binds the centred-text scripts' hand fronts first, then calls the next link.
+//   textfront (z_room_draw.c): binds the generated Draw entries first, then calls the next link.
 //   writerfront (z_writerfront.c; not in build.sh's nowriterfront builds): binds the dialogue writer's Draw front.
-//   trailfront (z_trailfront.c; writerfront builds only): binds the SAVE Asriel rainbow trail's Draw front.
-//   itemfront (z_itemfront.c; writerfront builds only): binds the item-name scripts' fronts (the DREAM press).
+//   strnum (z_strnum.c; writerfront builds only): binds whole-number string conversion.
+//   itemfront (z_room_array.c; writerfront builds only): binds the generated array traversals.
 //   writerfirst (z_writerfirst.c; writerfront builds only): wraps writerfront's Draw front so a writer's first Draw
 //   takes it too.
 //   bulletsplit (z_bulletsplit.c; writerfront builds only): the credits bullets' text drawn after their run.
+//   stripfront (z_stripfront.c; writerfront builds with build.sh's stripfront word only): binds the Draw front of
+//   Asriel's first-form strips background.
 //   textcase (z_textcase.c): binds the dialogue script's case-table front (its switch jumps straight to the case).
-//   dodgefront (z_dodgefront.c): binds the centred text line's hand front after each room change (where textfront
-//   hasn't).
+//   dodgefront (z_room_draw.c): tail call to the renderer in the existing slot.
 #ifdef CTRPORT_DODGEFRONT
 #define CTR_PREFETCHROOM_TEXTFRONT CtrRenderer_chainTextfront
 #define CTR_PREFETCHROOM_DODGEFRONT CtrRenderer_chainDodgefront
@@ -145,21 +146,30 @@ CtrDataVersionResult CTR_DATAVERSION_UTSFX(CTR_DATAVERSION_CHAIN_PARAMS);
 #ifdef CTRPORT_WRITERFRONT
 #define CTR_PREFETCHROOM_WRITERFRONT CtrRenderer_chainWriterfront
 #define CTR_PREFETCHROOM_AFTER_TEXTFRONT CTR_PREFETCHROOM_WRITERFRONT
-#define CTR_PREFETCHROOM_TRAILFRONT CtrRenderer_chainTrailfront
-#define CTR_PREFETCHROOM_AFTER_WRITERFRONT CTR_PREFETCHROOM_TRAILFRONT
+#define CTR_PREFETCHROOM_STRNUM CtrRenderer_chainTrailfront
+#define CTR_PREFETCHROOM_AFTER_WRITERFRONT CTR_PREFETCHROOM_STRNUM
 #define CTR_PREFETCHROOM_ITEMFRONT CtrRenderer_chainItemfront
-#define CTR_PREFETCHROOM_AFTER_TRAILFRONT CTR_PREFETCHROOM_ITEMFRONT
+#define CTR_PREFETCHROOM_AFTER_STRNUM CTR_PREFETCHROOM_ITEMFRONT
 #define CTR_PREFETCHROOM_WRITERFIRST CtrRenderer_chainWriterfirst
 #define CTR_PREFETCHROOM_AFTER_ITEMFRONT CTR_PREFETCHROOM_WRITERFIRST
 #define CTR_PREFETCHROOM_BULLETSPLIT CtrRenderer_chainBulletsplit
 #define CTR_PREFETCHROOM_AFTER_WRITERFIRST CTR_PREFETCHROOM_BULLETSPLIT
+#ifdef CTRPORT_STRIPFRONT
+#define CTR_PREFETCHROOM_STRIPFRONT CtrRenderer_chainStripfront
+#define CTR_PREFETCHROOM_AFTER_BULLETSPLIT CTR_PREFETCHROOM_STRIPFRONT
+#define CTR_PREFETCHROOM_AFTER_STRIPFRONT CTR_PREFETCHROOM_TEXTCASE
+#else
 #define CTR_PREFETCHROOM_AFTER_BULLETSPLIT CTR_PREFETCHROOM_TEXTCASE
+#endif
 struct Renderer;
 void CTR_PREFETCHROOM_WRITERFRONT(struct Renderer* renderer);
-void CTR_PREFETCHROOM_TRAILFRONT(struct Renderer* renderer);
+void CTR_PREFETCHROOM_STRNUM(struct Renderer* renderer);
 void CTR_PREFETCHROOM_ITEMFRONT(struct Renderer* renderer);
 void CTR_PREFETCHROOM_WRITERFIRST(struct Renderer* renderer);
 void CTR_PREFETCHROOM_BULLETSPLIT(struct Renderer* renderer);
+#ifdef CTRPORT_STRIPFRONT
+void CTR_PREFETCHROOM_STRIPFRONT(struct Renderer* renderer);
+#endif
 #else
 #define CTR_PREFETCHROOM_AFTER_TEXTFRONT CTR_PREFETCHROOM_TEXTCASE
 #endif
@@ -424,7 +434,7 @@ CtrDataVersionResult CtrDataVersion_chainAdpcmPack(CTR_DATAVERSION_CHAIN_PARAMS)
 #endif
 
 // thinart: private LA4 atlas at hidden EX entry; existing chains keep their bodies.
-// File-scope tag, so the prototypes below never declare a prototype-scope struct Renderer (R249).
+// File-scope tag, so the prototypes below never declare a prototype-scope struct Renderer.
 struct Renderer;
 #if defined(ENABLE_WAD16)
 #undef CTR_DATAVERSION_AFTER_UTSFX
@@ -454,6 +464,15 @@ void Thinart_slotEndFrame(struct Renderer* renderer);
 void Thinart_endFrame(struct Renderer* renderer);
 #endif
 
+// trackpadshake (UNDERTALE): the link after soulshake's in the display-caps chain (z_touch_original.c's end); it
+// calls thinart's link where soulshake's called it, and puts view 0's sample hook in a fresh table's beginView slot
+// before soulshake's own install wraps it.
+#if defined(ENABLE_WAD16)
+#undef CTR_DISPLAYCAPS_AFTER_SOULSHAKE
+#define CTR_DISPLAYCAPS_AFTER_SOULSHAKE Trackpadshake_caps
+uint32_t Trackpadshake_caps(struct Renderer* renderer);
+#endif
+
 // thinrule (first update, UNDERTALE): Smart smoothing's whole-rows table (z_thinrule.c), the link after itemverdict's
 // in the font verdict and display caps chains; itemverdict's link calls it where it called the real one.
 #if defined(ENABLE_WAD16)
@@ -464,7 +483,7 @@ void Thinart_endFrame(struct Renderer* renderer);
 #endif
 
 
-// dwkeep (change loadclass 10, UNDERTALE): data.win's later opens to read are sub-files of one kept handle
+// dwkeep (UNDERTALE): data.win's later opens to read are sub-files of one kept handle
 // (z_dwkeep.c). Its layer goes over libctru's device before the real track, so ctr_open_files' list counts its opens:
 // gamedir -> [sdlat] -> dwkeep -> real.
 #if defined(ENABLE_WAD16) && !defined(ENABLE_WAD17)
@@ -483,11 +502,20 @@ void CtrOpenFiles_chainDwkeep(void);
 // ... nopromo -> battlesplit (the two screens presented in present's place) -> postkick -> real.
 #if !defined(ENABLE_WAD17)
 #undef CTR_ENDFRAME_AFTER_NOPROMO
+#if defined(CTRPORT_SHOPCENTRE)
+#define CTR_ENDFRAME_AFTER_NOPROMO CtrShopCentre_end
+// Begin keeps battlesplit's chain name with the centred shop too: CMake renames inputlate's call to the layout hop
+// (CtrLayout_chain18, S4's CtrDlgtop_frame), whose chain ends in CtrBattlesplit_entryW1, the shop begin's one caller.
+#define CTR_BEGINFRAME_AFTER_INPUTLATE CtrRenderer_chainBeginFrameBattlesplit
+void CtrShopCentre_end(Renderer* renderer);
+void CtrRenderer_chainBeginFrameBattlesplit(Renderer* renderer);
+#else
 #define CTR_ENDFRAME_AFTER_NOPROMO CtrRenderer_chainEndFrameBattlesplit
 #define CTR_BEGINFRAME_AFTER_INPUTLATE CtrRenderer_chainBeginFrameBattlesplit
 #ifdef __3DS__
 void CtrRenderer_chainEndFrameBattlesplit(Renderer* renderer);
 void CtrRenderer_chainBeginFrameBattlesplit(Renderer* renderer);
+#endif
 #endif
 #endif
 
@@ -497,18 +525,51 @@ void CtrRenderer_chainBeginFrameBattlesplit(Renderer* renderer);
 #undef CTR_STEP_AFTER_INPUTLATE
 #define CTR_STEP_AFTER_INPUTLATE Battletouch_step
 void Battletouch_step(struct Runner* runner);
-// The first-battle hint (z_battletouch.c's fourth pair, 11-08): one more link after battletouch in the Runner_step
+// The first-battle hint (z_battletouch.c's fourth pair): one more link after battletouch in the Runner_step
 // chain (inputlate -> battletouch -> the hint -> swkbd -> real), and after screens' settings read and save, so the
 // hint's touch_hint_seen line is read and kept. The first slot's three calls change target only.
-// The stylus hint (lead 11-10, z_battletouch.c's .text_battletouchhint) replaced it: the step and settings-read
+// The stylus hint (z_battletouch.c's .text_battletouchhint) replaced it: the step and settings-read
 // names are its code now (once a session: nothing read from or written to settings.ini for it), and the save goes
 // straight on to the display's rewrite.
-#define CTR_STEP_AFTER_BATTLETOUCH Battletouch_stepHint
-// The hinge rows (change battlesplit2, 11-15: z_battlesplit.c's end) take the read and the save: the read's link calls
-// the hint's, the save's the display's rewrite, then each its own line (the calls change target only).
-#define CTR_BENCHFIDLOAD_AFTER_BATTLETOUCH CtrBattlesplit_hingeLoad
-#define CTR_DISPLAYSAVE_AFTER_BATTLETOUCH CtrBattlesplit_hingeSave
-void Battletouch_stepHint(struct Runner* runner); // the other two are declared in z_battletouch.c, their only caller
+// Battle lessons observe the native Step through Battletouch_stepSafe; it calls the next Step without delaying play.
+#define CTR_STEP_AFTER_BATTLETOUCH Battletouch_stepSafe
+// The hinge rows (z_battlesplit.c's end) take the read and the save: the read's link calls
+// the hint's, the save's the display's rewrite, then each its own line (the calls change target only). The stylus
+// scheme (z_battletouch.c's drag-to-move) takes them in turn: each calls the hinge rows' link, then
+// reads or writes its own line.
+#define CTR_BENCHFIDLOAD_AFTER_BATTLETOUCH Battletouch_dragLoad
+#define CTR_DISPLAYSAVE_AFTER_BATTLETOUCH Battletouch_dragSave
+void Battletouch_stepSafe(struct Runner* runner); // the hinge rows' two are declared in z_battletouch.c
+void Battletouch_dragLoad(CtrDisplaySettings* settings, const char* path, CtrDisplayCaps caps);
+void Battletouch_dragSave(const CtrDisplaySettings* settings, const char* path);
+// fightload (UNDERTALE Old; z_benchfid_window.c): one more link after battletouch's in the save chain, which calls the
+// stylus scheme's link, then writes settings.ini's fightload line back (battletouch's call changes target only).
+#ifdef CTRPORT_FIGHTLOAD
+#undef CTR_DISPLAYSAVE_AFTER_BATTLETOUCH
+#define CTR_DISPLAYSAVE_AFTER_BATTLETOUCH CtrFightload_displaySave
+#define CTR_DISPLAYSAVE_AFTER_FIGHTLOAD Battletouch_dragSave
+void CtrFightload_displaySave(const CtrDisplaySettings* settings, const char* path);
+#endif
+// storyfill (UNDERTALE Old, fightload's builds; z_benchfid_window.c): one more link after fightload's, which writes
+// settings.ini's storyfill line back (fightload's call changes target only).
+#ifdef CTRPORT_STORYFILL
+#ifndef CTRPORT_FIGHTLOAD
+#error "storyfill's save link follows fightload's: CMake builds both for UNDERTALE Old"
+#endif
+#undef CTR_DISPLAYSAVE_AFTER_FIGHTLOAD
+#define CTR_DISPLAYSAVE_AFTER_FIGHTLOAD CtrStoryfill_displaySave
+#define CTR_DISPLAYSAVE_AFTER_STORYFILL Battletouch_dragSave
+void CtrStoryfill_displaySave(const CtrDisplaySettings* settings, const char* path);
+#endif
+#endif
+
+// The composer on the Split route (m0b; diag/ctr_m0b.inc, a CTRPORT_M0B build only): one link in front of
+// battletouch's in the Runner_step chain (inputlate -> m0b -> battletouch -> ...), where the Step's input is taken
+// and the Step has not run: the composer's frame end and its hold decision. inputlate's call target is the only change.
+#if defined(CTRPORT_M0B) && defined(ENABLE_WAD16) && defined(__3DS__)
+#undef CTR_STEP_AFTER_INPUTLATE
+#define CTR_STEP_AFTER_INPUTLATE CtrM0b_step
+void CtrM0b_step(struct Runner* runner);
 #endif
 
 // dimlight: z_leavekeep's post-claim CtrAptTrace_exit call is retargeted by

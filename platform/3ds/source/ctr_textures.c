@@ -9,7 +9,14 @@ static void utoldDtmWrite(CtrTileReader* stopping);
 #define UTOLD_DTM_SAVE saveRoomMemory
 #define UTOLD_DTM_STOP CtrTileReader_stop
 #endif
-#line 2
+#ifdef ENABLE_WAD16
+#include "ctr_perfsignals.h"
+#define TILE_RELIEVER CtrPerf_setTextureCache
+#define TILE_STATS_LOG CtrPerf_logTextureStats
+#else
+#define TILE_RELIEVER CtrMemory_setHeapReliever
+#define TILE_STATS_LOG logInfo
+#endif
 
 #include <malloc.h>
 #include <math.h>
@@ -108,7 +115,7 @@ extern u32 __ctru_heap_size;
 typedef enum {
     LOAD_OK,
     LOAD_BAD_DATA,
-    LOAD_NO_MEMORY,
+    LOAD_NO_MEMORY, LOAD_BUSY, // the cache file open failed without evidence that it is missing
 } LoadResult;
 
 static double msSince(uint64_t start) {
@@ -679,6 +686,14 @@ static void settleRead(CtrTextureCache* cache, CtrPage* page) {
     }
 }
 
+#if defined(CTRPORT_STORYFILL) && defined(CTRPORT_FLOWSTREAM_READ)
+// UNDERTALE Old, the current room's read-ahead so far (one texture cache): page reads not queued for the reader's heap
+// floor (readRefused). A static, so that CtrTextureCache keeps the layout ctr_renderer.c's asserts pin. The reads the
+// reader made come from its own counts (CtrTileReader_takeOrdinaryCounts).
+static uint32_t aheadSkipped;
+void CtrTileReader_takeOrdinaryCounts(uint32_t counts[5]); // ctr_tile_reader.c
+#endif
+
 // Drops the page's read-ahead (left to the reader to free if it is still
 // reading). What it decoded is kept; texture memory reserved for what it
 // didn't is freed.
@@ -807,9 +822,71 @@ static bool readTakes(const CtrPage* page, const CtrTile* tile, bool nowOnly) {
     return tile->wanted && (!nowOnly || tile->now) && tileMissing(page, tile) && !tile->reserved;
 }
 
+#if defined(CTRPORT_STORYFILL) && defined(CTRPORT_FLOWSTREAM_READ)
+bool CtrBootfast_readerRelaxed(void); // z_bootfast.c
+
+// UNDERTALE Old: whether the reader could take the read's first run of tiles (readTakes, nowOnly)
+// with its floor free after it, decided before anything opens the page's file. A read it would refuse opens the file
+// and reads its header for nothing, while the room load waits for it and then opens the file again. A room change's
+// read-ahead (prefetchRoom's, made while the room loads and waited for by it) has heapTake's floor (the promotion
+// reserve, 4 MiB); reads made in play (the room's second look, fill-in), beside the door and battle reads that share
+// the reader's queue, keep the reader's stock 8 MiB, which an Old console's play doesn't have free: fill then loads
+// those tiles itself (fillWanted). A page whose tile table isn't known yet is read if any heap above the floor is free.
+// The story room's fill-in has its own floor (z_bootfast.c).
+static bool readHasHeap(const CtrPage* page, bool nowOnly, bool roomChange) {
+    if (CtrBootfast_readerRelaxed()) return true;
+    uint32_t reserve = roomChange ? CtrTileReader_heapReserve() : 8u * MB;
+    uint32_t freeBytes = heapFree();
+    uint32_t spare = freeBytes > reserve ? freeBytes - reserve : 0;
+    if (spare == 0 || !page->packInfo) return spare != 0;
+    for (int32_t ty = 0; page->tilesY > ty; ty++) {
+        const CtrTile* first = nullptr;
+        const CtrTile* last = nullptr;
+        for (int32_t tx = 0; page->tilesX > tx; tx++) {
+            const CtrTile* tile = &page->tiles[ty * page->tilesX + tx];
+            if (!readTakes(page, tile, nowOnly) || tile->size == 0) continue;
+            if (first == nullptr) first = tile;
+            last = tile;
+        }
+        if (first != nullptr) return last->offset + last->size - first->offset <= spare;
+    }
+    return true;
+}
+#endif
+
+// Whether the page's read from its cache file is better not queued: on UNDERTALE Old, when the reader's heap floor
+// would refuse it (readHasHeap; counted for the room's read-ahead line). Never elsewhere.
+static bool readRefused(const CtrPage* page, bool nowOnly, bool roomChange) {
+#if defined(CTRPORT_STORYFILL) && defined(CTRPORT_FLOWSTREAM_READ)
+    if (readHasHeap(page, nowOnly, roomChange)) return false;
+    aheadSkipped++;
+    return true;
+#else
+    (void) page;
+    (void) nowOnly;
+    (void) roomChange;
+    return false;
+#endif
+}
+
+// Filling in is over for the room (done, or stopped at the texture budget or linear floor): on UNDERTALE Old the page
+// reads still held (a page skipped for a retry, say) give their bytes back to the heap now, read or still reading,
+// rather than at the room's end; tiles the room draws later load from their files. Elsewhere they stay, as before.
+static void releaseFillReads(CtrTextureCache* cache) {
+#if defined(CTRPORT_STORYFILL) && defined(CTRPORT_FLOWSTREAM_READ)
+    for (uint32_t i = 0; cache->pageCount > i; i++) {
+        CtrPage* page = &cache->pages[i];
+        if (page->read != nullptr && page->read->ordinaryPage) releaseRead(cache, page);
+    }
+#else
+    (void) cache;
+#endif
+}
+
 // Queues a read of the page's wanted tiles that aren't resident (see
-// readTakes). Returns false if there are none (or no memory for the read).
-static bool queueRead(CtrTextureCache* cache, uint32_t pageId, CtrPage* page, bool nowOnly) {
+// readTakes), at a room change or in play. Returns false if there are none
+// (or no memory for the read).
+static bool queueRead(CtrTextureCache* cache, uint32_t pageId, CtrPage* page, bool nowOnly, bool roomChange) {
     CtrTileRead* read = nullptr;
     for (int32_t t = 0; tileCount(page) > t; t++) {
         if (!readTakes(page, &page->tiles[t], nowOnly)) continue;
@@ -824,6 +901,11 @@ static bool queueRead(CtrTextureCache* cache, uint32_t pageId, CtrPage* page, bo
     read->pageId = pageId;
     read->blobOffset = txtr->blobOffset;
     read->blobSize = txtr->blobSize;
+#ifdef CTRPORT_STORYFILL
+    read->ordinaryPage = roomChange ? CTR_READ_ROOM_CHANGE : CTR_READ_IN_PLAY;
+#else
+    (void) roomChange;
+#endif
     page->read = read;
     CtrTileReader_queue(cache->reader, read);
     return true;
@@ -1106,7 +1188,7 @@ static LoadResult loadFromPacked(CtrTextureCache* cache, CtrPage* page, uint32_t
 // stored one after another, so one read covers each row's run of them.
 static LoadResult loadFromFile(CtrTextureCache* cache, uint32_t pageId, CtrPage* page, uint32_t* loaded, uint32_t* bytesRead) {
     FILE* f = cacheFile(cache, pageId);
-    if (f == nullptr) return LOAD_BAD_DATA;
+    if (f == nullptr) return cache->fileBusy ? LOAD_BUSY : LOAD_BAD_DATA;
     for (int32_t ty = 0; page->tilesY > ty; ty++) {
         int32_t first = -1;
         int32_t last = -1;
@@ -1201,7 +1283,6 @@ static bool fightpixLoadImageRow(void* user, const CtrPageLayout* layout, int32_
     __attribute__((noinline, section(".text.fightpix_late")));
 #define loadImageRow fightpixLoadImageRow
 #endif
-#line 1188
 static LoadResult loadFromImage(CtrTextureCache* cache, uint32_t pageId, CtrPage* page, uint32_t* loaded, double* outConvertMs) {
     size_t size = 0;
     uint8_t* external = nullptr;
@@ -1312,7 +1393,7 @@ static void loadRequestedFrom(CtrTextureCache* cache, uint32_t pageId, CtrPage* 
     char detail[192];
     char steps[160];
     uint32_t loaded = 0;
-    memset(&loadSteps, 0, sizeof(loadSteps));
+    memset(&loadSteps, 0, sizeof(loadSteps)); cache->fileBusy = false; // this load's opens only (read below)
 
     // A page that came into RAM since its read-ahead was queued loads from there.
     if (page->read != nullptr && page->packed != nullptr && page->read->src == nullptr) releaseRead(cache, page);
@@ -1422,17 +1503,16 @@ static void loadRequestedFrom(CtrTextureCache* cache, uint32_t pageId, CtrPage* 
                 clearRequested(page);
                 return;
             }
-            distrustPack(cache, pageId, page);
+            if (result == LOAD_BAD_DATA) distrustPack(cache, pageId, page); // a busy open falls back without invalidating the pack
         }
     }
 
     // Not packed yet: the worker packs this page first, and tiles that
     // aren't drawn now load from that. A tile drawn now decodes here, even
     // if the page was decoded a moment ago, so that no draw goes without it
-    // (hammer601, at the end of this file; loadRequestedFrom keeps its
-    // slot, hammer601TexSlot).
+    // (hammer601, at the end of this file).
     if (cache->worker != nullptr && page->cacheFile != CTR_CACHE_FILE_VALID) CtrPackWorker_hurry(cache->worker, pageId);
-
+    if (cache->fileBusy && pageId >= cache->dataWin->txtr.count) { clearRequested(page); return; } // repack's: no image
     double convertMs = 0.0;
     uint32_t fromImage = 0;
     LoadResult result = loadFromImage(cache, pageId, page, &fromImage, &convertMs);
@@ -1519,7 +1599,10 @@ static void fillWanted(CtrTextureCache* cache) {
         if (!fromRead && !page->fillRead && (mayRead(cache, pageId, page) || mayDecode(cache, page))) {
             releaseRead(cache, page);
             page->fillRead = true;
-            bool queued = page->packed != nullptr ? queueDecode(cache, pageId, page, false) : queueRead(cache, pageId, page, false);
+            // One the heap floor would refuse is put off as a queued read is: the page comes back in a later pass,
+            // which loads its tiles as it did once such a read had come back empty, without the read's open.
+            bool refused = page->packed == nullptr && readRefused(page, false, false);
+            bool queued = refused || (page->packed != nullptr ? queueDecode(cache, pageId, page, false) : queueRead(cache, pageId, page, false, false));
             if (queued) {
                 if (cache->fillRevisit > pageId) cache->fillRevisit = pageId;
                 cache->fillPage++;
@@ -1571,13 +1654,30 @@ static void fillWanted(CtrTextureCache* cache) {
         return;
     }
     cache->fillPending = false;
+    releaseFillReads(cache);
+#ifdef CTRPORT_STORYFILL
+    void CtrBootfast_fillEnded(uint32_t frame);
+    CtrBootfast_fillEnded(cache->frame);
+#endif
     if (cache->fillTiles > 0) {
         logInfo("Textures: filled in %u tiles the room wants in %.0f ms over %u frames (resident %.1f MB)\n", (unsigned) cache->fillTiles, cache->fillMs,
                 (unsigned) (cache->frame - cache->fillFrom + 1), megabytes(cache->residentBytes));
     }
+#if defined(CTRPORT_STORYFILL) && defined(CTRPORT_FLOWSTREAM_READ)
+    uint32_t counts[5];
+    CtrTileReader_takeOrdinaryCounts(counts);
+    if (cache->readPages > 0 || aheadSkipped > 0 || counts[0] > 0) {
+        logInfo("Textures: read ahead %u KB of %u pages in %.0f ms (heap floor: %u not read ahead, %u refused, %u cut short, %u failed to "
+                "allocate, %u read short; least %u KB heap free after a read's allocation)\n",
+                (unsigned) (cache->readBytes / 1024), (unsigned) cache->readPages, cache->readMs, (unsigned) aheadSkipped, (unsigned) counts[0],
+                (unsigned) counts[1], (unsigned) counts[2], (unsigned) counts[3], (unsigned) counts[4]);
+    }
+    aheadSkipped = 0;
+#else
     if (cache->readPages > 0) {
         logInfo("Textures: read ahead %u KB of %u pages in %.0f ms\n", (unsigned) (cache->readBytes / 1024), (unsigned) cache->readPages, cache->readMs);
     }
+#endif
     cache->fillTiles = 0;
     cache->fillMs = 0.0;
     cache->readPages = 0;
@@ -1671,7 +1771,6 @@ static void loadRoomMemory(CtrTextureCache* cache) {
             at += 4;
             if (room >= cache->roomCount || count > ROOM_TILES_MAX || (size_t) count * 4 > bodySize - at) break;
             if (!CtrArray_resize(&cache->roomTiles[room], sizeof(uint32_t), count)) break;
-#line 1657
             memcpy(cache->roomTiles[room], body + at, (size_t) count * 4);
             at += (size_t) count * 4;
             rooms++;
@@ -1741,7 +1840,6 @@ static void recordTile(CtrTextureCache* cache, const CtrPage* page, CtrTile* til
     if (!CTR_ARRAY_PUT(cache->recording, late | pageIdOf(cache, page) << 8 | (uint32_t) (tile - page->tiles))) {
         cache->recordRoom = -1; // Never publish an incomplete room record.
     }
-#line 1724
 }
 
 // Whether the list has the entry (format and all), or with anyTile, the tile
@@ -1793,7 +1891,6 @@ static void finishRecording(CtrTextureCache* cache, bool whole) {
         for (ptrdiff_t i = 0; count > i && ROOM_TILES_MAX > arrlen(*kept); i++) {
             if (hasEntry(*kept, cache->recording[i], true)) continue;
             if (!CtrArray_putU32(kept, cache->recording[i])) break;
-#line 1775
             changed = true;
         }
     }
@@ -1857,12 +1954,16 @@ void CtrTextures_init(CtrTextureCache* cache, DataWin* dataWin, FileSystem* file
     cache->fillRevisit = UINT32_MAX;
     for (uint32_t i = 0; cache->pageCount > i; i++) cache->pages[i].firstUse = UINT32_MAX;
     loadRoomMemory(cache);
-    CtrMemory_setHeapReliever(relieveFailedAlloc, cache);
+    TILE_RELIEVER(relieveFailedAlloc, cache);
     logInfo("Textures: %u pages, %.1f MB RAM for packed pages, background packing %s, read-ahead %s\n", cache->pageCount,
             megabytes(cache->packedBudgetBytes), cache->worker != nullptr ? "on" : "off", cache->reader != nullptr ? "on" : "off");
 }
 
 void CtrTextures_stopWorker(CtrTextureCache* cache) {
+#ifdef CTRPORT_STORYFILL
+    void CtrBootfast_roomChange(void);
+    CtrBootfast_roomChange();
+#endif
     CtrPackWorker_stop(cache->worker);
     cache->worker = nullptr;
     if (cache->reader != nullptr) {
@@ -1876,7 +1977,7 @@ void CtrTextures_stopWorker(CtrTextureCache* cache) {
 }
 
 void CtrTextures_destroy(CtrTextureCache* cache) {
-    CtrMemory_setHeapReliever(nullptr, nullptr);
+    TILE_RELIEVER(nullptr, nullptr);
     CtrTextures_stopWorker(cache);
     CtrQoi_releaseWorkspace();
     CtrOpenFiles_removeKeeper(cache->fileKeeper);
@@ -1910,9 +2011,8 @@ static void secondLook(CtrTextureCache* cache);
 //
 // Late code. It sits here, before its caller, because
 // defined after CtrTextures_beginFrame it made GCC emit beginFrame after
-// CtrTextures_logStats (UNDERTALE's text moved); the #line below puts every
-// later __LINE__ back. keepLinearFloor's call keeps the same arguments, so
-// only its target changes. False if no tile is that idle.
+// CtrTextures_logStats (UNDERTALE's text moved). keepLinearFloor's call
+// keeps the same arguments, so only its target changes. False if no tile is that idle.
 __attribute__((noinline, section(".text.late.texevict"))) bool CtrTextures_evictLeastRecentIdle(CtrTextureCache* cache, uint32_t idleFrames) {
     uint32_t usedBefore = cache->frame > idleFrames ? cache->frame - idleFrames : 0;
     CtrPage* victimPage = nullptr;
@@ -1932,7 +2032,6 @@ __attribute__((noinline, section(".text.late.texevict"))) bool CtrTextures_evict
     evictTile(cache, victimPage, victim);
     return true;
 }
-#line 1880
 
 // Keeps LINEAR_FLOOR_BYTES of linear memory free: cached sound effects go
 // first (as far as audio lets them, see CtrAudioSystem_shedSfx), being quicker
@@ -2079,7 +2178,6 @@ static TEXCACHE_LATE uint64_t texcacheNeeded(const CtrTextureCache* cache, uint3
 // drops the copies it displaces, least worth per KB first. (noipa: so that
 // beginFrame calls it exactly as it called collectWholeRead, `false` and all.)
 void RoomLoad_collect(CtrTextureCache* cache, bool drop); // roomload, z_roomload.c: collectWholeRead and its own
-#line 2059
 static TEXCACHE_LATE __attribute__((noipa)) void texcacheCollectWholeRead(CtrTextureCache* cache, bool drop) {
     RoomLoad_collect(cache, drop);
     if (cache->pageCount > TEXCACHE_PAGES) {
@@ -2231,10 +2329,31 @@ void CtrTextures_beginFrame(CtrTextureCache* cache, uint32_t frame) {
     if (cache->worker != nullptr) collectPacked(cache);
     promotePending(cache);
     if (0 <= cache->recordRoom && frame >= cache->recordUntil) finishRecording(cache, true);
+#if defined(CTRPORT_BOOTFAST) && defined(CTRPORT_STORYFILL)
+    // bootfast (lab, z_bootfast.c): each story frame's fill-in time and tiles, logged at the story room's end.
+    if (cache->fillPending && frame >= cache->fillFrom) {
+        void CtrBootfast_fillFrame(uint32_t frame, uint64_t fillNanos, uint32_t tiles, uint64_t lookNanos);
+        uint64_t l0 = nowNanos();
+        if (frame == cache->fillFrom && cache->runner != nullptr) secondLook(cache);
+        uint64_t f0 = nowNanos();
+        uint32_t t0 = cache->fillTiles;
+        fillWanted(cache);
+        uint64_t f1 = nowNanos();
+        CtrBootfast_fillFrame(frame, f1 - f0, cache->fillTiles >= t0 ? cache->fillTiles - t0 : 0, f0 - l0);
+    }
+#else
     if (cache->fillPending && frame >= cache->fillFrom) {
         if (frame == cache->fillFrom && cache->runner != nullptr) secondLook(cache);
         fillWanted(cache);
     }
+#endif
+#ifdef CTRPORT_STORYFILL
+    // A close gets its own frame, as measured; not another SD operation on the frame that finished filling in.
+    else if (!cache->fillPending) {
+        void CtrBootfast_closeTurn(CtrTextureCache* cache);
+        CtrBootfast_closeTurn(cache);
+    }
+#endif
 }
 
 bool CtrTextures_evictOldest(CtrTextureCache* cache) {
@@ -2325,17 +2444,25 @@ void CtrTextures_ensureTilesBut(CtrTextureCache* cache, CtrPage* page, int32_t t
 // For markSprite: every frame of the sprite is drawn in the first frames.
 #define ALL_FRAMES_NOW (-1)
 
-static void markTpag(CtrTextureCache* cache, int32_t tpagIndex, int32_t depth, bool now) {
+// The page tiles under the part (x, y, w, h) of a texture page item, its texels counted from the item's content's first
+// one (drawSpritePart's offsets: a room tile's source rect less targetX, targetY; the planner's item_tiles(tpag, rect)
+// counts the same tiles), clipped to the content.
+static void markTpagPart(CtrTextureCache* cache, int32_t tpagIndex, int32_t depth, bool now, int32_t x, int32_t y, int32_t w, int32_t h) {
     const DataWin* dw = cache->dataWin;
-    if (0 > tpagIndex || (uint32_t) tpagIndex >= dw->tpag.count) return;
+    if (0 >= w || 0 >= h || 0 > tpagIndex || (uint32_t) tpagIndex >= dw->tpag.count) return;
     const TexturePageItem* tpag = &dw->tpag.items[tpagIndex];
     if (0 > tpag->texturePageId) return;
     CtrPage* page = CtrTextures_acquire(cache, (uint32_t) tpag->texturePageId);
     if (page == nullptr || 0 >= tpag->sourceWidth || 0 >= tpag->sourceHeight) return;
-    int32_t tx0 = tpag->sourceX / page->tileW;
-    int32_t ty0 = tpag->sourceY / page->tileH;
-    int32_t tx1 = (tpag->sourceX + tpag->sourceWidth - 1) / page->tileW;
-    int32_t ty1 = (tpag->sourceY + tpag->sourceHeight - 1) / page->tileH;
+    int64_t x0 = 0 < x ? x : 0, y0 = 0 < y ? y : 0;
+    int64_t x1 = (int64_t) x + w, y1 = (int64_t) y + h;
+    if (x1 > tpag->sourceWidth) x1 = tpag->sourceWidth;
+    if (y1 > tpag->sourceHeight) y1 = tpag->sourceHeight;
+    if (x1 <= x0 || y1 <= y0) return;
+    int32_t tx0 = (tpag->sourceX + (int32_t) x0) / page->tileW;
+    int32_t ty0 = (tpag->sourceY + (int32_t) y0) / page->tileH;
+    int32_t tx1 = (tpag->sourceX + (int32_t) x1 - 1) / page->tileW;
+    int32_t ty1 = (tpag->sourceY + (int32_t) y1 - 1) / page->tileH;
     if (0 > tx0) tx0 = 0;
     if (0 > ty0) ty0 = 0;
     if (tx1 >= page->tilesX) tx1 = page->tilesX - 1;
@@ -2352,6 +2479,21 @@ static void markTpag(CtrTextureCache* cache, int32_t tpagIndex, int32_t depth, b
     if (!now) return;
     if (!page->wantedNow || depth > page->wantDepth) page->wantDepth = depth;
     page->wantedNow = true;
+}
+
+static void markTpag(CtrTextureCache* cache, int32_t tpagIndex, int32_t depth, bool now) {
+    markTpagPart(cache, tpagIndex, depth, now, 0, 0, INT32_MAX, INT32_MAX);
+}
+
+// A room tile's part: its source rect is in the background's bounding rectangle, so less the item's targetX, targetY
+// (renderer.h's Renderer_drawTile clips it to the content and draws from there).
+static void markTpagItemPart(CtrTextureCache* cache, int32_t tpagIndex, int32_t depth, const RoomTile* tile) {
+    const DataWin* dw = cache->dataWin;
+    if (0 > tpagIndex || (uint32_t) tpagIndex >= dw->tpag.count) return;
+    const TexturePageItem* tpag = &dw->tpag.items[tpagIndex];
+    int64_t x = (int64_t) tile->sourceX - tpag->targetX, y = (int64_t) tile->sourceY - tpag->targetY;
+    if (INT32_MIN > x || INT32_MIN > y || (uint32_t) INT32_MAX < tile->width || (uint32_t) INT32_MAX < tile->height) return;
+    markTpagPart(cache, tpagIndex, depth, true, (int32_t) x, (int32_t) y, (int32_t) tile->width, (int32_t) tile->height);
 }
 
 // Marks every frame of the sprite wanted, and frame nowFrame (or all of them)
@@ -2381,11 +2523,17 @@ static void markBackground(CtrTextureCache* cache, int32_t backgroundIndex, int3
     markTpag(cache, dw->bgnd.backgrounds[backgroundIndex].tpagIndex, depth, true);
 }
 
+// A background tile marks only the page tiles under its source rect: a tileset's other parts are never drawn by it, and
+// marking the whole item read them all at the room load (Hotland's first room wanted 12 tiles, not 7,
+// and the door into it held 23-31 vblanks on the Old 2DS, 4-5 without them).
 static void markTiles(CtrTextureCache* cache, const RoomTile* tiles, uint32_t count) {
     if (tiles == nullptr) return;
+    const DataWin* dw = cache->dataWin;
     for (uint32_t i = 0; count > i; i++) {
-        if (tiles[i].useSpriteDefinition) markSprite(cache, tiles[i].backgroundDefinition, tiles[i].tileDepth, ALL_FRAMES_NOW);
-        else markBackground(cache, tiles[i].backgroundDefinition, tiles[i].tileDepth);
+        const RoomTile* tile = &tiles[i];
+        if (tile->useSpriteDefinition) markSprite(cache, tile->backgroundDefinition, tile->tileDepth, ALL_FRAMES_NOW);
+        else if (0 <= tile->backgroundDefinition && (uint32_t) tile->backgroundDefinition < dw->bgnd.count)
+            markTpagItemPart(cache, dw->bgnd.backgrounds[tile->backgroundDefinition].tpagIndex, tile->tileDepth, tile);
     }
 }
 
@@ -2471,7 +2619,7 @@ static bool readsBefore(const CtrPage* a, const CtrPage* b) {
 // page whose read hasn't started yet join it. Where the reader decodes, it
 // also decodes those of pages in RAM. The other frames of animations wait
 // for filling in. Returns how many reads were queued.
-static uint32_t readAhead(CtrTextureCache* cache) {
+static uint32_t readAhead(CtrTextureCache* cache, bool roomChange) {
     if (cache->reader == nullptr) return 0;
     uint32_t* order = malloc(cache->pageCount * sizeof(uint32_t));
     if (order == nullptr) return 0;
@@ -2503,7 +2651,8 @@ static uint32_t readAhead(CtrTextureCache* cache) {
     uint32_t queued = 0;
     for (uint32_t k = 0; count > k; k++) {
         CtrPage* page = &cache->pages[order[k]];
-        bool ok = page->packed != nullptr ? queueDecode(cache, order[k], page, true) : queueRead(cache, order[k], page, true);
+        bool ok = page->packed != nullptr ? queueDecode(cache, order[k], page, true)
+                                          : !readRefused(page, true, roomChange) && queueRead(cache, order[k], page, true, roomChange);
         if (ok) queued++;
     }
     free(order);
@@ -2515,7 +2664,7 @@ static uint32_t readAhead(CtrTextureCache* cache) {
 static void secondLook(CtrTextureCache* cache) {
     uint64_t start = nowNanos();
     markInstances(cache, cache->runner);
-    uint32_t queued = readAhead(cache);
+    uint32_t queued = readAhead(cache, false);
     if (queued > 0) logInfo("Textures: %u more pages to read after the room's first step (%.1f ms)\n", (unsigned) queued, msSince(start));
 }
 
@@ -2531,6 +2680,11 @@ void CtrTextures_prefetchRoom(CtrTextureCache* cache, Runner* runner) {
     cache->readPages = 0;
     cache->readBytes = 0;
     cache->readMs = 0.0;
+#if defined(CTRPORT_STORYFILL) && defined(CTRPORT_FLOWSTREAM_READ)
+    aheadSkipped = 0;
+    uint32_t counts[5];
+    CtrTileReader_takeOrdinaryCounts(counts);
+#endif
     if (0 <= cache->recordRoom) finishRecording(cache, false);
     for (uint32_t i = 0; cache->pageCount > i; i++) {
         CtrPage* page = &cache->pages[i];
@@ -2559,7 +2713,7 @@ void CtrTextures_prefetchRoom(CtrTextureCache* cache, Runner* runner) {
         tiles += missing;
     }
     double markMs = msSince(start);
-    uint32_t reading = tiles > 0 ? readAhead(cache) : 0;
+    uint32_t reading = tiles > 0 ? readAhead(cache, true) : 0;
     // Filling starts once the room's first step has run, with what has been
     // read by then; the first frame draws (and loads) what it shows.
     cache->runner = runner;
@@ -2588,7 +2742,7 @@ void CtrTextures_logStats(CtrTextureCache* cache) {
         tiles += cache->pages[i].residentTiles;
         if (cache->pages[i].packed != nullptr) packed++;
     }
-    logInfo("Textures: %u tiles of %u/%u pages resident, %.1f of %.1f MB; %u packed in RAM, %.1f of %.1f MB; %u cached; loads: %u RAM (%u tiles, "
+    TILE_STATS_LOG("Textures: %u tiles of %u/%u pages resident, %.1f of %.1f MB; %u packed in RAM, %.1f of %.1f MB; %u cached; loads: %u RAM (%u tiles, "
             "avg %.1f ms), %u read ahead (%u tiles, avg %.1f ms), %u SD (%u tiles, avg %.0f ms), %u image (%u tiles, avg %.0f ms); %u tiles decoded "
             "ahead; %u evictions\n",
             tiles, pages, cache->pageCount, megabytes(cache->residentBytes), megabytes(cache->budgetBytes), packed, megabytes(cache->packedBytes),
@@ -2644,7 +2798,7 @@ TEXCACHE_LATE void CtrTextures_logPackedSet(const CtrTextureCache* cache, const 
 // (markSprite, loadRequestedFrom) and repeats the one-line helpers instead of calling them.
 #define ROOMLOAD_TEX_LATE __attribute__((noinline, section(".text.late.roomload")))
 // A cache file page starts only if its estimated time fits in what is left of the budget: a fixed cost (the open, the
-// seeks, waiting behind the tile reader) plus a cost per KB, from Old and New measurements of 2026-10-20.
+// seeks, waiting behind the tile reader) plus a cost per KB, from Old and New measurements.
 // A tile whose place in the packed file isn't known yet counts as ROOMLOAD_FILE_TILE_BYTES.
 #define ROOMLOAD_FILE_FIXED_NANOS (45ull * 1000000ull)
 #define ROOMLOAD_FILE_NANOS_PER_KB 1000000ull
@@ -2851,7 +3005,12 @@ ROOMLOAD_TEX_LATE void CtrTextures_roomLoadFinish(CtrTextureCache* cache, uint64
     for (int32_t i = 0; CTR_OPEN_FILES > i; i++) kept[i] = cache->files[i];
     CTR_TRACE_ROOMLOAD(true);
     rlfPasses(cache, deadline, nowTiles, otherTiles);
+#ifdef CTRPORT_STORYFILL
+    uint64_t CtrBootfast_fontDeadline(uint64_t deadline); // storyfill (z_bootfast.c): the story room's font pages' time
+    roomLoadFonts(cache, CtrBootfast_fontDeadline(deadline));
+#else
     roomLoadFonts(cache, deadline);
+#endif
     rlAheadTakeBack(cache);
     CTR_TRACE_ROOMLOAD(false);
     for (int32_t i = 0; CTR_OPEN_FILES > i; i++) {
@@ -3146,7 +3305,7 @@ ROOMLOAD_TEX_LATE static void rlEvictForFirstFrame(CtrTextureCache* cache, uint3
     }
 }
 
-// hammer601 (2026-10-22). A page whose cache file wasn't ready (a
+// A page whose cache file wasn't ready (a
 // preparation skipped with B, or a cache folder whose "complete" marker
 // outlived its page files) used to be decoded from its image at most once in
 // 60 frames. A tile it lost in between (an extra the budget had no room for,
@@ -3158,20 +3317,7 @@ ROOMLOAD_TEX_LATE static void rlEvictForFirstFrame(CtrTextureCache* cache, uint3
 // a tile decodes its page again, costing a stall instead (docs/3ds-hardware.md,
 // "A draw skipped its tile while the page waited to be decoded again").
 //
-// loadRequestedFrom's interval check went, which left it shorter. It keeps its
-// slot, so that nothing after it moves: the padding is a later subsection of
-// its own section, after its code and literal pool, outside its symbol size
-// (as smartEmitSlot's in ctr_renderer.c). The check was 104 bytes on all
-// four release targets (DELTARUNE and UNDERTALE, New and Old; nm -S).
-#if defined(__3DS__) && defined(NDEBUG) && !defined(CTRPORT_RENDER_TIMING)
-#define HAMMER601_TEX_SLOT_PAD 104
-#define HAMMER601_STR2(x) #x
-#define HAMMER601_STR(x) HAMMER601_STR2(x)
-static void __attribute__((used, noinline, section(".text.late.hammer601"))) hammer601TexSlot(void) {
-    __asm__(".pushsection .text.loadRequestedFrom, 1\n.space " HAMMER601_STR(HAMMER601_TEX_SLOT_PAD) "\n.popsection");
-}
-#endif
-#include "ctr_textures_oomport_slots.inc"
+// loadRequestedFrom's interval check is gone.
 
 #define UTFLOWEY_TEXT __attribute__((noinline, section(".text.late.utflowey")))
 UTFLOWEY_TEXT static bool rlSwapFit(CtrTextureCache* cache, uint32_t needed, uint64_t keep);
@@ -3269,6 +3415,39 @@ UTFLOWEY_TEXT static bool rlfFromRam(const CtrPage* page, bool readDone) {
     }
     return true;
 }
+#if defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS)
+// newgame speculative pages (UNDERTALE Old): in the no-save boot's
+// preload, a page whose layout z_newgame.c's probe took from its cache file's header (ngProbe) loads its requested tiles
+// from that file only. A tile that fails its check or doesn't unpack, a file that can't be opened (too many files open)
+// or read, or no memory gives the page up as it is: no image decode, no file removed, no failed state (only an
+// allocation's own retry wait, which z_newgame.c gives back). The tiles checked and installed before it stay; the
+// rest load at the room's own load or first draw, through loadRequestedFrom and its recovery, as without the preload.
+// CtrTextures_speculativePages(pages, bit) names the pages (pages[pageId] & bit) for the room load calls that follow;
+// (nullptr, 0) ends it. Code and state in z_newgame.c's late sections (.text_newgame, .bss_newgame).
+#define RLF_SPEC_TEXT __attribute__((noinline, section(".text_newgame")))
+static const uint8_t* rlfSpecPages __attribute__((section(".bss_newgame,\"aw\",%nobits @")));
+static uint8_t rlfSpecBit __attribute__((section(".bss_newgame,\"aw\",%nobits @")));
+
+void CtrTextures_speculativePages(const uint8_t* pages, uint8_t bit) RLF_SPEC_TEXT;
+void CtrTextures_speculativePages(const uint8_t* pages, uint8_t bit) {
+    rlfSpecPages = pages;
+    rlfSpecBit = bit;
+}
+
+RLF_SPEC_TEXT static void rlfLoadSpeculative(CtrTextureCache* cache, uint32_t pageId, CtrPage* page) {
+    if (anyRequestedMissing(page) && page->packInfo && page->packed == nullptr && page->read == nullptr &&
+        page->cacheFile == CTR_CACHE_FILE_VALID) {
+        uint32_t loaded = 0;
+        uint32_t bytesRead = 0;
+        memset(&loadSteps, 0, sizeof(loadSteps));
+        uint64_t start = nowNanos();
+        LoadResult result = loadFromFile(cache, pageId, page, &loaded, &bytesRead);
+        if (loaded > 0) countLoad(&cache->fromFile, loaded, msSince(start));
+        if (result == LOAD_OK) page->fileLoads++;
+    }
+    clearRequested(page);
+}
+#endif
 
 UTFLOWEY_TEXT static uint32_t rlfPassesBody(CtrTextureCache* cache, uint64_t deadline, uint32_t* nowTiles, uint32_t* otherTiles) {
     bool full = false;
@@ -3358,6 +3537,10 @@ UTFLOWEY_TEXT static uint32_t rlfPassesBody(CtrTextureCache* cache, uint64_t dea
             bool wasFilling = cache->filling;
             cache->filling = wasFilling || pass > 0;
             cache->busyPage = page;
+#if defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS)
+            if (rlfSpecPages != nullptr && (rlfSpecPages[pageId] & rlfSpecBit) != 0) rlfLoadSpeculative(cache, pageId, page);
+            else
+#endif
             loadRequestedFrom(cache, pageId, page);
             cache->busyPage = nullptr;
             cache->filling = wasFilling;
@@ -3381,7 +3564,7 @@ UTFLOWEY_TEXT static void rlfPasses(CtrTextureCache* cache, uint64_t deadline, u
     rlSwapEnd(cache);
 }
 
-// ===[ The tile reader's game-thread reads use the game thread's open files (change utstall, item 8 step 1) ]===
+// ===[ The tile reader's game-thread reads use the game thread's open files ]===
 
 // Late code. CtrTileReader_wait's wrap (ctr_tile_reader.c) has the game thread perform queued reads with the files
 // cacheFile keeps open; this --wrap of CtrTileReader_start notes whose files they are: CtrTextures_init starts the
@@ -3405,6 +3588,24 @@ FILE* CtrTextures_readerGameFile(uint32_t pageId) UTSTALL8_TEXT;
 FILE* CtrTextures_readerGameFile(uint32_t pageId) {
     return cacheFile(readerGameCache, pageId);
 }
+
+#if defined(CTRPORT_STORYFILL) && defined(CTRPORT_FLOWSTREAM_READ)
+// The room change is over (main.c, as the room load returns, before the door's handoff ends; UNDERTALE Old):
+// the game's cache's room-change read-ahead still queued or reading is released (a queued one leaves the
+// queue, one being read stops before its next piece or, not opened yet, never opens), so none of its heapTake-floor
+// reads runs on into play; finished ones keep their bytes for fill-in, which gives them back when it ends
+// (releaseFillReads).
+void CtrTextures_roomChangeEnded(void) UTSTALL8_TEXT;
+void CtrTextures_roomChangeEnded(void) {
+    CtrTextureCache* cache = readerGameCache;
+    if (cache == nullptr) return;
+    for (uint32_t i = 0; cache->pageCount > i; i++) {
+        CtrPage* page = &cache->pages[i];
+        if (page->read != nullptr && page->read->ordinaryPage == CTR_READ_ROOM_CHANGE && !CtrTileReader_finished(cache->reader, page->read))
+            releaseRead(cache, page);
+    }
+}
+#endif
 
 // A late entry to the original eviction body, retaining that body's local
 // symbol, bytes and callers. No duplicate mirror/deferred-free implementation.
@@ -3455,7 +3656,8 @@ UTOLD_DTM_TEXT static void utoldDtmWrite(CtrTileReader* stopping) {
     void (*save)(CtrTextureCache*) = saveRoomMemory;
     __asm__("" : "+r"(save));
     if (cache != nullptr) save(cache);
-    CtrTileReader_stop(stopping);
+    extern void CtrStoryEntry_stopReader(CtrTileReader* reader);
+    CtrStoryEntry_stopReader(stopping);
     if (cache != nullptr) logInfo(utoldDtmLog, (unsigned) ((uint32_t) osGetTime() - start));
 }
 #endif
@@ -3483,14 +3685,6 @@ __attribute__((noinline, section(".text.btlentry_late"))) bool CtrTextures_btlen
     }
     return btlentryInstallTile(cache, page, &page->tiles[t], CtrTileReader_tileData(page->read, t)) == LOAD_OK;
 }
-
-// btlentry round 4: a resident tile evicted as the cache's own eviction does (evictTile; the caller picks only tiles
-// last drawn before the encounter and idle longer than CTR_THRASH_FRAMES, never one of the battle's set), by its
-// assembler name.
-__attribute__((noinline, section(".text.btlentry_late"))) void CtrTextures_btlentryEvict(CtrTextureCache* cache, CtrPage* page, CtrTile* tile) {
-    extern void btlentryEvictTile(CtrTextureCache*, CtrPage*, CtrTile*) __asm__("evictTile");
-    btlentryEvictTile(cache, page, tile);
-}
 #endif
 
 #if defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS)
@@ -3512,7 +3706,13 @@ const uint8_t* RoomPlan_utstallPlan(const CtrTextureCache* cache);
 static const char ofClosedLog[] __attribute__((aligned(4), section(".rodata.omegaflowey_in_text"))) =
     "Files: %u kept-open texture files closed after the room load (%u kept for planned tiles)\n\0\0\0\0"; // NULs after: a phase pad
 __attribute__((noinline, optimize("Os"), section(".text.omegaflowey_late"))) void CtrTextures_roomLoadedOld(CtrTextureCache* cache, Runner* runner) {
+#ifdef CTRPORT_BOOTFAST
+    uint64_t bf0 = nowNanos(); // bootfast A4 (lab): the prefetch's and the closes' time, logged below
     CtrRoomload_prefetchRoom(cache, runner);
+    uint64_t bf1 = nowNanos();
+#else
+    CtrRoomload_prefetchRoom(cache, runner);
+#endif
     const uint8_t* plan = RoomPlan_utstallPlan(cache);
     uint32_t room = runner != nullptr ? (uint32_t) runner->currentRoomIndex : UINT32_MAX;
     uint32_t closed = 0, kept = 0;
@@ -3545,9 +3745,13 @@ __attribute__((noinline, optimize("Os"), section(".text.omegaflowey_late"))) voi
         closed++;
     }
     if (closed + kept > 0) logInfo(ofClosedLog, (unsigned) closed, (unsigned) kept);
-} __asm__(".pushsection .text.omegaflowey_late, 1\n.space 12\n.popsection"); // phase pad (c26rev R108): what follows keeps its 32 B phase
+#ifdef CTRPORT_BOOTFAST
+    logInfo("bootfast room loaded: prefetch %.1f ms, kept-open closes %.1f ms (%u closed)\n", (double) (bf1 - bf0) / 1e6,
+            (double) (nowNanos() - bf1) / 1e6, (unsigned) closed);
 #endif
-// ===[ change racefix (2026-11-01): a damaged page's deletion reaches the background worker ]===
+}
+#endif
+// ===[ A damaged page's deletion reaches the background worker ]===
 
 // distrustPack deletes the damaged page's file and the complete marker; this --wrap tells the cache's worker first
 // (ctr_texture_pack.c's end), so it can't write the marker again after the deletion. readerGameCache is the game's
@@ -3633,8 +3837,8 @@ __attribute__((noinline, noipa, section(".text_sfxshed"))) void CtrTextures_shed
 // nopromo, z_freebies.c, stops promotions), so a font's first glyph tile in a room comes from the SD card in play: o2ds
 // 45-54 ms frames at Sans's first line (room 158) and the bag menu (room 163), and a card read at Papyrus's first line
 // (room 81). Azahar's draws there read one tile each, the one that holds the glyph
-// sheet of fnt_comicsans and of fnt_papyrus (page 19) and of fnt_small (page 18): about 23 KB packed (placedrule
-// section 13). Here, at a room load's end, the packed bytes of the tiles that hold elFonts' sheets are read from their
+// sheet of fnt_comicsans and of fnt_papyrus (page 19) and of fnt_small (page 18): about 23 KB packed.
+// Here, at a room load's end, the packed bytes of the tiles that hold elFonts' sheets are read from their
 // page's cache file into the heap, at most ENTRYLOAD_TILE_MAX of payload in all, each checked against the page's tile
 // table. ENTRYLOAD_TILE_HEAP is a nominal admission reserve, not a heap floor: a tile is read only if the heap reports
 // that much free besides its size, before the file is opened, and the chunk header, stdio's work and other threads'
@@ -3808,13 +4012,18 @@ void __wrap_CtrTextures_ensureTiles(CtrTextureCache* cache, CtrPage* page, int32
 void CtrEntryload_roomLoadFinish(CtrTextureCache* cache, uint64_t deadline, uint32_t* nowTiles, uint32_t* otherTiles) {
     CtrTextures_roomLoadFinish(cache, deadline, nowTiles, otherTiles);
 #if defined(CTRPORT_ENTRYLOAD_TILES)
+#ifdef CTRPORT_STORYFILL
+    uint64_t CtrBootfast_fontDeadline(uint64_t deadline); // storyfill (z_bootfast.c): the story room's font pages' time
+    elKeepTiles(cache, CtrBootfast_fontDeadline(deadline));
+#else
     elKeepTiles(cache, deadline);
+#endif
 #endif
 }
 #endif
 
 #if defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS)
-// closehand (change loadclass 12a, 11-08; UNDERTALE Old): CtrTextures_roomLoadedOld's close of a kept-open texture file
+// closehand (UNDERTALE Old): CtrTextures_roomLoadedOld's close of a kept-open texture file
 // goes to the game cache's tile reader (ctr_tile_reader.c's end), which closes it once no read is queued, or here at
 // once if the reader can't take it. One argument, as fclose, so the call in the frozen body changes only its target.
 __attribute__((noinline, section(".text_closehand"))) void CtrTextures_closehandFile(FILE* f) {
@@ -3829,5 +4038,112 @@ static bool fightpixLoadImageRow(void* user, const CtrPageLayout* layout, int32_
 static bool fightpixLoadImageRow(void* user, const CtrPageLayout* layout, int32_t ty, const uint8_t* rows) {
     CtrPack_promoteMeterRow((CtrPageLayout*) layout, ty, rows);
     return loadImageRow(user, layout, ty, rows);
+}
+#endif
+#ifdef CTRPORT_STORYFILL
+// storyfill (z_bootfast.c): one cache file the story room's fill-in left open is closed (handed to the tile reader when
+// it can take it, as CtrTextures_roomLoadedOld does), if no missing wanted tile of its page needs it. False once none
+// is left.
+bool CtrBootfast_closeOneFile(CtrTextureCache* cache) {
+    for (int32_t i = 0; CTR_OPEN_FILES > i; i++) {
+        if (cache->files[i] == nullptr || cache->filePages[i] >= cache->pageCount) continue;
+        const CtrPage* page = &cache->pages[cache->filePages[i]];
+        bool needed = page->packed == nullptr && !page->layoutKnown;
+        for (int32_t t = 0; !needed && page->packed == nullptr && page->tilesX * page->tilesY > t; t++) {
+            const CtrTile* tile = &page->tiles[t];
+            needed = tile->wanted && !tile->valid && (!page->formatsKnown || tile->format != CTR_TILE_EMPTY);
+        }
+        if (needed) continue;
+        CtrTextures_closehandFile(cache->files[i]);
+        cache->files[i] = nullptr;
+        return true;
+    }
+    return false;
+}
+#endif
+
+#ifdef CTRPORT_STORYFILL
+// Quick ahead's table read (z_btlentry.c's end), put in as loadPackInfo and loadFromRead put in a header read from
+// the page's cache file: the grid as setLayout gives it, then takeView (the table, and the image's blob freed), and
+// the file then counts as valid. Called under z_btlentry.c's qa.heap with relief off, which admitted the tile array.
+// The array is allocated first, and not with setLayout's safeCalloc (which stops the game): if the heap's free space
+// is in pieces too small for it, false, with the page, its blob and its file left exactly as they were.
+__attribute__((noinline, section(".text_quickahead"))) bool CtrTextures_quickTable(CtrTextureCache* cache, uint32_t pageId,
+                                                                                const CtrPackView* view) {
+    CtrPage* page = &cache->pages[pageId];
+    const CtrPageLayout* layout = &view->layout;
+    if (page->layoutKnown || page->packInfo) return false;
+    CtrTile* tiles = calloc((size_t) layout->tilesX * (size_t) layout->tilesY, sizeof(CtrTile));
+    if (tiles == nullptr) return false;
+    page->width = layout->width;
+    page->height = layout->height;
+    page->tileW = layout->tileW;
+    page->tileH = layout->tileH;
+    page->tilesX = layout->tilesX;
+    page->tilesY = layout->tilesY;
+    page->tiles = tiles;
+    page->layoutKnown = true;
+    takeView(cache, pageId, page, view); // the same grid: true
+    page->cacheFile = CTR_CACHE_FILE_VALID;
+    return true;
+}
+#endif
+
+#if defined(CTRPORT_STORYFILL) && defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS)
+// quickslot: whether a plan scene of the room has a tile of the page: any (any), else
+// one that isn't resident or is in a keep scene (CtrTextures_roomLoadedOld's `planned`, for a page with a grid).
+static __attribute__((noinline, section(".text_quickahead"))) bool quickslotPlanned(const CtrTextureCache* cache, const uint8_t* plan,
+                                                                                    uint32_t room, uint32_t pageId, bool any) {
+    const CtrPage* page = &cache->pages[pageId];
+    size_t at = sizeof(RoomPlanHeader);
+    for (uint32_t s = 0; ((const RoomPlanHeader*) plan)->sceneCount > s; s++) {
+        const RoomPlanScene* scene = (const RoomPlanScene*) (plan + at);
+        const uint32_t* tiles = (const uint32_t*) (scene + 1);
+        for (uint32_t k = 0; scene->room == room && scene->tileCount > k; k++) {
+            if (ROOM_TILE_PAGE(tiles[k]) != pageId) continue;
+            int32_t t = ROOM_TILE_INDEX(tiles[k]);
+            if (any || (page->tilesX * page->tilesY > t && (scene->sub == 0xFFFE || !page->tiles[t].valid) &&
+                        (!page->formatsKnown || page->tiles[t].format != CTR_TILE_EMPTY)))
+                return true;
+        }
+        at += RoomPlan_sceneSize(scene);
+    }
+    return false;
+}
+
+// quickslot: quick ahead's first table read of an arm (z_btlentry.c's qtStep) with the card's open allowance full
+// (CtrOpenFiles_mayKeep false), which would refuse the read's own open on the thread. At most one kept-open cache
+// file goes to the tile reader to close (CtrTileReader_takeToClose), which it does before that read's own check. Only
+// a file nothing ahead needs: its page not being read (no read of it, not the whole read, not the page being
+// loaded), with a grid and no wanted tile that isn't resident, and no tile of this room's plan scenes that isn't
+// resident and none in its keep scene (CtrTextures_roomLoadedOld's tests, which close it at the next room load), and
+// no tile at all in the destination's scenes (the quick scene among them). Of those, the one used longest ago. Not
+// taken: the cache left exactly as it was, nothing closed here. On the game thread, the files' only user. True when
+// one was handed.
+__attribute__((noinline, section(".text_quickahead"))) bool CtrTextures_quickSlot(CtrTextureCache* cache, int32_t dest) {
+    const uint8_t* plan = RoomPlan_utstallPlan(cache);
+    if (plan == nullptr || cache->reader == nullptr || cache->runner == nullptr || CtrOpenFiles_mayKeep()) return false;
+    uint32_t room = (uint32_t) cache->runner->currentRoomIndex;
+    uint32_t whole = cache->wholeRead != nullptr ? cache->wholeRead->pageId : UINT32_MAX;
+    int32_t pick = -1;
+    for (int32_t i = 0; CTR_OPEN_FILES > i; i++) {
+        if (cache->files[i] == nullptr || cache->filePages[i] >= cache->pageCount) continue;
+        if (0 <= pick && cache->fileUsed[i] >= cache->fileUsed[pick]) continue;
+        uint32_t id = cache->filePages[i];
+        const CtrPage* page = &cache->pages[id];
+        if (page->read != nullptr || id == whole || page == cache->busyPage) continue;
+        bool needed = page->packed == nullptr && !page->layoutKnown;
+        for (int32_t t = 0; !needed && page->packed == nullptr && page->tilesX * page->tilesY > t; t++) {
+            const CtrTile* tile = &page->tiles[t];
+            needed = tile->wanted && !tile->valid && (!page->formatsKnown || tile->format != CTR_TILE_EMPTY);
+        }
+        if (needed || (page->packed == nullptr && quickslotPlanned(cache, plan, room, id, false)) ||
+            (0 <= dest && quickslotPlanned(cache, plan, (uint32_t) dest, id, true)))
+            continue;
+        pick = i;
+    }
+    if (0 > pick || !CtrTileReader_takeToClose(cache->reader, cache->files[pick])) return false;
+    cache->files[pick] = nullptr;
+    return true;
 }
 #endif

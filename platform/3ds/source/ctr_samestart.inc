@@ -1,5 +1,5 @@
-// samestart (change audiomain, 11-15, from maintainer's Old 3DS report of the SOUL's battle-entry sound playing twice, "one
-// started slightly after the other"; included at ctr_audio_system.c's end, UNDERTALE only): two plays of one sound in
+// samestart (on an Old 3DS the SOUL's battle-entry sound played twice, one play starting slightly after the
+// other; included at ctr_audio_system.c's end, UNDERTALE only): two plays of one sound in
 // one game step sound as one.
 //
 // UNDERTALE plays some sounds twice in one step (the SOUL's entry plays its sound, then plays it again in the same
@@ -13,13 +13,13 @@
 // and at the first piece of a sound (game thread, segment 0 from its start, nothing played or queued before it) the
 // DSP publications so far (sameStart.pass) are noted for its voice. A publication is libctru's ndspiUpdateChn, which
 // the NDSP thread runs after the frame callback: it sends each channel's queued buffers to the DSP, channel by
-// channel, each under that channel's lock. It is wrapped too (r4, review c26rev7 SS-1): when uta runs, it runs under
+// channel, each under that channel's lock. It is wrapped too: when uta runs, it runs under
 // utaLock and counts itself there. The game thread holds utaLock from the count to the add, so no publication is under
 // way or can start in between, and a piece added while the count reads N goes to the DSP in publication N + 1, on any
-// core and whatever else holds a channel lock. (r1-r3 counted frame callbacks (utaCb): the callback takes utaLock
+// core and whatever else holds a channel lock. (Counting frame callbacks (utaCb) fails: the callback takes utaLock
 // before the publication but drops it before libctru sends anything, so an add could land between the two, and a
-// publication blocked on a channel lock that a decode thread holds (New: core 2; Old: core 1) let the game thread add
-// both plays meanwhile; then the count said one frame apart for two buffers sent together, or the same for two sent
+// publication blocked on a channel lock that a decode thread holds (New: core 2; Old: core 1) lets the game thread add
+// both plays meanwhile; then the count says one frame apart for two buffers sent together, or the same for two sent
 // apart.) Lock order: the NDSP thread already takes channel locks under utaLock (the callback's feed adds), and no
 // thread takes utaLock while it holds a channel lock (only libctru's ndspChn* functions hold one, and they call no code
 // of this port's), so the wrap adds no new order.
@@ -33,7 +33,7 @@
 // Any doubt is a plain add (as before): another thread, no record, a different sound, start, rate or pitch, a paused
 // or suspended voice, a loop, the first voice's sound done, or fewer than a DSP frame of the sound left after the
 // shift. A third play lines up with the first (a shifted voice keeps the first's count).
-// Room loads (r5, review c26rev7 SS-2): play-through (ctr_loadaudio_mix.inc ptHeld, ptPhysPaused) pauses on the
+// Room loads: play-through (ctr_loadaudio_mix.inc ptHeld, ptPhysPaused) pauses on the
 // channel, not in the voice or uta flags, every sound started inside an open room-change window, until the window
 // closes; then ptDspCallback unpauses them all in one callback, so they start together from sample 0. Publications
 // in between are no progress for such a voice. So a first piece on a held channel is a plain add and leaves no
@@ -43,7 +43,7 @@
 // holds are for stream contexts' channels.)
 // UNDERTALE Old's packed ADPCM sounds are decoded per piece (ctr_adpcm_sfx_pieces.inc): the piece is decoded again
 // from the shifted start into its own slot (adRead, then adFlush); a failed decode puts the original piece back.
-// Code placed per model through ctr_place.h's UT_COLD_TEXT (lead 11-15: late text is the scarcest region): UNDERTALE
+// Code placed per model through ctr_place.h's UT_COLD_TEXT (late text is the scarcest region): UNDERTALE
 // Old, the AAC text slot's last tenant (.aacout.text.samestart); New, an appended late section (.text_samestart).
 // State 292 B late bss (.bss.samestart_late, carved from sdmigrate's placeholder, z_sdmigrate.c SM_CARVE_SAMESTART).
 // The uta statics are reached through address words loaded inside the functions, and uta's and adpcm's functions by
@@ -162,7 +162,7 @@ SAMESTART_CODE static void sameStartPiece(int p, ndspWaveBuf* w) {
     Voice* v = &ca->voices[id];
     Runner* runner = CtrHeldslow_liveRunner();
     if (v->kind != VOICE_SFX || v->sfx == NULL || c->seg[0].mirror != &v->wb[0] || runner == NULL) return;
-    if (sameStartPtHeld(p)) { // r5 (c26rev7 SS-2): held for the room load, it starts at the window's close
+    if (sameStartPtHeld(p)) { // held for the room load, it starts at the window's close
         sameStartRecs[id].instanceId = 0; // no record: no later play lines up with it
         return;
     }

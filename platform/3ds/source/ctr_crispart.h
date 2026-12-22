@@ -30,6 +30,24 @@ typedef struct {
 
 bool Crispart_check(const uint8_t* data, uint32_t size, const char* digest, const char* part,
                    uint32_t dataBytes, uint32_t gameId, uint64_t timestamp);
+// UNDERTALE's fixed HUD approval, bound to the loaded sprite/frame metadata before admission or drawing.
+#define CA_HUD_COUNT 34u // tools/analysis/crispart_pack.py EXPECTED_UT
+struct DataWin;
+bool Crispart_checkHud(const uint8_t* data, uint32_t size, const char* part, uint32_t dataBytes,
+                       uint32_t gameId, uint64_t timestamp, const struct DataWin* dw);
+
+// Exact, sparse TPAG membership shared by the fold and all Neon-X admission sites. Zero means ordinary art.
+extern uint8_t* CtrSc_stArtMap;
+extern uint32_t CtrSc_stArtMapCount;
+static inline __attribute__((always_inline)) bool CtrSc_stArtHas(int32_t item) {
+    return (uint32_t) item < CtrSc_stArtMapCount && CtrSc_stArtMap[item] != 0;
+}
+// Whether smalltext draws the sprite from the battle buttons' atlas (Smalltext_artDraw's test before its view's): a frame in the
+// pack, the HUD key (crisp_ut_hud, keys bit CA_HUD_KEY) on, upright at scale 1. keys: smalltext's (CtrSc_stKeys).
+#define CA_HUD_KEY 3u
+static inline __attribute__((always_inline)) bool CtrSc_stArtActs(uint32_t keys, int32_t item, float xs, float ys, float ang) {
+    return CtrSc_stArtHas(item) && (keys >> CA_HUD_KEY & 1u) != 0 && xs == 1.0f && ys == 1.0f && ang == 0.0f;
+}
 // Validated pack only; texels is a zeroed CA_ATLAS_WIDTH x padded-height RGBA8 GPU texture.
 void Crispart_writeAtlas(uint32_t* texels, const uint8_t* data);
 #endif

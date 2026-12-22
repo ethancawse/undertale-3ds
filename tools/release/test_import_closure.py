@@ -1,6 +1,5 @@
 """Synthetic closure fixtures. The checker never imports the source being inspected."""
 from pathlib import Path
-import posixpath
 import re
 import subprocess
 import sys
@@ -10,62 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import import_closure as gate
-
-
-def build_driver_scripts(read):
-    """Inventory repository script paths and recursively sourced shell files without executing Bash."""
-    driver = 'platform/3ds/build.sh'
-    here = posixpath.dirname(driver)  # build.sh sets $here; its sourced helpers inherit it.
-    external_sources = {
-        '/etc/profile.d/devkit-env.sh': 'Installed by devkitPro; supplied by the build toolchain, not the kit.',
-    }
-    scripts, visited = set(), set()
-
-    def resolve(operand, owner):
-        operand = operand.strip('\"\'')
-        for prefix, base in (('$repo/', ''), ('${repo}/', ''), ('$here/', here + '/'), ('${here}/', here + '/')):
-            if operand.startswith(prefix):
-                operand = base + operand[len(prefix):]
-                break
-        assert '$' not in operand, (owner, 'Unresolved script path; resolve or document its scope', operand)
-        path = posixpath.normpath(operand)
-        assert not path.startswith(('/', '../')), (owner, 'Script path outside repository', operand)
-        return path
-
-    def scan(owner):
-        if owner in visited:
-            return
-        visited.add(owner)
-        active = '\n'.join(line for line in read(owner).splitlines() if not line.lstrip().startswith('#'))
-        active = re.sub(r'''("(?:\\.|[^"\\])*"|'[^']*')|(?<!\S)#[^\n]*''',
-                        lambda match: match[1] or '', active)  # Preserve quoted # characters.
-        active = active.replace('""', '')  # Adjacent quoted segments are one shell word.
-        # Bash joins a quoted variable and the following /suffix into one operand.
-        active = re.sub(r'"(\$[^"\n]+)"(?=/)', r'\1', active)
-
-        def cover(match):
-            scripts.add(resolve(match[0], owner))
-            return ' ' * len(match[0])
-
-        # Inspect variable-rooted operands first, before a literal suffix could hide their indirection.
-        uncovered = re.sub(r'\$(?:\{[^}\n]+\}|[A-Za-z_]\w*)[A-Za-z0-9_./${}-]*\.(?:py|sh)\b', cover, active)
-        uncovered = re.sub(r'(?<![/\w${}.-])(?:tools|platform)/[A-Za-z0-9_./-]+\.(?:py|sh)', cover, uncovered)
-        for external in external_sources:
-            uncovered = re.sub(r'(?<![/\w${}.-])' + re.escape(external) + r'(?![/\w${}.-])',
-                               lambda match: ' ' * len(match[0]), uncovered)
-        # Any script name outside a resolved path fails, regardless of command or its position.
-        bare = re.findall(r'\b\w[\w.-]*\.(?:py|sh)\b', uncovered)
-        assert not bare, (owner, 'Unresolved bare script path; use $repo/ or $here/', bare)
-        for operand in re.findall(r'(?:^|[;&])\s*(?:(?:then|do)\s+)?(?:source|\.)[ \t]+'
-                                  r'("[^"]+"|\'[^\']+\'|[^\s;&]+)', active, re.M):
-            if operand.strip('\"\'') in external_sources:
-                continue
-            sourced = resolve(operand, owner)
-            scripts.add(sourced)  # Sourced files need not have .sh extensions.
-            scan(sourced)
-
-    scan(driver)
-    return scripts
+from import_closure import build_driver_scripts
 
 
 class Source:
@@ -92,6 +36,18 @@ class FilesystemSource:
 
 
 class ClosureTests(unittest.TestCase):
+    def test_composed_archive_policy_helper_is_optional_only_at_the_test_edge(self):
+        test = 'tools/release/test_check_release.py'
+        helper = 'tools/release/composed_source.py'
+        dependency = 'tools/release/projection_fixture.py'
+        files = {test: 'def verify_archive_pin():\n    import composed_source\n',
+                 helper: 'import projection_fixture\n', dependency: ''}
+        self.assertEqual(self.audit(files, exported=[test], entries=())['missing'], [])
+        archive = self.audit(files, exported=[test, helper], entries=())
+        self.assertEqual([row['path'] for row in archive['missing']], [dependency])
+        required = self.audit(files, exported=[test], entries=[helper])
+        self.assertIn(helper, [row['path'] for row in required['missing']])
+
     def test_every_listed_python_file_is_a_root_including_function_imports(self):
         files = {'tools/listed_test.py': 'def deferred():\n    import unlisted\n',
                  'tools/unlisted.py': 'raise RuntimeError("static check must not execute input")\n'}
@@ -168,6 +124,83 @@ class ClosureTests(unittest.TestCase):
         result = self.audit(files, exported=['tools/start.py', 'tools/helpers/first.py'])
         self.assertEqual([row['path'] for row in result['missing']], ['tools/helpers/second.py'])
         self.assertEqual(len(result['python_modules']), 3)
+
+    def test_path_slice_assignment_extend_and_augmented_add_are_searched(self):
+        # builderdrop: test_builder_devkitpro_location.py's sys.path[:0] = [...] hid its builder imports from the walk.
+        for form in ('sys.path[:0] = [str(HERE), str(HERE / "helpers")]', 'sys.path.extend([str(HERE / "helpers")])',
+                     'sys.path += [str(HERE / "helpers")]'):
+            with self.subTest(form=form):
+                header = 'from pathlib import Path\nimport sys\nHERE = Path(__file__).resolve().parent\n'
+                files = {'tools/start.py': header + form + '\nimport first', 'tools/helpers/first.py': ''}
+                result = self.audit(files, exported=['tools/start.py'], entries=())
+                self.assertEqual([row['path'] for row in result['missing']], ['tools/helpers/first.py'])
+
+    def test_a_dynamic_path_entry_hides_no_known_one_and_is_refused(self):
+        # One dynamic element used to discard the whole list, so an omitted builder import passed.
+        header = 'import os, sys\nfrom pathlib import Path\nHERE = Path(__file__).resolve().parent\n'
+        dynamic = 'os.environ.get("EXTRA_PLUGIN_DIR", "/tmp")'
+        for form in ('sys.path[:0] = [str(HERE / "builder"), %s]', 'sys.path.extend([str(HERE / "builder"), %s])',
+                     'sys.path += [str(HERE / "builder"), %s]', 'sys.path.insert(0, %s)\nsys.path.insert(0, '
+                     'str(HERE / "builder"))'):
+            with self.subTest(form=form):
+                files = {'tools/release/start.py': header + form % dynamic + '\nfrom toolchain import candidate_roots',
+                         'tools/release/builder/toolchain.py': ''}
+                result = self.audit(files, exported=['tools/release/start.py'], entries=())
+                imported = 5 + form.count('\n')  # the dynamic entry is always on line 4, after the 3-line header
+                self.assertEqual([(row['path'], row['required_by']) for row in result['missing']], [
+                    ('tools/release/builder/toolchain.py', 'tools/release/start.py:%d import' % imported),
+                    ('tools/release/start.py', 'tools/release/start.py:4 sys.path entry the walk cannot resolve')])
+
+    SNAPSHOT_HEADER = 'import os, sys\nfrom pathlib import Path\nHERE = Path(__file__).resolve().parent\n'
+    MIXED = 'os.environ.get("EXTRA_PLUGIN_DIR", str(HERE / "builder"))'
+
+    def snapshot_audit(self, body):
+        source = self.SNAPSHOT_HEADER + body + '\nfrom toolchain import candidate_roots\n'
+        files = {'tools/release/start.py': source, 'tools/release/builder/toolchain.py': ''}
+        result = self.audit(files, exported=['tools/release/start.py'], entries=())
+        lines = [n for n, text in enumerate(source.splitlines(), 1) if 'sys.path[:] =' in text]
+        return result['missing'], [('tools/release/start.py', 'tools/release/start.py:%d sys.path entry the walk '
+                                    'cannot resolve' % n) for n in lines]
+
+    def test_a_tuple_snapshot_stored_once_is_put_back_unrefused(self):
+        for body in ('def load():\n    saved = tuple(sys.path)\n    try:\n        pass\n    finally:\n'
+                     '        sys.path[:] = saved',
+                     'class Start:\n    def __init__(self):\n        self.path = tuple(sys.path)\n'
+                     '    def apply(self):\n        sys.path[:] = self.path'):
+            with self.subTest(body=body):
+                missing, _ = self.snapshot_audit(body)
+                self.assertEqual(missing, [])
+
+    def test_a_snapshot_that_could_change_before_its_write_back_is_refused(self):
+        # A saved name was once trusted by its spelling, so each of these let the omitted builder
+        # import pass. Now the name or attribute must be stored once in the file, as tuple(sys.path).
+        mixed = self.MIXED
+        cases = {
+            'append before the write-back': 'saved = sys.path.copy()\nsaved.append(%s)\nsys.path[:] = saved' % mixed,
+            'rebound': 'saved = sys.path[:]\nsaved = [*sys.path, %s]\nsys.path[:] = saved' % mixed,
+            'mutated through an alias': 'saved = list(sys.path)\nalias = saved\nalias.append(%s)\n'
+                                        'sys.path[:] = saved' % mixed,
+            'the same name in another function': 'def keep():\n    saved = sys.path[:]\n'
+                                                 'def load():\n    saved = [%s]\n    sys.path[:] = saved' % mixed,
+            'an attribute stored twice': 'class Start:\n    def __init__(self):\n        self.path = tuple(sys.path)\n'
+                                         '    def apply(self):\n        sys.path[:] = self.path\n'
+                                         'Start().path = [%s]' % mixed,
+            'an attribute augmented in another method': 'class Start:\n    def __init__(self):\n'
+                                                        '        self.path = tuple(sys.path)\n'
+                                                        '    def grow(self):\n        self.path += (%s,)\n'
+                                                        '    def apply(self):\n        sys.path[:] = self.path' % mixed,
+            'a class-body default': 'class Start:\n    path = [%s]\n    def __init__(self):\n'
+                                    '        self.path = tuple(sys.path)\n    def apply(self):\n'
+                                    '        sys.path[:] = self.path' % mixed,
+            'setattr': 'class Start:\n    def __init__(self):\n        self.path = tuple(sys.path)\n'
+                       '    def apply(self):\n        sys.path[:] = self.path\n'
+                       'setattr(Start(), "pa" + "th", [%s])' % mixed,
+        }
+        for name, body in cases.items():
+            with self.subTest(case=name):
+                missing, refused = self.snapshot_audit(body)
+                self.assertEqual(len(refused), 1)
+                self.assertIn(refused[0], [(r['path'], r['required_by']) for r in missing])
 
     def test_package_initializers_and_relative_imports(self):
         files = {'tools/start.py': 'import package.first',
@@ -303,7 +336,8 @@ class ClosureTests(unittest.TestCase):
             temporary = Path(directory)
             self.git_fixture(temporary, {name: (root / name).read_text() for name in
                              ('tools/release/check_release.py', 'tools/release/import_closure.py',
-                              'tools/release/generate_notices.py', 'tools/release/release_contract.py')})
+                              'tools/release/generate_notices.py', 'tools/release/release_contract.py',
+                              'tools/release/check_kit_hygiene.py')})
             (temporary / 'scratch').mkdir()
             manifest = temporary / 'missing-inputs.txt'
             manifest.write_text('tools/release/import_closure.py\n', encoding='utf-8')
@@ -316,24 +350,19 @@ class ClosureTests(unittest.TestCase):
             self.assertIn(b'release input closure is incomplete', result.stderr)
             self.assertFalse((temporary / 'scratch' / (output + '.zip')).exists())
 
-    def test_both_source_mirrors_keep_upstream_roomplan_helper(self):
+    def test_both_source_exports_keep_upstream_roomplan_helper(self):
         root = Path(__file__).resolve().parents[2]
-        sys.path.insert(0, str(root / 'tools/release/builder'))
-        import pipeline
         for game, short in (('undertale', 'ut'), ('deltarune', 'dr')):
             with self.subTest(game=game):
                 path = root / ('tools/release/manifest-%s.txt' % short)
                 if not path.is_file():
                     self.skipTest('This source export does not include the ' + short + ' manifest')
-                self.assertTrue(pipeline.source_wanted('tools/roomplan/closure.py', game))
                 manifest = path.read_text().splitlines()
                 self.assertIn('tools/roomplan/closure.py', manifest)
         self.assertTrue((root / 'tools/roomplan/closure.py').is_file())
 
-    def test_packaged_build_driver_closure_survives_the_source_filter(self):
+    def test_each_exports_build_driver_closure_is_complete(self):
         root = Path(__file__).resolve().parents[2]
-        sys.path.insert(0, str(root / 'tools/release/builder'))
-        import pipeline
         names = {line.strip() for short in ('ut', 'dr')
                  if (root / ('tools/release/manifest-%s.txt' % short)).is_file()
                  for line in (root / ('tools/release/manifest-%s.txt' % short)).read_text().splitlines()
@@ -345,18 +374,18 @@ class ClosureTests(unittest.TestCase):
                     self.skipTest('This source export does not include the ' + short + ' manifest')
                 manifest = {line.strip() for line in (root / ('tools/release/manifest-%s.txt' % short)).read_text().splitlines()
                             if line.strip() and not line.lstrip().startswith('#')}
-                mirrored = {name for name in manifest if pipeline.source_wanted(name, game)}
-                # The compiler mirror runs build drivers, not all shipped analysis commands/tests.
-                report = gate.check(repo, mirrored, game, entry_points=(), include_exported_python=False)
+                # The build drivers' closure, not all shipped analysis commands/tests.
+                report = gate.check(repo, manifest, game, entry_points=(), include_exported_python=False)
                 self.assertEqual(report['missing'], [])
                 if game == 'deltarune':
                     self.assertIn('tools/roomplan/build_tracks.py', report['required'])
                     self.assertIn('tools/roomplan/tracks/deltarune.json', report['required'])
+                else:
+                    self.assertIn('tools/release/prebuilt_download.py', report['python_modules'])
+                    self.assertNotIn('tools/release/release_source.py', report['required'])
 
-    def assert_undertale_build_scripts_in_kit(self):
+    def assert_undertale_build_scripts_in_export(self):
         root = Path(__file__).resolve().parents[2]
-        sys.path.insert(0, str(root / 'tools/release/builder'))
-        import pipeline
         manifest_path = root / 'tools/release/manifest-ut.txt'
         if not manifest_path.is_file():
             self.skipTest('This source export does not include the ut manifest')
@@ -372,25 +401,22 @@ class ClosureTests(unittest.TestCase):
             return (root / name).read_text()
 
         # Include conditional steps, compiler launchers, $here paths and recursively sourced helpers.
-        # Product scopes and optional developer packers follow the release closure checker's policy.
+        # Product scopes follow the release closure checker's policy.
         scripts = {name for name in build_driver_scripts(read)
-                   if gate.relevant(name, 'undertale') and name not in gate.OPTIONAL_PACKERS
+                   if gate.relevant(name, 'undertale')
                    and name != 'tools/deps/openh264/build.sh'}
         self.assertTrue(scripts, 'No build scripts discovered')
-        self.assertEqual(sorted(scripts - manifest), [], 'build.sh scripts missing from the UT kit manifest')
-        self.assertEqual(sorted(name for name in scripts if not pipeline.source_wanted(name, 'undertale')),
-                         [], 'build.sh scripts dropped by the UT source filter')
+        self.assertEqual(sorted(scripts - manifest), [], 'build.sh scripts missing from the UT export manifest')
         for name in sorted(scripts):
             with self.subTest(script=name):
                 self.assertTrue((root / name).is_file(), name)
                 if gate.GAME_ONLY.get(name) == 'undertale':
-                    self.assertFalse(pipeline.source_wanted(name, 'deltarune'))
                     dr_manifest = root / 'tools/release/manifest-dr.txt'
                     if dr_manifest.is_file():
                         self.assertNotIn(name, dr_manifest.read_text().splitlines())
 
-    def test_every_undertale_build_script_is_in_the_builder_kit(self):
-        self.assert_undertale_build_scripts_in_kit()
+    def test_every_undertale_build_script_is_in_the_export(self):
+        self.assert_undertale_build_scripts_in_export()
 
     def test_missing_sourced_python_helper_fails_kit_check(self):
         root = Path(__file__).resolve().parents[2]
@@ -409,7 +435,7 @@ class ClosureTests(unittest.TestCase):
 
                 with patch.object(Path, 'read_text', read), patch.object(Path, 'is_file', exists):
                     with self.assertRaisesRegex(AssertionError, re.escape(helper)):
-                        self.assert_undertale_build_scripts_in_kit()
+                        self.assert_undertale_build_scripts_in_export()
 
     def test_indirect_script_paths_fail_kit_check(self):
         root = Path(__file__).resolve().parents[2]
@@ -425,7 +451,7 @@ class ClosureTests(unittest.TestCase):
 
                     with patch.object(Path, 'read_text', read):
                         with self.assertRaisesRegex(AssertionError, 'Unresolved script path'):
-                            self.assert_undertale_build_scripts_in_kit()
+                            self.assert_undertale_build_scripts_in_export()
 
     def test_script_inventory_follows_dot_sources_and_here_paths(self):
         files = {'platform/3ds/build.sh': 'source "$here"/python.sh # env python ignored.py\n# ./ignored.sh\n',
@@ -453,7 +479,7 @@ class ClosureTests(unittest.TestCase):
 
                 with patch.object(Path, 'read_text', read):
                     with self.assertRaisesRegex(AssertionError, reason):
-                        self.assert_undertale_build_scripts_in_kit()
+                        self.assert_undertale_build_scripts_in_export()
 
     def test_unresolved_script_tokens_fail_regardless_of_command_position(self):
         root = Path(__file__).resolve().parents[2]
@@ -476,7 +502,7 @@ class ClosureTests(unittest.TestCase):
 
                 with patch.object(Path, 'read_text', read):
                     with self.assertRaisesRegex(AssertionError, 'Unresolved (?:bare )?script path'):
-                        self.assert_undertale_build_scripts_in_kit()
+                        self.assert_undertale_build_scripts_in_export()
 
 
 if __name__ == '__main__':

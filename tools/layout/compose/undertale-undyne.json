@@ -1,0 +1,171 @@
+{
+ "format": 2,
+ "game": "undertale",
+ "scenes": [
+  {
+   "room": "room_battle",
+   "group": 47,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 2,
+       "under": 0,
+       "most": 64,
+       "missing": {
+        "last": 40
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "tall",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    },
+    "planes": {
+     "siner_top": {
+      "panel": "top",
+      "dy": "top_row",
+      "rows": [
+       null,
+       "band"
+      ]
+     }
+    },
+    "observers": [
+     {
+      "id": "UT.G47.siner",
+      "reader": "obj_undynesiner2",
+      "segments": [
+       {
+        "plane": "siner_top",
+        "rows": [
+         0,
+         139
+        ],
+        "contributors": [
+         "obj_undyneboss",
+         "obj_undyneb_body",
+         "obj_blconwideslave",
+         "obj_blconwdflowey"
+        ]
+       },
+       {
+        "plane": "arena",
+        "rows": [
+         139,
+         148
+        ],
+        "contributors": [
+         "obj_spearblocker"
+        ]
+       }
+      ]
+     }
+    ],
+    "resolvers": [
+     {
+      "id": "UT.G47.flee",
+      "objects": [
+       "obj_heart"
+      ],
+      "call": "sprite",
+      "sprite": "spr_heartgtfo",
+      "kind": "call_bounds",
+      "at": "seam",
+      "then": "next",
+      "else": "next",
+      "unknown": "arena"
+     },
+     {
+      "id": "UT.G47.hud-in-place",
+      "event": "any",
+      "objects": [
+       "obj_battlecontroller",
+       "obj_hpname",
+       "obj_heart",
+       "obj_btparent"
+      ],
+      "kind": "call_bounds",
+      "at": "seam",
+      "then": "hud",
+      "else": "arena",
+      "unknown": "hud"
+     },
+     {
+      "id": "UT.G47.fill",
+      "objects": [
+       "obj_npc_marker"
+      ],
+      "call": "rect",
+      "kind": "cover",
+      "then": "fill",
+      "else": "band"
+     },
+     {
+      "id": "UT.G47.shield",
+      "event": "any",
+      "objects": [
+       "obj_spearblocker"
+      ],
+      "kind": "fixed",
+      "place": "arena",
+      "class": "actor",
+      "case": "UT.G47.siner Declared placement bcae1aa10b2fa05b",
+      "top_copy": "never",
+      "ruling": "Declared change 28fb43ed7224484c"
+     },
+     {
+      "id": "UT.G47.projectiles",
+      "objects": [
+       "obj_blockbullet",
+       "obj_blockbullet2",
+       "obj_risespearbullet",
+       "obj_spearbullet_follow"
+      ],
+      "kind": "fixed",
+      "place": "arena",
+      "class": "hazard",
+      "top_copy": "never",
+      "case": "UT.G47.spears-bottom-only",
+      "ruling": "Declared change a8cd81a292d9ea5d"
+     },
+     {
+      "id": "UT.G47.side-spear",
+      "objects": [
+       "blt_parent_noborder"
+      ],
+      "sprite": "spr_undynespear_r",
+      "kind": "fixed",
+      "place": "arena",
+      "class": "hazard",
+      "top_copy": "never",
+      "case": "UT.G47.spears-bottom-only",
+      "ruling": "Declared change a8cd81a292d9ea5d"
+     }
+    ]
+   }
+  }
+ ]
+}

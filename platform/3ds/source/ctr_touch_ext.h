@@ -1,4 +1,4 @@
-// battletouch's sample hook for other stylus users (change touchui, taps outside battle; 11-08): one pen owner,
+// battletouch's sample hook for other stylus users (touchui, taps outside battle): one pen owner,
 // one HID wrapper. z_battletouch.c's Battletouch_take2 calls CtrTouchExt_sample once per input sample while Stylus is
 // on (Off returns before it, unchanged) and UNDERTALE's names are found: pen down, lifted or idle, after the buttons'
 // keys (a test script's included) and the pen's place are known, before the stylus's keys are merged.

@@ -26,7 +26,7 @@ DISPATCH = HERE / 'launch_dispatch.py'
 PY = [sys.executable, '-X', 'utf8', '-I']
 
 # A launcher in the shape of the real ones: split at its marker, change the command, run the rest with
-# subprocess.run(stdin=DEVNULL, timeout=1800), post-process the output and write a receipt.
+# subprocess.run(stdin=DEVNULL, timeout=14400), post-process the output and write a receipt.
 LAUNCHER = '''
 """toy launcher"""
 import builtins, json, os, subprocess, sys, warnings
@@ -63,7 +63,7 @@ if name == 'cd':
 command = command + ['-D' + name]
 mode = os.environ.get('TOY_CALL_' + name, os.environ.get('TOY_CALL', 'run'))
 if mode == 'run':
-    rc = subprocess.run(delegate + command, stdin=subprocess.DEVNULL, timeout=1800).returncode
+    rc = subprocess.run(delegate + command, stdin=subprocess.DEVNULL, timeout=14400).returncode
 elif mode == 'call':
     rc = subprocess.call(delegate + command, stdin=subprocess.DEVNULL)
 elif mode == 'inherit':
@@ -432,9 +432,9 @@ def test_whole_configured_chain_passes_through_the_same(tmp_path):
 
 
 # ------------------------------------------------------------------------------------------- level call timeouts
-# The chain of processes bounds each level call by its timeout: subprocess.run(..., timeout=1800) kills the child and
-# raises TimeoutExpired in the caller. The dispatcher must bound it too, however a level hangs inside it (c26rev4
-# BF-F1). Each case runs as processes and dispatched; the old dispatcher fails every one but the last two.
+# The chain of processes bounds each level call by its timeout: subprocess.run(..., timeout=14400) kills the child and
+# raises TimeoutExpired in the caller. The dispatcher must bound it too, however a level hangs inside it.
+# Each case runs as processes and dispatched; a dispatcher without that bound fails every one but the last two.
 
 GUARDED = '''import subprocess, sys
 try:
@@ -449,22 +449,24 @@ sys.exit(r.returncode)
 
 
 def deadline_case(tmp_path, inner_text, timeout, extra=(), env=None):
-    """outer.py (a level call with `timeout`) -> [extra levels] -> inner.py, run as processes and dispatched:
-    [(status, stdout, stderr, seconds)] for each."""
+    """Run outer.py -> [extra levels] -> inner.py; return process and dispatch results in that order."""
     (tmp_path / 'outer.py').write_text(GUARDED)
     (tmp_path / 'inner.py').write_text(textwrap.dedent(inner_text))
     base = PY + ['-S', str(tmp_path / 'outer.py'), str(timeout)] + list(extra) + [str(tmp_path / 'inner.py')]
     e = dict(os.environ, **(env or {}))
-    out = []
-    for cmd in (base, PY + ['-S', str(DISPATCH)] + base):
+
+    def run(cmd):
         began = time.monotonic()
         r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, env=e, cwd=tmp_path)
-        out.append((r.returncode, r.stdout.decode(), r.stderr.decode(), time.monotonic() - began))
-    return out
+        return r.returncode, r.stdout.decode(), r.stderr.decode(), time.monotonic() - began
+
+    # The ordinary arm can wait on an inherited pipe while the dispatched arm's late-write window elapses.
+    dispatched = run(PY + ['-S', str(DISPATCH)] + base)
+    return run(base), dispatched
 
 
 def test_level_timeout_review_control(tmp_path):
-    # c26rev4's control: a 0.2 s level call around a 1.5 s sleep. The old dispatcher returned 0 and SLOW COMPLETED.
+    # A 0.2 s level call around a 1.5 s sleep. A dispatcher without the bound returns 0 and prints SLOW COMPLETED.
     real, disp = deadline_case(tmp_path, '''
         import time
         time.sleep(1.5)
@@ -497,7 +499,8 @@ def test_level_timeout_kills_a_stuck_real_subprocess(tmp_path):
     # The dispatcher kills the child the timed-out level was waiting on (the chain kills only the inner launcher, and
     # its child runs on). The child holds the captured output open, so the dispatched run ending well before the
     # child's 30 s sleep shows it did not wait (loaded runs took 7.4 s and 12.5 s); and once those 30 s have passed
-    # since the child started, its late file never appearing shows the child died.
+    # since the child started, its late file never appearing shows the child died. The ordinary arm has its own
+    # markers and has already covered most of this wait.
     started = tmp_path / 'started-disp.txt'
     assert started.exists() and not (tmp_path / 'late-disp.txt').exists()
     assert disp[3] < 25, disp
@@ -554,7 +557,7 @@ def test_own_shorter_timeout_stays_the_levels(tmp_path):
 
 def test_finished_call_leaves_no_deadline_behind(tmp_path):
     # The call's time ends with the call: its caller may run on well past it. The call has 12 s to start Python
-    # and print (c26rev4 saw a 4 s budget run out under load); the caller then runs on past those 12 s.
+    # and print (a 4 s budget can run out under load); the caller then runs on past those 12 s.
     (tmp_path / 'outer.py').write_text(GUARDED)
     (tmp_path / 'after.py').write_text(textwrap.dedent('''
         import subprocess, sys, time
@@ -582,11 +585,12 @@ def test_level_that_will_not_stop_ends_the_process(tmp_path):
         ''', 0.3, env={'CTRPORT_LAUNCH_DISPATCH_GRACE': '1'})
     assert real[0] == 7, real
     status, _out, err, spent = disp
+    assert 'TIMED OUT: compiling ?: inner.py ran past its 0.3 s limit' in err, disp
     assert status == 1 and 'inner.py still running 1 s after its 0.3 s timeout ran out' in err and spent < 20, disp
 
 
 CATCHERS = {
-    # c26rev4 BF-R1's control: catch the deadline, finish and return normally.
+    # Catch the deadline, finish and return normally.
     'returns': 'print("FALSE SUCCESS", flush=True)\n',
     'exits-0': 'import sys\nsys.exit(0)\n',
     'calls-on': ('import subprocess, sys\nsubprocess.run([sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL)\n'
@@ -596,7 +600,7 @@ CATCHERS = {
 
 @pytest.mark.parametrize('after', sorted(CATCHERS))
 def test_level_that_catches_the_deadline_still_times_out(tmp_path, after):
-    # A level that catches the deadline and goes on (c26rev4 BF-R1): the chain kills it, so its caller gets
+    # A level that catches the deadline and goes on: the chain kills it, so its caller gets
     # TimeoutExpired (7). The dispatched call must too; it can never become a success.
     body = 'import time\ntry:\n    time.sleep(3)\nexcept BaseException:\n    print("CAUGHT", flush=True)\n'
     real, disp = deadline_case(tmp_path, body + CATCHERS[after], 0.3)
@@ -643,7 +647,7 @@ def test_sigint_not_from_the_watcher_goes_to_the_old_handler():
 
 # ------------------------------------------------------------------------------------------- rules probes
 # launch_dispatch_check.py rules recompiles an object without one launcher and hashes it, each run in a fresh copy of
-# the tree at the build path (round 11), one run at a time (c26rev4 BF-F2: two probes of one object at once would see
+# the tree at the build path, one run at a time (two probes of one object at once would see
 # each other's writes).
 
 def load_check():
@@ -709,7 +713,7 @@ def fake_rules_tree(tmp_path, monkeypatch, check, run, control=None, flags='', e
 
     monkeypatch.setattr(check, 'contained', fake_contained)
     # The worktree outside build/ and scratch/ is not these tests' business (some tests check it in a repo of their
-    # own): the real worktree may change while the tests run. (raising=False: the 041be616b witness has no
+    # own): the real worktree may change while the tests run. (raising=False: an older checker has no
     # freeze_sources.)
     sources = dict(tracked={}, others={}, identity=('HEAD', 'index', 'pointer'))
     monkeypatch.setattr(check, 'freeze_sources', lambda root: ([], sources), raising=False)
@@ -756,8 +760,8 @@ def test_rules_tree_unchanged_after_a_failed_probe(tmp_path, monkeypatch, capsys
     def run(name, target, argv):
         target.write_bytes(b'HALF WRITTEN')
         (target.parent / (target.name[:-2] + '.extra')).write_bytes(b'NEW SIDE FILE')
-        # What contained() returns for a timeout once the killed group is seen empty (it never raises it: round 12
-        # treats an exception from contained() as "writers may be alive" and keeps the copy).
+        # What contained() returns for a timeout once the killed group is seen empty (it never raises it: an exception
+        # from contained() is treated as "writers may be alive" and keeps the copy).
         return None, 'TimeoutExpired: no exit in 3600 s; its process group was killed', True
 
     obj, _seen = fake_rules_tree(tmp_path, monkeypatch, check, run)
@@ -797,7 +801,7 @@ def every_compile_fails(name, target, argv):
     (control_differs, needed_changes_shared, 'control: the full line builds different bytes: '),
     (control_writes_nothing, needed_changes_shared, 'control: the full line wrote no object')])
 def test_rules_failed_control_is_error_never_active(tmp_path, monkeypatch, capsys, control, run, why):
-    # Round 6 real tree: every compile failed (make's $(C_INCLUDES) left empty), with and without each launcher, and
+    # Seen on the real tree: every compile failed (make's $(C_INCLUDES) left empty), with and without each launcher, and
     # the tool counted "fails without it" as ACTIVE: 22 of 22. A control that does not rebuild the build's object
     # makes that object's checks ERROR: never RED, never ACTIVE, and the launcher is not probed.
     check = load_check()
@@ -871,7 +875,7 @@ def failing_sources(check, monkeypatch, when):
 
 
 def test_c26rev4_restore_failed_red_is_never_active(tmp_path, monkeypatch, capsys):
-    # c26rev4 BF7-F2: a probe that came out RED but did not end clean still made its launcher ACTIVE. Any problem
+    # A probe that comes out RED but does not end clean must not make its launcher ACTIVE. Any problem
     # makes the check errored, RED or not, and no later probe runs. Here inert's probe of shared.c.o changes it and
     # the worktree outside build/ comes out changed after it.
     check = load_check()
@@ -904,8 +908,8 @@ def test_c26rev4_restore_failed_red_is_never_active(tmp_path, monkeypatch, capsy
 
 
 def test_rules_writers_may_be_alive_stops_the_group(tmp_path, monkeypatch, capsys):
-    # BF7-F1: a run whose process group is not seen empty after the kill may still have writers. The check is ERROR
-    # and nothing else runs. BF11-F2 (round 12): its copy is not deleted and the pristine tree is not moved back over
+    # A run whose process group is not seen empty after the kill may still have writers. The check is ERROR
+    # and nothing else runs. Its copy is not deleted and the pristine tree is not moved back over
     # it; both paths are printed for recovery by hand, exit 1.
     check = load_check()
     removed = []
@@ -990,7 +994,7 @@ def sibling_writer(name, target, argv):
 
 
 def test_c26rev4_work_files_outside_the_stem_never_reach_the_next_run(tmp_path, monkeypatch, capsys):
-    # Round 8 real tree: 22/22 ACTIVE, no ERROR, and 18 launcher work files changed and 2 new afterwards: the restore
+    # Seen on the real tree: 22/22 ACTIVE, no ERROR, and 18 launcher work files changed and 2 new afterwards: the restore
     # covered only each object and its stem's side files. Every run now has a fresh copy of the whole tree, and every
     # run that left anything besides its own object's files is reported.
     check = load_check()
@@ -1163,7 +1167,7 @@ def make_junction(link, target):
 @pytest.mark.skipif(os.name != 'nt', reason='NTFS junctions, hard links and named streams')
 @pytest.mark.parametrize('kind', ['junction', 'hard link', 'named stream', 'junction root'])
 def test_rules_refuses_a_tree_it_cannot_copy_exactly(tmp_path, monkeypatch, capsys, kind):
-    # Round 11 point 1: a tree that holds a reparse point, a hard-linked file or a named stream is refused, exit 2,
+    # A tree that holds a reparse point, a hard-linked file or a named stream is refused, exit 2,
     # before anything is moved or run.
     check = load_check()
     real = tmp_path / 'real'
@@ -1318,7 +1322,7 @@ def test_c26rev4_r10_named_stream_made_during_a_probe_is_gone_at_the_next(tmp_pa
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows sharing lock')
 def test_c26rev4_r10_copy_that_cannot_be_deleted_stops_everything(tmp_path, monkeypatch, capsys):
-    # c26rev4's lock control: a probe leaves a file of its copy open without delete sharing. The copy cannot be
+    # Lock control: a probe leaves a file of its copy open without delete sharing. The copy cannot be
     # deleted: RESTORE FAILED, no later run, and the pristine tree stays aside with its path printed.
     import ctypes
     from ctypes import wintypes as W
@@ -1362,7 +1366,7 @@ def test_c26rev4_r10_copy_that_cannot_be_deleted_stops_everything(tmp_path, monk
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows sharing lock')
 def test_rules_tree_that_cannot_be_moved_aside_stays(tmp_path, monkeypatch, capsys):
-    # Round 11 point 2: a rename that fails (an open file in the tree) stops with exit 1, the tree where it was.
+    # A rename that fails (an open file in the tree) stops with exit 1, the tree where it was.
     check = load_check()
     obj, seen = fake_rules_tree(tmp_path, monkeypatch, check, needed_changes_shared)
     before = entries(tmp_path)
@@ -1373,10 +1377,10 @@ def test_rules_tree_that_cannot_be_moved_aside_stays(tmp_path, monkeypatch, caps
     assert entries(tmp_path) == before and not pristine_dirs(tmp_path), text
 
 
-# Review round 9 rejection controls, ported. Each passed on
-# 041be616b with rc 0 while leaving the tree or a later probe's input changed. In the two outside controls, objects/
-# stands for the real tree's CMakeFiles/ctrport.dir and the write lands beside it; 041be616b backed up only the object
-# directory, so c26rev4 pointed its object_root at objects/ there. Every run has a fresh copy now: no injection.
+# Runs that leave the tree or a later probe's input changed must not pass with rc 0.
+# In the two outside controls, objects/
+# stands for the real tree's CMakeFiles/ctrport.dir and the write lands beside it, where a backup of only the object
+# directory would miss it. Every run has a fresh copy: no injection.
 
 def test_c26rev4_r9_file_attribute_change_cannot_pass(tmp_path, monkeypatch, capsys):
     check = load_check()
@@ -1510,8 +1514,8 @@ def test_c26rev4_r9_serial_runs_and_timestamp_putback(tmp_path, monkeypatch, cap
 
 
 def test_c26rev4_r9_readonly_store_cleanup_is_not_silently_successful(tmp_path, monkeypatch, capsys):
-    # c26rev4's control as written (beside the tree, round 11 keeps a pristine tree instead of a store): every run
-    # makes every file it finds in rules' directory read-only. A pass must not leave that directory behind. Round 11:
+    # Beside the tree, rules keeps a pristine tree instead of a store. Here every run
+    # makes every file it finds in rules' directory read-only. A pass must not leave that directory behind. The
     # copies take their attributes from the first manifest, not the pristine files, so the runs are clean; the
     # pristine tree comes back read-only, which the final check names (exit 1); its directory is removed all the same.
     check = load_check()
@@ -1547,7 +1551,7 @@ def test_c26rev4_r9_readonly_store_cleanup_is_not_silently_successful(tmp_path, 
 
 
 def test_rules_names_a_copy_it_cannot_delete_and_leaves_the_tree_aside(tmp_path, monkeypatch, capsys):
-    # BF9-F4, round 11: a copy that cannot be deleted is named, nothing else runs, and the pristine tree stays aside
+    # A copy that cannot be deleted is named, nothing else runs, and the pristine tree stays aside
     # (its path printed) rather than be put back over a copy.
     check = load_check()
     obj, seen = fake_rules_tree(tmp_path, monkeypatch, check, needed_changes_shared)
@@ -1606,7 +1610,7 @@ def test_rules_never_deletes_a_build_path_it_did_not_copy(tmp_path, monkeypatch,
 
 
 def test_failed_copy_never_deletes_the_path_it_did_not_create(tmp_path, monkeypatch, capsys):
-    # c26rev4 BF11-F1(a), their test as written: something else makes the build path after rules saw it free and
+    # Something else makes the build path after rules saw it free and
     # before copy_tree's mkdir. Only a directory rules' own exclusive mkdir made is ever deleted: rules made none, so
     # the foreign directory stays, no command runs, and the pristine tree stays aside.
     check = load_check()
@@ -1641,7 +1645,7 @@ def test_failed_copy_never_deletes_the_path_it_did_not_create(tmp_path, monkeypa
 
 
 def test_busy_retry_does_not_adopt_a_replacement_tree(tmp_path, monkeypatch, capsys):
-    # c26rev4 BF11-F1(b), their test as written: the first delete attempt is busy, and before the retry the copy is
+    # The first delete attempt is busy, and before the retry the copy is
     # renamed away and another directory made at the build path. The retry reads the path's identity again, finds a
     # different directory and deletes nothing: RESTORE FAILED, both paths printed, the pristine tree stays aside.
     check = load_check()
@@ -1687,7 +1691,7 @@ def test_busy_retry_does_not_adopt_a_replacement_tree(tmp_path, monkeypatch, cap
 
 @pytest.mark.parametrize('how', ['replaced', 'removed'])
 def test_copy_replaced_before_the_first_delete_is_not_deleted(tmp_path, monkeypatch, capsys, how):
-    # BF11-F1, an added case: after the copy was made and before the first delete attempt, the run renames
+    # After the copy was made and before the first delete attempt, the run renames
     # its copy away and puts another directory at the build path (or leaves nothing there). The first attempt reads
     # the identity, finds it changed, and deletes nothing; RESTORE FAILED, and the pristine tree stays aside even
     # when the build path is free, since where the copy went is not known.
@@ -1735,7 +1739,7 @@ def test_copy_replaced_before_the_first_delete_is_not_deleted(tmp_path, monkeypa
 
 @pytest.mark.parametrize('how', ['unknown', 'raises'])
 def test_copy_is_not_deleted_when_job_emptiness_is_unknown(tmp_path, monkeypatch, capsys, how):
-    # c26rev4 BF11-F2, their test as written ('unknown'), plus contained() itself raising: whether the job is empty
+    # The job's state is 'unknown', or contained() itself raises: whether the job is empty
     # is not known, so the copy is not deleted and the pristine tree is not moved back. Both are printed, exit 1.
     check = load_check()
     build = tmp_path / 'tree'
@@ -1827,8 +1831,8 @@ def test_rules_receipt_reads_markers_where_rules_prints_them(tmp_path, monkeypat
 
 
 def test_rules_receipt_needs_one_complete_reconciled_run(tmp_path, monkeypatch, capsys):
-    # c26rev4 NO-GO on 340489297 (BF-RP-F1/F2): the receipt passed with expected check lines missing, ACTIVE counts
-    # no check line supports, summaries missing, malformed or repeated, and decorated or interleaved lines. Each edit
+    # The receipt must not pass with expected check lines missing, ACTIVE counts
+    # no check line supports, summaries missing, malformed or repeated, or decorated or interleaved lines. Each edit
     # of a real clean run below must be rejected; the run itself, LF or CRLF, passes.
     check = load_check()
     build = tmp_path / 'tree'
@@ -1994,9 +1998,9 @@ def rp_state(name, state):
 
 
 def test_rules_receipt_rejects_repeated_evidence_malformed_red_and_group_disorder():
-    # c26rev4 NO-GO on 365af239a: a repeated check stood in for a missing source (BF-RP2-F1), any text inside
-    # RED (...) earned ACTIVE credit (BF-RP2-F2), and the group count and order were never checked (BF-RP2-N1). Each
-    # case below returned [] there; each must be rejected, and the clean twins must pass.
+    # A repeated check must not stand in for a missing source, arbitrary text inside
+    # RED (...) must not earn ACTIVE credit, and the group count and order must be checked. Each
+    # case below must be rejected, and the clean twins must pass.
     check = load_check()
 
     def problems(checks=RP_CHECKS, states=RP_STATES, groups=8):
@@ -2117,7 +2121,7 @@ def test_copy_tree_matches_the_manifest(tmp_path):
 
 
 def test_rules_long_paths_are_copied_or_refused(tmp_path, monkeypatch, capsys):
-    # c26rev4's long-path control: a deep tree is either copied and run exactly, or refused before anything runs.
+    # Long paths: a deep tree is either copied and run exactly, or refused before anything runs.
     check = load_check()
     deep = tmp_path
     for i in range(6):
@@ -2150,7 +2154,7 @@ def test_tree_manifest_and_differences(tmp_path):
     assert check.manifest_differences(base, check.tree_manifest(tmp_path)) == ['d/f: bytes changed']
 
 
-# The real witness (c26rev4 BF7-F1, reproduced there with devkitPro's sh): the launcher starts a child with its
+# The real witness (it happens with devkitPro's sh): the launcher starts a child with its
 # output handles closed and exits (or hangs past the timeout). The child outlives the shell and keeps writing the
 # object. The checker must kill it with the shell's job before it restores, so the object stays the build's.
 WITNESS_LAUNCHER = '''
@@ -2261,7 +2265,7 @@ def test_expand_make():
 
 
 def test_shell_for_an_msys_make_path(tmp_path):
-    # Round 6 real tree: CMAKE_MAKE_PROGRAM:FILEPATH=/usr/bin/make.exe, an MSYS path. It is devkitPro's msys2 make,
+    # Seen on the real tree: CMAKE_MAKE_PROGRAM:FILEPATH=/usr/bin/make.exe, an MSYS path. It is devkitPro's msys2 make,
     # and its sh runs the recipes; another sh (Git's) mounts other paths, so none is taken in its place.
     check = load_check()
     cache = tmp_path / 'CMakeCache.txt'
@@ -2300,11 +2304,11 @@ def test_probe_groups_join_objects_whose_files_overlap():
 
 
 # ------------------------------------------------------------------------------------------- identity compare
-# The verdict is about outputs (review round 3): every output byte-identical; static libraries and
+# The verdict is about outputs: every output byte-identical; static libraries and
 # .cia files compared as ar/nm and ctrtool unpack them; build-system inputs (CMakeCache.txt, build.make, Makefile2,
-# the configure log, the ABI probe) and the timing logs shown as plain diffs, never in the verdict. Tests marked
-# c26rev4 are the reviewer's controls; each passed the 7648b11f1 checker's verdict, or was refused there by a check
-# on a build-system file that is now information.
+# the configure log, the ABI probe) and the timing logs shown as plain diffs, never in the verdict.
+#
+#
 
 DEVKITPRO = next((Path(d) for d in ('C:/devkitPro', '/opt/devkitpro') if Path(d).is_dir()), None)
 EXE = '.exe' if os.name == 'nt' else ''
@@ -2380,7 +2384,7 @@ def test_every_other_file_must_be_identical(tmp_path, name):
 
 
 def test_only_exact_timing_logs_are_information(tmp_path):
-    # c26rev4 round 3: only the two exact timing logs are exempt.
+    # Only the two exact timing logs are exempt.
     a, b = tmp_path / 'a.json', tmp_path / 'b.json'
     check = load_check()
     for name, expected in [('compile_cache.log', 0), ('launch_dispatch.log', 0), ('other/launch_dispatch.log', 1)]:
@@ -2436,7 +2440,7 @@ def test_archive_member_bytes_order_and_index_are_compared(tmp_path):
 
 
 def test_c26rev4_archive_member_owner(tmp_path):
-    # c26rev4 round 3: a member's uid changed.
+    # A member's uid changed.
     a = archive(tmp_path / 'ma', {'x': b'X' * 40})
     first = a.index(b'x.o/') if b'x.o/' in a else a.index(b'x.o')
     b = bytearray(a)
@@ -2458,7 +2462,7 @@ def hand_archive(*members, magic=b'!<arch>\n'):
 
 
 def test_c26rev4_archive_controls_that_ar_cannot_read(tmp_path):
-    # c26rev4's hand-made archives (no symbol index, a member that is no object): a changed uid, a broken terminator.
+    # Hand-made archives (no symbol index, a member that is no object): a changed uid, a broken terminator.
     for i, (a, b) in enumerate([(hand_archive((b'x.o/', b'123', b'0', b'OBJ')),
                                  hand_archive((b'x.o/', b'123', b'1', b'OBJ'))),
                                 (hand_archive((b'x.o/', b'123', b'0', b'OBJ')),
@@ -2468,7 +2472,7 @@ def test_c26rev4_archive_controls_that_ar_cannot_read(tmp_path):
 
 
 def test_archive_read_strictly_or_refused(tmp_path):
-    # Round 5: the library is walked header by header; anything that does not read is refused, on either side, even
+    # The library is walked header by header; anything that does not read is refused, on either side, even
     # where the other side is the same bytes (equal hashes).
     good = hand_archive((b'x.o/', b'123', b'0', b'OBJ'), (b'y.o/', b'123', b'0', b'DATA'))
     assert compare_pair(tmp_path / 'good', 'libfresh.a', good,
@@ -2495,7 +2499,7 @@ def test_archive_read_strictly_or_refused(tmp_path):
 
 
 def test_archive_mask_covers_only_each_header_date(tmp_path):
-    # Round 5 mask boundary: the 12 date bytes of each walked header are the only bytes not compared. A byte changed
+    # Mask boundary: the 12 date bytes of each walked header are the only bytes not compared. A byte changed
     # just before (the last name byte) or just after (the first uid byte) a date field fails, in every header, and
     # so does a "date" inside a member's data.
     check = load_check()
@@ -2545,9 +2549,9 @@ def retarget_first_index_entry(data, target):
 
 
 def test_c26rev4_archive_index_retargeted_between_same_named_members(tmp_path):
-    # c26rev4 BF4-F1: nm prints an index entry's member by name. With two members named dup.o, pointing the first
+    # nm prints an index entry's member by name. With two members named dup.o, pointing the first
     # index entry at the other dup.o leaves ar tv, ar p and nm --print-armap all unchanged, yet binds the symbol to
-    # different bytes. The index's own bytes are compared now, so the retarget is refused.
+    # different bytes. The index's own bytes are compared, so the retarget is refused.
     import struct
     a = duplicate_member_archive(tmp_path / 'ma')
     count = struct.unpack_from('>I', a, 68)[0]
@@ -2561,7 +2565,7 @@ def test_c26rev4_archive_index_retargeted_between_same_named_members(tmp_path):
 
 
 def test_c26rev4_archive_index_retargeted_to_a_header_inside_a_member(tmp_path):
-    # c26rev4 BF5-F1: carrier.o's data holds a 60-byte member-header lookalike named outer.o/ followed by another
+    # carrier.o's data holds a 60-byte member-header lookalike named outer.o/ followed by another
     # object. Pointing the first index entry at that embedded header makes nm print outer.o again, so ar tv, ar p and
     # nm all match; only file bytes 74-75 change. They are index bytes, not a date field, so the library differs.
     objcopy = devkit('devkitARM/bin/arm-none-eabi-objcopy')
@@ -2589,7 +2593,7 @@ def test_c26rev4_archive_index_retargeted_to_a_header_inside_a_member(tmp_path):
         (work / side / 'lib.a').write_bytes(data)
         printed.append(subprocess.run([str(nm), '--print-armap', 'lib.a'], cwd=work / side, stdin=subprocess.DEVNULL,
                                       check=True, capture_output=True, timeout=60).stdout)
-    assert printed[0] == printed[1]  # the reviewer's point: nm cannot tell them apart
+    assert printed[0] == printed[1]  # nm cannot tell them apart
     bad, report = compare_pair(tmp_path / 'cmp', 'libfresh.a', a, b)
     assert bad == 1 and any("byte %d, in the data of member '/'" % i in report[1] for i in (74, 75)), report
 
@@ -2597,7 +2601,7 @@ def test_c26rev4_archive_index_retargeted_to_a_header_inside_a_member(tmp_path):
 def thin_build(tmp_path, body):
     """A build directory holding libthin.a, a thin archive (ar T) whose one member is ext/x.o outside it.
     Deterministic (ar D): the member header's date is 0, not ext/x.o's mtime, so two builds of the same-size member
-    give the same container bytes even when a second boundary falls between them (ar U failed the N5 suite 11-14)."""
+    give the same container bytes even when a second boundary falls between them (with ar U they can differ)."""
     ext, build = tmp_path / 'ext', tmp_path / 'build'
     for d in (ext, build, tmp_path / 'objs'):
         d.mkdir(parents=True, exist_ok=True)
@@ -2611,7 +2615,7 @@ def thin_build(tmp_path, body):
 
 
 def test_c26rev4_thin_archive_refused_though_its_hash_is_equal(tmp_path):
-    # c26rev4 BF5-F2: a thin archive's member is a file outside it. Its external object changed between A and B while
+    # A thin archive's member is a file outside it. Its external object changed between A and B while
     # the archive's own bytes, and so its snapshot hash, stayed the same. Refused at snapshot and on compare's
     # equal-hash path, with kept copies or without.
     import shutil
@@ -2629,7 +2633,7 @@ def test_c26rev4_thin_archive_refused_though_its_hash_is_equal(tmp_path):
     for dirs in ((), (tmp_path / 'keptA', build)):
         bad, report = check.compare(tmp_path / 'A.json', tmp_path / 'B.json', *dirs)
         assert bad == 1 and report[1].startswith('UNEXPECTED libthin.a: a thin archive on A (snapshot)'), report
-    # Snapshots that never looked (no 'thin' list, as the reviewer's): the kept copies show it.
+    # Snapshots that never looked (no 'thin' list): the kept copies show it.
     for side in ('A', 'B'):
         snap = json.loads((tmp_path / ('%s.json' % side)).read_text())
         del snap['thin']
@@ -2723,7 +2727,7 @@ def cia_variants(tmp_path):
     out['certificate byte'] = bytes(d)
     out['byte appended'] = base + b'\0'
     d = bytearray(base)
-    d[m0 + 0x18C + 7] ^= 1  # c26rev4 round 3: the TMD's title ID
+    d[m0 + 0x18C + 7] ^= 1  # the TMD's title ID
     out['TMD title ID'] = bytes(d)
     d = bytearray(base)
     d[t0 + 0x1DC + 7] ^= 1
@@ -2739,7 +2743,7 @@ def test_cia_contents_outside_bytes_and_fields_are_compared(tmp_path):
 
 
 def short_ticket_cia(data, mark):
-    """c26rev4 round 3: no ticket at all (header ticket size 0), and a TMD byte that a ticket exemption covered."""
+    """No ticket at all (header ticket size 0), and a TMD byte that a ticket exemption covered."""
     import struct
     t0, m0, c0, size = cia_layout(data)
     out = bytearray(data[:t0] + data[m0:c0 + size])
@@ -2755,7 +2759,7 @@ def test_c26rev4_cia_missing_ticket(tmp_path):
 
 
 def test_c26rev4_cia_encrypted_content(tmp_path):
-    # c26rev4 round 1: the same stored bytes under different title keys decrypt to different contents.
+    # The same stored bytes under different title keys decrypt to different contents.
     base = makerom_cia(tmp_path)
     _t0, m0, _c0, _size = cia_layout(base)
     d = bytearray(base)
@@ -2771,7 +2775,7 @@ def test_c26rev4_cia_encrypted_content(tmp_path):
 
 @pytest.mark.parametrize('name', ['libfresh.a', 'fresh.cia', 'sub/x.cia'])
 def test_unpacked_outputs_need_bound_kept_copies(tmp_path, name):
-    # c26rev4 round 2/3: kept copies must be there and be the snapshot's bytes.
+    # Kept copies must be there and be the snapshot's bytes.
     a, b = pair(tmp_path, name, b'A', b'B')
     sa, sb = snapshots(tmp_path, {name: (None, None)})
     check = load_check()
@@ -2794,7 +2798,7 @@ def test_kept_names():
 # ---- build-system inputs: a plain diff, never the verdict
 
 def minimal_elf(entry, debug=b'DBG1'):
-    """c26rev4's ARM ELF (one .text), plus a non-allocated .debug_str holding `debug`."""
+    """An ARM ELF (one .text), plus a non-allocated .debug_str holding `debug`."""
     import struct
     d = bytearray(0x200)
     d[:16] = b'\x7fELF\x01\x01\x01' + bytes(9)
@@ -2810,7 +2814,7 @@ def minimal_elf(entry, debug=b'DBG1'):
 
 
 def debug_load_elf(word):
-    """c26rev4 round 3: debug bytes inside a PT_LOAD segment (the loader follows PT_LOAD, not SHF_ALLOC)."""
+    """Debug bytes inside a PT_LOAD segment (the loader follows PT_LOAD, not SHF_ALLOC)."""
     import struct
     d = bytearray(minimal_elf(0x11a0, struct.pack('<I', word)))
     struct.pack_into('<I', d, 0x1c, 52)
@@ -2819,18 +2823,18 @@ def debug_load_elf(word):
     return bytes(d)
 
 
-CACHE = b'CMAKE_C_COMPILER_LAUNCHER:STRING=/py;first.py;/py;second.py;--cache-dir=E:/c/ccache-x-A\n'
-QUOTE = b"\t/py compile_cache.py --cache-dir=E:/c/ccache-x-A gcc -DVALUE='$$BF_REVIEW_VALUE' -c x.c\n"
+CACHE = b'CMAKE_C_COMPILER_LAUNCHER:STRING=/py;first.py;/py;second.py;--cache-dir=C:/c/ccache-x-A\n'
+QUOTE = b"\t/py compile_cache.py --cache-dir=C:/c/ccache-x-A gcc -DVALUE='$$BF_REVIEW_VALUE' -c x.c\n"
 OTHER_TREE = b'\t/py -X utf8 -I /tree/tools/buildcache/a_compile.py gcc -c x.c\n'
 EDGES = b'CMakeFiles/x.dir/all: CMakeFiles/a.dir/all\n\tprepare-input\nCMakeFiles/x.dir/all: CMakeFiles/b.dir/all\n'
 
-# c26rev4's build-system controls: (name, A, B, a line the diff must show). Rounds 1 and 2 first, then round 3.
+# Build-system controls: (name, A, B, a line the diff must show).
 BUILD_SYSTEM_CONTROLS = {
     'cache-launcher-flags': ('CMakeCache.txt',
                              b'CMAKE_C_COMPILER_LAUNCHER:UNINITIALIZED=python;compile_cache.py;'
-                             b'--cache-dir=E:/o/ccache-x-A;gcc;-O2\n',
+                             b'--cache-dir=C:/o/ccache-x-A;gcc;-O2\n',
                              b'CMAKE_C_COMPILER_LAUNCHER:UNINITIALIZED=python;compile_cache.py;'
-                             b'--cache-dir=E:/o/ccache-x-B;gcc;-O0\n', '+CMAKE_C_COMPILER_LAUNCHER'),
+                             b'--cache-dir=C:/o/ccache-x-B;gcc;-O0\n', '+CMAKE_C_COMPILER_LAUNCHER'),
     'makefile2-recipe-order': ('CMakeFiles/Makefile2', b'target:\n\tprepare-input\n\tcompile-input\n',
                                b'target:\n\tcompile-input\n\tprepare-input\n', '+\tcompile-input'),
     'abi-entry-point': ('CMakeFiles/4.4.4/CMakeDetermineCompilerABI_C.bin', minimal_elf(0x1000),
@@ -2840,10 +2844,10 @@ BUILD_SYSTEM_CONTROLS = {
                                .replace(b'-A', b'-B'), '+CMAKE_C_COMPILER_LAUNCHER:STRING=/py;second.py'),
     'ctrport-shell-quote': ('CMakeFiles/ctrport.dir/build.make', QUOTE,
                             QUOTE.replace(b'-A', b'-B').replace(b"'$$BF_REVIEW_VALUE'", b'"$$BF_REVIEW_VALUE"'),
-                            '+\t/py compile_cache.py --cache-dir=E:/c/ccache-x-B gcc -DVALUE="$$BF_REVIEW_VALUE"'),
+                            '+\t/py compile_cache.py --cache-dir=C:/c/ccache-x-B gcc -DVALUE="$$BF_REVIEW_VALUE"'),
     'benchromfs-shell-quote': ('CMakeFiles/benchromfs_mount.dir/build.make', QUOTE,
                                QUOTE.replace(b'-A', b'-B').replace(b"'$$BF_REVIEW_VALUE'", b'"$$BF_REVIEW_VALUE"'),
-                               '+\t/py compile_cache.py --cache-dir=E:/c/ccache-x-B gcc -DVALUE="$$BF_REVIEW_VALUE"'),
+                               '+\t/py compile_cache.py --cache-dir=C:/c/ccache-x-B gcc -DVALUE="$$BF_REVIEW_VALUE"'),
     'dispatcher-other-tree': ('CMakeFiles/ctrport.dir/build.make', OTHER_TREE,
                               b'\t/py -X utf8 -I -S /unrelated/tools/buildcache/launch_dispatch.py ' + OTHER_TREE[1:],
                               '+\t/py -X utf8 -I -S /unrelated/tools/buildcache/launch_dispatch.py'),
@@ -2867,7 +2871,7 @@ def test_c26rev4_build_system_control_is_shown_not_judged(tmp_path, control):
 
 
 def test_shell_quote_change_really_changes_the_argument():
-    # c26rev4 round 3: Make turns $$ into $; the shell expands only the double-quoted form. Such a change can act on
+    # Make turns $$ into $; the shell expands only the double-quoted form. Such a change can act on
     # the build only through the object it compiles, which the verdict compares (next test).
     sh = DEVKITPRO / 'msys2/usr/bin/bash.exe' if DEVKITPRO and os.name == 'nt' else Path('/bin/bash')
     if not sh.is_file():
@@ -2915,8 +2919,8 @@ def test_build_system_diffs_can_go_to_a_file(tmp_path):
 
 # ------------------------------------------------------------------------------------------- testproc() loading
 # testproc() loads tools/testproc.py inside the first probe, after the source snapshot: it must write no bytecode
-# there (N5 suite 11-14), and must not do it through the process-wide sys.dont_write_bytecode, which concurrent first
-# callers saved and restored across each other (c26rev4 N6-N1).
+# there, and must not do it through the process-wide sys.dont_write_bytecode, which concurrent first
+# callers saved and restored across each other.
 
 def stub_testproc(tmp_path, monkeypatch, check, body='VALUE = 1\n'):
     (tmp_path / 'tools').mkdir()
@@ -2981,7 +2985,7 @@ def test_concurrent_first_testproc_calls_load_once_and_leave_the_process_flag_al
 def test_testproc_reentered_by_its_own_load_raises_instead_of_deadlocking(tmp_path, monkeypatch):
     """testproc.py's load calls testproc() again from the loading thread (a callback or audit hook inside it). The
     lock is not re-entrant, so the old loader waited on itself forever; it must raise, release the lock, cache
-    nothing, and leave a later good load working (c26rev4 N6-N2)."""
+    nothing, and leave a later good load working."""
     import threading
     import types
     check = load_check()

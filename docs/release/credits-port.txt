@@ -1,7 +1,7 @@
 # The options menu's Credits page, after the game's own credits (tools/aot/credits.py puts both in romfs:/credits.txt).
 # Each line: H a heading (in the game's heading colour), N a name, D a name only on DELTARUNE's page (a library
 # UNDERTALE's build never links); an empty line is a gap; # starts a comment.
-# Public text: Ethan approves every change to this file before it ships. Acknowledgements only: nothing here may
+# Public text. Acknowledgements only: nothing here may
 # suggest that anyone named endorses or works with this port.
 
 HNintendo 3DS

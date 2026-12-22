@@ -1,4 +1,8 @@
 #include "vm_builtins.h"
+#if defined(ENABLE_WAD16)
+#include "collision_gm14.h"
+#include "round_gm14.h"
+#endif
 #include "physics/physics.h"
 #include "video.h"
 #include "binary_utils.h"
@@ -27,7 +31,7 @@
 #endif
 
 #include "rvalue.h"
-#include "freewins_maps.h" // stb_ds.h, and round 5's parked maps
+#include "freewins_maps.h" // stb_ds.h, and the parked maps
 #include "text_utils.h"
 #include "collision.h"
 #include "ini.h"
@@ -39,12 +43,28 @@
 #include "gettime.h"
 #include "miniz.h"
 #include "alarm_gm14.h" // colflip (alarm14): UNDERTALE's alarm setter
+#include "z_composestep.h"
+#include "step_exact.h"
+#if defined(ENABLE_WAD16) && (defined(__3DS__) || defined(CTRPORT_SAVERESULT_HOST))
+#include "z_saveresult.h"
+#endif
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+#include "ctr_battletouch_look.h"
+#include "ctr_renderer.h"
+// Tail-call the stock implementation from the same late slot as the dispatch.
+BT_DRAW_ROUTE __attribute__((naked, noipa))
+void CtrBattletouch_drawStockSprite(Renderer*, int32_t, int32_t, float, float, float, float, float, uint32_t, float) {
+    __asm__ volatile("b Renderer_drawSpriteExt");
+}
+#endif
+#ifdef CTRPORT_FLIGHT_PLAY
+#include "play/play_change.h" // Omega's lifetimes: builtin_event_user
+#endif
 static double gameFpsTarget(Runner* runner);
 static double gameFpsRealTarget(Runner* runner);
 #ifdef ENABLE_WAD16
 const char* auditfixgR2RoomName(const DataWin* dw, int32_t id);
 #endif
-#line 41
 
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic ignored "-Wunused-parameter"
@@ -1289,7 +1309,7 @@ RValue VMBuiltins_getVariable(VMContext* ctx, Instance* inst, int16_t builtinVar
             int32_t count = 0;
             int32_t instanceCount = (int32_t) arrlen(runner->instances);
             for (int32_t i = 0; instanceCount > i; i++) {
-                if (runner->instances[i]->active) count++;
+                if (runner->instances[i] != nullptr && runner->instances[i]->active) count++; // not a slot teardown cleared
             }
             return RValue_makeReal((GMLReal) count);
         }
@@ -1299,7 +1319,7 @@ RValue VMBuiltins_getVariable(VMContext* ctx, Instance* inst, int16_t builtinVar
             int32_t active = 0;
             repeat(instanceCount, i) {
                 Instance* candidate = runner->instances[i];
-                if (!candidate->active) continue;
+                if (candidate == nullptr || !candidate->active) continue;
                 if (active == arrayIndex) return RValue_makeReal((GMLReal) candidate->instanceId);
                 active++;
             }
@@ -1508,14 +1528,14 @@ void VMBuiltins_setVariable(VMContext* ctx, Instance* inst, int16_t builtinVarId
         case BUILTIN_VAR_SPEED:
             if (inst == nullptr) break;
             inst->speed = (float) RValue_toReal(val);
-            Instance_computeComponentsFromSpeed(inst);
+            STEP_COMPUTE_COMPONENTS(runner, inst);
             return;
         case BUILTIN_VAR_DIRECTION: {
             if (inst == nullptr) break;
             GMLReal d = GMLReal_fmod(RValue_toReal(val), 360.0);
             if (d < 0.0) d += 360.0;
             inst->direction = (float) d;
-            Instance_computeComponentsFromSpeed(inst);
+            STEP_COMPUTE_COMPONENTS(runner, inst);
             return;
         }
         case BUILTIN_VAR_HSPEED:
@@ -1989,50 +2009,25 @@ static RValue builtin_string_letters(MAYBE_UNUSED VMContext* ctx, RValue* args, 
 
 static RValue builtin_string_digits(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("string_digits", 1, RValue_makeOwnedString(safeStrdup("")));
+    // Filtered in place: str is this call's own copy and the kept characters never pass the reading, so there is no
+    // second buffer that could fail to allocate (that path lost str).
     char* str = RValue_toString(args[0], ctx->runner->dataWin);
-    int len = strlen(str);
-    char* result = (char*)malloc(len + 1);
-    if (result == NULL) return RValue_makeOwnedString(safeStrdup(""));
-
     int digitCount = 0;
     for (int i = 0; str[i] != '\0'; i++) {
-        if (isdigit((unsigned char) str[i])) result[digitCount++] = str[i];
+        if (isdigit((unsigned char) str[i])) str[digitCount++] = str[i];
     }
-
-    free(str);
-    result[digitCount] = '\0';
-
-    if (digitCount == 0) {
-        free(result);
-        return RValue_makeOwnedString(safeStrdup(""));
-    }
-
-    char* exact_result = (char*)realloc(result, digitCount + 1);
-    return RValue_makeOwnedString(exact_result ? exact_result : result);
+    str[digitCount] = '\0';
+    return RValue_makeOwnedString(str);
 }
-
 static RValue builtin_string_lettersdigits(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("string_lettersdigits", 1, RValue_makeOwnedString(safeStrdup("")));
-    char* str = RValue_toString(args[0], ctx->runner->dataWin);
-    int len = strlen(str);
-    char* result = (char*)malloc(len + 1);
-    if (result == NULL) return RValue_makeOwnedString(safeStrdup(""));
-
+    char* str = RValue_toString(args[0], ctx->runner->dataWin); // filtered in place, as string_digits
     int count = 0;
     for (int i = 0; str[i] != '\0'; i++) {
-        if (isalnum((unsigned char) str[i])) result[count++] = str[i];
+        if (isalnum((unsigned char) str[i])) str[count++] = str[i];
     }
-
-    free(str);
-    result[count] = '\0';
-
-    if (count == 0) {
-        free(result);
-        return RValue_makeOwnedString(safeStrdup(""));
-    }
-
-    char* exact_result = (char*)realloc(result, count + 1);
-    return RValue_makeOwnedString(exact_result ? exact_result : result);
+    str[count] = '\0';
+    return RValue_makeOwnedString(str);
 }
 
 static RValue builtin_string_byte_length(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
@@ -2570,6 +2565,28 @@ static RValue builtin_string_copy(MAYBE_UNUSED VMContext* ctx, RValue* args, int
     return RValue_makeOwnedString(result);
 }
 
+static inline int32_t stringFormatPadding(const char* number, int32_t numLen, int32_t width) {
+    const char* dot = strchr(number, '.');
+    const int32_t intLen = dot ? (int32_t) (dot - number) : numLen;
+    return width > intLen ? width - intLen : 0;
+}
+
+#ifndef USE_FLOAT_REALS
+// The ordinary result fits on the stack. Reformat directly into its owned buffer only on overflow.
+static NOINLINE RValue stringFormatWide(double val, int32_t width, int32_t dec, int32_t numLen) {
+    const size_t size = (size_t) numLen + 1;
+    char* result = (char *)safeMalloc(size);
+    snprintf(result, size, "%.*f", (int) dec, val);
+    const int32_t leftPad = stringFormatPadding(result, numLen, width);
+    if (leftPad > 0) {
+        result = (char *)safeRealloc(result, size + (size_t) leftPad);
+        memmove(result + leftPad, result, size);
+        memset(result, ' ', (size_t) leftPad);
+    }
+    return RValue_makeOwnedString(result);
+}
+#endif
+
 static RValue builtin_string_format(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("string_format", 3, RValue_makeOwnedString(safeStrdup("")));
     if (args[0].type == RVALUE_UNDEFINED) return RValue_makeOwnedString(safeStrdup("undefined"));
@@ -2581,19 +2598,16 @@ static RValue builtin_string_format(MAYBE_UNUSED VMContext* ctx, RValue* args, i
     if (15 < dec) dec = 15;
 
     char numBuf[64];
-    snprintf(numBuf, sizeof(numBuf), "%.*f", (int) dec, (double) val);
+    const int32_t numLen = snprintf(numBuf, sizeof(numBuf), "%.*f", (int) dec, (double) val);
+#ifndef USE_FLOAT_REALS
+    if (numLen >= (int32_t) sizeof(numBuf)) return stringFormatWide(val, tot, dec, numLen);
+#endif
 
-    const char* dot = strchr(numBuf, '.');
-    int32_t intLen = (int32_t) (dot ? (dot - numBuf) : (int32_t) strlen(numBuf));
-
-    int32_t leftPad = (tot > intLen) ? (tot - intLen) : 0;
-    int32_t numLen = (int32_t) strlen(numBuf);
-    int32_t totalLen = leftPad + numLen;
-
-    char* result = (char *)safeMalloc(totalLen + 1);
-    for (int32_t i = 0; leftPad > i; i++) result[i] = ' ';
-    memcpy(result + leftPad, numBuf, (size_t) numLen);
-    result[totalLen] = '\0';
+    const int32_t leftPad = stringFormatPadding(numBuf, numLen, tot);
+    const size_t size = (size_t) numLen + 1;
+    char* result = (char *)safeMalloc(size + (size_t) leftPad);
+    if (leftPad > 0) memset(result, ' ', (size_t) leftPad);
+    memcpy(result + leftPad, numBuf, size);
     return RValue_makeOwnedString(result);
 }
 
@@ -3303,6 +3317,10 @@ static RValue builtin_move_towards_point(VMContext* ctx, RValue* args, MAYBE_UNU
 }
 
 static RValue builtin_move_snap(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
+#if defined(ENABLE_WAD16) && !defined(CTRPORT_LAYERFIX_RELEASE_LAYOUT)
+    if (Colflip_gm14) return MoveSnap_move(ctx, args, argCount);
+#endif
+    // The UNDERTALE release redirects this retained entry to the GM 1.4 implementation.
     GMLReal hsnap = RValue_toReal(args[0]);
     GMLReal vsnap = RValue_toReal(args[1]);
     Instance* inst = ctx->currentInstance;
@@ -3576,7 +3594,6 @@ static RValue builtin_random_set_seed(MAYBE_UNUSED VMContext* ctx, RValue* args,
 }
 
 #if !defined(ENABLE_WAD16) || (defined(__3DS__) && defined(CTRPORT_LAYERFIX_RELEASE_LAYOUT))
-#line 3571
 static RValue builtin_random(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("random", 1, RValue_makeReal(0.0));
     GMLReal n = RValue_toReal(args[0]);
@@ -3610,7 +3627,6 @@ static RValue builtin_irandom_range(MAYBE_UNUSED VMContext* ctx, RValue* args, i
 #else
 #include "rngexact_entries.inc"
 #endif
-#line 3601
 static RValue builtin_choose(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("choose", 1, RValue_makeUndefined());
     uint32_t idx = Random_nextUInt32(&ctx->runner->random) % argCount;
@@ -3670,15 +3686,12 @@ static RValue builtin_room_exists(VMContext* ctx, MAYBE_UNUSED RValue* args, MAY
 static RValue builtin_room_get_name(VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("room_get_name", 1, RValue_makeUndefined());
 #ifdef ENABLE_WAD16
-#line 3659
     const char* name = auditfixgR2RoomName(ctx->dataWin, RValue_toInt32(args[0]));
     return RValue_makeOwnedString(safeStrdup(name));
 #else
-#line 3659
     Room* room = &ctx->dataWin->room.rooms[RValue_toInt32(args[0])];
     return RValue_makeOwnedString(safeStrdup(room->name));
 #endif
-#line 3661
 }
 
 static RValue builtin_room_get_info(VMContext* ctx, RValue* args, int32_t argCount) {
@@ -4283,15 +4296,7 @@ static RValue builtin_camera_create_view(VMContext* ctx, RValue* args, int32_t a
 
 static RValue builtin_camera_destroy(VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("camera_destroy", 1, RValue_makeUndefined());
-    Runner* runner = ctx->runner;
-    int32_t id = RValue_toInt32(args[0]);
-    // Only user cameras (logical ids past the reserved default-camera range) can be destroyed; default room cameras are not.
-    if (id < MAX_DEFAULT_ROOM_CAMERAS || MAX_CAMERAS <= id) return RValue_makeUndefined();
-    runner->userCameras[id - MAX_DEFAULT_ROOM_CAMERAS].allocated = false;
-    // Detach any view that referenced this camera so it doesn't dangle.
-    repeat(MAX_VIEWS, vi) {
-        if (runner->views[vi].cameraId == id) runner->views[vi].cameraId = -1;
-    }
+    Runner_destroyCamera(ctx->runner, RValue_toInt32(args[0]));
     return RValue_makeUndefined();
 }
 
@@ -4858,11 +4863,11 @@ static RValue builtin_call_cancel(VMContext* ctx, RValue* args, int32_t argCount
     Runner* runner = ctx->runner;
 
     int32_t handle = RValue_toInt32(args[0]);
-    size_t count = arrlenu(runner->callLaterEntries);
-    for (size_t i = 0; i < count; ++i) {
-        if (runner->callLaterEntries[i].id == handle && runner->callLaterEntries[i].active) {
-            runner->callLaterEntries[i].active = false;
-            RValue_free(&runner->callLaterEntries[i].callback);
+    for (size_t i = 0, count = arrlenu(runner->callLaterEntries); i < count; ++i) {
+        CallLaterEntry* entry = &runner->callLaterEntries[i];
+        if (entry->id == handle && entry->active) {
+            entry->active = false;
+            if (!entry->executing) RValue_free(&entry->callback);
             return RValue_makeReal(0.0);
         }
     }
@@ -4979,7 +4984,8 @@ char* FreewinsMap_key(RValue key, DataWin* dataWin); RValue FreewinsMap_value(RV
     Runner* runner = ctx->runner;
     int32_t id = RValue_toInt32(args[0]);
     DsMapEntry** mapPtr = dsMapGet(runner, id);
-    if (mapPtr == nullptr) return RValue_makeUndefined(); FreewinsMap_claim(mapPtr, id); // a parked map's storage
+    if (mapPtr == nullptr) return RValue_makeUndefined();
+    FreewinsMap_claim(mapPtr, id); // a parked map's storage
 
     char* key = FreewinsMap_key(args[1], ctx->runner->dataWin); // borrows a static string (at this file's end)
 
@@ -5368,7 +5374,7 @@ static RValue builtin_ds_list_copy(VMContext* ctx, RValue* args, int32_t argCoun
     DsList* destinationList = dsListGet(runner, destinationId);
     if (destinationList == nullptr) return RValue_makeUndefined();
     DsList* sourceList = dsListGet(runner, sourceId);
-    if (sourceList == nullptr) return RValue_makeUndefined();
+    if (sourceList == nullptr || sourceList == destinationList) return RValue_makeUndefined(); // itself: as is
 
     repeat(arrlen(destinationList->items), i) {
         RValue_free(&destinationList->items[i]);
@@ -5869,17 +5875,17 @@ static RValue builtin_ds_grid_create(VMContext* ctx, MAYBE_UNUSED RValue* args, 
     return RValue_makeReal(id);
 }
 
+static inline __attribute__((always_inline)) void dsGridDropItems(DsGrid* grid) { // its values, storage: destroy, read
+    repeat((size_t) grid->width * (size_t) grid->height, i) RValue_free(&grid->items[i]);
+    free(grid->items); grid->items = nullptr;
+}
+
 static RValue builtin_ds_grid_destroy(VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
     REQUIRE_ARGC_AT_MOST("ds_grid_destroy", 1, RValue_makeUndefined());
 
     DsGrid* grid = dsGridGet(ctx->runner, RValue_toInt32(args[0]));
     if (grid == nullptr) return RValue_makeUndefined();
-    size_t count = (size_t) grid->width * (size_t) grid->height;
-    repeat(count, i) {
-        RValue_free(&grid->items[i]);
-    }
-    free(grid->items);
-    grid->items = nullptr;
+    dsGridDropItems(grid);
     grid->width = 0;
     grid->height = 0;
     grid->freed = true;
@@ -6011,7 +6017,7 @@ static RValue builtin_ds_grid_copy(VMContext* ctx, RValue* args, MAYBE_UNUSED in
     REQUIRE_ARGC_AT_LEAST("ds_grid_copy", 2, RValue_makeUndefined());
     DsGrid* dst = dsGridGet(ctx->runner, RValue_toInt32(args[0]));
     DsGrid* src = dsGridGet(ctx->runner, RValue_toInt32(args[1]));
-    if (dst == nullptr || src == nullptr) return RValue_makeUndefined();
+    if (dst == nullptr || src == nullptr || dst == src) return RValue_makeUndefined(); // a copy of itself: as is
     for (int32_t i = 0; i < dst->width * dst->height; i++) {
         RValue_free(&dst->items[i]);
     }
@@ -6163,7 +6169,7 @@ static RValue dsGridReadNative(VMContext* ctx, DsGrid* grid, const char* hex) {
         return RValue_makeBool(false);
     }
 
-    free(grid->items);
+    dsGridDropItems(grid); // the values it held were its own
     grid->items = items;
     grid->width = width;
     grid->height = height;
@@ -6193,7 +6199,7 @@ static RValue dsGridReadJson(VMContext* ctx, DsGrid* grid, const char* json) {
                     items[i] = RValue_makeIndependent(v);
                     RValue_free(&v);
                 }
-                free(grid->items);
+                dsGridDropItems(grid); // the values it held were its own
                 grid->items = items;
                 grid->width = width;
                 grid->height = height;
@@ -6300,9 +6306,9 @@ static RValue builtin_ds_stack_copy(VMContext* ctx, RValue* args, MAYBE_UNUSED i
     int32_t srcId = RValue_toInt32(args[1]);
     DsStack* dest = dsStackGet(ctx->runner, destId);
     DsStack* src = dsStackGet(ctx->runner, srcId);
-    if (dest == nullptr || src == nullptr) return RValue_makeUndefined();
-    arrfree(dest->items);
-    dest->items = nullptr;
+    if (dest == nullptr || src == nullptr || dest == src) return RValue_makeUndefined(); // a copy of itself: as is
+    repeat(arrlen(dest->items), i) RValue_free(&dest->items[i]); // the values it held are its own
+    arrfree(dest->items); dest->items = nullptr;
     repeat(arrlen(src->items), i) {
         arrput(dest->items, RValue_makeIndependent(src->items[i]));
     }
@@ -6478,7 +6484,7 @@ static RValue builtin_ds_queue_copy(VMContext* ctx, RValue* args, MAYBE_UNUSED i
     int32_t srcId = RValue_toInt32(args[1]);
     DsQueue* dest = dsQueueGet(runner, destId);
     DsQueue* src = dsQueueGet(runner, srcId);
-    if (dest == nullptr || src == nullptr) return RValue_makeUndefined();
+    if (dest == nullptr || src == nullptr || dest == src) return RValue_makeUndefined(); // a copy of itself: as is
     repeat(arrlen(dest->items), i) {
         RValue_free(&dest->items[i]);
     }
@@ -7388,7 +7394,7 @@ static RValue builtin_place_free(VMContext* ctx, RValue* args, int32_t argCount)
         int32_t instanceCount = (int32_t) arrlen(runner->instances);
         repeat(instanceCount, i) {
             Instance* other = runner->instances[i];
-            if (!other->active || !other->solid || other == caller) continue;
+            if (other == nullptr || !other->active || !other->solid || other == caller) continue;
 
             InstanceBBox otherBBox = Collision_hitBBox(runner, other);
             if (!otherBBox.valid) continue;
@@ -7421,7 +7427,7 @@ static bool placeEmptyAt(Runner* runner, Instance* caller, GMLReal testX, GMLRea
         int32_t instanceCount = (int32_t) arrlen(runner->instances);
         repeat(instanceCount, i) {
             Instance* other = runner->instances[i];
-            if (!other->active || other == caller) continue;
+            if (other == nullptr || !other->active || other == caller) continue;
 
             InstanceBBox otherBBox = Collision_hitBBox(runner, other);
             if (!otherBBox.valid) continue;
@@ -7452,7 +7458,7 @@ static bool placeFreeAt(Runner* runner, Instance* caller, GMLReal testX, GMLReal
         int32_t instanceCount = (int32_t) arrlen(runner->instances);
         repeat(instanceCount, i) {
             Instance* other = runner->instances[i];
-            if (!other->active || !other->solid || other == caller) continue;
+            if (other == nullptr || !other->active || !other->solid || other == caller) continue;
 
             InstanceBBox otherBBox = Collision_hitBBox(runner, other);
             if (!otherBBox.valid) continue;
@@ -8548,7 +8554,11 @@ static RValue builtin_ini_close(VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE
     // Write back to disk only for file-backed INIs (ini_open).
     if (runner->currentIniDirty && runner->currentIniPath != nullptr) {
         FileSystem* fs = runner->fileSystem;
+#ifdef CTRPORT_SAVERESULT
+        CtrSaveresult_write(ctx, fs, runner->currentIniPath, serialized);
+#else
         fs->vtable->writeFileText(fs, runner->currentIniPath, serialized);
+#endif
     }
 
     // Move to cache instead of freeing
@@ -8732,13 +8742,10 @@ static RValue builtin_file_text_open_read(VMContext* ctx, RValue* args, int32_t 
     if (0 > slot) {
         logError("Too many open text files!\n");
 #if !defined(PLATFORM_3DS) || defined(ENABLE_WAD16)
-#line 8713
         return RValue_makeReal(-1.0);
 #else
-#line 8713
         abort();
 #endif
-#line 8714
     }
 
     char* content = fs->vtable->readFileText(fs, path);
@@ -8769,13 +8776,10 @@ static RValue builtin_file_text_open_write(VMContext* ctx, RValue* args, int32_t
     if (0 > slot) {
         logError("Too many open text files!\n");
 #if !defined(PLATFORM_3DS) || defined(ENABLE_WAD16)
-#line 8743
         return RValue_makeReal(-1.0);
 #else
-#line 8743
         abort();
 #endif
-#line 8744
     }
 
     OpenTextFile file = {0};
@@ -8802,7 +8806,11 @@ static RValue builtin_file_text_close(VMContext* ctx, RValue* args, int32_t argC
     OpenTextFile* file = &runner->openTextFiles[handle];
     if (file->isWriteMode && file->writeBuffer != nullptr && file->filePath != nullptr) {
         FileSystem* fs = runner->fileSystem;
+#ifdef CTRPORT_SAVERESULT
+        CtrSaveresult_write(ctx, fs, file->filePath, file->writeBuffer);
+#else
         fs->vtable->writeFileText(fs, file->filePath, file->writeBuffer);
+#endif
     }
 
     free(file->content);
@@ -9609,6 +9617,12 @@ static RValue builtin_instance_number(VMContext* ctx, MAYBE_UNUSED RValue* args,
     REQUIRE_ARGC_AT_LEAST("instance_number", 1, RValue_makeReal(0.0));
     Runner* runner = ctx->runner;
     int32_t objectIndex = RValue_toInt32(args[0]);
+#ifdef CTRPORT_FLIGHT_PLAY
+    if (CtrPlay_stream(CtrPlay_flight(runner))) {
+        int32_t native = CtrPlay_shotBirthCount(runner, objectIndex);
+        if (native >= 0) return RValue_makeReal((GMLReal) native);
+    }
+#endif
     int32_t count = 0;
     int32_t snapBase = Runner_pushInstancesOfObject(runner, objectIndex);
     int32_t snapEnd  = (int32_t) arrlen(runner->instanceSnapshots);
@@ -9671,6 +9685,12 @@ static RValue builtin_instance_exists(VMContext* ctx, RValue* args, int32_t argC
     int32_t id = RValue_toInt32(args[0]);
     bool found = false;
     if (id >= 0 && runner->dataWin->objt.count > (uint32_t) id) {
+#ifdef CTRPORT_FLIGHT_PLAY
+        if (CtrPlay_stream(CtrPlay_flight(runner))) {
+            int32_t native = CtrPlay_shotBirthCount(runner, id);
+            if (native >= 0) return RValue_makeBool(native != 0);
+        }
+#endif
         int32_t snapBase = Runner_pushInstancesOfObject(runner, id);
         int32_t snapEnd  = (int32_t) arrlen(runner->instanceSnapshots);
         for (int32_t i = snapBase; snapEnd > i; i++) {
@@ -9678,9 +9698,9 @@ static RValue builtin_instance_exists(VMContext* ctx, RValue* args, int32_t argC
         }
         Runner_popInstanceSnapshot(runner, snapBase);
     } else {
-        // Instance ID: search for a specific instance
+        // Instance ID: that instance, active and in this room (a left persistent room's are kept by id, not here)
         Instance* inst = RUNNER_INSTANCE_BY_ID(runner, id);
-        found = (inst != nullptr && inst->active);
+        found = (inst != nullptr && inst->active && (inst->objectIndex == STRUCT_OBJECT_INDEX || inst->roomIndex == runner->currentRoomIndex));
     }
     return RValue_makeBool(found);
 }
@@ -9871,7 +9891,7 @@ static RValue builtin_instance_change(VMContext* ctx, RValue* args, int32_t argC
 
     // Change object index and copy properties from new object definition
     GameObject* newObjDef = &runner->dataWin->objt.objects[objectIndex];
-    inst->objectIndex = objectIndex;
+    inst->objectIndex = objectIndex; COMPOSE_INSTANCE_CHANGED(runner, inst);
     inst->cleanupEventFired = false;
     Runner_addInstanceToObjectLists(runner, inst);
     inst->spriteIndex = newObjDef->spriteId;
@@ -9903,7 +9923,7 @@ static RValue builtin_instance_deactivate_all(VMContext* ctx, RValue* args, int3
     repeat(instances, i) {
         Instance* instance = ctx->runner->instances[i];
 
-        if (!notme || instance != ctx->currentInstance) {
+        if (instance != nullptr && (!notme || instance != ctx->currentInstance)) { // not a slot teardown cleared
             Runner_setActiveState(ctx->runner, instance, false);
         }
     }
@@ -9914,7 +9934,7 @@ static RValue builtin_instance_activate_all(MAYBE_UNUSED VMContext* ctx, MAYBE_U
     int instances = arrlen(ctx->runner->instances);
     repeat(instances, i) {
         Instance* instance = ctx->runner->instances[i];
-        if (!instance->destroyed)
+        if (instance != nullptr && !instance->destroyed)
             Runner_setActiveState(ctx->runner, ctx->runner->instances[i], true);
     }
     return RValue_makeUndefined();
@@ -9968,7 +9988,7 @@ static RValue builtin_instance_activate_region(VMContext* ctx, RValue* args, int
     int instances = arrlen(runner->instances);
     repeat(instances, i) {
         Instance* inst = runner->instances[i];
-        if (inst->active || inst->destroyed) continue;
+        if (inst == nullptr || inst->active || inst->destroyed) continue;
 
         bool outside = false;
         Sprite* spr = Collision_getSprite(dataWin, inst);
@@ -10007,7 +10027,7 @@ static RValue builtin_instance_deactivate_region(VMContext* ctx, RValue* args, i
     int instCount = arrlen(runner->instances);
     repeat(instCount, i) {
         Instance* inst = runner->instances[i];
-        if (!inst->active || inst->destroyed) continue;
+        if (inst == nullptr || !inst->active || inst->destroyed) continue;
         if (notme && inst == self) continue;
         bool outside = false;
         Sprite* spr = Collision_getSprite(dataWin, inst);
@@ -10029,8 +10049,9 @@ static RValue builtin_instance_id_get(VMContext* ctx, MAYBE_UNUSED RValue* args,
     Runner* runner = ctx->runner;
 
     if (0 > index || index >= arrlen(runner->instances)) return RValue_makeReal(INSTANCE_NOONE); // Tested against GameMaker 2026.0.0.23
-
-    return RValue_makeReal(runner->instances[index]->instanceId);
+    if (!runner->instanceSlotsCleared) return RValue_makeReal(runner->instances[index]->instanceId);
+    repeat(arrlen(runner->instances), i) if (runner->instances[i] != nullptr && 0 > --index) return RValue_makeReal(runner->instances[i]->instanceId);
+    return RValue_makeReal(INSTANCE_NOONE); // during room teardown the index counts no cleared slot, as GameMaker's list has none
 }
 
 static RValue builtin_event_inherited(VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
@@ -10066,6 +10087,17 @@ static RValue builtin_event_user(VMContext* ctx, RValue* args, int32_t argCount)
 
     int32_t subevent = RValue_toInt32(args[0]);
     if (0 > subevent || 15 < subevent) return RValue_makeReal(0.0);
+#ifdef CTRPORT_FLIGHT_PLAY
+    // Omega: a kept projectile's memory save/load or the first knife turn's help conversion.
+    if (ctrPlayLifeRunner == runner) CtrPlay_lifeUser(runner, inst, subevent);
+#endif
+#if defined(CTRPORT_M0B) && defined(ENABLE_WAD16) && defined(__3DS__)
+    // The menu's SOUL in Split (z_battletouch.c, "The menu's SOUL: the outgoing attack's leftovers"): a declared
+    // leftover's hit on it, once the controller has handed it back, is left out.
+    bool CtrBattletouch_menuSpares(Runner* runner, const Instance* inst, int32_t user);
+    if (__builtin_expect(ctx->currentEventType == EVENT_COLLISION, 0) && CtrBattletouch_menuSpares(runner, inst, subevent))
+        return RValue_makeReal(0.0);
+#endif
 
     Runner_executeEvent(runner, inst, EVENT_OTHER, OTHER_USER0 + subevent);
     return RValue_makeReal(0.0);
@@ -10127,6 +10159,11 @@ static void applyActionRelativeOffset(VMContext* ctx, float* x, float* y) {
     *y += inst->y;
 }
 
+#if defined(ENABLE_WAD16) && !(defined(__3DS__) && defined(CTRPORT_LAYERFIX_RELEASE_LAYOUT))
+RValue RNGExact_action_move(VMContext* ctx, RValue* args, int32_t count);
+#define builtin_action_move RNGExact_action_move
+#else
+// The 3DS release compiler adapter replaces the first instruction of this retained entry.
 static RValue builtin_action_move(VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
     // action_move(direction_string, speed)
     // Direction string is 9 chars of '0'/'1' encoding a 3x3 direction grid:
@@ -10178,6 +10215,7 @@ static RValue builtin_action_move(VMContext* ctx, MAYBE_UNUSED RValue* args, MAY
     return RValue_makeUndefined();
 }
 
+#endif
 static RValue builtin_action_move_to(VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
     GMLReal ax = RValue_toReal(args[0]);
     GMLReal ay = RValue_toReal(args[1]);
@@ -10242,7 +10280,12 @@ static void moveBounceCommon(Runner* runner, Instance* inst, bool advanced, bool
 
     if (advanced) {
         int32_t n = 18;
-        GMLReal dir = 10.0 * GMLReal_round(inst->direction / 10.0);
+        GMLReal dir;
+#if defined(ENABLE_WAD16) && !defined(CTRPORT_LAYERFIX_RELEASE_LAYOUT)
+        if (Colflip_gm14) dir = 10.0 * Gm14_round(inst->direction / 10.0);
+        else
+#endif
+        dir = 10.0 * GMLReal_round(inst->direction / 10.0);
         GMLReal ldir = dir;
         GMLReal rdir = dir;
         for (int32_t i = 1; 2 * n > i; i++) {
@@ -10392,6 +10435,9 @@ static RValue builtin_move_outside_all(VMContext* ctx, RValue* args, MAYBE_UNUSE
 }
 
 static RValue builtin_action_snap(VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
+#if defined(ENABLE_WAD16) && !defined(CTRPORT_LAYERFIX_RELEASE_LAYOUT)
+    if (Colflip_gm14) return MoveSnap_action(ctx, args, argCount);
+#endif
     GMLReal hsnap = RValue_toReal(args[0]);
     GMLReal vsnap = RValue_toReal(args[1]);
 
@@ -10409,6 +10455,7 @@ static RValue builtin_action_snap(VMContext* ctx, MAYBE_UNUSED RValue* args, MAY
     return RValue_makeUndefined();
 }
 
+// Preserve the diagnostic line constants and the release buffer_read slot.
 static RValue builtin_action_set_friction(VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
     GMLReal val = RValue_toReal(args[0]);
 
@@ -10975,10 +11022,10 @@ static RValue builtin_buffer_save_ext(MAYBE_UNUSED VMContext* ctx, RValue* args,
         // These are checks that the original runner does
         if (0 > offset) offset = 0;
         if (0 > size) size = maxBoundary;
-        if (offset + size > maxBoundary) size = maxBoundary - offset;
+        if (size > maxBoundary - offset) size = maxBoundary - offset;
 
         if (maxBoundary > offset) {
-            if (offset + size > maxBoundary) {
+            if (size > maxBoundary - offset) {
                 size = maxBoundary - offset;
             }
 
@@ -11133,20 +11180,20 @@ static RValue builtin_buffer_base64_encode(MAYBE_UNUSED VMContext* ctx, RValue* 
     if (buf == nullptr) return RValue_makeOwnedString(safeStrdup(""));
 
     int32_t offset = RValue_toInt32(args[1]);
-    size_t size = RValue_toInt32(args[2]);
+    int32_t size = RValue_toInt32(args[2]);
 
     int32_t maxBoundary = (buf->type == GML_BUFFER_GROW) ? buf->usedSize : buf->size;
 
-    if (offset < 0 || offset >= maxBoundary || size <= 0) {
+    if (offset < 0 || offset >= maxBoundary || size == 0) {
         return RValue_makeOwnedString(safeStrdup(""));
     }
-
-    if (offset + size > (size_t)maxBoundary) {
-        size = (size_t)(maxBoundary - offset);
+    // A negative size runs to the buffer's end, as the original runner's (and buffer_copy's, buffer_save_ext's).
+    if (size < 0 || size > maxBoundary - offset) {
+        size = maxBoundary - offset;
     }
 
-    char* out = (char *)safeMalloc(BASE64_ENCODE_OUT_SIZE(size));
-    base64_encode((const unsigned char*) buf->data + offset, size, out);
+    char* out = (char *)safeMalloc(BASE64_ENCODE_OUT_SIZE((unsigned int) size));
+    base64_encode((const unsigned char*) buf->data + offset, (unsigned int) size, out);
     return RValue_makeOwnedString(out);
 }
 
@@ -11209,7 +11256,7 @@ static RValue builtin_buffer_md5(MAYBE_UNUSED VMContext* ctx, RValue* args, MAYB
     int32_t size = RValue_toInt32(args[2]);
     GmlBuffer* buf = gmlBufferGet(runner, id);
     if (buf == nullptr || 0 > offset || 0 > size) return RValue_makeOwnedString(safeStrdup(""));
-    if (offset + size > buf->size) {
+    if (size > buf->size - offset) {
         if (buf->size > offset) size = buf->size - offset; else size = 0;
     }
 
@@ -11229,7 +11276,7 @@ static RValue builtin_buffer_sha1(MAYBE_UNUSED VMContext* ctx, RValue* args, MAY
     int32_t size = RValue_toInt32(args[2]);
     GmlBuffer* buf = gmlBufferGet(runner, id);
     if (buf == nullptr || 0 > offset || 0 > size) return RValue_makeOwnedString(safeStrdup(""));
-    if (offset + size > buf->size) {
+    if (size > buf->size - offset) {
         if (buf->size > offset) size = buf->size - offset; else size = 0;
     }
 
@@ -11350,27 +11397,39 @@ static RValue builtin_filename_name(MAYBE_UNUSED VMContext* ctx, RValue* args, i
 
 // buffer_get_surface(buffer, surface, offset) -> bool
 // Reads RGBA8 pixels from the surface into the buffer at the given offset.
+// M0a host recorder (src/cli/m0rec.c; host CLI builds with ENABLE_M0REC only): what a pixel read returned to GML.
+// fn: 1 surface_getpixel, 2 surface_getpixel_ext, 3 buffer_get_surface. status: 0 answered (an out-of-range point
+// answering 0 included), 2 the renderer refused. Declared here so no kit build sees the recorder's header.
+#ifdef ENABLE_M0REC
+void M0Rec_gameRead(uint32_t fn, int32_t surfaceId, int32_t x, int32_t y, uint32_t status, double val,
+                    const uint8_t* px, size_t pxBytes);
+#define M0REC_READ(fn, s, x, y, status, val, px, n) M0Rec_gameRead((fn), (s), (x), (y), (status), (val), (px), (n))
+#else
+#define M0REC_READ(fn, s, x, y, status, val, px, n) ((void) 0)
+#endif
+
 static RValue builtin_buffer_get_surface(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
     Runner* runner = ctx->runner;
     int32_t bufId = RValue_toInt32(args[0]);
     int32_t surfaceId = RValue_toInt32(args[1]);
     int32_t offset = RValue_toInt32(args[2]);
     GmlBuffer* buf = gmlBufferGet(runner, bufId);
-    if (buf == nullptr || runner->renderer == nullptr) return RValue_makeBool(false);
-    if (runner->renderer->vtable->surfaceGetPixels == nullptr) return RValue_makeBool(false);
-    if (!Renderer_surfaceExists(runner->renderer, surfaceId)) return RValue_makeBool(false);
+    if (buf == nullptr || runner->renderer == nullptr) { M0REC_READ(3u, surfaceId, 0, 0, 2u, 0.0, nullptr, 0); return RValue_makeBool(false); }
+    if (runner->renderer->vtable->surfaceGetPixels == nullptr) { M0REC_READ(3u, surfaceId, 0, 0, 2u, 0.0, nullptr, 0); return RValue_makeBool(false); }
+    if (!Renderer_surfaceExists(runner->renderer, surfaceId)) { M0REC_READ(3u, surfaceId, 0, 0, 2u, 0.0, nullptr, 0); return RValue_makeBool(false); }
 
     int32_t w = (int32_t) Renderer_getSurfaceWidth(runner->renderer, surfaceId);
     int32_t h = (int32_t) Renderer_getSurfaceHeight(runner->renderer, surfaceId);
-    if (0 >= w || 0 >= h) return RValue_makeBool(false);
+    if (0 >= w || 0 >= h) { M0REC_READ(3u, surfaceId, 0, 0, 2u, 0.0, nullptr, 0); return RValue_makeBool(false); }
     int32_t bytes = w * h * 4;
 
-    if (0 > offset) return RValue_makeBool(false);
+    if (0 > offset) { M0REC_READ(3u, surfaceId, 0, 0, 2u, 0.0, nullptr, 0); return RValue_makeBool(false); }
     gmlBufferEnsureSize(buf, offset + bytes);
-    if (offset + bytes > buf->size) return RValue_makeBool(false);
+    if (offset + bytes > buf->size) { M0REC_READ(3u, surfaceId, 0, 0, 2u, 0.0, nullptr, 0); return RValue_makeBool(false); }
 
     bool ok = runner->renderer->vtable->surfaceGetPixels(runner->renderer, surfaceId, buf->data + offset);
     if (ok && buf->type == GML_BUFFER_GROW && offset + bytes > buf->usedSize) buf->usedSize = offset + bytes;
+    M0REC_READ(3u, surfaceId, 0, 0, ok ? 0u : 2u, ok ? 1.0 : 0.0, ok ? buf->data + offset : nullptr, ok ? (size_t) bytes : 0);
     return RValue_makeBool(ok);
 }
 
@@ -11550,6 +11609,11 @@ static RValue builtin_draw_sprite(VMContext* ctx, RValue* args, MAYBE_UNUSED int
         subimg = (int32_t) ctx->currentInstance->imageIndex;
     }
 
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+    if (CtrBattletouch_ghostOwner != nullptr)
+        CtrBattletouch_ghostSprite(runner->renderer, spriteIndex, subimg, x, y, 1.0f, 1.0f, 0.0f,
+                                  0xFFFFFF, runner->renderer->drawAlpha);
+#endif
     Renderer_drawSprite(runner->renderer, spriteIndex, subimg, x, y);
     return RValue_makeUndefined();
 }
@@ -11769,12 +11833,62 @@ static RValue builtin_draw_rectangle(VMContext* ctx, RValue* args, MAYBE_UNUSED 
     float x2 = (float) RValue_toReal(args[2]);
     float y2 = (float) RValue_toReal(args[3]);
     bool outline = RValue_toBool(args[4]);
-    if (runner->applyOffsetForPrimitives && outline) {
-        x2 += 1.0f; y2 += 1.0f;
-        if (x2 == floorf(x2)) x2 += 0.01f;
-        if (y2 == floorf(y2)) y2 += 0.01f;
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+    bool offerOutline = outline && runner->applyOffsetForPrimitives && ctx->currentEventType == EVENT_DRAW;
+    CtrRectpcOutline pcOutline;
+    if (offerOutline) {
+        // View snap changes projection, not world-view. Use the active Draw matrix rather than a camera
+        // object the script may have changed since beginView. Only an upright, unit world-view can be offered.
+        const Renderer* renderer = runner->renderer;
+        const float* view = renderer->gmlMatrices[MATRIX_WORLD_VIEW].m;
+        offerOutline = view[0] == 1.0f && view[5] == 1.0f && view[1] == 0.0f && view[4] == 0.0f &&
+                       view[8] == 0.0f && view[9] == 0.0f;
+        if (offerOutline) {
+            pcOutline.authored[0] = x1; pcOutline.authored[1] = y1;
+            pcOutline.authored[2] = x2; pcOutline.authored[3] = y2;
+            pcOutline.viewOrigin[0] = -view[12] - 0.5f * (float) renderer->CPortW;
+            pcOutline.viewOrigin[1] = -view[13] - 0.5f * (float) renderer->CPortH;
+        }
     }
+#endif
+    if (runner->applyOffsetForPrimitives && outline) {
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+        bool CtrRectpc_originalApp(Renderer* renderer);
+        if (ctx->currentEventType == EVENT_DRAW && CtrRectpc_originalApp(runner->renderer)) {
+            // The native platform outline places its X strokes from the authored endpoints.
+            // Normalize both axes before the Y bias; the native stroke already covers a whole far Y endpoint.
+            if (x2 < x1) {
+                float left = x2;
+                x2 = x1;
+                x1 = left;
+            }
+            if (y2 < y1) {
+                float top = y2;
+                y2 = y1;
+                y1 = top;
+            }
+            y2 += y2 == floorf(y2) ? 0.01f : 1.0f;
+        } else
+#endif
+        {
+            x2 += 1.0f; y2 += 1.0f;
+            if (x2 == floorf(x2)) x2 += 0.01f;
+            if (y2 == floorf(y2)) y2 += 0.01f;
+        }
+    }
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+    if (offerOutline) {
+        pcOutline.passed[0] = x1; pcOutline.passed[1] = y1;
+        pcOutline.passed[2] = x2; pcOutline.passed[3] = y2;
+        pcOutline.color = runner->renderer->drawColor;
+        pcOutline.alpha = runner->renderer->drawAlpha;
+        CtrRectpc_setOutlineCorners(runner->renderer, &pcOutline);
+    }
+#endif
     runner->renderer->vtable->drawRectangle(runner->renderer, x1, y1, x2, y2, runner->renderer->drawColor, runner->renderer->drawAlpha, outline);
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+    if (offerOutline) CtrRectpc_setOutlineCorners(runner->renderer, nullptr);
+#endif
     return RValue_makeUndefined();
 }
 
@@ -11800,80 +11914,26 @@ static RValue builtin_draw_rectangle_color(VMContext* ctx, RValue* args, MAYBE_U
     return RValue_makeUndefined();
 }
 
-static RValue builtin_draw_healthbar(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
-    Runner* runner = ctx->runner;
-    if (runner->renderer == nullptr) return RValue_makeUndefined();
-
-    float x1 = (float) RValue_toReal(args[0]);
-    float y1 = (float) RValue_toReal(args[1]);
-    float x2 = (float) RValue_toReal(args[2]);
-    float y2 = (float) RValue_toReal(args[3]);
-    float amount = (float) RValue_toReal(args[4]);
-    if (amount < 0.0f) amount = 0.0f;
-    if (amount > 100.0f) amount = 100.0f;
-    float fr = amount / 100.0f; // 0 - 1;
-
-    uint32_t backCol = RValue_toColour(args[5]);
-    uint32_t minCol = RValue_toColour(args[6]);
-    uint32_t maxCol = RValue_toColour(args[7]);
-
-    int32_t direction = RValue_toInt32(args[8]);
-    bool showBack = RValue_toBool(args[9]);
-    bool showBorder = RValue_toBool(args[10]);
-
-    if (showBack) {
-        runner->renderer->vtable->drawRectangle(runner->renderer, x1,y1,x2,y2,backCol, runner->renderer->drawAlpha, false);
-        if (showBorder) {
-            float bx2 = x2, by2 = y2;
-            if (runner->applyOffsetForPrimitives) {
-                bx2 += 1.0f; by2 += 1.0f;
-                if (bx2 == floorf(bx2)) bx2 += 0.01f;
-                if (by2 == floorf(by2)) by2 += 0.01f;
-            }
-            runner->renderer->vtable->drawRectangle(runner->renderer, x1, y1, bx2, by2, 0x000000u, runner->renderer->drawAlpha, true);
-        }
-    }
-
-    float xx1, yy1, xx2, yy2;
-    switch (direction) {
-        case 1:
-            xx1 = x2 - fr * (x2 - x1); yy1 = y1; xx2 = x2; yy2 = y2;
-            break;
-        case 2:
-            xx1 = x1; yy1 = y1; xx2 = x2; yy2 = y1 + fr * (y2 - y1);
-            break;
-        case 3:
-            xx1 = x1; yy1 = y2 - fr * (y2 - y1); xx2 = x2; yy2 = y2;
-            break;
-        default:
-            xx1 = x1; yy1 = y1; xx2 = x1 + fr * (x2 - x1); yy2 = y2;
-            break;
-    }
-
-    uint32_t midCol = (uint32_t) Color_lerp((int32_t) minCol, (int32_t) maxCol, 0.5f);
-    uint32_t barCol;
-    if (amount > 50.0f) {
-        barCol = (uint32_t) Color_lerp((int32_t) midCol, (int32_t) maxCol, (amount - 50.0f) / 50.0f);
-    } else {
-        barCol = (uint32_t) Color_lerp((int32_t) minCol, (int32_t) midCol, amount / 50.0f);
-    }
-
-    runner->renderer->vtable->drawRectangle(runner->renderer, xx1, yy1, xx2, yy2, barCol, runner->renderer->drawAlpha, false);
-    if (showBorder) {
-        float bx2 = xx2, by2 = yy2;
-        if (runner->applyOffsetForPrimitives) {
-            bx2 += 1.0f; by2 += 1.0f;
-            if (bx2 == floorf(bx2)) bx2 += 0.01f;
-            if (by2 == floorf(by2)) by2 += 0.01f;
-        }
-        runner->renderer->vtable->drawRectangle(runner->renderer, xx1, yy1, bx2, by2, 0x000000u, runner->renderer->drawAlpha, true);
-    }
-    return RValue_makeUndefined();
-}
+#define DRAW_HEALTHBAR_ENTRY static RValue builtin_draw_healthbar
+#define DRAW_HEALTHBAR_LERP Color_lerp
+#if defined(ENABLE_WAD16) && !defined(CTRPORT_LAYERFIX_RELEASE_LAYOUT)
+#define DRAW_HEALTHBAR_GM14_DISPATCH if (Colflip_gm14) return Gm14_drawHealthbar(ctx, args, argCount);
+#endif
+#include "draw_healthbar_body.inc"
+#undef DRAW_HEALTHBAR_GM14_DISPATCH
+#undef DRAW_HEALTHBAR_LERP
+#undef DRAW_HEALTHBAR_ENTRY
 
 static RValue builtin_draw_set_color(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
     Runner* runner = ctx->runner;
     if (runner->renderer != nullptr) {
+#ifdef CTRPORT_SAVERESULT
+        if (__builtin_expect(ctx->currentCodeIndex == SAVE_RESULT_DRAW && ctx->ip == SAVE_RESULT_COLOR, 0) &&
+            CtrSaveresult_neutral(ctx)) {
+            // The native white setter immediately precedes this conditional yellow setter.
+            return RValue_makeUndefined();
+        }
+#endif
         runner->renderer->drawColor = RValue_toColour(args[0]);
     }
     return RValue_makeUndefined();
@@ -11933,6 +11993,14 @@ static RValue builtin_draw_set_valign(VMContext* ctx, RValue* args, MAYBE_UNUSED
 static RValue builtin_draw_text(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
     Runner* runner = ctx->runner;
     if (runner->renderer == nullptr) return RValue_makeUndefined();
+#ifdef CTRPORT_SAVERESULT
+    if (__builtin_expect(ctx->currentCodeIndex == SAVE_RESULT_DRAW && ctx->ip == SAVE_RESULT_TEXT, 0) &&
+        CtrSaveresult_hideLabel(ctx)) {
+        // End the neutral header group; keep the stock draw state for later ink.
+        runner->renderer->drawColor = SAVE_RESULT_YELLOW;
+        return RValue_makeUndefined();
+    }
+#endif
 
     float x = (float) RValue_toReal(args[0]);
     float y = (float) RValue_toReal(args[1]);
@@ -12739,6 +12807,9 @@ static RValue builtin_motion_set(VMContext* ctx, RValue* args, int32_t argCount)
 
 // merge_color(col1, col2, amount) - lerps between two colors
 static RValue builtin_merge_color(MAYBE_UNUSED VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
+#if defined(ENABLE_WAD16) && !defined(CTRPORT_LAYERFIX_RELEASE_LAYOUT)
+    if (Colflip_gm14) return Gm14_mergeColor(ctx, args, argCount);
+#endif
     int32_t col1 = (int32_t) RValue_toColour(args[0]);
     int32_t col2 = (int32_t) RValue_toColour(args[1]);
     float amount = (float) RValue_toReal(args[2]);
@@ -12798,12 +12869,16 @@ static RValue builtin_surface_resize(VMContext* ctx, RValue* args, MAYBE_UNUSED 
     Runner* runner = ctx->runner;
     if (runner->renderer == nullptr) return RValue_makeUndefined();
 
-    // For the application_surface, the runner is the source of truth for the requested dimensions.
-    if (surfaceId == runner->applicationSurfaceId) {
-        if (w > 0) runner->applicationWidth = w;
-        if (h > 0) runner->applicationHeight = h;
+    if (!runner->renderer->vtable->surfaceResize(runner->renderer, surfaceId, w, h)) {
+        logWarn("surface_resize(%d, %d, %d) refused (UNEXPECTED): the surface keeps its size\n", surfaceId, w, h);
+        return RValue_makeUndefined();
     }
-    runner->renderer->vtable->surfaceResize(runner->renderer, surfaceId, w, h);
+    // For the application_surface the runner holds the size the game asked for, once the renderer took it (its pixels
+    // may be scaled from it).
+    if (surfaceId == runner->applicationSurfaceId) {
+        runner->applicationWidth = w;
+        runner->applicationHeight = h;
+    }
     return RValue_makeUndefined();
 }
 
@@ -12815,15 +12890,17 @@ static RValue builtin_surface_getpixel(VMContext* ctx, RValue* args, MAYBE_UNUSE
     int32_t y = (int32_t) RValue_toReal(args[2]);
     int32_t w = (int32_t) Renderer_getSurfaceWidth(runner->renderer, surfaceId);
     int32_t h = (int32_t) Renderer_getSurfaceHeight(runner->renderer, surfaceId);
-    if (x < 0 || x >= w || y < 0 || y >= h) return RValue_makeInt32(0);
+    if (x < 0 || x >= w || y < 0 || y >= h) { M0REC_READ(1u, surfaceId, x, y, 0u, 0.0, nullptr, 0); return RValue_makeInt32(0); }
     
     uint8_t* surfacePixels = (uint8_t*)safeMalloc((size_t)w * (size_t)h * 4);
     if (!runner->renderer->vtable->surfaceGetPixels(runner->renderer, surfaceId, surfacePixels)) {
         free(surfacePixels);
+        M0REC_READ(1u, surfaceId, x, y, 2u, 0.0, nullptr, 0);
         return RValue_makeInt32(0);
     }
     uint8_t* p = surfacePixels + (((h - 1 - y) * w) + x) * 4;
     uint32_t bgr = p[0] | (p[1] << 8) | (p[2] << 16);
+    M0REC_READ(1u, surfaceId, x, y, 0u, (double) bgr, p, 4);
     free(surfacePixels);
     
     return RValue_makeInt32(bgr);
@@ -12836,15 +12913,17 @@ static RValue builtin_surface_getpixel_ext(VMContext* ctx, RValue* args, MAYBE_U
     int32_t y = (int32_t) RValue_toReal(args[2]);
     int32_t w = (int32_t) Renderer_getSurfaceWidth(runner->renderer, surfaceId);
     int32_t h = (int32_t) Renderer_getSurfaceHeight(runner->renderer, surfaceId);
-    if (x < 0 || x >= w || y < 0 || y >= h) return RValue_makeReal(0.0);
+    if (x < 0 || x >= w || y < 0 || y >= h) { M0REC_READ(2u, surfaceId, x, y, 0u, 0.0, nullptr, 0); return RValue_makeReal(0.0); }
     
     uint8_t* surfacePixels = (uint8_t*)safeMalloc((size_t)w * (size_t)h * 4);
     if (!runner->renderer->vtable->surfaceGetPixels(runner->renderer, surfaceId, surfacePixels)) {
         free(surfacePixels);
+        M0REC_READ(2u, surfaceId, x, y, 2u, 0.0, nullptr, 0);
         return RValue_makeReal(0.0);
     }
     uint8_t* p = surfacePixels + (((h - 1 - y) * w) + x) * 4;
     uint32_t abgr = p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24);
+    M0REC_READ(2u, surfaceId, x, y, 0u, (double) abgr, p, 4);
     free(surfacePixels);
     
     return RValue_makeReal((GMLReal)abgr);
@@ -12885,7 +12964,7 @@ static RValue builtin_surface_free(VMContext* ctx, RValue* args, MAYBE_UNUSED in
 
     Runner* runner = ctx->runner;
     if (runner->renderer != nullptr) {
-        runner->renderer->vtable->surfaceFree(runner->renderer, surfaceId);
+        Runner_surfaceFree(runner, surfaceId);
     }
     return RValue_makeUndefined();
 }
@@ -13160,6 +13239,20 @@ static RValue builtin_sprite_get_name(VMContext* ctx, RValue* args, MAYBE_UNUSED
     return RValue_makeString(name != nullptr ? name : "<undefined>");
 }
 
+// A sprite's collision box (bbox mode, margins or origin) changed: every instance colliding through it (its mask_index,
+// else its sprite_index) takes its new grid cells at the next sync, an inactive one as it wakes (Runner_setActiveState).
+// Room teardown leaves null slots while Clean Up events still run. Always inlined: a new function would be a new .text
+// input (vm_builtins_layerfix_layout.inc).
+static inline __attribute__((always_inline)) void markSpriteCollidersDirty(Runner* runner, int32_t spriteIndex) {
+    int32_t instanceCount = (int32_t) arrlen(runner->instances);
+    for (int32_t i = 0; i < instanceCount; i++) {
+        Instance* inst = runner->instances[i];
+        if (inst == nullptr || inst->destroyed) continue;
+        int32_t activeMask = (inst->maskIndex >= 0) ? inst->maskIndex : inst->spriteIndex;
+        if (activeMask == spriteIndex) SpatialGrid_markInstanceAsDirty(runner->spatialGrid, inst);
+    }
+}
+
 // sprite_set_bbox_mode(sprite_index, mode)
 static RValue builtin_sprite_set_bbox_mode(VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("sprite_set_bbox_mode", 2, RValue_makeUndefined());
@@ -13181,18 +13274,7 @@ static RValue builtin_sprite_set_bbox_mode(VMContext* ctx, RValue* args, int32_t
     }
 
     spr->bboxMode = mode;
-
-    int32_t instanceCount = (int32_t)arrlen(runner->instances);
-    for (int32_t i = 0; i < instanceCount; i++) {
-        Instance* inst = runner->instances[i];
-        if (!inst->active || inst->destroyed) continue;
-
-        int32_t activeMask = (inst->maskIndex >= 0) ? inst->maskIndex : inst->spriteIndex;
-        if (activeMask == spriteIndex) {
-            SpatialGrid_markInstanceAsDirty(runner->spatialGrid, inst);
-        }
-    }
-
+    markSpriteCollidersDirty(runner, spriteIndex);
     return RValue_makeUndefined();
 }
 
@@ -13219,14 +13301,7 @@ static RValue builtin_sprite_collision_mask(VMContext* ctx, RValue* args, int32_
     }
     bool hasMasks = spr->masks != nullptr && spr->maskCount > 0;
     spr->sepMasks = (kind == 0 && hasMasks) ? 1 : 0;
-
-    int32_t instanceCount = (int32_t) arrlen(runner->instances);
-    for (int32_t i = 0; i < instanceCount; i++) {
-        Instance* inst = runner->instances[i];
-        if (!inst->active || inst->destroyed) continue;
-        int32_t activeMask = (inst->maskIndex >= 0) ? inst->maskIndex : inst->spriteIndex;
-        if (activeMask == spriteIndex) SpatialGrid_markInstanceAsDirty(runner->spatialGrid, inst);
-    }
+    markSpriteCollidersDirty(runner, spriteIndex);
     return RValue_makeUndefined();
 }
 
@@ -13235,10 +13310,16 @@ static RValue builtin_sprite_set_bbox(VMContext* ctx, RValue* args, int32_t argC
     int32_t spriteIndex = (int32_t) RValue_toReal(args[0]);
     
     if (0 <= spriteIndex && (uint32_t) spriteIndex < ctx->dataWin->sprt.count) {
-        ctx->dataWin->sprt.sprites[spriteIndex].marginLeft = (int32_t) RValue_toReal(args[1]);
-        ctx->dataWin->sprt.sprites[spriteIndex].marginTop = (int32_t) RValue_toReal(args[2]);
-        ctx->dataWin->sprt.sprites[spriteIndex].marginRight = (int32_t) RValue_toReal(args[3]);
-        ctx->dataWin->sprt.sprites[spriteIndex].marginBottom = (int32_t) RValue_toReal(args[4]);
+        Sprite* spr = &ctx->dataWin->sprt.sprites[spriteIndex];
+        int32_t left = (int32_t) RValue_toReal(args[1]), top = (int32_t) RValue_toReal(args[2]);
+        int32_t right = (int32_t) RValue_toReal(args[3]), bottom = (int32_t) RValue_toReal(args[4]);
+        bool moved = spr->marginLeft != left || spr->marginTop != top || spr->marginRight != right || spr->marginBottom != bottom;
+        spr->marginLeft = left;
+        spr->marginTop = top;
+        spr->marginRight = right;
+        spr->marginBottom = bottom;
+        // A full-image box (mode 1) ignores the margins; they are kept for a later mode change, which marks.
+        if (moved && spr->bboxMode != 1) markSpriteCollidersDirty(ctx->runner, spriteIndex);
     }
     return RValue_makeUndefined();
 }
@@ -13247,8 +13328,13 @@ static RValue builtin_sprite_set_bbox(VMContext* ctx, RValue* args, int32_t argC
 static RValue builtin_sprite_set_offset(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
     int32_t spriteIndex = (int32_t) RValue_toReal(args[0]);
     if (0 > spriteIndex || (uint32_t) spriteIndex >= ctx->dataWin->sprt.count) return RValue_makeReal(0.0);
-    ctx->dataWin->sprt.sprites[spriteIndex].originX = (int32_t) RValue_toReal(args[1]);
-    ctx->dataWin->sprt.sprites[spriteIndex].originY = (int32_t) RValue_toReal(args[2]);
+    Sprite* spr = &ctx->dataWin->sprt.sprites[spriteIndex];
+    int32_t originX = (int32_t) RValue_toReal(args[1]), originY = (int32_t) RValue_toReal(args[2]);
+    if (spr->originX != originX || spr->originY != originY) {
+        spr->originX = originX;
+        spr->originY = originY;
+        markSpriteCollidersDirty(ctx->runner, spriteIndex);
+    }
     return RValue_makeReal(0.0);
 }
 
@@ -13673,7 +13759,7 @@ static bool placeMeetingObjectScan(Runner* runner, Instance* caller, InstanceBBo
 // a deactivated one is inactive, and a struct never enters the grid (its collisionCells stay empty).
 static bool placeMeetingInstanceTest(Runner* runner, Instance* caller, InstanceBBox callerBBox, const SpatialGridQuery* query, int32_t target) {
     Instance* other = RUNNER_INSTANCE_BY_ID(runner, target);
-    if (other == nullptr || other->objectIndex == STRUCT_OBJECT_INDEX || !other->active || other == caller) return false;
+    if (other == nullptr || other->objectIndex == STRUCT_OBJECT_INDEX || !other->active || other == caller || other->roomIndex != runner->currentRoomIndex) return false;
     if (!SpatialGrid_instanceOverlapsRange(other, query->range)) return false;
 
     InstanceBBox otherBBox = Collision_hitBBox(runner, other);
@@ -16190,8 +16276,8 @@ static RValue builtin_layer_background_speed(VMContext* ctx, RValue* args, MAYBE
     bool speed = RValue_toBool(args[1]);
     RuntimeLayer* owner = nullptr;
     Runner_findLayerElementById(runner, id, &owner);
-    owner->hSpeed = speed;
-    owner->vSpeed = speed;
+    if (owner == nullptr) return RValue_makeUndefined(); // no such element: nothing to set (the original runner's)
+    owner->hSpeed = owner->vSpeed = speed;
     return RValue_makeUndefined();
 }
 
@@ -16421,6 +16507,7 @@ static RValue builtin_layer_tile_create(VMContext* ctx, RValue* args, MAYBE_UNUS
     return RValue_makeReal((GMLReal) el.id);
 }
 
+#if IS_WAD17_OR_HIGHER_ENABLED
 static LAYERFIX_LATE RValue builtin_layer_tile_destroy(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
     Runner* runner = ctx->runner;
     int32_t id = RValue_toInt32(args[0]);
@@ -16442,6 +16529,7 @@ static LAYERFIX_LATE RValue builtin_layer_tile_destroy(VMContext* ctx, RValue* a
     }
     return RValue_makeUndefined();
 }
+#endif
 
 static RValue builtin_layer_tile_alpha(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
     Runner* runner = ctx->runner;
@@ -16563,6 +16651,7 @@ static RValue builtin_layer_get_element_layer(VMContext *ctx, RValue *args, MAYB
   return RValue_makeReal((GMLReal)owner->id);
 }
 
+#if IS_WAD17_OR_HIGHER_ENABLED
 static LAYERFIX_LATE RValue builtin_layer_element_move(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
     Runner* runner = ctx->runner;
     int32_t elementId = RValue_toInt32(args[0]);
@@ -16583,6 +16672,7 @@ static LAYERFIX_LATE RValue builtin_layer_element_move(VMContext* ctx, RValue* a
     runner->drawableListSortDirty = true;
     return RValue_makeUndefined();
 }
+#endif
 
 static RValue builtin_layer_tile_visible(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
     Runner* runner = ctx->runner;
@@ -16866,6 +16956,7 @@ static RValue builtin_layer_sprite_change(VMContext* ctx, RValue* args, MAYBE_UN
     return RValue_makeUndefined();
 }
 
+#if IS_WAD17_OR_HIGHER_ENABLED
 static LAYERFIX_LATE RValue builtin_layer_sprite_destroy(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
     Runner* runner = ctx->runner;
     int32_t id = RValue_toInt32(args[0]);
@@ -16917,6 +17008,7 @@ static LAYERFIX_LATE RValue builtin_layer_background_destroy(VMContext* ctx, RVa
 
     return RValue_makeUndefined();
 }
+#endif
 
 
 #if IS_WAD17_OR_HIGHER_ENABLED
@@ -17570,8 +17662,8 @@ static RValue builtin_throw(VMContext* ctx, RValue* args, int32_t argCount) {
 
 // ===[ PATH FUNCTIONS ]===
 
-// Resolves a path by index without bringing its internal points up to date (for path_add_point, which only appends),
-// or nullptr if the index is out of range.
+// Resolves a path by index without bringing its internal points up to date, for writers that do not read them.
+// Returns nullptr if the index is out of range or the path does not exist.
 static GamePath* getPathForAppend(Runner* runner, int32_t pathIdx) {
     if (0 > pathIdx) return nullptr;
     if ((uint32_t) pathIdx >= runner->dataWin->path.count) return nullptr;
@@ -17783,7 +17875,12 @@ static RValue builtin_draw_path(VMContext* ctx, RValue* args, MAYBE_UNUSED int32
         yoff += 1.0f;
     }
 
-    int maxsteps = (int) roundf(path->length / 4.0f);
+    int maxsteps;
+#if defined(ENABLE_WAD16) && !defined(CTRPORT_LAYERFIX_RELEASE_LAYOUT)
+    if (Colflip_gm14) maxsteps = (int) Gm14_roundf(path->length / 4.0f);
+    else
+#endif
+    maxsteps = (int) roundf(path->length / 4.0f);
     if (maxsteps <= 0) return RValue_makeUndefined();
 
     uint32_t segmentCount = path->internalPointCount - 1;
@@ -17935,18 +18032,21 @@ static RValue builtin_path_assign(VMContext* ctx, RValue* args, int32_t argCount
     REQUIRE_ARGC_AT_LEAST("path_assign", 2, RValue_makeUndefined());
     GamePath* p = getPath(ctx->runner, RValue_toInt32(args[0]));
     GamePath* other = getPath(ctx->runner, RValue_toInt32(args[1]));
-    if (p == nullptr || other == nullptr) return RValue_makeUndefined();
+    if (p == nullptr || other == nullptr || p == other) return RValue_makeUndefined();
     free(p->points);
     p->points = (PathPoint*) safeMalloc(other->pointCount * sizeof(PathPoint));
-    if (p->points == nullptr) return RValue_makeUndefined();
-    memcpy(p->points, other->points, other->pointCount * sizeof(PathPoint));
+    if (p->points != nullptr)
+        memcpy(p->points, other->points, other->pointCount * sizeof(PathPoint));
     p->pointCount = other->pointCount;
     free(p->internalPoints);
     p->internalPoints = (InternalPathPoint*) safeMalloc(other->internalPointCount * sizeof(InternalPathPoint));
-    if (p->internalPoints == nullptr) return RValue_makeUndefined();
-    memcpy(p->internalPoints, other->internalPoints, other->internalPointCount * sizeof(InternalPathPoint));
+    if (p->internalPoints != nullptr)
+        memcpy(p->internalPoints, other->internalPoints, other->internalPointCount * sizeof(InternalPathPoint));
     p->internalPointCount = other->internalPointCount;
     p->length = other->length;
+    p->isSmooth = other->isSmooth;
+    p->isClosed = other->isClosed;
+    p->precision = other->precision;
     return RValue_makeUndefined();
 }
 
@@ -18779,9 +18879,9 @@ static RValue builtin_mp_grid_path(VMContext* ctx, RValue* args, int32_t argCoun
     REQUIRE_ARGC_AT_LEAST("mp_grid_path", 7, RValue_makeBool(false));
     Runner* runner = ctx->runner;
     MpGrid* mp = mpGridGet(runner, RValue_toInt32(args[0]));
-    if (mp == nullptr) return RValue_makeBool(false);
-    GamePath* pPath = getPath(runner, RValue_toInt32(args[1]));
-    if (pPath == nullptr) return RValue_makeBool(false);
+    if (mp == nullptr) goto noPath;
+    GamePath* pPath = getPathForAppend(runner, RValue_toInt32(args[1]));
+    if (pPath == nullptr) goto noPath;
 
     GMLReal xstart = RValue_toReal(args[2]);
     GMLReal ystart = RValue_toReal(args[3]);
@@ -18795,18 +18895,18 @@ static RValue builtin_mp_grid_path(VMContext* ctx, RValue* args, int32_t argCoun
     int32_t cxg = (int32_t) GMLReal_floor((xgoal  - mp->left) / mp->cellWidth);
     int32_t cyg = (int32_t) GMLReal_floor((ygoal  - mp->top)  / mp->cellHeight);
 
-    if (cxs < 0 || cxs >= mp->hcells || cys < 0 || cys >= mp->vcells) return RValue_makeBool(false);
-    if (cxg < 0 || cxg >= mp->hcells || cyg < 0 || cyg >= mp->vcells) return RValue_makeBool(false);
-    if (mp->cells[cxs * mp->vcells + cys]) return RValue_makeBool(false);
-    if (mp->cells[cxg * mp->vcells + cyg]) return RValue_makeBool(false);
+    if (cxs < 0 || cxs >= mp->hcells || cys < 0 || cys >= mp->vcells) goto noPath;
+    if (cxg < 0 || cxg >= mp->hcells || cyg < 0 || cyg >= mp->vcells) goto noPath;
+    if (mp->cells[cxs * mp->vcells + cys]) goto noPath;
+    if (mp->cells[cxg * mp->vcells + cyg]) goto noPath;
 
     // Start the search.
     int32_t total = mp->hcells * mp->vcells;
     int32_t* dist = (int32_t*) malloc(total * sizeof(int32_t));
-    int32_t* qq   = (int32_t*) malloc(total * sizeof(int32_t));
-    if (dist == nullptr || qq == nullptr) {
-        free(dist); free(qq);
-        return RValue_makeBool(false);
+    int32_t* qq   = dist == nullptr ? nullptr : (int32_t*) malloc(total * sizeof(int32_t));
+    if (qq == nullptr) {
+        free(dist);
+        goto noPath;
     }
     {for (int32_t i = 0; total > i; i++) dist[i] = -1;}
 
@@ -18874,22 +18974,17 @@ static RValue builtin_mp_grid_path(VMContext* ctx, RValue* args, int32_t argCoun
 
     if (!result) {
         free(dist); free(qq);
-        return RValue_makeBool(false);
+        goto noPath;
     }
 
-    // Compute the path from back to front. At each step, scan neighbors with dist == val-1 in the order LEFT, RIGHT, UP, DOWN, then diagonals
-    int32_t chainCap = 16;
+    // Turn the spent BFS queue into the reverse path. Each step decreases distance by one, so it fits in the queue.
+    // Break ties as before: left, right, up, down, then diagonals.
     int32_t chainLen = 0;
-    int32_t* chain = (int32_t*) malloc(chainCap * sizeof(int32_t));
     {
         int32_t xx = cxg;
         int32_t yy = cyg;
-        chain[chainLen++] = xx * mp->vcells + yy;
+        qq[chainLen++] = goalIdx;
         while (xx != cxs || yy != cys) {
-            if (chainLen >= chainCap) {
-                chainCap *= 2;
-                chain = (int32_t*) realloc(chain, chainCap * sizeof(int32_t));
-            }
             int32_t val = dist[xx * mp->vcells + yy];
             bool f1 = (xx > 0) && (yy < mp->vcells - 1) && (dist[(xx - 1) * mp->vcells + (yy + 1)] == val - 1);
             bool f2 = (yy < mp->vcells - 1) && (dist[xx * mp->vcells + (yy + 1)] == val - 1);
@@ -18915,57 +19010,65 @@ static RValue builtin_mp_grid_path(VMContext* ctx, RValue* args, int32_t argCoun
                 yy = yy - 1;
             } else {
                 // Should be unreachable: BFS reached goal, so a predecessor must exist.
-                free(chain);
                 free(dist);
                 free(qq);
-                return RValue_makeBool(false);
+                goto noPath;
             }
-            chain[chainLen++] = xx * mp->vcells + yy;
+            qq[chainLen++] = xx * mp->vcells + yy;
         }
     }
-
-    // Build the output path.
-    // We walk "chain" in reverse to emit start-first, with explicit overrides so the endpoints are exactly (xstart, ystart) / (xgoal, ygoal) instead of cell centers.
-    free(pPath->points);
-    pPath->points = nullptr;
-    pPath->pointCount = 0;
-
-    // When start cell == goal cell, chain has 1 node but the native runner and GameMaker-HTML5 still emit a 2-point path (start coord + goal coord).
-    // Without this, the path length is 0, adaptPath early-returns before advancing pathPosition past 1.0, and the OTHER_END_OF_PATH event never fires.
-    int32_t pointCount = (startIdx == goalIdx) ? 2 : chainLen;
-    pPath->points = (PathPoint*) malloc(pointCount * sizeof(PathPoint));
-    pPath->pointCount = (uint32_t) pointCount;
-    for (int32_t i = 0; pointCount > i; i++) {
-        float wx, wy;
-        if (startIdx == goalIdx) {
-            wx = (float) (i == 0 ? xstart : xgoal);
-            wy = (float) (i == 0 ? ystart : ygoal);
-        } else {
-            int32_t idx = chain[chainLen - 1 - i];
-            int32_t xx = idx / mp->vcells;
-            int32_t yy = idx % mp->vcells;
-            wx = (float) (mp->left + (xx + 0.5) * mp->cellWidth);
-            wy = (float) (mp->top  + (yy + 0.5) * mp->cellHeight);
-            if (i == 0)              { wx = (float) xstart; wy = (float) ystart; }
-            if (i == chainLen - 1)   { wx = (float) xgoal;  wy = (float) ygoal;  }
-        }
-        pPath->points[i].x = wx;
-        pPath->points[i].y = wy;
-        pPath->points[i].speed = 100.0f;
-    }
-    free(chain);
     free(dist);
+
+    // In one cell the native runner still emits both endpoints so movement can finish the path.
+    size_t pointCount = startIdx == goalIdx ? 2u : (size_t) chainLen;
+    if (pointCount > SIZE_MAX / sizeof(InternalPathPoint)) {
+        free(qq);
+        goto noPath;
+    }
+    PathPoint* points = (PathPoint*) malloc(pointCount * sizeof(*points));
+    if (points == nullptr) {
+        free(qq);
+        goto noPath;
+    }
+    // Read the reverse chain from start to goal, using the requested coordinates for the endpoints.
+    points[0] = (PathPoint) {(float) xstart, (float) ystart, 100.0f};
+    for (size_t i = 1; i + 1 < pointCount; i++) {
+        int32_t idx = qq[pointCount - 1 - i];
+        int32_t xx = idx / mp->vcells, yy = idx % mp->vcells;
+        points[i].x = (float) (mp->left + (xx + 0.5) * mp->cellWidth);
+        points[i].y = (float) (mp->top  + (yy + 0.5) * mp->cellHeight);
+        points[i].speed = 100.0f;
+    }
+    points[pointCount - 1] = (PathPoint) {(float) xgoal, (float) ygoal, 100.0f};
     free(qq);
 
-    free(pPath->internalPoints);
-    pPath->internalPoints = nullptr;
-    pPath->internalPointCount = 0;
-    pPath->length = 0.0f;
-    pPath->isSmooth = false;
-    pPath->isClosed = false;
+    // Build the open linear cache directly so both allocations can succeed before the old path changes.
+    // Accumulate segment lengths in start-first order, as in GamePath_computeInternal.
+    InternalPathPoint* internal = (InternalPathPoint*) malloc(pointCount * sizeof(*internal));
+    if (internal == nullptr) {
+        free(points);
+        goto noPath;
+    }
+    float length = 0.0f;
+    internal[0] = (InternalPathPoint) {points[0].x, points[0].y, points[0].speed, length};
+    for (size_t i = 1; i < pointCount; i++) {
+        float dx = points[i].x - points[i - 1].x;
+        float dy = points[i].y - points[i - 1].y;
+        length += sqrtf(dx * dx + dy * dy);
+        internal[i] = (InternalPathPoint) {points[i].x, points[i].y, points[i].speed, length};
+    }
 
-    GamePath_computeInternal(pPath);
+    free(pPath->points);
+    free(pPath->internalPoints);
+    pPath->points = points;
+    pPath->internalPoints = internal;
+    pPath->pointCount = pPath->internalPointCount = (uint32_t) pointCount;
+    pPath->length = length;
+    pPath->isSmooth = pPath->isClosed = pPath->internalStale = false;
     return RValue_makeBool(true);
+
+noPath:
+    return RValue_makeBool(false);
 }
 
 // path_start(path, speed, endaction, absolute) - HTML5: Assign_Path (yyInstance.js:2695-2743)
@@ -19486,7 +19589,7 @@ static RValue builtin_object_get_sprite(VMContext* ctx, RValue* args, int32_t ar
     REQUIRE_ARGC_AT_LEAST("object_get_sprite", 1, RValue_makeUndefined());
 
     int32_t id = RValue_toInt32(args[0]);
-
+    if (0 > id || (uint32_t) id >= ctx->dataWin->objt.count) return RValue_makeReal(-1.0); // no object, as the original
     return RValue_makeReal(ctx->dataWin->objt.objects[id].spriteId);
 }
 
@@ -19629,11 +19732,11 @@ static RValue builtin_object_is_ancestor(VMContext* ctx, RValue* args, int32_t a
 
     int32_t id = RValue_toInt32(args[0]);
     int32_t ancestorId = RValue_toInt32(args[1]);
-
+    uint32_t count = ctx->dataWin->objt.count;
+    if (0 > id || (uint32_t) id >= count) return RValue_makeBool(false);
     int32_t parentId = ctx->dataWin->objt.objects[id].parentId;
-    if (parentId == -1) return RValue_makeBool(false);
-
-    while (parentId >= -1) {
+    // No parent is -100 (or -1): the chain climbs only through objects that exist.
+    while (parentId >= 0 && (uint32_t) parentId < count) {
         if (parentId == ancestorId) return RValue_makeBool(true);
         parentId = ctx->dataWin->objt.objects[parentId].parentId;
     }
@@ -20096,8 +20199,8 @@ static RValue builtin_shader_is_compiled(VMContext* ctx, MAYBE_UNUSED RValue* ar
 
 static RValue builtin_shader_get_name(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
     int32_t shaderIndex = (int32_t) RValue_toReal(args[0]);
-    Shader* shdr = &ctx->dataWin->shdr.shaders[shaderIndex];
     if (0 > shaderIndex || (uint32_t) shaderIndex >= ctx->dataWin->shdr.count) return RValue_makeString("<undefined>");
+    Shader* shdr = &ctx->dataWin->shdr.shaders[shaderIndex];
     const char* name = shdr->name;
     return RValue_makeString(name != nullptr ? name : "<undefined>");
 }
@@ -20579,6 +20682,10 @@ static ParticleEmitter* particleEmitterGet(Runner* runner, int32_t systemId, int
 // Same three stops as the alpha curve. Interpolated per byte, which is correct whatever order the
 // channels sit in: GML colours are passed straight through to the renderer without repacking.
 static uint32_t particleColourLerp(uint32_t from, uint32_t to, GMLReal t) {
+#if defined(ENABLE_WAD16) && !defined(CTRPORT_LAYERFIX_RELEASE_LAYOUT)
+    if (Colflip_gm14) return Gm14_particleColour(from, to, t);
+#endif
+    // The UNDERTALE release routes the four inlined channel loops after compilation.
     uint32_t out = 0;
     repeat(3, shift) {
         int32_t bits = (int32_t) shift * 8;
@@ -21717,11 +21824,7 @@ static RValue builtin_vertex_format_end(
         return RValue_makeUndefined();
     }
 
-    uint32_t formatId = ctx->runner->currentVertexFormatId | RESOURCE_VERTEX_FORMAT;
-    vertexFormat->id = formatId;
-    ctx->runner->currentVertexFormatId++;
-    registerVertexFormat(ctx, vertexFormat);
-
+    // An id and table slot only once ready: a failed end leaves it under construction (its one owner) and no id used.
     void* nativeFormat = nullptr;
     int usageCounts[16] = {0};
 
@@ -21737,7 +21840,7 @@ static RValue builtin_vertex_format_end(
 
         nativeFormat = malloc(sizeof(VertexElementNative) * vertexFormat->count);
         if (nativeFormat == nullptr) {
-            logError("[vertex_format_end] Memory allocation failed\n");
+            logError("[vertex_format_end] Memory allocation failed\n"); // still under construction
             return RValue_makeUndefined();
         }
 
@@ -21769,7 +21872,11 @@ static RValue builtin_vertex_format_end(
         }
     }
 
+    uint32_t formatId = ctx->runner->currentVertexFormatId | RESOURCE_VERTEX_FORMAT;
+    vertexFormat->id = formatId;
+    ctx->runner->currentVertexFormatId++;
     vertexFormat->pNative = nativeFormat;
+    registerVertexFormat(ctx, vertexFormat);
     ctx->runner->newVertexFormat = nullptr;
     ctx->runner->vertexFormatBit = 0;
     return RValue_makeInt32((int32_t) formatId);
@@ -23241,7 +23348,7 @@ static void videoAudioReplay(Runner* runner) {
 static void video_cleanup(Runner* runner) {
     // As in GameMaker, the video's surface goes with it.
     if (videoSurfId > 0 && runner != nullptr && runner->renderer != nullptr && Renderer_surfaceExists(runner->renderer, videoSurfId)) {
-        runner->renderer->vtable->surfaceFree(runner->renderer, videoSurfId);
+        Runner_surfaceFree(runner, videoSurfId);
     }
     if (videoDecoder != nullptr) {
         videoDecoder->vtable->close(videoDecoder);
@@ -23325,7 +23432,7 @@ static RValue builtin_video_open(VMContext* ctx, RValue* args, MAYBE_UNUSED int3
         videoEnqueueAsyncEvent("video_end");
         return RValue_makeUndefined();
     }
-    if (videoSurfId > 0 && Renderer_surfaceExists(runner->renderer, videoSurfId)) runner->renderer->vtable->surfaceFree(runner->renderer, videoSurfId);
+    if (videoSurfId > 0 && Renderer_surfaceExists(runner->renderer, videoSurfId)) Runner_surfaceFree(runner, videoSurfId);
     videoSurfId = 0;
     video_w = 0;
     video_h = 0;
@@ -23745,7 +23852,7 @@ static RValue builtin_physics_raycast(VMContext* ctx, RValue* args, int32_t coun
     float closest = maxFraction;
     for (int32_t i = 0; i < arrlen(runner->instances); ++i) {
         Instance* inst = runner->instances[i];
-        if (!inst->active || inst->destroyed || !inst->physicsBody) continue;
+        if (inst == nullptr || !inst->active || inst->destroyed || !inst->physicsBody) continue;
         bool selected = false;
         int32_t ids = args[4].type == RVALUE_ARRAY ? GMLArray_length1D(args[4].array) : 1;
         for (int32_t j = 0; j < ids; ++j) {
@@ -24739,7 +24846,9 @@ void VMBuiltins_registerAll(VMContext* ctx) {
     VM_registerBuiltin(ctx, "layer_sprite_angle", builtin_layer_sprite_angle);
     VM_registerBuiltin(ctx, "layer_sprite_alpha", builtin_layer_sprite_alpha);
     VM_registerBuiltin(ctx, "layer_sprite_blend", builtin_layer_sprite_blend);
+#if IS_WAD17_OR_HIGHER_ENABLED
     VM_registerBuiltin(ctx, "layer_sprite_destroy", builtin_layer_sprite_destroy);
+#endif
     VM_registerBuiltin(ctx, "layer_tile_visible", builtin_layer_tile_visible);
 #if IS_WAD17_OR_HIGHER_ENABLED
     VM_registerBuiltin(ctx, "layer_get_id_at_depth", builtin_layer_get_id_at_depth);
@@ -24802,7 +24911,9 @@ void VMBuiltins_registerAll(VMContext* ctx) {
     VM_registerBuiltin(ctx, "layer_background_get_visible", builtin_layer_background_get_visible);
     VM_registerBuiltin(ctx, "layer_background_index", builtin_layer_background_index);
     VM_registerBuiltin(ctx, "layer_tile_create", builtin_layer_tile_create);
+#if IS_WAD17_OR_HIGHER_ENABLED
     VM_registerBuiltin(ctx, "layer_tile_destroy", builtin_layer_tile_destroy);
+#endif
     VM_registerBuiltin(ctx, "layer_tile_alpha", builtin_layer_tile_alpha);
     VM_registerBuiltin(ctx, "layer_tile_x", builtin_layer_tile_x);
     VM_registerBuiltin(ctx, "layer_tile_y", builtin_layer_tile_y);
@@ -24811,8 +24922,10 @@ void VMBuiltins_registerAll(VMContext* ctx) {
     VM_registerBuiltin(ctx, "layer_tile_get_xscale", builtin_layer_tile_get_xscale);
     VM_registerBuiltin(ctx, "layer_tile_get_yscale", builtin_layer_tile_get_yscale);
     VM_registerBuiltin(ctx, "layer_tile_get_region", builtin_layer_tile_get_region);
+#if IS_WAD17_OR_HIGHER_ENABLED
     VM_registerBuiltin(ctx, "layer_background_destroy", builtin_layer_background_destroy);
     VM_registerBuiltin(ctx, "layer_element_move", builtin_layer_element_move);
+#endif
 
     // GMS2 internal
     VM_registerBuiltin(ctx, "@@NewGMLArray@@", builtin_NewGMLArray);
@@ -25264,7 +25377,7 @@ GAME_FPS_TARGET_CODE static double gameFpsTarget(Runner* runner) {
 
 #if defined(__3DS__) && defined(ENABLE_WAD16)
 // UNDERTALE: the same body under a second symbol (an alias), so the getter keeps two distinct bl targets and its
-// layout, and the late text holds one copy (freebytes 2026-10-31, 136 B). DELTARUNE keeps its two copies.
+// layout, and the late text holds one copy (saves 136 B). DELTARUNE keeps its two copies.
 static double gameFpsRealTarget(Runner* runner) __attribute__((alias("gameFpsTarget")));
 #else
 GAME_FPS_TARGET_CODE static double gameFpsRealTarget(Runner* runner) {
@@ -25273,13 +25386,13 @@ GAME_FPS_TARGET_CODE static double gameFpsRealTarget(Runner* runner) {
 #endif
 #undef GAME_FPS_TARGET_CODE
 
-// ds_map_add borrows a static string (change freewins, win 2): a key, or a string value, that RValue_isStaticString
+// ds_map_add borrows a static string: a key, or a string value, that RValue_isStaticString
 // finds (the data.win's string table, or the one-character strings) is stored as the pointer, not a copy. Both live
 // until the VM is freed, and every map is freed before that. UNDERTALE builds its two language text maps (16,455
 // entries each) from Push.s constants: 1.8 MB of copied values and 0.7 MB of copied keys in 65,820
 // heap blocks. A borrowed value doesn't own its string (RValue_free leaves it), and a borrowed key is never freed:
 // every map key is freed through FreewinsMap_freeKey. Button-letter replacements are copied; the two title values
-// borrow the live labels so a Controls remap reaches both language maps (UT-037, z_btnprompt.c).
+// borrow the live labels so a Controls remap reaches both language maps (z_btnprompt.c).
 #if defined(PLATFORM_3DS) && defined(__GNUC__)
 #define FREEWINS_MAP_LATE __attribute__((noinline, section(".text.late.freewins3")))
 #else
@@ -25305,26 +25418,9 @@ FREEWINS_MAP_LATE void FreewinsMap_freeKey(char* key) {
     if (!RValue_isStaticString(key)) free(key);
 }
 #undef FREEWINS_MAP_LATE
-// dsMapAddCommon keeps base's size and place (a retained slot, proven by tools/analysis/check_freewins_layout.py):
-// UNDERTALE's inlined RValue_makeIndependent is now FreewinsMap_value's, so its 1,236 B are 920 + 316 B of padding,
-// subsection 1 of its section (after its code and literal pool, outside its symbol size). DELTARUNE builds already
-// call an outlined RValue_makeIndependent, so theirs keeps its 964 B with no padding.
-#if defined(PLATFORM_3DS) && defined(__GNUC__) && defined(ENABLE_WAD16)
-__asm__(".pushsection .text.dsMapAddCommon,\"ax\",%progbits\n.subsection 1\n.space " FREEWINS_MAPADD_PAD "\n.popsection\n");
-#endif
 #ifdef FREEWINS_KEEP_MIN
-// Round 5's parked maps (freewins_maps.h): the two big ds_maps' storage between cleanupState and their first ds_map_add.
+// The parked maps (freewins_maps.h): the two big ds_maps' storage between cleanupState and their first ds_map_add.
 FreewinsKeptMap freewinsKeptMaps[2] __attribute__((section(".bss.freewins_r5_late")));
-#endif
-
-// simplefix (2026-10-28): this file's out-of-line Collision_computeBBox rounds its edges through z_bboxround.c's
-// Collision_bboxRound (CTRPORT_BBOX_ROUND, CMakeLists.txt) and shrank from 1,588 to 996 B on every release target
-// (nm -S). It keeps its slot, so that nothing after it moves: the padding is subsection 1 of its own section, after its
-// code and literal pool, outside its symbol size (as Runner_destroyInstance's in runner.c; proven by
-// tools/analysis/check_simplefix_layout.py).
-// colexact: section-relative .org retains that 1,588 B extent as the corrected body changes size.
-#if defined(CTRPORT_LAYERFIX_RELEASE_LAYOUT) && defined(CTRPORT_BBOX_ROUND) && defined(__3DS__) && defined(__GNUC__)
-__asm__(".pushsection .text.Collision_computeBBox,\"ax\",%progbits\n.subsection 1\n.org 1588, 0\n.popsection\n");
 #endif
 
 #if defined(PLATFORM_3DS) && defined(__GNUC__) && defined(ENABLE_WAD16)
@@ -25446,7 +25542,7 @@ bool Titan_scalarSurfacePartIsBuiltin(BuiltinFunc bound) {
 void Titan_stripDraw(Renderer* renderer, uint32_t* session, int32_t surfaceId, int32_t left, int32_t top, int32_t w, int32_t h, float x, float y,
                      float alpha);
 #ifdef CTRPORT_KNIGHTGPU_DSPE_SESSION
-// knightgpu dspe: its Titan_stripDraw (vine_titancpu.inc's end), with 75zq's left in place unused.
+// knightgpu: its Titan_stripDraw (vine_titancpu.inc's end); the other Titan_stripDraw stays in place unused.
 void Titan_stripDrawDspe(Renderer* renderer, uint32_t* session, int32_t surfaceId, int32_t left, int32_t top, int32_t w, int32_t h, float x,
                          float y, float alpha);
 #define Titan_stripDraw Titan_stripDrawDspe
@@ -25526,10 +25622,4 @@ RValue Knight_scalarSurfacePartExt(VMContext* ctx, uint32_t* session, GMLReal su
     }
     return (RValue) {.type = RVALUE_UNDEFINED, .gmlStackType = GML_TYPE_VARIABLE}; // RValue_makeUndefined()
 }
-#endif
-// The bounds-helper caller is smaller than each game's original 252 B slot.
-// A separate assembler subsection fills only the tail, after the function and
-// its literal pool; it also makes unexpected growth a hard assembly failure.
-#if defined(ENABLE_WAD16) && defined(__3DS__) && defined(CTRPORT_LAYERFIX_RELEASE_LAYOUT)
-__asm__(".pushsection .text.builtin_room_get_name,\"ax\",%progbits\n.subsection 1\n.org 252, 0\n.popsection\n");
 #endif

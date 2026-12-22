@@ -4,7 +4,6 @@
 /* Lazy surface hand-off splits (titancpu L1). */
 #include "vine_titancpu.inc"
 #else
-#line 1
 /* Stage 2 of X-F1-Full (Correct Rotating Cylindrical Tower on Old 3DS + Byte-Exact Optimizations).
  * - Structural activation at the first safe point after vineDiscoverTowerSurfaces finds the 24 360x360
  *   layer surfaces and 2 240x720 face surfaces in the current room (no frame numbers, no surface IDs,
@@ -179,7 +178,6 @@ static STAGE2_COLD void vineResetLayerSurface(CtrRenderer* r, int32_t id) {
 static STAGE2_COLD void vineEnsureVramForFaces(CtrRenderer* r, CtrSuspendedFrame* susp) {
     (void) susp;
     if (!oomVineScratch(r)) return;
-#line 181
     uintptr_t bankBytes = (uintptr_t) OS_VRAM_SIZE / 2u;
     int32_t appSurfId = r->base.runner != nullptr ? r->base.runner->applicationSurfaceId : 0;
     for (int step = 0; step < 4; step++) {
@@ -440,7 +438,6 @@ static STAGE2_COLD void vineActivateStage2(CtrRenderer* r) {
             CtrSurface* fs = &r->surfaces[fid];
             if (fs->recorded) {
                 oomVineDropOps(fs);
-#line 442
             }
             fs->tex = faceTex[fi];
             fs->target = faceTarget[fi];
@@ -475,7 +472,6 @@ static STAGE2_COLD void vineActivateStage2(CtrRenderer* r) {
             bool isOwner = (i == 0 || i >= 20);
             if (i >= 3) vineResetLayerSurface(r, lid);
             oomVineDropOps(ls);
-#line 477
             ls->tex = cookedTex[cookIdx];
             ls->target = nullptr;
             ls->spilled = true;

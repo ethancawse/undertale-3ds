@@ -24,6 +24,9 @@ typedef struct {
     FileSystem* bundle;
     bool enabled;
     SandboxEntry* files; // stb_ds string hashmap
+#ifdef ENABLE_WAD16
+    void (*observeSaves)(FileSystem*, SandboxSaveEvent);
+#endif
 } SandboxFileSystem;
 
 // A binaryOpen handle: the real file system's handle, or a file held in memory.
@@ -136,7 +139,12 @@ static char* sbReadFileText(FileSystem* fs, const char* relativePath) {
 
 static bool sbWriteFileText(FileSystem* fs, const char* relativePath, const char* contents) {
     SandboxFileSystem* sfs = (SandboxFileSystem*) fs;
-    if (!sfs->enabled) return sfs->real->vtable->writeFileText(sfs->real, relativePath, contents);
+    if (!sfs->enabled) {
+#ifdef ENABLE_WAD16
+        if (sfs->observeSaves) sfs->observeSaves(fs, SANDBOX_TEXT_FORWARD);
+#endif
+        return sfs->real->vtable->writeFileText(sfs->real, relativePath, contents);
+    }
     storeFile(sfs, relativePath, (const uint8_t*) contents, (int32_t) strlen(contents));
     return true;
 }
@@ -165,7 +173,6 @@ static bool sbWriteFileBinary(FileSystem* fs, const char* relativePath, const ui
 #if defined(PLATFORM_3DS) && defined(ENABLE_WAD16) && defined(__GNUC__)
 __attribute__((noipa, optimize("Os")))
 #endif
-#line 165
 static bool sbRenameFile(FileSystem* fs, const char* oldRelativePath, const char* newRelativePath) {
     SandboxFileSystem* sfs = (SandboxFileSystem*) fs;
     if (!sfs->enabled) return sfs->real->vtable->renameFile(sfs->real, oldRelativePath, newRelativePath);
@@ -174,13 +181,10 @@ static bool sbRenameFile(FileSystem* fs, const char* oldRelativePath, const char
     if (!readSandboxed(sfs, oldRelativePath, &data, &size)) return false;
     storeFile(sfs, newRelativePath, data, size);
 #if !defined(PLATFORM_3DS) || defined(ENABLE_WAD16)
-#line 172
     if (findFile(sfs, oldRelativePath) != findFile(sfs, newRelativePath)) markDeleted(sfs, oldRelativePath);
 #else
-#line 172
     markDeleted(sfs, oldRelativePath);
 #endif
-#line 173
     free(data);
     return true;
 }
@@ -283,13 +287,30 @@ static void sbBinaryRewrite(MAYBE_UNUSED FileSystem* fs, void* handle) {
     h->dirty = true;
 }
 
+static size_t withoutTrailingSlashes(const char* dir, size_t length) {
+    while (length > 0 && dir[length - 1] == '/') length--;
+    return length;
+}
+
+static size_t directoryMatchLength(const char* dir) {
+    size_t length = strlen(dir);
+    size_t prefix = withoutTrailingSlashes(dir, length);
+    // Keep exact root spelling: trimming '/' or 'sdmc:/' would match more keys.
+    if (prefix == 0 || (dir[prefix - 1] == ':' && memchr(dir, '/', prefix) == nullptr)) return length;
+    return prefix;
+}
+
+static bool isDirectoryDescendant(const char* key, const char* dir, size_t length) {
+    return strncmp(key, dir, length) == 0 && key[length] == '/';
+}
+
 static bool hasFilesUnder(SandboxFileSystem* sfs, const char* dir) {
     char* n = normalize(dir);
-    size_t length = strlen(n);
+    size_t length = directoryMatchLength(n);
     bool found = false;
     for (ptrdiff_t i = 0; shlen(sfs->files) > i && !found; i++) {
         const char* key = sfs->files[i].key;
-        found = !sfs->files[i].value.deleted && strncmp(key, n, length) == 0 && key[length] == '/';
+        found = !sfs->files[i].value.deleted && isDirectoryDescendant(key, n, length);
     }
     free(n);
     return found;
@@ -312,10 +333,10 @@ static bool sbDeleteDirectory(FileSystem* fs, const char* relativePath) {
     SandboxFileSystem* sfs = (SandboxFileSystem*) fs;
     if (!sfs->enabled) return sfs->real->vtable->deleteDirectory(sfs->real, relativePath);
     char* n = normalize(relativePath);
-    size_t length = strlen(n);
+    size_t length = directoryMatchLength(n);
     for (ptrdiff_t i = 0; shlen(sfs->files) > i; i++) {
         SandboxEntry* e = &sfs->files[i];
-        if (strncmp(e->key, n, length) == 0 && e->key[length] == '/') {
+        if (isDirectoryDescendant(e->key, n, length)) {
             free(e->value.data);
             e->value.data = nullptr;
             e->value.size = 0;
@@ -331,8 +352,8 @@ static FileSystemDirEntry* sbListDirectory(FileSystem* fs, const char* relativeD
     if (!sfs->enabled) return sfs->real->vtable->listDirectory(sfs->real, relativeDirPath);
     FileSystemDirEntry* entries = sfs->bundle != nullptr ? sfs->bundle->vtable->listDirectory(sfs->bundle, relativeDirPath) : nullptr;
     char* dir = normalize(relativeDirPath);
-    size_t length = strlen(dir);
-    while (length > 0 && dir[length - 1] == '/') dir[--length] = '\0';
+    size_t length = withoutTrailingSlashes(dir, strlen(dir));
+    dir[length] = '\0';
     // Drop bundle files deleted in the sandbox, then add the sandbox's own files.
     for (ptrdiff_t i = arrlen(entries) - 1; i >= 0; i--) {
         char path[512];
@@ -348,7 +369,7 @@ static FileSystemDirEntry* sbListDirectory(FileSystem* fs, const char* relativeD
         if (sfs->files[i].value.deleted) continue;
         const char* name = key;
         if (length > 0) {
-            if (strncmp(key, dir, length) != 0 || key[length] != '/') continue;
+            if (!isDirectoryDescendant(key, dir, length)) continue;
             name = key + length + 1;
         }
         if (strchr(name, '/') != nullptr) continue;
@@ -396,6 +417,9 @@ FileSystem* SandboxFileSystem_create(FileSystem* real, FileSystem* bundleOnly) {
 void SandboxFileSystem_destroy(FileSystem* fs) {
     if (fs == nullptr) return;
     SandboxFileSystem* sfs = (SandboxFileSystem*) fs;
+#ifdef ENABLE_WAD16
+    if (sfs->observeSaves) sfs->observeSaves(fs, SANDBOX_DESTROYED);
+#endif
     for (ptrdiff_t i = 0; shlen(sfs->files) > i; i++) free(sfs->files[i].value.data);
     shfree(sfs->files);
     free(sfs);
@@ -405,6 +429,9 @@ void SandboxFileSystem_setEnabled(FileSystem* fs, bool enabled) {
     SandboxFileSystem* sfs = (SandboxFileSystem*) fs;
     if (sfs->enabled == enabled) return;
     sfs->enabled = enabled;
+#ifdef ENABLE_WAD16
+    if (sfs->observeSaves) sfs->observeSaves(fs, enabled ? SANDBOX_ENABLED : SANDBOX_DISABLED);
+#endif
     if (!enabled) clearFiles(sfs);
 }
 
@@ -415,6 +442,14 @@ bool SandboxFileSystem_isEnabled(FileSystem* fs) {
 FileSystem* SandboxFileSystem_real(FileSystem* fs) {
     return ((SandboxFileSystem*) fs)->real;
 }
+
+#ifdef ENABLE_WAD16
+void SandboxFileSystem_observeSaves(FileSystem* fs, void (*observe)(FileSystem*, SandboxSaveEvent)) {
+    SandboxFileSystem* sfs = (SandboxFileSystem*) fs;
+    sfs->observeSaves = observe;
+    if (observe) observe(fs, sfs->enabled ? SANDBOX_ENABLED : SANDBOX_DISABLED);
+}
+#endif
 
 // Bench (minigames): what the sandbox holds, for the log when a bench scene start clears it
 // (platform/3ds/source/ctr_bench_scene_start.h, which declares this). Late code, appended after everything else so
@@ -503,11 +538,41 @@ __asm__(
     ".popsection\n"
     ".pushsection .text.sbRenameFile,\"ax\",%progbits\n"
     ".popsection\n"
-    ".pushsection .text.sbRenameFile,\"ax\",%progbits\n"
-    ".subsection 1\n"
-    ".org 208,0\n"
-    ".popsection\n"
 );
+#endif
+
+#ifdef ENABLE_WAD16
+static int byKey(const void* a, const void* b) {
+    return strcmp((*(SandboxEntry* const*) a)->key, (*(SandboxEntry* const*) b)->key);
+}
+
+static void feedWord(void (*feed)(void*, const void*, size_t), void* sink, uint32_t n) {
+    uint8_t word[4] = { (uint8_t) n, (uint8_t) (n >> 8), (uint8_t) (n >> 16), (uint8_t) (n >> 24) };
+    feed(sink, word, sizeof(word));
+}
+
+int32_t SandboxFileSystem_walkMap(void* fs, void (*feed)(void* sink, const void* data, size_t size), void* sink) {
+    SandboxFileSystem* sfs = fs;
+    if (sfs == nullptr || !sfs->enabled) return -1;
+    ptrdiff_t count = shlen(sfs->files);
+    SandboxEntry** order = safeMalloc(sizeof(*order) * (size_t) (count > 0 ? count : 1));
+    for (ptrdiff_t i = 0; count > i; i++) order[i] = &sfs->files[i];
+    qsort(order, (size_t) count, sizeof(*order), byKey);
+    feedWord(feed, sink, (uint32_t) count);
+    for (ptrdiff_t i = 0; count > i; i++) {
+        const SandboxEntry* e = order[i];
+        size_t length = strlen(e->key);
+        uint8_t kind = e->value.deleted ? 0 : 1;
+        int32_t size = e->value.deleted ? 0 : e->value.size;
+        feedWord(feed, sink, (uint32_t) length);
+        feed(sink, e->key, length);
+        feed(sink, &kind, 1);
+        feedWord(feed, sink, (uint32_t) size);
+        if (size > 0) feed(sink, e->value.data, (size_t) size);
+    }
+    free(order);
+    return (int32_t) count;
+}
 #endif
 
 #ifdef CTRPORT_DIMLIGHT_DIAG

@@ -1,4 +1,4 @@
-// inisafe (change auditfixe, DEEP-01, both games): the INI cache must not outlive a change to the file.
+// inisafe (both games): the INI cache must not outlive a change to the file.
 //
 // ini_close keeps the closed file's parsed contents (runner->cachedIni, vm_builtins.c) so that the next ini_open of
 // that file needn't read and parse it again. GameMaker's ini_open reads the file every time, so whatever changes a

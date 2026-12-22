@@ -1,7 +1,5 @@
-// gpuburst F1 (UNDERTALE on the Old models): CtrMemory_vramAllocTop by VRAM bank. The link sends its callers (the tiles'
-// copies, ctr_renderer.c's "Tiles' copies in VRAM on the Old models", and the seam copies, z_seamcopy.c) here
-// (--wrap, CMakeLists.txt); ctr_memory.c's version stays where it was, unused. Late code only, in its own appended
-// section (platform/3ds/late_reserve.ld), so nothing that existed before moves.
+// UNDERTALE Old's bank-aware CtrMemory_vramAllocTop (tiles and seam copies). Other targets use ctr_memory.c's
+// version. Late code only, in its own section (platform/3ds/late_reserve.ld).
 //
 // As ctr_memory.c's: at the top of the highest free gap that holds `size`, every free gap below the target filled for a
 // moment (blocks the GPU never sees, freed at once) so that libctru's first fit gives the target, and nullptr for
@@ -13,8 +11,8 @@
 // more free space first, vramAllocAt the one named, and no block crosses mid. ctr_memory.c's fillers were asked of
 // either pool, so once bank A had more free space than bank B a filler meant for B went to A, the copy missed its
 // place and was given back, and every tile and seam copy failed, every frame, for as long as the banks stayed so:
-// room 112 drew in 105 draws instead of 3 (gpuburst round 3; docs/3ds-hardware-2.md, "VRAM is two banks"). Here a
-// gap across mid is two gaps, and the fillers and the copy are asked of the target's bank (as knightgpu FC's
+// room 112 drew in 105 draws instead of 3 (docs/3ds-hardware-2.md, "VRAM is two banks"). Here a
+// gap across mid is two gaps, and the fillers and the copy are asked of the target's bank (as
 // CtrMemory_vramAllocFit does for DELTARUNE New). Copies so go to the top of bank B, then of bank A: above each bank's
 // surfaces, as before.
 //
@@ -57,8 +55,8 @@ extern uint64_t CtrMemory_vtWaitTicks;
 void* __real_vramAllocAt(size_t size, vramAllocPos pos);
 void __real_vramFree(void* mem);
 
-void* __wrap_CtrMemory_vramAllocTop(size_t size) VT_LATE;
-void* __wrap_CtrMemory_vramAllocTop(size_t size) {
+void* CtrMemory_vramAllocTop(size_t size) VT_LATE;
+void* CtrMemory_vramAllocTop(size_t size) {
     const uintptr_t lo = (uintptr_t) OS_VRAM_VADDR, hi = lo + (uintptr_t) OS_VRAM_SIZE;
     const uintptr_t mid = lo + (uintptr_t) OS_VRAM_SIZE / 2;
     size = (size + 0x7Fu) & ~(size_t) 0x7Fu;

@@ -1,4 +1,4 @@
-"""Host tests of the first time setup bar (change firstboot 11-08; c26rev6 FIRSTBOOT-1).
+"""Host tests of the first time setup bar.
 
 1. ctr_firstboot_fill.h's FbFill_step, compiled with clang into a small driver that reads one step per line (work done,
    work in hand, total work, pages, pixels, ms, last) and prints the fill. Python makes the timelines: an invented
@@ -11,7 +11,7 @@
    loop (each thread's search position, kept across a memory retry and reset only at the end of its pass) with
    memory retries, hard failures and pages deferred after two solo failures, and FbFill_step on top every 33 ms.
    The driver checks the reader against its own record of what each thread holds and what finishPage settled, and
-   that the fill grows only up to the cap of that moment (a page put back holds it). The c26rev6 schedule (both big
+   that the fill grows only up to the cap of that moment (a page put back holds it). One fixed schedule (both big
    pages put back once while the threads move on) is run as given. Page sizes are invented; FIRSTBOOT_SIZES_FILE
    (lines "name size size ...") adds schedules read at test time, which stay out of the repository.
 """
@@ -162,6 +162,31 @@ class FirstbootFillTest(unittest.TestCase):
         self.assertEqual([fill for fill, _ in out], [99, 100])
 
 
+    def test_visible_stall_warning(self):
+        driver = r'''
+#include <assert.h>
+#include "ctr_firstboot_fill.h"
+int main(void) {
+    FbStill s = {0};
+    assert(!FbStill_step(&s, false, 0, 12));    // an ordinary load
+    assert(!FbStill_step(&s, false, 20000, 12) && !s.visible);
+    assert(!FbStill_step(&s, true, 21000, 12)); // setup starts
+    assert(!FbStill_step(&s, true, 30999, 12));
+    assert(FbStill_step(&s, true, 31000, 12) && s.visible);
+    assert(!FbStill_step(&s, true, 34000, 12) && s.visible);
+    assert(FbStill_step(&s, true, 34001, 13) && !s.visible); // one actual pixel
+    assert(!FbStill_step(&s, true, 44000, 13));
+    assert(FbStill_step(&s, true, 44001, 13) && s.visible);
+    assert(FbStill_step(&s, false, 44002, 13) && !s.visible);
+    assert(!FbStill_step(&s, false, 90000, 13));
+    assert(!FbStill_step(&s, true, UINT32_MAX - 5000, 13));
+    assert(FbStill_step(&s, true, 4999, 13) && s.visible); // millisecond wrap
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run([str(build(tmp, driver, 'still'))], check=True, timeout=5, creationflags=NO_WINDOW)
+
+
 PACK_SOURCE = ROOT / 'platform' / '3ds' / 'source' / 'ctr_texture_pack.c'
 
 
@@ -180,6 +205,96 @@ def cut(text, pattern):
             break
     end = text.index(';', i) + 1 if text[i:].lstrip().startswith(('PageState', 'PackStatus')) else i
     return text[match.start():end]
+
+
+class SetupInputTest(unittest.TestCase):
+    def test_b_is_not_a_setup_exit(self):
+        """Run both real UT setup loops with a B press on every HID scan.
+
+        A worker with two pending pages completes one per poll cycle. The old
+        skip branch exits with zero done before polling either page.
+        """
+        prelude = r'''
+#include <assert.h>
+#include <stdio.h>
+#include "ctr_firstboot_fill.h"
+#define ENABLE_WAD16 1
+#define KEY_B 2
+#define hidScanInput() ((void)0)
+#define hidKeysDown() KEY_B
+#define CtrWatchdog_mark(...) ((void)0)
+#define logInfo(...) ((void)0)
+#define CtrPacked_free(...) ((void)0)
+#define LightLock_Lock(...) ((void)0)
+#define LightLock_Unlock(...) ((void)0)
+#define gspWaitForVBlank() ((void)0)
+#define SYSCLOCK_ARM11 1000
+#define LS_TICKS_PER_MS 1
+#define BAR_W 300
+typedef uint64_t u64;
+typedef struct {
+    bool streamed, staged;
+    unsigned calls;
+    double openMs, sizeMs, dataMs, flushMs, closeMs, renameMs, waitMs, callMinMs, callMaxMs;
+    struct { bool direct; double deleteMs, renameMs; } publication;
+} CtrPackWriteStats;
+typedef struct {
+    bool built;
+    uint32_t pageId, size;
+    double decodeMs, packMs, readMs, inflateMs, convertMs, compressMs, writeMs;
+    int thread, core;
+    void* packed;
+    CtrPackWriteStats io;
+} CtrPackResult;
+static bool aptMainLoop(void) {
+    static unsigned calls;
+    return calls++ < 4;
+}
+static u64 svcGetSystemTick(void) {
+    static u64 tick;
+    return tick += 250;
+}
+static void CtrPackWorker_progress(void* worker, uint32_t* done, uint32_t* total) {
+    (void) worker;
+    ++*done; *total = 2;
+}
+static bool CtrPackWorker_poll(void* worker, CtrPackResult* result) {
+    (void) worker; (void) result; return false;
+}
+#define CtrPackWorker_firstbootWork(worker, slack, done, hand) (*(done) = 100, *(hand) = 100, (void)0)
+#define psDogKey(ms) ((int32_t)(ms))
+#define lsMs(start, now) ((uint32_t)((now) - (start)))
+#define bbDraw(w, frame, ...) ((void)(w), (void)(frame))
+#define present(done, total, blank, estimate, activity) ((void)(estimate), (void)0)
+static struct { uint32_t loadStart; int lock; } ls;
+static struct { struct { struct { uint32_t blobSize; } textures[2]; } txtr; } dw;
+int main(void) {
+    void* worker = NULL;
+    uint32_t done = 0, total = 0, built = 0, px = 30;
+    uint64_t totalWork = 1000, finishedWork = 0, displayStart = 0, lastDisplay = 0;
+    double bytesWritten = 0, writingMs = 0, waitingMs = 0, estimatedSeconds = 0;
+    bool skipped = false;
+    FbFill fill = {0};
+    FbStill still = {0};
+    __typeof__(dw)* dataWin = &dw;
+'''
+        ending = r'''
+    (void)built; (void)bytesWritten; (void)writingMs; (void)waitingMs; (void)skipped;
+    (void)totalWork; (void)finishedWork; (void)estimatedSeconds; (void)fill; (void)still; (void)px;
+    (void)dataWin; (void)ls;
+    assert(done == 2 && total == 2);
+}
+'''
+        source = HEADER.parent
+        for filename, signature in (
+            ('z_loadscreen.c', 'void CtrFirstboot_packRun(const DataWin* dataWin) {'),
+            ('ctr_texture_pack_screen.c', 'void CtrPackScreen_run(const DataWin* dataWin) {'),
+        ):
+            with self.subTest(filename=filename), tempfile.TemporaryDirectory() as tmp:
+                text = (source / filename).read_text(encoding='utf-8')
+                loop = cut(text[text.index(signature):], r'^    while \(aptMainLoop\(\)\) \{')
+                exe = build(tmp, prelude + loop + ending, 'input')
+                subprocess.run([str(exe)], check=True, timeout=5, creationflags=NO_WINDOW)
 
 
 def production_parts():
@@ -273,7 +388,7 @@ static uint32_t display(CtrPackWorker* w, FbFill* f, uint64_t truthDone, uint64_
     return p;
 }
 
-// c26rev6 FIRSTBOOT-1: two threads claim the two biggest pages; each gets one solo memory failure (not yet deferred)
+// Two threads claim the two biggest pages; each gets one solo memory failure (not yet deferred)
 // and moves on to the next page in the order. The reader then counts the pages actually held; 40 s of display with
 // nothing finished stay under done + held + one average page. Then the first big page fails hard (no result) and
 // counts as done.
@@ -429,7 +544,7 @@ int main(int argc, char** argv) {
 
 
 def invented_sizes():
-    """Invented page sets: a two-big-pages set like UNDERTALE's shape, c26rev6's four-page case (both big pages put
+    """Invented page sets: a two-big-pages set like UNDERTALE's shape, a four-page case (both big pages put
     back while the threads hold the two small ones; the old estimate showed 109/110), equal sizes, one page,
     unpackable pages."""
     import random
@@ -449,7 +564,7 @@ def invented_sizes():
 
 
 class ProductionWorkerTest(unittest.TestCase):
-    """c26rev6 FIRSTBOOT-1: the cap must hold under the worker's real retry, failure and deferral paths."""
+    """The cap must hold under the worker's real retry, failure and deferral paths."""
 
     def test_cap_under_retries_failures_and_deferrals(self):
         types, functions = production_parts()

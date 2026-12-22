@@ -1,15 +1,15 @@
-// dndrel (change auditfixe, SCOURS3-002, UNDERTALE): GameMaker's Move Free action with Relative checked adds its motion
+// dndrel (UNDERTALE): GameMaker's Move Free action with Relative checked adds its motion
 // to the instance's instead of replacing it.
 //
 // vm_builtins.c registers action_set_motion as builtin_motion_set ("GMS1 D&D thingie"), which never reads the D&D
 // Relative flag (ctx->actionRelativeFlag, set by action_set_relative and reset at event entry). GameMaker
-// 1.4's Move Free with Relative adds the new motion to the old one, as motion_add does: the PC game (change scours3's
-// reference run, the same save and attack) moves the bullet below at speed 2.41, hspeed -1.48, vspeed 1.91, the sum of
+// 1.4's Move Free with Relative adds the new motion to the old one, as motion_add does: the PC game (with
+// the same save and attack) moves the bullet below at speed 2.41, hspeed -1.48, vspeed 1.91, the sum of
 // its aim at the heart and the nudge.
 // UNDERTALE's three action_set_motion call sites all run with Relative on (blt_direct, blt_thatch, blt_laser Create).
 // blt_direct is the one that matters: it first aims at the heart (action_move_point, about 2.5 px a frame), then nudges
 // itself with action_set_motion(0, +-0.2). Replacing left the bullet crawling along the battle box's edge at about 0.2
-// (Froggit in a multi-monster fight, Undyne's date: change scours3 measured 0.12 on the 3DS against 2.41 on PC). The
+// (Froggit in a multi-monster fight, Undyne's date: 0.12 measured on the 3DS against 2.41 on PC). The
 // other two have no motion before theirs, so adding gives the same motion as replacing.
 //
 // The other D&D actions UNDERTALE calls with Relative on are action_move_to (blt_hoopbullet2, already relative in

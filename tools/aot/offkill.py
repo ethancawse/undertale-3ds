@@ -1,7 +1,7 @@
 """Write romfs/offkill.bin: UNDERTALE's bullets that the 3DS destroys once they have left the view for good.
 
-platform/3ds/source/z_offkill.c reads it. Each listed object's PC code was read (in
-change offdraw): once one of its instances moves away from the view along the entry's axis and is past the entry's
+platform/3ds/source/z_offkill.c reads it. This holds for each listed object, from its PC code:
+once one of its instances moves away from the view along the entry's axis and is past the entry's
 reach beyond that edge of view 0, nothing in the game brings it back, reads it or counts it, so destroying it there
 (without its Destroy event) changes nothing the player can see or that the game state carries (RULES.md, "Early
 destroy"). The objects are named here by the first 16 hex digits of the SHA-256 of their names (as halfart's list),
@@ -16,8 +16,8 @@ data and leaves out an entry whose sprite would reach farther (or whose object i
 Output: 8 bytes per entry, little-endian: int16 object index, int8 axis (0 x, 1 y), int8 direction (+1 right/down,
 -1 left/up), uint8 reach in pixels, 3 zero bytes. No entries (DELTARUNE, no data): no file.
 
-It also writes romfs/offdoom.bin, the bullets inactive for good (change omegaflowey, GO 11-02;
-"Omega Flowey after the 2nd SOUL"). Some bullets save their state and load it back
+It also writes romfs/offdoom.bin, the bullets inactive for good
+(Omega Flowey after the 2nd SOUL). Some bullets save their state and load it back
 later. One that went inactive (its own active variable 0, and invisible) after its last save, or that was saved while
 inactive, can never be active again: the next save copies the 0, the next load restores the 0 or destroys it, and
 nothing else sets the variable. z_offkill.c destroys such an instance at the end of the frame. Per entry, 8 bytes
@@ -56,10 +56,6 @@ ENTRIES = (
     # The opera's cherry petals (room 179): Step moves them right and down, Outside Room destroys them; no view shake
     # in the opera. 6x6 sprite, origin (3, 3): 4.24 + 1 -> 6.
     Entry('f51f2e0a669ad60d', 0, +1, 6, 0, 1, "the opera's cherry petals"),
-    # Asgore's helix flames (the battle room): vspeed set once, at least 3.8 down, never turned; Step moves x only; they
-    # end below the room or with the turn. 16x16 sprite, origin (8, 8). The scene's largest vertical shake is the mercy
-    # button breaking (6 px; the intro 3, a hit 2): 11.31 + 1 + 2 x 6 -> 25.
-    Entry('a4afaf0605ac749e', 1, +1, 25, 6, 1, "Asgore's helix flames"),
     # The broken mercy button's 11 pieces x 2 (Asgore's battle room): Create sets gravity 1 (down) and vspeed -10 to
     # -16, the breaking button sets hspeed and friction 0.1 once; friction takes at most 0.1 a frame off vspeed, so
     # vspeed grows by at least 0.9 a frame and a piece moving down never turns back; Step only spins it; no other code

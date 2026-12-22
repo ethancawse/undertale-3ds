@@ -1,10 +1,8 @@
 // Late code for ctr_audio_system.c (utaudio), included by that file only, after its other headers.
 //
 // The code is at the end of ctr_audio_system.c, in late sections (platform/3ds/late_reserve.ld). These macros send the
-// file's calls there (its NDSP channel calls, its frame callback, its decoder calls and its setup notice), so the
-// existing functions keep their code and size and only their call targets change:
-// - The setup notice for a missing sound file goes through utaNoticeMissing, a pass-through since 2026-10-21: round
-//   5's exception for two music files was wrong (Steam ships both), so every file gets it.
+// file's calls there (its NDSP channel calls, its frame callback, its decoder calls and its setup notice), so only the
+// existing functions' call targets change:
 // - Text and sound effect cuts (stop, then a new sound at once) no longer end the old sound at whatever level it was
 //   on the DSP's 160-sample frame. A cached sound effect is given to the DSP in pieces of about a DSP frame, chained on
 //   its channel a few frames ahead; a stop queues no more of it and instead adds the next 3 ms of its own samples,
@@ -27,8 +25,6 @@
 #include "ctr_notice.h"
 
 #define UTA_LATE __attribute__((noinline, noipa, section(".text.late.utaudio2")))
-// The earlier utaNoticeMissing (5b5fcb65) keeps its own section, linked where it was first placed.
-#define UTA_LATE_R5 __attribute__((noinline, noipa, section(".text.late.utaudio")))
 
 UTA_LATE static void utaChnReset(int id);
 UTA_LATE static void utaChnSetInterp(int id, ndspInterpType type);
@@ -66,8 +62,7 @@ UTA_LATE static bool utaDecOpenFile(CtrDecoder* dec, const char* path);
 UTA_LATE static bool utaDecOpenMemory(CtrDecoder* dec, const uint8_t* data, uint32_t size);
 UTA_LATE static int32_t utaDecRead(CtrDecoder* dec, int16_t* out, uint32_t maxFrames);
 UTA_LATE static bool utaDecSeek(CtrDecoder* dec, uint64_t frame);
-UTA_LATE_R5 static void utaNoticeMissing(const char* kind, const char* path);
-// flowpitch (change flowend): late code at the end of ctr_audio_system.c.
+// flowpitch: late code at the end of ctr_audio_system.c.
 __attribute__((noinline, noipa, optimize("Os"), section(".text.flowpitch_late"))) static void flowpitchChnSetRate(int id, float rate);
 
 // The physical layer: libctru's functions (a parenthesised name is not a function-like macro call), or the capture's.
@@ -124,7 +119,6 @@ void Upd1_audioNotice(const char* kind, const char* path);
 #else
 #define UTA_PHYS_NOTICE (CtrNotice_missing)
 #endif
-#line 122
 
 #if defined(ENABLE_WAD16) && defined(CTR_AUDIO_PCM_HASH)
 #undef UTA_PHYS_ADD
@@ -146,7 +140,12 @@ void Upd1_audioNotice(const char* kind, const char* path);
 #define GUN_READ_NEXT latRead
 #else
 #define GUN_OPEN_FILE_NEXT (CtrDecoder_openFile)
+#ifdef CTRPORT_FIGHTLOAD // fightload's memory spare (omegasfxcap), then the decoder's own (ctr_audio_system.c's fightload block)
+bool CtrAudioSystem_chainOpenMemspare(CtrDecoder* dec, const uint8_t* data, uint32_t size);
+#define GUN_OPEN_MEMORY_NEXT CtrAudioSystem_chainOpenMemspare
+#else
 #define GUN_OPEN_MEMORY_NEXT (CtrDecoder_openMemory)
+#endif
 #ifdef CTR_AUDIO_CAPTURE_WRAP_H
 #define GUN_READ_NEXT CtrCap_decRead
 #else
@@ -172,8 +171,31 @@ bool gunSeekLink(CtrDecoder* dec, uint64_t frame);
 #define UTA_PHYS_SEEK gunSeekLink
 void gunCloseLink(CtrDecoder* dec);
 #define GUN_STREAM_CLOSE gunCloseLink
+// serviceStream's flush of a buffer it filled: a gounder copy's by the direct SVC (ctr_audio_system.c's gunFlush).
+void gunFlushLink(const void* data, u32 bytes);
+#elif defined(ENABLE_WAD16) && defined(CTRPORT_HAVE_TREMOR)
+#define GUN_STREAM_CLOSE CtrMuskeep_close
+#define gunFlushLink DSP_FlushDataCache
 #else
 #define GUN_STREAM_CLOSE CtrDecoder_close
+#define gunFlushLink DSP_FlushDataCache
+#endif
+// muskeep (UNDERTALE; z_muskeep.c says why): a stream's close keeps its decoder a second of game frames for a replay of
+// the song (UNDERTALE Old: gunClose's close), the opener's file open takes it back, its opens and waits close the rest,
+// and the frame update counts the frames.
+#if defined(ENABLE_WAD16) && defined(CTRPORT_HAVE_TREMOR)
+void CtrMuskeep_close(CtrDecoder* dec);
+bool CtrMuskeep_open(CtrDecoder* dec, const char* path);
+void CtrMuskeep_opening(CtrDecoder* dec, const char* path);
+void CtrMuskeep_note(const char* state);
+void CtrMuskeep_frame(void);
+#define MUSKEEP_OPENING(dec, path) CtrMuskeep_opening(dec, path)
+#define MUSKEEP_NOTE(state) CtrMuskeep_note(state)
+#define MUSKEEP_FRAME() CtrMuskeep_frame()
+#else
+#define MUSKEEP_OPENING(dec, path) ((void) 0)
+#define MUSKEEP_NOTE(state) ((void) 0)
+#define MUSKEEP_FRAME() ((void) 0)
 #endif
 
 #define ndspChnReset(id) utaChnReset(id)
@@ -192,7 +214,7 @@ void gunCloseLink(CtrDecoder* dec);
 #define CtrDecoder_openMemory(dec, data, size) utaDecOpenMemory(dec, data, size)
 #define CtrDecoder_read(dec, out, maxFrames) utaDecRead(dec, out, maxFrames)
 #define CtrDecoder_seek(dec, frame) utaDecSeek(dec, frame)
-#define CtrNotice_missing(kind, path) utaNoticeMissing(kind, path)
+#define CtrNotice_missing(kind, path) UTA_PHYS_NOTICE(kind, path)
 
 // A wave buffer the feeder doesn't take goes to the DSP as it is. The ADPCM builds redefine UTA_RAW_ADD to drop one
 // that would carry compressed bytes (adSfxPacked). UTA_FAULT_ALLOC: the feeder's and the pack's linear allocations;
@@ -243,7 +265,7 @@ UTS_LATE static float utsSilentLength(CtrAudioSystem* ca, int32_t soundIndex);
 // call there as before.
 #define PT_PHYS_PAUSED audofixPtPaused
 void audofixPtPaused(int p, bool paused);
-// gomusic (UNDERTALE, change omegaflowey): a stream's open request (startStream's unlock after it publishes the request)
+// gomusic (UNDERTALE): a stream's open request (startStream's unlock after it publishes the request)
 // goes through gomRequested, which notes the request's frame, so streams of one sound asked for in the same frame start
 // together (ctr_audio_system.c's end). Same call signature: GCC sees one changed call target there and nothing else.
 #if defined(ENABLE_WAD16)
@@ -265,13 +287,13 @@ __attribute__((noinline, noipa, optimize("Os"), section(".text_gomusic"))) stati
 #define AUDOFIX_READ_LINK audofixReadLink
 #else
 #define AUDOFIX_FEED_DECL
-#define AUDOFIX_FREE_LINK __wrap_linearFree
+#define AUDOFIX_FREE_LINK(mem) (__wrap_linearFree(mem), true) // no drone feed: always freed
 #define AUDOFIX_READ_LINK __real_CtrDecoder_read
 #endif
 
-// cbcut A: a tail's or a loop seam's PCM leaves the CPU's data cache as the ADPCM feeder's pieces do (adFlush in
+// cbcut: a tail's or a loop seam's PCM leaves the CPU's data cache as the ADPCM feeder's pieces do (adFlush in
 // ctr_adpcm_sfx_pieces.inc: the kernel SVC where it is allowed, the dsp service otherwise), not through the dsp
-// service's IPC, which waits behind core 1 inside the NDSP callback (~0.6 ms a tail in maintainer's Omega Flowey log).
+// service's IPC, which waits behind core 1 inside the NDSP callback (~0.6 ms a tail in the Omega Flowey fight).
 // Same bytes flushed at the same point, so the DSP reads the same samples. adFlush is reached by its assembler name:
 // a direct call to the static function adds call-graph edges, and GCC then emits utaStop 1280 B later in
 // .text.late.utaudio2 (check_layout --full FAIL); through this declaration every function keeps its place.
@@ -284,20 +306,20 @@ void utaDeclickFlush(const void* data, uint32_t bytes) __asm__("adFlush");
 #endif
 
 // musicloop (UNDERTALE): a stopped stream fades out as on PC, and a loop seam is smoothed on both channels once either
-// qualifies (ctr_audio_system.c's end). Each hook is one changed external call target or one inline call in a nop pad,
-// so no function of the file gains or loses a call-graph edge (which would reorder them) and none changes size:
-// - the stream layer's physical clear (UTA_PHYS_CLEAR) goes through mlPhysClear, which leaves a just-stopped stream's
-//   buffers playing, faded out in place, for the frame callback to cut once they are silent;
-// - claimStreamContext's free context goes through mlClaim (in its nop pad), which passes over a context whose buffers
-//   still fade;
+// qualifies (ctr_audio_system.c's end).
+// - stopStreamVoice gives mlStop its own locked context so it can fade its queued buffers or stage the clear, and hold
+//   the context until the DSP can no longer read it. Other clears do not change the context's hold;
+// - claimStreamContext's free context goes through mlClaim, which passes over a stopped stream's
+//   context while the DSP may still read its buffers (fading, or cut fewer than PCMWAIT_CUT_CALLBACKS callbacks ago);
 // - utaDecRead's decoder read (UTA_PHYS_READ) goes through mlRead, which at a loop splice lets a channel's seam rule
 //   follow the other channel's.
 #if defined(ENABLE_WAD16)
-#ifdef CTR_AUDIO_CAPTURE_WRAP_H
-#define ML_CLEAR_NEXT CtrCap_chnWaveBufClear
-#else
-#define ML_CLEAR_NEXT (ndspChnWaveBufClear)
-#endif
+#define ML_CUT_WAIT (-3)
+#define ML_CUT_GRACE_MS 50.0
+#define ML_STOP_CLEAR(s) do { \
+    extern void mlStopLink(StreamContext*) __asm__("mlStop"); \
+    mlStopLink(s); \
+} while (0)
 #if defined(CTRPORT_TARGET_O3DS) && defined(CTRPORT_HAVE_TREMOR)
 #define ML_READ_NEXT gunReadLink
 #elif defined(CTR_AUDIO_PCM_HASH)
@@ -307,16 +329,12 @@ void utaDeclickFlush(const void* data, uint32_t bytes) __asm__("adFlush");
 #else
 #define ML_READ_NEXT (CtrDecoder_read)
 #endif
-void mlPhysClearLink(int p) __asm__("mlPhysClear");
 int32_t mlReadLink(CtrDecoder* dec, int16_t* out, uint32_t maxFrames) __asm__("mlRead");
-#undef UTA_PHYS_CLEAR
-#define UTA_PHYS_CLEAR mlPhysClearLink
 #undef UTA_PHYS_READ
 #define UTA_PHYS_READ mlReadLink
 #define ML_CLAIM(ca, ctx) ({ \
     extern int mlClaimLink(CtrAudioSystem*, int) __asm__("mlClaim"); \
     (ctx) = mlClaimLink((ca), (ctx)); \
-    __asm__ volatile(".rept 21; nop; .endr"); \
 })
 // The options menu's hold starts (menuHeldUpdate's picture pause, same call, same argument): mlMenuPause first cuts a
 // stopped stream's fade, which has no voice for the hold to pause. HOME's freeze does the same (z_argcrash.c).
@@ -346,25 +364,19 @@ void mlPhysPausedLink(int id, bool paused) __asm__("mlPhysPaused");
 #undef UTA_PHYS_PAUSED
 #define UTA_PHYS_PAUSED mlPhysPausedLink
 #else
-#define ML_CLAIM(ca, ctx) ({ __asm__ volatile(".rept 24; nop; .endr"); })
+#define ML_CLAIM(ca, ctx) ((void) 0)
 #define ML_MENU_PAUSE CtrVideo_menuPause
 #define ML_FRAME_LOCK LightLock_Lock
 #endif
 
-// loadclass 4c (UNDERTALE): two layers of one song played next to each other join sample-locked (ctr_audio_system.c's
-// end). Its DSP frame link comes before gomusic's (lmRegister registers it in gomDspCallback's place, which it calls
-// first) and its pause link before gomusic's hold (the asm alias at ctr_loadaudio_mix.inc's end). Elsewhere both links
-// are gomusic's own, as before. lmRegister calls loadclassCallbackLink, an asm alias of loadclassSetCallback, so GCC
-// sees an external call there as before (a call into this file makes it emit the load mix's functions in another order).
+// loadclass 4c (UNDERTALE): openStream admits sample-locked layers before the first pause write. lmRegister calls
+// loadclassCallbackLink (an asm alias of loadclassSetCallback); that callback runs gomusic's chain before stepping layers.
 #if defined(ENABLE_WAD16) && defined(CTRPORT_HAVE_TREMOR)
 void loadclassSetCallback(ndspCallback callback, void* data);
 void loadclassCallbackLink(ndspCallback callback, void* data);
-void loadclassPhysPaused(int p, bool paused);
 #define LOADCLASS_PHYS_CALLBACK loadclassCallbackLink
-#define LOADCLASS_PAUSE_LINK "loadclassPhysPaused"
 #else
 #define LOADCLASS_PHYS_CALLBACK UTA_PHYS_CALLBACK
-#define LOADCLASS_PAUSE_LINK "gomPhysPaused"
 #endif
 
 // hplcopy (UNDERTALE Old): a short looping stream played fast (pitch 2 or more) is decoded once into memory on the app
@@ -398,7 +410,7 @@ void slRegisterLink(ndspCallback callback, void* data) __asm__("slRegister");
 #define ML_REGISTER slRegisterLink
 #endif
 
-// lcstop (change loadclass, 11-09; UNDERTALE): the vtable's stopSound and stopAll go through lcstopStopSound and
+// lcstop (UNDERTALE): the vtable's stopSound and stopAll go through lcstopStopSound and
 // lcstopStopAll (ctr_audio_system.c's end), which note the sounds they stop for the asset query's short window;
 // ctrStopAll and sndcutStopSound keep their code. The declarations ride on the vtable's line (LCSTOP_DECL).
 #if defined(ENABLE_WAD16)
@@ -411,6 +423,38 @@ void slRegisterLink(ndspCallback callback, void* data) __asm__("slRegister");
 #else
 #define LCSTOP_DECL
 #define CTR_STOPALL_ENTRY ctrStopAll
+#endif
+
+// castnext (UNDERTALE with Tremor): utaDecRead's decoder read (UTA_PHYS_READ) goes through
+// castnextRead first, which reads through slRead and then lets a stream that started with no free read-ahead ring take
+// one that has freed since (ctr_castnext.inc, at ctr_audio_system.c's end). One changed external call target. And
+// startStream's publish (GOM_PUBLISH) goes through castnextPublish, which counts a roll song's play for the opener and
+// then runs gomRequested: one more changed call target, same signature.
+#if defined(ENABLE_WAD16) && defined(CTRPORT_HAVE_TREMOR)
+int32_t castnextReadLink(CtrDecoder* dec, int16_t* out, uint32_t maxFrames) __asm__("castnextRead");
+#undef UTA_PHYS_READ
+#define UTA_PHYS_READ castnextReadLink
+void castnextPublishLink(LightLock* lock) __asm__("castnextPublish");
+#undef GOM_PUBLISH
+#define GOM_PUBLISH(lock) castnextPublishLink(lock)
+#endif
+
+// audioid (UNDERTALE): the voice claims' silent outcomes, counted where they happen (ctr_audioid.inc). Each
+// stands for one existing call and makes a call of the same shape, so no code moves:
+// - AUDIOID_STEAL: a claim's victim stop (claimVoice, claimStreamContext, flowendClaimVoice); counts streams and SFX;
+// - AUDIOID_REFUSED_FREE: playSoundImpl's free of the source path when claimVoice found no voice.
+// AUDIOID_REFUSED counts flowendPlaySound's claim that found no voice.
+// The game's own stops, a stream's end and shutdown keep calling stopVoice and are never counted.
+#if defined(ENABLE_WAD16)
+static void audioidSteal(CtrAudioSystem* ca, int vi);
+static void audioidRefusedFree(void* path);
+static void audioidRefused(void);
+#define AUDIOID_STEAL audioidSteal
+#define AUDIOID_REFUSED_FREE audioidRefusedFree
+#define AUDIOID_REFUSED audioidRefused
+#else
+#define AUDIOID_STEAL stopVoice
+#define AUDIOID_REFUSED_FREE free
 #endif
 
 #endif

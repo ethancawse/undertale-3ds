@@ -3,12 +3,19 @@
 Resolve the draw's English localization from the owner's bytecode, without storing
 game text or bytecode in this repository. Only its lines after the first use the
 PC-height row fit; the shared font and the game's pens/line pitch stay unchanged.
-The optional ATX1 trailer is consumed by z_asrtext.c. Older packs omit it.
+The optional ATX2/ASY2 references are resolved from the game's STRG chunk at boot.
 """
 import struct
 
 DRAW = 'gml_Object_obj_bringitinguys_Draw_0'
 TEXT = 'gml_Script_textdata_en'
+
+
+def fingerprint(text):
+    value = 0x811c9dc5
+    for byte in text:
+        value = ((value ^ byte) * 0x01000193) & 0xffffffff
+    return value
 
 
 def source(path, dw):
@@ -44,20 +51,21 @@ def source(path, dw):
     strings, matches = [], []
     for i in instructions(TEXT):
         if i.op == ga.OP_PUSH and i.t1 == ga.T_STRING:
-            strings.append(win.strg(i.extra))
+            strings.append(i.extra)
         if call(i, 'ds_map_add'):
-            if len(strings) == 2 and strings[1] == key:
+            if len(strings) == 2 and win.strg(strings[1]) == key:
                 matches.append(strings[0])
             strings = []
     if len(matches) != 1:
         return None
-    text = matches[0]
+    index = matches[0]
+    text = win.strg(index)
     if not text or text.count(b'#') != 2 or b'\\' in text or any(c < 32 or c >= 127 for c in text):
         return None
     fonts = [dw.string(dw.u32(p)) if p else None for p in dw.plist('FONT')]
     if 'fnt_plain' not in fonts:
         return None
-    return fonts.index('fnt_plain'), text.replace(b'#', b'\n')
+    return fonts.index('fnt_plain'), text.replace(b'#', b'\n'), index, fingerprint(text)
 
 
 def variants(dw, glyphs, rows, adv, text):
@@ -80,8 +88,8 @@ def variants(dw, glyphs, rows, adv, text):
 def motion(path, dw):
     """Resolve the original shaking writer's localization at its verified call site.
 
-    A different bytecode layout fails closed. The game-derived key and text stay
-    in the private pack, rather than in a compiled string or hash allowlist.
+    A different bytecode layout fails closed. The pack records the STRG index
+    from the verified localization call.
     """
     import gmlaot as ga
     win = ga.DataWin(path)
@@ -108,23 +116,25 @@ def motion(path, dw):
     strings, matches = [], []
     for _, i in instructions(TEXT):
         if i.op == ga.OP_PUSH and i.t1 == ga.T_STRING:
-            strings.append(win.strg(i.extra))
+            strings.append(i.extra)
         if i.op == ga.OP_CALL and win.funcs[i.extra]['name'] == 'ds_map_add':
-            if len(strings) == 2 and strings[1] == key:
+            if len(strings) == 2 and win.strg(strings[1]) == key:
                 matches.append(strings[0])
             strings = []
     if len(matches) != 1:
         return None
-    text = matches[0]
+    index = matches[0]
+    text = win.strg(index)
     if not text or text.count(b'&') != 1 or b'\\' in text or any(c < 32 or c >= 127 for c in text):
         return None
     fonts = [dw.string(dw.u32(p)) if p else None for p in dw.plist('FONT')]
-    return (fonts.index('fnt_plain'), text) if 'fnt_plain' in fonts else None
+    return (fonts.index('fnt_plain'), index, fingerprint(text)) if 'fnt_plain' in fonts else None
 
 
-def trailer(font, text, rule, moving=None):
-    out = b'ATX1' + struct.pack('<II', font, len(text)) + rule + text
+def trailer(font, index, check, rule, moving=None):
+    out = b'ATX2' + struct.pack('<III', font, index, check) + rule
     if moving is not None:
-        font, text = moving
-        out += b'ASY1' + struct.pack('<II', font, len(text)) + text
-    return out
+        out += b'ASY2' + struct.pack('<III', *moving)
+    # Space for the existing runtime rule representation once its two STRG
+    # references have resolved. It carries no dialogue bytes.
+    return out + bytes(44)

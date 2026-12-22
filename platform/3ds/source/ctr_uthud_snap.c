@@ -6,8 +6,8 @@
 // other on its own. With the
 // switch on, the projection's translation moves to a whole output pixel, so the picture moves rigidly.
 // Only the render transform changes: view_xview, view_yview, cameras and instances keep their values. The snapped
-// matrix is the renderer's gmlMatrices[MATRIX_PROJECTION], so matrix_get(matrix_projection) and
-// matrix_get(matrix_world_view_projection) return it. UNDERTALE's 320x240 views on its 640x480 surface already move in
+// matrix is the renderer's gmlMatrices[MATRIX_PROJECTION], exposed by matrix_get(matrix_projection), and the
+// internal world-view-projection uses it. UNDERTALE's 320x240 views on its 640x480 surface already move in
 // whole output pixels; its 640x480 views (the battles) are the ones a 1 px offset splits.
 //
 // How it is reached without changing any existing function (docs/3ds-hardware.md, "Late code goes in a new file or
@@ -75,59 +75,171 @@ static inline __attribute__((always_inline)) float uthudSnapFloor(float x) {
     return (float) ((float) i > x ? i - 1 : i);
 }
 
+// A float-to-int conversion is only defined on this interval (NaN also fails the comparisons).
+static inline __attribute__((always_inline)) bool uthudSnapFitsInt(float x) {
+    return x >= -0x1p31f && x < 0x1p31f;
+}
+
+// An empty asm that keeps a float where it is: -ffast-math may otherwise regroup (k * (w + n) + t) - k * w into
+// k * n + t, which rounds differently. "w" is a VFP register on the console; host fixtures take any operand.
+#ifdef __arm__
+#define UTHUD_OPAQUE(f) __asm__("" : "+w"(f))
+#else
+#define UTHUD_OPAQUE(f) __asm__("" : "+g"(f))
+#endif
+
+// The snap's calculation, pure (it reads only its arguments and writes only its outputs): UthudSnap_resnap,
+// Origparity_resnap and UthudSnap_viewPlace (this file's end, the place a view's next draw shows) all go through these.
+//
+// The application surface's shift when *target, the surface drawn to, is it (2^shift surface pixels an output pixel),
+// else 0: only native drawing onto the application surface is snapped.
+static inline __attribute__((always_inline)) int32_t uthudSnapShift(const Renderer* renderer, const int32_t* target) {
+    if (renderer->runner == nullptr) return 0;
+    int32_t bound = *target;
+    if (0 > bound || bound != renderer->runner->applicationSurfaceId) return 0;
+    const char* surfaces = UTHUD_FIELD(renderer, LAYOUT_SURFACES, char*);
+    return UTHUD_FIELD(surfaces + (size_t) bound * UthudSnap_layout[LAYOUT_SURFACE_SIZE], LAYOUT_SURFACE_SHIFT, int32_t);
+}
+
+// Surface pixels per room pixel on one axis, signed: the projection's row times the view's column for the axis, in clip
+// units, times half the viewport.
+static inline __attribute__((always_inline)) float uthudSnapRate(const float* p, const float* v, const int32_t* viewport, int axis) {
+    const float* row = p + axis;
+    const float* own = v + 4 * axis;
+    return (row[0] * own[0] + row[4] * own[1] + row[8] * own[2]) * (float) viewport[2 + axis] * 0.5f;
+}
+
+// Whether the view is scaled (Origparity_resnap): a room pixel spans neither 1 nor 2 surface pixels on an axis (to float
+// rounding; a view one pixel off either, 639 or 319 across 640, is 1/641 away).
+static inline __attribute__((always_inline)) bool uthudSnapScaled(const float* p, const float* v, const int32_t* viewport) {
+    bool scaled = false;
+    for (int axis = 0; 2 > axis; axis++) {
+        float k = __builtin_fabsf(uthudSnapRate(p, v, viewport, axis));
+        if (__builtin_fabsf(k - 1.0f) > 1.0f / 1024.0f && __builtin_fabsf(k - 2.0f) > 1.0f / 1024.0f) scaled = true;
+    }
+    return scaled;
+}
+
+// The grid a view goes onto: whole output pixels (s: 2^shift surface pixels; view_snap 2 rounds an odd view up, any
+// other switch down), or a scaled view's half surface pixels, rounding as view_snap 1 does, a quarter pixel short (off).
+static inline __attribute__((always_inline)) void uthudSnapGrid(uint32_t on, int32_t shift, bool scaled, float* s, float* bias, float* off) {
+    if (scaled) {
+        *s = 0.5f, *bias = 0.515625f, *off = -0.25f;
+    } else {
+        *s = (float) (1 << shift), *bias = on == 2 ? 0.484375f : 0.515625f, *off = 0.0f;
+    }
+}
+
+// The move onto the grid (uthudSnapGrid's for on, shift and scaled). Only an orthographic projection of an affine,
+// unrotated view is moved: bottom rows (0, 0, 0, 1) exactly, and no x-y coupling in projection x view (column-major,
+// m[column * 4 + row]). Per axis: where the room origin lands in surface pixels (pos; y down on game passes:
+// setProjectionFromEngine negates Y on host passes, which already run down), and the move that puts it on the biased
+// floor of the grid, less off: m in surface pixels along pos (m may be null), d in clip units. False where the view
+// stands: not affine, rotated, an empty viewport (it draws nothing), a grid coordinate out of int range, or already on
+// the grid to float rounding (an output pixel is 2^shift * 2 / viewport size in clip units).
+// With rolled, the loop stays rolled (the empty asm hides its count, 2, from GCC, which would otherwise peel it: code
+// size), and *rolled is that count for the caller's own loop.
+static inline __attribute__((always_inline)) bool uthudSnapMove(const float* p, const float* v, const int32_t* viewport,
+                                                                bool hostPass, uint32_t on, int32_t shift, bool scaled,
+                                                                int* rolled, float* m, float* d) {
+    const UthudSnapBits* pb = (const UthudSnapBits*) p;
+    const UthudSnapBits* vb = (const UthudSnapBits*) v;
+    if (((pb[3] | pb[7] | pb[11] | vb[3] | vb[7] | vb[11]) << 1 | (pb[15] ^ UTHUD_ONE_BITS) | (vb[15] ^ UTHUD_ONE_BITS)) != 0)
+        return false;
+    float s, bias, off;
+    uthudSnapGrid(on, shift, scaled, &s, &bias, &off);
+    bool moved = false;
+    int axes = 2;
+    if (rolled != nullptr) {
+        __asm__("" : "+r"(axes));
+        *rolled = axes;
+    }
+    for (int axis = 0; axes > axis; axis++) {
+        const float* row = p + axis; // row[0], row[4], row[8], row[12]: the projection's row for this axis
+        const float* other = v + 4 * (1 - axis); // the view's column for the other axis
+        if (row[0] * other[0] + row[4] * other[1] + row[8] * other[2] != 0.0f) return false; // rotated
+        float t = row[0] * v[12] + row[4] * v[13] + row[8] * v[14] + row[12];
+        bool flip = axis == 1 && !hostPass;
+        if (flip) t = -t;
+        if (0 >= viewport[2 + axis]) return false;
+        float half = (float) viewport[2 + axis] * 0.5f;
+        float pos = (float) viewport[axis] + (1.0f + t) * half;
+        float grid = pos / s + bias;
+        if (!uthudSnapFitsInt(grid)) return false;
+        float mv = uthudSnapFloor(grid) * s + off - pos;
+        if (m != nullptr) m[axis] = mv;
+        float e = mv / half;
+        d[axis] = flip ? -e : e;
+        if (__builtin_fabsf(e) >= 1e-4f) moved = true;
+    }
+    return moved;
+}
+
+// The grid is in camera space, not an object's world-view space. For the stock one/two-port-pixels-per-room-pixel
+// grid, a whole-room move can reproduce the neighbouring view's rounded product exactly. Use the view translation
+// even when an object's world matrix is set: the projection (also exposed to GML) must not depend on that matrix.
+// With zero projection offset the rounded products differ by one step, so their difference is exact (including
+// the cases where one is zero). With a nonzero offset, the final sum may not be representable after subtraction.
+// Only try this for a unit view axis, sparse projection row, stock grid scale and whole-room projection offset.
+// The other legal transforms keep the old clip-space addition. Returns the whole-room step n when it took one (the
+// picture is then exactly the view whose translation is w + n), else 0 (no move, or the addition).
+UTHUD_TEXT static float uthudSnapAxis(float* p, const float* v, int axis, float d, float half) {
+    if (d == 0.0f) return 0.0f;
+    const UthudSnapBits* pb = (const UthudSnapBits*) p;
+    float k = p[5 * axis], w = v[12 + axis];
+    float* t = &p[12 + axis];
+    if (((pb[4 - 3 * axis] | pb[8 + axis]) << 1) == 0 &&
+        __builtin_fabsf(v[5 * axis]) == 1.0f && w > -0x1p24f && w < 0x1p24f && (float) (int32_t) w == w) {
+        float ak = __builtin_fabsf(k), ad = __builtin_fabsf(d);
+        float scale = ak * half;
+        if (scale == 1.0f || scale == 2.0f) {
+            // A near-integer step is only roundoff on this grid if the projection offset is a whole room pixel.
+            if (*t != 0.0f) {
+                float q = *t / k;
+                if (!(q > -0x1p23f && q < 0x1p23f)) goto additive;
+                float offset = k * uthudSnapFloor(q + 0.5f);
+                UTHUD_OPAQUE(offset);
+                if (offset != *t) goto additive;
+            }
+            if (ad < ak / 64.0f) return 0.0f; // this axis is already on the grid
+            if (__builtin_fabsf(ad - ak) < ak / 64.0f) {
+                float n = (d < 0.0f) == (k < 0.0f) ? 1.0f : -1.0f;
+                float x = k * w, even = k * (w + n);
+                UTHUD_OPAQUE(x);
+                UTHUD_OPAQUE(even);
+                even += *t;
+                UTHUD_OPAQUE(even);
+                *t = even - x;
+                return n;
+            }
+        }
+    }
+additive:
+    *t += d;
+    return 0.0f;
+}
+
 // Moves the view's offset (the translation of projection x view) to whole output pixels of the application surface.
 // Odd offsets all round the same way: with view_snap = 1 the bias shows the next lower even view, with 2 the next
 // higher one.
 void UthudSnap_resnap(Renderer* renderer);
 UTHUD_TEXT void UthudSnap_resnap(Renderer* renderer) {
-    if (!UthudSnap_state.on || renderer->runner == nullptr) return;
-    int32_t bound = UTHUD_FIELD(renderer, LAYOUT_BOUND_SURFACE, int32_t);
-    if (0 > bound || bound != renderer->runner->applicationSurfaceId) return;
-    const char* surfaces = UTHUD_FIELD(renderer, LAYOUT_SURFACES, char*);
-    int32_t shift = UTHUD_FIELD(surfaces + (size_t) bound * UthudSnap_layout[LAYOUT_SURFACE_SIZE], LAYOUT_SURFACE_SHIFT, int32_t);
+    if (!UthudSnap_state.on) return;
+    int32_t shift = uthudSnapShift(renderer, &UTHUD_FIELD(renderer, LAYOUT_BOUND_SURFACE, int32_t));
     const int32_t* viewport = &UTHUD_FIELD(renderer, LAYOUT_VIEWPORT, int32_t); // x, y, w, h
     if (0 >= shift) return;
     bool hostPass = UTHUD_FIELD(renderer, LAYOUT_HOST_PASS, bool);
     const float* p = renderer->gmlMatrices[MATRIX_PROJECTION].m;
     const float* v = renderer->gmlMatrices[MATRIX_VIEW].m;
-    const UthudSnapBits* pb = (const UthudSnapBits*) p;
-    const UthudSnapBits* vb = (const UthudSnapBits*) v;
-    // Column-major (m[column * 4 + row]). Only an orthographic projection of an affine, unrotated view is snapped:
-    // bottom rows (0, 0, 0, 1) exactly, and no x-y coupling in projection x view.
-    if (((pb[3] | pb[7] | pb[11] | vb[3] | vb[7] | vb[11]) << 1 | (pb[15] ^ UTHUD_ONE_BITS) | (vb[15] ^ UTHUD_ONE_BITS)) != 0)
-        return;
-    float s = (float) (1 << shift);
-    float bias = UthudSnap_state.on == 2 ? 0.484375f : 0.515625f;
     float d[2];
-    bool moved = false;
-    // Per axis: where the room origin lands in output pixels (pos), and the move (d, in clip units) that puts it on
-    // the biased floor of a whole output pixel.
-    // The loop stays rolled (the empty asm hides its count from GCC, which would otherwise peel it): code size.
-    int axes = 2;
-    __asm__("" : "+r"(axes));
-    for (int axis = 0; axes > axis; axis++) {
-        const float* row = p + axis; // row[0], row[4], row[8], row[12]: the projection's row for this axis
-        const float* other = v + 4 * (1 - axis); // the view's column for the other axis
-        if (row[0] * other[0] + row[4] * other[1] + row[8] * other[2] != 0.0f) return; // rotated
-        float t = row[0] * v[12] + row[4] * v[13] + row[8] * v[14] + row[12];
-        // Output y runs down; setProjectionFromEngine negates Y on host passes, which already run down.
-        bool flip = axis == 1 && !hostPass;
-        if (flip) t = -t;
-        if (0 >= viewport[2 + axis]) return; // an empty viewport draws nothing
-        float half = (float) viewport[2 + axis] * 0.5f;
-        float pos = (float) viewport[axis] + (1.0f + t) * half;
-        float e = (uthudSnapFloor(pos / s + bias) * s - pos) / half;
-        d[axis] = flip ? -e : e;
-        // Already on whole pixels, to float rounding (an output pixel is 2^shift * 2 / viewport size in clip units)?
-        if (__builtin_fabsf(e) >= 1e-4f) moved = true;
-    }
-    if (!moved) return;
+    int axes;
+    if (!uthudSnapMove(p, v, viewport, hostPass, UthudSnap_state.on, shift, false, &axes, nullptr, d)) return;
     // The bottom row is (0, 0, 0, 1), so moving the clip-space result by (dx, dy) moves the translation column only.
     // ctrApplyProjection (Renderer_applyProjection copies both matrices before it stores any) then recomputes the
     // world-view and world-view-projection, as setMatrix would, without a by-value matrix argument.
     Matrix4f* projection = &renderer->gmlMatrices[MATRIX_PROJECTION];
-    projection->m[12] += d[0];
-    projection->m[13] += d[1];
+    for (int axis = 0; axes > axis; axis++)
+        uthudSnapAxis(projection->m, v, axis, d[axis], (float) viewport[2 + axis] * 0.5f);
     UthudSnap_state.original.applyProjection(renderer, &renderer->gmlMatrices[MATRIX_VIEW], projection);
 }
 
@@ -157,7 +269,7 @@ static __attribute__((naked, noinline, section(".text.late.uthud"))) void uthudS
             "blx ip\n\t"
             "ldr ip, =UthudSnap_state\n\t"
             "ldmia ip, {r0, lr}\n\t"
-            "b UthudSnap_resnap\n\t"
+            "b Origparity_resnap\n\t" // UthudSnap_resnap, or the scaled grid (the file's end)
             ".global UthudSnap_applyProjection\n\t"
             ".type UthudSnap_applyProjection, %function\n\t"
             "UthudSnap_applyProjection:\n\t"
@@ -176,7 +288,7 @@ static __attribute__((naked, noinline, section(".text.late.uthud"))) void uthudS
             "ldr r1, [sp]\n\t"
             "str r0, [sp]\n\t" // its result, popped into r0 on return
             "mov r0, r1\n\t"
-            "bl UthudSnap_resnap\n\t"
+            "bl Origparity_resnap\n\t"
             "pop {r0, pc}\n\t"
             ".size UthudSnap_setRenderTarget, . - UthudSnap_setRenderTarget\n\t"
             ".ltorg");
@@ -229,7 +341,7 @@ UTHUD_TEXT uint32_t __wrap_CtrRenderer_getDisplayCaps(Renderer* renderer) {
 // The snap is for shakes: a view that swings back and forth around a rest, with the content fixed in the room. A view
 // that scrolls one way usually carries content with it (Photoshop Flowey's intro: the SOUL's y is set to its rest plus
 // the view's, so the PC holds it still). Snapping each odd view of such a scroll moves that content by half an output
-// pixel every other frame: the SOUL hopped 1 px at 15 Hz (maintainer, 2026-10-26). So view 0's position is followed per
+// pixel every other frame: the SOUL hopped 1 px at 15 Hz. So view 0's position is followed per
 // frame (beginView), and while either axis scrolls steadily, view_snap is off for the frame: the picture is then the
 // view_snap = 0 picture, which is what native drawing gives everywhere else.
 //
@@ -281,20 +393,27 @@ SOULSHAKE_TEXT static bool soulshakeFollow(SoulshakeAxis* a, int32_t pos, bool r
     return a->fresh && a->lastMove != 0;
 }
 
-SOULSHAKE_TEXT static void soulshakeBeginView(Renderer* renderer, int32_t viewX, int32_t viewY, int32_t viewW,
-                                              int32_t viewH, int32_t portX, int32_t portY, int32_t portW, int32_t portH,
-                                              float viewAngle) {
-    SoulshakeState* s = &Soulshake_state;
-    s->real(renderer, viewX, viewY, viewW, viewH, portX, portY, portW, portH, viewAngle);
+// One beginView's follow in *s (the view's int place and size), and *on, the switch as it stands, made the switch for
+// the view's draw: the configured value or 0. UthudSnap_viewPlace runs it on copies.
+static inline __attribute__((always_inline)) void soulshakeStep(SoulshakeState* s, uint32_t* on, int32_t viewX,
+                                                                int32_t viewY, int32_t viewW, int32_t viewH) {
     bool reset = viewW != s->viewW || viewH != s->viewH;
     s->viewW = viewW;
     s->viewH = viewH;
     // Both axes follow every frame (no short-circuit), so neither misses a move.
     bool steadyX = soulshakeFollow(&s->axis[0], viewX, reset);
     bool steadyY = soulshakeFollow(&s->axis[1], viewY, reset);
-    if (UthudSnap_state.on != s->written) s->configured = UthudSnap_state.on;
+    if (*on != s->written) s->configured = *on;
     s->written = steadyX || steadyY ? 0 : s->configured;
-    UthudSnap_state.on = s->written;
+    *on = s->written;
+}
+
+SOULSHAKE_TEXT static void soulshakeBeginView(Renderer* renderer, int32_t viewX, int32_t viewY, int32_t viewW,
+                                              int32_t viewH, int32_t portX, int32_t portY, int32_t portW, int32_t portH,
+                                              float viewAngle) {
+    SoulshakeState* s = &Soulshake_state;
+    s->real(renderer, viewX, viewY, viewW, viewH, portX, portY, portW, portH, viewAngle);
+    soulshakeStep(s, &UthudSnap_state.on, viewX, viewY, viewW, viewH);
 }
 
 uint32_t CTR_DISPLAYCAPS_AFTER_SOULSHAKE(Renderer* renderer);
@@ -309,5 +428,105 @@ SOULSHAKE_TEXT uint32_t CTR_DISPLAYCAPS_SOULSHAKE(Renderer* renderer) {
     }
     return caps;
 }
+
+// ===[ origparity: a scaled view's grid ]===
+// A scaled view (neither the port's size nor half of it: a room pixel spans neither 1 nor 2 surface pixels, as in
+// Sans's zoom in Snowdin and Mad Dummy's in Waterfall, 304x228 .. 160x120 on the 640x480 port) is not
+// snapped to whole output pixels: a room pixel spans a fraction of one, so that snap moved the picture off the PC's
+// samples (sanszoom: 12 of a zoom's 20 frames, up to 3,228 pixels). Native drawing samples it at the PC's even pixels
+// (nativeOffset), and at 1.25x (a 256x192 view) every texel edge at a whole room pixel lands on a sample in one column
+// (row) of five: the PC takes the texel right of (below) such an edge, Azahar's GPU the one before it (1,336 pixels).
+// So the offset goes onto a grid of half surface pixels, a quarter pixel short of it: those samples sit a quarter pixel
+// inside the PC's texel. The move is left or up by at most half a surface pixel (to 1/128 right or down), so each
+// sample stays between the PC's two samples of its block, and moving again leaves it where it is.
+//
+// uthud's stub branches here in UthudSnap_resnap's place; appended, so no existing code moves. A view that isn't
+// scaled goes on to UthudSnap_resnap unchanged. view_snap 0, and the frames soulshake stands it down for, leave every
+// view alone, scaled or not. The checks before the grid are UthudSnap_resnap's.
+#define ORIGPARITY_TEXT __attribute__((noinline, section(".text_origparity")))
+void Origparity_resnap(Renderer* renderer);
+ORIGPARITY_TEXT void Origparity_resnap(Renderer* renderer) {
+    if (!UthudSnap_state.on) return;
+    const float* p = renderer->gmlMatrices[MATRIX_PROJECTION].m;
+    const float* v = renderer->gmlMatrices[MATRIX_VIEW].m;
+    const int32_t* viewport = &UTHUD_FIELD(renderer, LAYOUT_VIEWPORT, int32_t); // x, y, w, h
+    if (!uthudSnapScaled(p, v, viewport)) {
+        UthudSnap_resnap(renderer);
+        return;
+    }
+    if (0 >= uthudSnapShift(renderer, &UTHUD_FIELD(renderer, LAYOUT_BOUND_SURFACE, int32_t))) return;
+    bool hostPass = UTHUD_FIELD(renderer, LAYOUT_HOST_PASS, bool);
+    float d[2];
+    if (!uthudSnapMove(p, v, viewport, hostPass, UthudSnap_state.on, 0, true, nullptr, nullptr, d)) return;
+    Matrix4f* projection = &renderer->gmlMatrices[MATRIX_PROJECTION];
+    projection->m[12] += d[0];
+    projection->m[13] += d[1];
+    UthudSnap_state.original.applyProjection(renderer, &renderer->gmlMatrices[MATRIX_VIEW], projection);
+}
+
+#ifdef CTRPORT_FLIGHT_PLAY
+// ===[ viewplace: where a view's next draw shows the room (UNDERTALE Split play) ]===
+// The hidden crossing (engine/src/play/play_change.c's reentryHidden, z_composestep.h) asks at Step which room rows
+// view 0's picture will show: its camera as view_snap draws it. That is the beginView Runner_drawViews makes for view 0
+// with the camera as it stands (no widescreen, no free camera: the view's int place and size, its port through
+// scaleViewPort at the display scale the next Runner_beginFrame computes, the camera's matrices, which ctrBeginView
+// applies on the application surface, game pass) through the calculation above: soulshake's switch for that call
+// (followed on a copy of its state), the grid Origparity_resnap or UthudSnap_resnap takes, and whether uthudSnapAxis
+// moves an axis (on a copy of the projection). The display scale is Runner_computeViewDisplayScale over the views as
+// they stand at the frame size the last Runner_beginFrame took (renderGameW/H): main.c passes it the same appW/appH
+// every frame and the console's ensureApplicationSurface keeps it, so a port written this Step counts as it will draw.
+// Pure: nothing is written but place. False where that draw isn't known here: views off, view 0 disabled, no camera,
+// drawn to a surface, widescreen or the free camera, no application surface, no frame begun yet, no renderer. place:
+// room x, y, the camera's moved by the snap's move (exact on the stock grid: a whole room pixel).
+// In the hinge-transit rule's late area (late_reserve.ld): only Split play builds have it.
+bool UthudSnap_viewPlace(Runner* runner, float place[2]);
+__attribute__((noinline, section(".text_hingetransit"))) bool UthudSnap_viewPlace(Runner* runner, float place[2]) {
+    Renderer* renderer = runner->renderer;
+    const RuntimeView* view = &runner->views[0];
+    GMLCamera* camera = runner->viewsEnabled && view->enabled ? Runner_getCameraForView(runner, 0) : nullptr;
+    float zoom = runner->freeCamZoom;
+    if (renderer == nullptr || camera == nullptr || view->surfaceId != -1 || runner->widescreenExtraWidth != 0 ||
+        runner->widescreenExtraHeight != 0 || !(0.0f >= zoom || zoom == 1.0f) || runner->freeCamPanX != 0.0f ||
+        runner->freeCamPanY != 0.0f || 0 > runner->applicationSurfaceId || runner->renderGameW == 0 ||
+        runner->renderGameH == 0)
+        return false;
+    place[0] = camera->viewX, place[1] = camera->viewY;
+    uint32_t on = UthudSnap_state.on;
+    if (Soulshake_state.real != nullptr) {
+        SoulshakeState s = Soulshake_state;
+        soulshakeStep(&s, &on, (int32_t) camera->viewX, (int32_t) camera->viewY, camera->viewWidth, camera->viewHeight);
+    }
+    if (!on) return true;
+    float scaleX, scaleY;
+    Runner_computeViewDisplayScale(runner, (int32_t) runner->renderGameW, (int32_t) runner->renderGameH, &scaleX, &scaleY);
+    const int32_t port[4] = {
+        scaleViewPort(view->portX, scaleX), scaleViewPort(view->portY, scaleY),
+        scaleViewPort(view->portWidth, scaleX), scaleViewPort(view->portHeight, scaleY),
+    };
+    const float* p = camera->projectionMatrix.m;
+    const float* v = camera->viewMatrix.m;
+    bool scaled = uthudSnapScaled(p, v, port);
+    int32_t shift = uthudSnapShift(renderer, &runner->applicationSurfaceId);
+    if (0 >= shift) return true;
+    float m[2], d[2];
+    int axes;
+    if (!uthudSnapMove(p, v, port, false, on, shift, scaled, &axes, m, d)) return true;
+    Matrix4f moved = camera->projectionMatrix;
+    for (int axis = 0; axes > axis; axis++) {
+        // UthudSnap_resnap's move, on the copy: a whole-room step shows the view whose translation is w + n. A scaled
+        // view's room pixel is no stock grid's, so there it is Origparity_resnap's addition of d.
+        float n = uthudSnapAxis(moved.m, v, axis, d[axis], (float) port[2 + axis] * 0.5f);
+        if (n != 0.0f) {
+            place[axis] -= n * v[5 * axis];
+            continue;
+        }
+        if (moved.m[12 + axis] == p[12 + axis]) continue; // already on the grid
+        // The addition: m runs along pos (y down: a game pass), the rate along the room's axis.
+        float rate = uthudSnapRate(p, v, port, axis);
+        place[axis] -= m[axis] / (axis == 1 ? -rate : rate);
+    }
+    return true;
+}
+#endif
 
 #endif // ENABLE_WAD17

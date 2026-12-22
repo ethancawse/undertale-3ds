@@ -14,10 +14,9 @@ spec.loader.exec_module(adapter)
 
 class RoutingTests(unittest.TestCase):
     def test_driver_emits_and_assembles_with_python39_path_writes(self):
-        before=''
-        for name in adapter.GM14_SLOTS:
-            before+=' .type '+name+', %function\n'+name+':\n bx lr\n .size '+name+', .-'+name+'\n'
-        expected,_=adapter.rewrite(before,'collision_gm14.c')
+        name='SpatialGrid_syncGrid'
+        before=' .type '+name+', %function\n'+name+':\n bl Colexact_sharedBBox(PLT)\n bx lr\n .size '+name+', .-'+name+'\n'
+        expected,_=adapter.rewrite(before,'spatial_grid.c')
         write_text=Path.write_text
         def python39_write(path,text,**kwargs):
             if 'newline' in kwargs:
@@ -40,8 +39,8 @@ class RoutingTests(unittest.TestCase):
                     return 0
                 with mock.patch.object(adapter,'run',side_effect=compiler),mock.patch.object(Path,'write_text',python39_write):
                     self.assertEqual(adapter.main([adapter.MARKER,'fixture-gcc','-DENABLE_WAD16',mode,
-                                                   'collision_gm14.c','-o',str(output)]),0)
-                self.assertEqual((output.parent/'hcm1.s').read_bytes(),expected.encode('utf-8'))
+                                                   'spatial_grid.c','-o',str(output)]),0)
+                self.assertEqual((output.parent/'hcg1.s').read_bytes(),expected.encode('utf-8'))
                 self.assertEqual(output.read_bytes(),expected.encode('utf-8') if mode=='-S' else b'assembled fixture')
                 self.assertEqual(len(commands),1 if mode=='-S' else 2)
 
@@ -57,8 +56,6 @@ class RoutingTests(unittest.TestCase):
         literals=''.join(' .word '+name+'\n' for name in adapter.VM_UNCHANGED)*2
         registration=' .type VMBuiltins_registerAll, %function\nVMBuiltins_registerAll:\n bx lr\n'+literals+' .size VMBuiltins_registerAll, .-VMBuiltins_registerAll\n'
         after,receipt=adapter.rewrite(before+registration,'vm_builtins.c')
-        self.assertIn('Hitcheck_retainVMPair:\n b Collision_instancesOverlapPrecise.isra.0\n',after)
-        self.assertNotIn('Hitcheck_retainVMBBox',after)
         self.assertNotIn('Hitcheck_activateRegion',after)
         self.assertNotIn('Hitcheck_deactivateRegion',after)
         self.assertIn(registration,after)
@@ -68,16 +65,6 @@ class RoutingTests(unittest.TestCase):
             self.assertIn(name+':\n bl Collision_computeBBox(PLT)\n bx lr\n',after)
         with self.assertRaises(AssertionError):
             adapter.rewrite(before.replace('builtin_instance_activate_region','unexpected_region')+registration,'vm_builtins.c')
-
-    def test_gm14_slots_require_both_unique_bodies(self):
-        before=''
-        for name in adapter.GM14_SLOTS:
-            before+=' .type '+name+', %function\n'+name+':\n bx lr\n .size '+name+', .-'+name+'\n'
-        after,receipt=adapter.rewrite(before,'collision_gm14.c')
-        for name,(capacity,end) in adapter.GM14_SLOTS.items():
-            self.assertIn(end+':\n .space '+str(capacity)+'-(.-'+name+'), 0\n',after)
-        for bad in ['',before+before,before.replace('Colflip14_pointHits','other')]:
-            with self.assertRaises(AssertionError):adapter.rewrite(bad,'collision_gm14.c')
 
     def test_dlgtop_exclusion_rewrite_still_matches(self):
         root=Path(__file__).resolve().parents[2]
@@ -105,8 +92,7 @@ class RoutingTests(unittest.TestCase):
         before=self.fixture();after,receipt=adapter.rewrite(before,'runner.c')
         restored=after.replace('Hitcheck_collisionBBox','Collision_computeBBox').replace('Hitcheck_pair','Collision_instancesOverlapPrecise.isra.0')
         restored=restored.replace('Hitcheck_freeRunner','free')
-        self.assertEqual(before,restored[:len(before)])
-        self.assertIn('Hitcheck_retainRunnerPair:\n b Collision_instancesOverlapPrecise.isra.0\n',after)
+        self.assertEqual(before,restored)
         self.assertEqual(after.count('bl Collision_computeBBox(PLT)'),1)
         self.assertEqual(receipt['unchanged_calls']['Collision_computeBBox'],{'Colexact_sharedBBox':1})
 
@@ -115,18 +101,6 @@ class RoutingTests(unittest.TestCase):
             'builtin_distance_to_point':1, 'builtin_distance_to_object':2,
             'VMBuiltins_getVariable':4, 'cdBoxSide':1})
         self.assertEqual(adapter.RUNNER_BBOX, {'dispatchCollisionEvents':4,'stepFrame':1})
-        self.assertEqual({name:slot[0] for name,slot in adapter.READER_SLOTS['z_utflames.c'].items()},
-                         {'utfRect':2080, 'utfBox':1612, 'utfCircle':1408, 'utfRectFast.constprop.0':2244})
-        self.assertEqual({name:slot[0] for name,slot in adapter.READER_SLOTS['colline_gm14.c'].items()},
-                         {'colline14FirstHit':472, 'builtin_collision_circle_gm14':244, 'Colline14_distanceToPoint':168})
-        for source,slots in adapter.READER_SLOTS.items():
-            before=''.join(' .type '+name+', %function\n'+name+':\n bx lr\n .size '+name+', .-'+name+'\n'
-                           for name in slots)
-            after,proof=adapter.rewrite(before,source)
-            self.assertEqual(proof['slots'],slots)
-            for name,(capacity,marker) in slots.items():
-                self.assertIn(marker+':\n .space '+str(capacity)+'-(.-'+name+'), 0\n',after)
-            with self.assertRaises(AssertionError):adapter.rewrite(before+before,source)
 
     def test_new_colline_helpers_escape_the_early_object_catchall(self):
         root=Path(__file__).resolve().parents[2]
@@ -155,16 +129,6 @@ class RoutingTests(unittest.TestCase):
                         before.replace(' bx lr\n',' bl Collision_computeBBox(PLT)\n bx lr\n',1),
                         before.replace('dispatchCollisionEvents','drawing')]:
             with self.assertRaises(AssertionError):adapter.rewrite(variant,'runner.c')
-
-    def test_retention_input_is_registered_for_layerfix(self):
-        after,_=adapter.rewrite(self.fixture(),'runner.c')
-        section=re.search(r'\.pushsection ([^,]+),',after)[1]
-        root=Path(__file__).resolve().parents[2]
-        layout=(root/'platform/3ds/late_reserve.ld').read_text(encoding='utf-8')
-        # This is the input-name grammar enforced by check_layerfix_inputs.cmake.
-        registered=re.findall(r'\.text\.late\.[A-Za-z0-9_]+',layout)
-        self.assertIn(section,registered)
-        self.assertIn('KEEP(*('+section+'))',layout)
 
     def test_pair_abi_and_each_parameter_are_checked(self):
         params=['struct DataWin * ISRA.1','bool ISRA.2','struct Instance * a','struct Instance * b']

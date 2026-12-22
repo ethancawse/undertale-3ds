@@ -68,25 +68,28 @@ TO_CODE bool To_sample(const CtrTouchExtIn* in, uint32_t* pulse, uint32_t* hold)
     bool eligible = !in->battle && runner && runner->dataWin;
     if (eligible && !live && !in->reset) live = To_live();
     bool shown = false, cut = in->reset;
+    ToOwnership owner = TO_ABSENT;
     int previous = -1;
     if (live) {
         live->key = 0;
         previous = live->reader.page;
         cut |= live->runner != runner || (runner && live->room != runner->currentRoom)
             || (eligible && live->reader.data != runner->dataWin);
-        shown = eligible && To_read(runner, &live->reader, &menu, &view);
+        if (eligible) owner = To_read(runner, &live->reader, &menu, &view);
+        shown = owner == TO_MAPPED;
         cut |= live->physical != 0 || shown != live->shown || previous != live->reader.page || view.roomX0 != live->view.roomX0
             || view.roomY0 != live->view.roomY0 || view.roomPerPx != live->view.roomPerPx;
         live->runner = runner; live->room = runner ? runner->currentRoom : NULL;
         live->shown = shown; live->view = view;
     }
     CtrTouchExtIn ordinary = *in;
-    ordinary.reset |= shown;
+    ordinary.reset |= shown || owner == TO_RESERVED;
     bool claimed = __wrap_CtrTouchExt_sample(&ordinary, pulse, hold);
     if (!shown) {
         if (live) Tu_reset(&live->gesture, in->pen);
-        if (in->reset) { *pulse = *hold = 0; return false; }
-        return claimed;
+        if (ordinary.reset) { *pulse = *hold = 0; return !in->reset; }
+        // No memory to read the menu: never let a tap become ordinary Confirm.
+        return claimed || owner == TO_DIALOGUE || (eligible && !live);
     }
     int x = (int) (view.roomX0 + ((float) in->px + .5f) * view.roomPerPx);
     int y = (int) (view.roomY0 + ((float) in->py + .5f) * view.roomPerPx);

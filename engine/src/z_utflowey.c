@@ -1,10 +1,10 @@
 // UNDERTALE's Photoshop Flowey: a native body for the three pipe objects' Draw (utflowey:
 // per-effect code is allowed when pixels and game state stay identical).
 //
-// The fight's three pipe objects (pipes 0, 1 and 2 below) each draw two rows of 10-16 pipe segments every frame of
+// The fight's three pipe objects (pipes 0, 1 and 2 below) each draw two rows of 10 to 16 pipe segments every frame of
 // the fight: per segment two to four sin/cos calls, three or four variable stores and a draw_sprite_ext with
 // nine arguments. The generated code does each instruction separately through the operand stack, behind a barrier
-// after every one, and their Draws were 19% of the main thread's samples on the Old 3DS sweep.
+// after every one, and their Draws were 19% of the main thread's samples on the Old 3DS.
 //
 // tools/aot/gmlaot.py binds an entry here only when its bytecode's digest is one of the three (UTW_NATIVE there),
 // through a late wrapper (aotu_<k>) that passes which object it is, the variables' IDs (by name), draw_sprite_ext's
@@ -124,7 +124,6 @@ static GMLReal utwTrig(UtwTrig* tab, GMLReal (*f)(GMLReal), GMLReal x) {
 
 #define utwSlot UtFlames_slot // z_utflames.c's IntRValueHashMap_findSlot copy: one for every UNDERTALE late file
 RValue* utwSlot(Instance* inst, int32_t varID); // (freebytes: each file had its own byte-identical 108 B copy)
-#line 130
 
 // A real or int32 with its tags as a push or handler leaves it (AOT_SET_REAL / AOT_SET_INT).
 static inline void utwReal(RValue* s, GMLReal v, uint8_t g) {

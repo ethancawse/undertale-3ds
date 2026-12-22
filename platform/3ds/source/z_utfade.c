@@ -1,20 +1,23 @@
-// utfade (UNDERTALE): a door's room change shows black while the new room loads, as the Switch 2 release does.
+// utfade (UNDERTALE): a door's room change shows PC's held fade frame, and black only while a load outlasts PC's hold.
 //
 // main.c doesn't present the frame that calls room_goto (its Draw never ran), so the screen keeps the last fade-out
 // frame through the whole room load: on a plain door that frame is only 56 % dark (one obj_unfader, +0.08 a step for
-// 7 steps), and on the Old 3DS a first visit holds it 130 to 760 ms (change utfade, utfade-ft1 console rows). PC holds
+// 7 steps), and on the Old 3DS a first visit holds it 130 to 760 ms. PC holds
 // it 4 vblanks, then shows the new room at 92 % dark.
 //
 // Here, when that frame belongs to a door's fade to black, the room change first queues one black picture on the game
 // screen (CtrPacer_utfadeBlack, ctr_frame_pacer.c's end): the screen's spare buffer filled black and flipped through
-// the frames' own swap, held to the end of the room change frame's slot, the vblank that frame would have shown on.
-// So the last fade-out frame keeps its 2 vblanks, black follows, and the room loads behind it. After the load the
-// room change waits until the hold's last vblank has begun: the frame end's forced release of held flips
-// (CtrPacer_frameEnding, "anything still held belongs to an earlier frame") would otherwise show the black early after
-// a short load. The next frame waits for the vblank after that one anyway (CtrPacer_waitForSlot: its slot starts
-// there; the frame end doesn't take the black for a late flip, CtrPacer_utfadeBlack sets this frame's catchUp), so the
-// new room's first frame shows on the same vblank as before. Nothing is added to the game: no step, no event, no RNG
-// call.
+// the frames' own swap, held to the vblank the new room's first frame would show on after a load that fits PC's hold
+// (a slot past the room change frame's). Once the room's entry is done (CtrUtfade_roomEntered, which main.c calls after
+// the room change frame's end and the room's entry prefetch, the long part of a first visit's load) that black is
+// dropped if it is still held (dropping it right after the
+// room change would let a long entry prefetch run behind the fade frame): a short load then shows the fade frame for
+// PC's 4 vblanks and the new room on PC's vblank, the same pictures as PC (a black covering those 2 vblanks would be a
+// darker jump than PC's). Only an entry still running then shows black, from the vblank after PC's until the new
+// room's first frame; the room loads behind the fade frame, then the black. The paints' room-black classification
+// (CtrPerf_paintRoomBlack) still ends with the room change. The next frame's slot wait is as before
+// (CtrPacer_waitForSlot; CtrPacer_utfadeBlack sets this frame's catchUp, so a black that showed isn't taken for a late
+// flip). Nothing is added to the game: no step, no event, no RNG call.
 //
 // A door's fade: obj_unfader in the room (the fade-out, made when the door is touched) and obj_persistentfader made
 // (the fade-in every door makes in the step that calls room_goto: obj_doorA's Alarm 2 and the other doors', shops,
@@ -30,6 +33,7 @@
 #if defined(ENABLE_WAD16) && defined(__3DS__)
 #include "ctr_frame_pacer.h"
 #include "ctr_gpu_queue.h"
+#include "ctr_perfsignals.h"
 #include "instance.h"
 #include "runner.h"
 #include "stb_ds.h"
@@ -38,9 +42,13 @@
 // The two objects' names, one after the other (as z_argbind.c's).
 static const char ufNames[] __attribute__((section(".rodata.utfade_late"))) = "obj_unfader\0obj_persistentfader";
 
-void CtrPacer_utfadeBlack(bool fill);
 void __real_Runner_handlePendingRoomChange(Runner* runner);
 void CtrUtfade_pendingRoom(Runner* runner);
+void CtrUtfade_roomEntered(void);
+void CtrBattletouch_tipRoomCut(void);
+void CtrPacer_utfadeBlack(bool fill);
+
+static bool ufCovered; // a door's black asked for at its room change, not yet dropped (CtrUtfade_roomEntered)
 
 // A door's fade: the change goes to another room, and both objects have an instance in the room.
 static UF_TEXT bool ufDoor(Runner* runner) {
@@ -59,9 +67,16 @@ static UF_TEXT bool ufDoor(Runner* runner) {
 #include "log.h"
 static void ufProbe(Runner* runner, int32_t from, int32_t to, bool armed);
 static int8_t ufProbeOff = -1;
+static struct {
+    Runner* runner; // the room change to look at once its entry is done (NULL: none)
+    int32_t from, to;
+    bool armed;
+} ufProbeRoom;
 #endif
 
 UF_TEXT void CtrUtfade_pendingRoom(Runner* runner) {
+    // A same-room restart also ends the lesson's owner, before Room End can replace its instances.
+    if (runner->pendingRoom != -1) CtrBattletouch_tipRoomCut();
     bool armed = ufDoor(runner);
 #ifdef CTRPORT_UTFADE_PROBE
     int32_t from = runner->currentRoomIndex, to = runner->pendingRoom;
@@ -72,18 +87,42 @@ UF_TEXT void CtrUtfade_pendingRoom(Runner* runner) {
     }
     if (ufProbeOff) armed = false;
 #endif
-    if (armed) CtrPacer_utfadeBlack(true);
+    if (armed) CtrPerf_paintRoomBlack(true);
     __real_Runner_handlePendingRoomChange(runner);
-    if (armed) CtrPacer_utfadeBlack(false);
+    if (armed) {
+        CtrPerf_paintRoomBlack(false); // the paints' classification only: the black stays until the entry is done
+        ufCovered = true;
+    }
 #ifdef CTRPORT_UTFADE_PROBE
-    ufProbe(runner, from, to, armed);
+    if (0 <= to) {
+        ufProbeRoom.runner = runner;
+        ufProbeRoom.from = from;
+        ufProbeRoom.to = to;
+        ufProbeRoom.armed = armed;
+    }
+#endif
+}
+
+// main.c, once a frame after its room change block (on a room change, after the room's entry prefetch): the room's
+// entry is done, so a door's black still held is dropped and its page is the next frame's to write; one already given
+// to GSP stays (CtrPacer_utfadeBlack, ctr_frame_pacer.c's end).
+UF_TEXT void CtrUtfade_roomEntered(void) {
+    if (ufCovered) {
+        ufCovered = false;
+        CtrPacer_utfadeBlack(false);
+    }
+#ifdef CTRPORT_UTFADE_PROBE
+    if (ufProbeRoom.runner != NULL) {
+        ufProbe(ufProbeRoom.runner, ufProbeRoom.from, ufProbeRoom.to, ufProbeRoom.armed);
+        ufProbeRoom.runner = NULL;
+    }
 #endif
 }
 
 #ifdef CTRPORT_UTFADE_PROBE
-// TEST ONLY (build.sh utfadeprobe, never Release): after every room change's load, once the game screen shows what
+// TEST ONLY (build.sh utfadeprobe, never Release): after every room change's entry, once the game screen shows what
 // it will show until the new room's first frame (the GPU idle, no flip held or pending), that picture is written as
-// it sits in memory to uf_<frame>_<from>_<to>_<armed>_<W>x<H>x3.bin in the game folder (a small script turns
+// it sits in memory to uf_<frame>_<from>_<to>_<armed>_<W>x<H>x3.bin in the game folder (scratch/py/ufshot.py turns
 // them into PNGs). utfade_off.txt in the game folder turns the black off, for the same build's picture without it.
 // The waits and the write make room changes slower in this build alone.
 extern uint8_t CtrScreens_pacerGame;

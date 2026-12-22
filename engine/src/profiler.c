@@ -247,3 +247,22 @@ char* Profiler_createReport(const Profiler* p, int topN, int framesInWindow) {
     free(sorted);
     return result;
 }
+
+#ifdef ENABLE_VM_GML_PROFILER
+// The header names the frames the report covers, so it can be matched with other logs of the same frames.
+char* Profiler_createReportFrames(const Profiler* p, int topN, const ProfilerFrames* w) {
+    char* report = Profiler_createReport(p, topN, w->frames);
+    if (report == nullptr || w->frames <= 0) return report;
+    const char* tail = strstr(report, " frames)");
+    if (tail == nullptr) return report;
+    tail += strlen(" frames");
+    StringBuilder sb = StringBuilder_create(strlen(report) + 32);
+    StringBuilder_appendBytes(&sb, report, (size_t) (tail - report));
+    StringBuilder_appendFormat(&sb, ", frames %ld-%ld", (long) w->first, (long) w->last);
+    StringBuilder_append(&sb, tail);
+    free(report);
+    char* result = StringBuilder_toString(&sb);
+    StringBuilder_free(&sb);
+    return result;
+}
+#endif

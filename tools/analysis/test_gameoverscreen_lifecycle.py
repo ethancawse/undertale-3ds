@@ -5,7 +5,7 @@ Host services are spies; this neither draws pixels nor exercises an OS return.
 from pathlib import Path
 import json, re, shutil, subprocess, sys, unittest
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from gameoverscreen_host_fixture import ROOT,SOURCE,PRELUDE,body
+from gameoverscreen_host_fixture import ROOT,SOURCE,PRELUDE,QUICK_ROOM,body
 
 def fixture():
     source=(SOURCE/'ctr_gameoverscreen.inc').read_text(encoding='utf-8')
@@ -15,11 +15,11 @@ def fixture():
         'static unsigned restores;static void CtrRenderer_bsMoveGame(Renderer* r,bool below,unsigned d){'
         '(void)d;if(below)abort();restores++;((CtrRenderer*)r)->displayDirty=true;}')
     text+='\n'.join(re.findall(r'(?m)^enum \{ GO_[^\n]+',source))+'\n'
-    text+=body(source,'CtrGameover_pendingRoom')+'\n'
+    text+=QUICK_ROOM+body(source,'CtrGameover_pendingRoom')+'\n'
     text+=r'''
 #define CHECK(c) do{if(!(c)){fprintf(stderr,"line %d\n",__LINE__);return 1;}}while(0)
 int main(void){
- unsigned cases=0,acquired=0;int ages[]={0,2,3,-1},dest[]={-1,306,310,-200};
+ unsigned cases=0,acquired=0,dropped=0;int ages[]={0,2,3,-1},dest[]={-1,306,310,-200};
  for(unsigned original=0;original<2;original++)for(unsigned given=0;given<2;given++)
  for(unsigned same=0;same<2;same++)for(unsigned pair=0;pair<2;pair++)
  for(unsigned age=0;age<4;age++)for(unsigned d=0;d<4;d++){
@@ -31,9 +31,13 @@ int main(void){
   Runner before=runner;
   CtrGameover_pendingRoom(&runner);
   bool want=same&&pair&&ages[age]>=0&&ages[age]<=2&&dest[d]==310;
+  // Any other room change drops the last SOUL place (its room's own: go.frame -4).
+  bool other=dest[d]==-200;
   CHECK(realRooms==1&&restores==0);CHECK(memcmp(&before,&runner,sizeof(runner))==0);
   CHECK(CtrScreens_game==original&&CtrScreens_gameGiven==given);
   CHECK(go.flags==(want?(GO_ACTIVE|GO_ENTER|(original?GO_GAME:0)|(given?GO_GIVEN:0)):0));
+  CHECK(go.frame==(other?-4:100));
+  dropped+=other;
   if(want){
    acquired++;
    // The real room delegate updates the room before any next main-loop caller.
@@ -41,19 +45,68 @@ int main(void){
    CtrGameover_pendingRoom(&runner);CHECK(realRooms==2&&restores==0&&(go.flags&GO_ACTIVE));
    runner.pendingRoom=310;CtrGameover_pendingRoom(&runner);
    CHECK(realRooms==3&&restores==0&&(go.flags&GO_ACTIVE));
+   // A restart (a destination below 0): no hold; the Bottom goes to the consoles as before.
    runner.pendingRoom=-200;CtrGameover_pendingRoom(&runner);
-   CHECK(realRooms==4&&restores==1&&go.flags==0&&renderer.displayDirty);
+   CHECK(realRooms==4&&restores==1&&go.flags==0&&renderer.displayDirty&&(roleFlags&GO_KEEP)==0);
    CHECK(CtrScreens_game==original&&CtrScreens_gameGiven==given);
    runner.currentRoomIndex=-200;runner.pendingRoom=-1;
    CtrGameover_pendingRoom(&runner);CHECK(realRooms==5&&restores==1&&go.flags==0);
   }
   cases++;
  }
- printf("{\"admission_cases\":%u,\"acquired\":%u,\"save_files_opened\":0}\n",cases,acquired);
+ // The exit to the fight holds the Bottom only for a death that never showed the GAME OVER title (the refusal).
+ unsigned keeps=0;
+ for(unsigned titled=0;titled<2;titled++){
+  CtrRenderer renderer={0};Runner runner={.pendingRoom=306,.currentRoomIndex=310,.frameCount=500,
+    .renderer=&renderer.base,.dataWin=(void*)1};
+  renderer.base.runner=&runner;go.dw=(void*)1;go.id[GO_ROOM]=310;go.flags=GO_ACTIVE|(titled?GO_LOGO_SEEN:0);
+  CtrScreens_game=0;CtrScreens_gameGiven=false;roleFlags=0;
+  CtrGameover_pendingRoom(&runner);
+  bool kept=(roleFlags&GO_KEEP)!=0;
+  CHECK(kept==!titled&&go.flags==(kept?GO_KEEP:0));
+  CHECK(go.frame==-4&&go.display==0);
+  if(kept){ // another room before the fight's Bottom flip: the hold ends, the set-up asked again
+   runner.currentRoomIndex=306;runner.pendingRoom=12;renderer.displayDirty=false;
+   CtrGameover_pendingRoom(&runner);CHECK(go.flags==0&&renderer.displayDirty);
+  }
+  keeps+=kept;
+ }
+ printf("{\"admission_cases\":%u,\"acquired\":%u,\"dropped\":%u,\"save_files_opened\":0,\"keeps\":%u}\n",cases,acquired,dropped,keeps);
  return 0;
 }
 '''
     return text
+
+def keep_fixture():
+    """GO_KEEP's end at the presents after the exit (goKeepStep) and the set-up's re-ask (CtrGameover_yield)."""
+    source=(SOURCE/'ctr_gameoverscreen.inc').read_text(encoding='utf-8')
+    text=PRELUDE+'\n'.join(re.findall(r'(?m)^enum \{ GO_[^\n]+',source))+'\n'
+    text+='static uint32_t scanned; /* the Bottom LCD page */\nstatic uint32_t goScans(uint32_t regs){(void)regs;return scanned;}\n'
+    text+=body(source,'goKeepStep')+'\n'+body(source,'CtrGameover_yield')+'\n'
+    text+=r'''
+#define CHECK(c) do{if(!(c)){fprintf(stderr,"line %d\n",__LINE__);return 1;}}while(0)
+static void exitHeld(void){go.flags=GO_KEEP;go.frame=-4;go.display=0;}
+int main(void){
+ CtrRenderer r={0};
+ // The next room's own Bottom flip: page A kept for two presents, then page B shown. The hold ends with nothing
+ // asked again (the fight owns the Bottom).
+ exitHeld();scanned=0xA000;goKeepStep();CHECK(go.flags==GO_KEEP&&(go.display&~15u)==0xA000);
+ goKeepStep();CHECK(go.flags==GO_KEEP);
+ scanned=0xB000;goKeepStep();CHECK(go.flags==0);
+ CtrGameover_yield(&r.base,false);CHECK(!r.displayDirty&&go.flags==0);
+ // A refused Split return: no owner flips the Bottom. GO_KEEP_PRESENTS presents on the kept page end the hold, and
+ // the next yield asks for the whole set-up again (the Off clear, its backlight).
+ exitHeld();scanned=0xA000;
+ unsigned presents=0;
+ while((go.flags&GO_KEEP)!=0){goKeepStep();presents++;CHECK(presents<=GO_KEEP_PRESENTS+1);}
+ CHECK(presents==GO_KEEP_PRESENTS&&go.flags==GO_BACK_SETUP);
+ CHECK(!r.displayDirty);CtrGameover_yield(&r.base,false);CHECK(r.displayDirty&&go.flags==0);
+ printf("{\"refused_presents\":%u}\n",presents);
+ return 0;
+}
+'''
+    return text
+
 
 class Lifecycle(unittest.TestCase):
     def test_admission_guards_and_sequential_room_callers(self):
@@ -71,7 +124,20 @@ class Lifecycle(unittest.TestCase):
         (out/'run.log').write_text(p.stdout+p.stderr,encoding='utf-8')
         self.assertEqual(p.returncode,0,p.stderr)
         result=json.loads(p.stdout);self.assertEqual(result['admission_cases'],256)
-        self.assertEqual(result['acquired'],8)
+        self.assertEqual(result['acquired'],8);self.assertEqual(result['dropped'],64);self.assertEqual(result['keeps'],1)
         (out/'results.json').write_text(json.dumps(result,indent=2)+'\n',encoding='utf-8')
+
+    def test_keep_ends_at_the_next_bottom_flip_or_refused_return(self):
+        out=ROOT/'scratch/gameoverscreen-N-lifecycle';out.mkdir(parents=True,exist_ok=True)
+        src=out/'keep.c';src.write_text(keep_fixture(),encoding='utf-8')
+        cc=shutil.which('gcc') or shutil.which('clang');self.assertTrue(cc)
+        p=subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror',
+            '-Wno-unused-function','-Wno-unused-variable','-Wno-unused-parameter','-Wno-misleading-indentation',
+            '-I',str(SOURCE),str(src),'-o',str(out/'keep.exe')],
+            stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=25)
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr);self.assertEqual(p.stdout+p.stderr,'')
+        p=subprocess.run([str(out/'keep.exe')],stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=5)
+        self.assertEqual(p.returncode,0,p.stderr)
+        self.assertEqual(json.loads(p.stdout)['refused_presents'],8)
 
 if __name__=='__main__':unittest.main()

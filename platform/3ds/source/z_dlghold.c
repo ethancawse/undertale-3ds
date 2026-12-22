@@ -27,7 +27,7 @@ DH_CODE bool __wrap_CtrDialogue_holdAllowed(const CtrDialoguePolicy* policy, Run
 }
 #else
 // DELTARUNE New: Crisp art's retained ARM entry (and its veneer+8 relocation guard) is fpsbox's
-// (ctr_fpsbox.c, .text.fpsbox75zm_veneer): stage 75zo keeps one shared entry, so none here.
+// (ctr_fpsbox.c, .text.fpsbox75zm_veneer): the two keep one shared entry, so none here.
 static const char dhMenus[][16] DH_RODATA = {
     "obj_savemenu", "DEVICE_MENU", "obj_custommenu", "obj_fusionmenu",
 };

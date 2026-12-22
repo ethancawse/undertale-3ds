@@ -21,14 +21,15 @@
 #include "common.h"
 #include "log.h"
 #include "runner.h"
-#include "ctr_r216_ut.h" // R216: UNDERTALE only (R216_PICK, R216_UT)
-#line 24
+#include "ctr_r216_ut.h" // UNDERTALE only (R216_PICK, R216_UT)
 #include "utils.h"
 
 #include "ctr_benchmark.h"
 #include "ctr_boot_trail.h"
 #include "ctr_build_id.h"
 #include "ctr_display.h"
+#include "ctr_exit.h"
+#include "ctr_exit_log_state.h"
 #include "ctr_hbldr.h"
 #include "ctr_lab.h"
 #include "ctr_launch_args.h"
@@ -137,19 +138,17 @@ ARGCRASH_STR(strReturningHome, "Quitting...");
 ARGCRASH_STR(strTitleCrash, "* The game stopped unexpectedly.");
 ARGCRASH_STR(strTitleOom, "* The console ran out of memory.");
 #ifdef CTRPORT_TARGET_O3DS
-ARGCRASH_STR(strTitleOomCia, "* Out of memory. Use the .cia build.");
+ARGCRASH_STR(strTitleOomCia, "* Out of memory. Use the .cia version.");
 #endif
 ARGCRASH_STR(strTitleHang, "* The game stopped responding.");
 ARGCRASH_STR(strTitleSave, "* Saving failed. Check SD card space.");
 ARGCRASH_STR(strTitleModel, "* This version needs a New 3DS. Use the Old 3DS version.");
-ARGCRASH_STR(strTitleData, "* Game files are missing. Run the builder again.");
-// datarefuse (playblocker #8): UNDERTALE stops on a data.win that isn't the file it was built from (z_datarefuse.c),
-// whose message carries "bytecode version" (strBytecodeVer) to reach this title. Same array size (60 B), so no
-// constant moves; DELTARUNE keeps its text.
 #ifdef ENABLE_WAD16
-ARGCRASH_STR(strTitleDataVer, "* Game files don't match this build. Run the builder again.");
+ARGCRASH_STR(strTitleData, "* data.win is missing. Copy it from the PC game.");
+ARGCRASH_STR(strTitleDataVer, "* This game version isn't supported. Use Steam or GOG data.");
 #else
-ARGCRASH_STR(strTitleDataVer, "* This game version isn't supported. Run the builder again.");
+ARGCRASH_STR(strTitleData, "* Game files are missing. Copy the PC game files.");
+ARGCRASH_STR(strTitleDataVer, "* This game version isn't supported. Use Steam game files.");
 #endif
 
 ARGCRASH_STR(strCodeVm, "ERR-VM");
@@ -251,9 +250,9 @@ ARGCRASH_STR(strLogGameError, "Game error");
 ARGCRASH_STR(strLogExitFmt, "Exit: %s\n");
 
 // Per-frame / high-frequency normal-log prefixes suppressed in default Release play.
-// Kept in Release logs for diagnosing player and developer reports:
+// Kept in Release logs for diagnosing problems:
 //   [perf], [pace], Slow frame, Files (room): / Files:, [rl], [code], [mem], "Textures:" and all bench/profile lines.
-// [pace] (every 5 s, beside [perf]) is kept since ethanlog5: dropped with Other screen Off, a player's log lost its
+// [pace] (every 5 s, beside [perf]) is kept too: if it were dropped with Other screen Off, a log would lose its
 // held-frame counts from the mode change on. Its slot stays (8 B and a pointer, so nothing after it moves) with a
 // prefix no log format starts with.
 ARGCRASH_STR(strTagSkip, "[skip");
@@ -314,7 +313,9 @@ static GSPGPU_FramebufferFormat curFbFmt ARGCRASH_BSS;
 static bool realLabMode ARGCRASH_BSS;
 static bool inDefaultLabStart ARGCRASH_BSS;
 static bool argcrashNormalGuard ARGCRASH_BSS;
-static volatile bool argcrashGfxReady ARGCRASH_BSS;
+enum { ARGCRASH_GFX_STARTING, ARGCRASH_GFX_READY, ARGCRASH_GFX_CLOSING };
+static volatile uint8_t argcrashGfxReady ARGCRASH_BSS;
+static bool argcrashInApt __attribute__((section(".bss_exitsafe_fatal,\"aw\",%nobits @")));
 static volatile bool argcrashInCrash ARGCRASH_BSS;
 static volatile bool argcrashMainParked ARGCRASH_BSS;
 static volatile bool cleanExitStarted ARGCRASH_BSS;
@@ -441,7 +442,7 @@ ARGCRASH_LATE static void paintBuffer(u8* fb, u16 fbW, u16 fbH, GSPGPU_Framebuff
 
     GSPGPU_FlushDataCache(fb, fbBytes);
 }
-#include "z_argcrash_sd.h" // UTSCOURD-001 (the code is at the end)
+#include "z_argcrash_sd.h" // the code is at the end
 #if !defined(NDEBUG) || defined(CTRPORT_CRASH_TEST)
 ARGCRASH_STR(strCrashTestPath, CTRPORT_GAME_DIR "/crashtest.txt");
 ARGCRASH_STR(strBmpTopFmt, CTRPORT_GAME_DIR "/crash_top_%s.bmp");
@@ -541,10 +542,13 @@ ARGCRASH_FUNC static u32 checkCrashTxtSize(void) {
 #endif
 static void argcrashPaintFixed(u8*, u16, u16, GSPGPU_FramebufferFormat, bool, ArgcrashKind, bool); // file end
 R216_UT(static Result argcrashLcdSkip(void);) // file end: the backlight comes after the painter's claim (argcrashPaintGated)
+#if defined(CTRPORT_EXITTRAIL) && defined(ENABLE_WAD16)
+void CtrExitTrail_usScreen(bool acknowledged);
+#endif
 ARGCRASH_LATE static void argcrashPaintScreens(ArgcrashKind kind, bool exiting) {
-    if (!argcrashGfxReady) return;
+    if (argcrashGfxReady != ARGCRASH_GFX_READY) return;
     // The real setter (only the flag): the boot log's wrap would point the consoles back and free their own buffer
-    // (main.c CtrBootlog_reveal), a heap call that a main thread stuck in the allocator would block (c26rev r22).
+    // (main.c CtrBootlog_reveal), a heap call that a main thread stuck in the allocator would block.
     // The painter needs neither; the buffer is kept until the exit.
     __real_CtrLog_setConsoleEnabled(false);
     const devoptab_t* current = devoptab_list[STD_OUT];
@@ -553,7 +557,7 @@ ARGCRASH_LATE static void argcrashPaintScreens(ArgcrashKind kind, bool exiting) 
         argcrashNullOut.write_r = nullWrite;
         devoptab_list[STD_OUT] = &argcrashNullOut;
     }
-    if (R_SUCCEEDED(R216_PICK(argcrashLcdSkip, gspLcdInit)())) { // R188g: never (argcrashPaintGated sets the backlight, outside its claim)
+    if (R_SUCCEEDED(R216_PICK(argcrashLcdSkip, gspLcdInit)())) { // never (argcrashPaintGated sets the backlight, outside its claim)
         GSPLCD_PowerOnBacklight(GSPLCD_SCREEN_TOP | GSPLCD_SCREEN_BOTTOM);
         gspLcdExit();
     }
@@ -564,12 +568,15 @@ ARGCRASH_LATE static void argcrashPaintScreens(ArgcrashKind kind, bool exiting) 
         for (int i = 0; i < 2; i++) {
             u16 fbW = 0, fbH = 0;
             u8* fb = gfxGetFramebuffer(screen, GFX_LEFT, &fbW, &fbH);
-            if (fb != prevFb) ARGCRASH_SD_PAINT(fb, fbW, fbH, fmt, s == 0, kind, exiting); // SCOURS4-004, UTSCOURD-001
+            if (fb != prevFb) ARGCRASH_SD_PAINT(fb, fbW, fbH, fmt, s == 0, kind, exiting);
             prevFb = fb;
             gfxSetDoubleBuffering(screen, false);
         }
         __real_gfxScreenSwapBuffers(screen, false);
     }
+#if defined(CTRPORT_EXITTRAIL) && defined(ENABLE_WAD16)
+    if (!exiting && kind == CRASH_DATAWIN) CtrExitTrail_usScreen(false);
+#endif
 #if !defined(NDEBUG) || defined(CTRPORT_CRASH_TEST)
     if (!exiting && !argcrashShotSaved && argcrashTestKind[0] != '\0') {
         argcrashShotSaved = true;
@@ -595,7 +602,51 @@ ARGCRASH_LATE static ArgcrashKind argcrashClassifyReport(const char* text) {
     return lastErrorKind != CRASH_NONE ? lastErrorKind : CRASH_ABORT;
 }
 
-R216_UT(static void argcrashPaintGated(ArgcrashKind, bool);) // SCOURS4-005, file end
+R216_UT(static void argcrashPaintGated(ArgcrashKind, bool);) // file end
+static inline __attribute__((always_inline)) bool exitScreenUnattended(void) {
+    return argcrashLaunch != nullptr && (argcrashLaunch->exitAfter || argcrashLaunch->timeoutSeconds > 0);
+}
+
+// The native APT boundary: libctru's aptMainLoop (exitSafeAptLoop and crashAptLoop) and library applet launches.
+// Inside it the APT callbacks' log never waits on the SD card (ctr_exit_log.c: no heap, no lock, no
+// clock), and the game thread does not take a worker's fatal: every wrapped wait and sleep below libctru polls for one,
+// and taking it there would write crash.txt on the card and enter APT again for its error screen while libctru holds
+// the transition. The game thread's outermost call takes it on its way out, after the callbacks' scope, Close
+// included; a crash screen's loop inside a callback is not the outermost. Only the game thread sets or clears the flag.
+static inline __attribute__((always_inline)) bool nativeAptEnter(void) { // true: the game thread's outermost call
+    CtrExit_callbackEnter();
+    if (argcrashInApt || getThreadLocalStorage() != argcrashMainTls) return false;
+    argcrashInApt = true;
+    return true;
+}
+
+static inline __attribute__((always_inline)) bool nativeAptLeave(bool outermost, bool running) {
+    CtrExit_callbackLeave();
+    if (outermost) {
+        argcrashInApt = false;
+        CtrExit_pollWorkerFatal();
+    }
+    return running;
+}
+
+#ifdef ENABLE_WAD16
+// The essay keyboard dispatches suspend and restore outside aptMainLoop. Scope just libctru's
+// display handoff, not swkbdInputText's allocation and cleanup on either side of it.
+void __real_aptLaunchLibraryApplet(NS_APPID appId, void* buf, size_t bufsize, Handle handle);
+void __wrap_aptLaunchLibraryApplet(NS_APPID appId, void* buf, size_t bufsize, Handle handle) {
+    bool outermost = nativeAptEnter();
+    __real_aptLaunchLibraryApplet(appId, buf, bufsize, handle);
+    nativeAptLeave(outermost, true);
+}
+#endif
+
+// A crash screen's HOME, sleep and close: libctru's own loop, not homeaudio's (no audio here).
+ARGCRASH_LATE static bool crashAptLoop(void) {
+    bool outermost = nativeAptEnter();
+    bool running = __real_aptMainLoop();
+    return nativeAptLeave(outermost, running);
+}
+
 // Emergency callback for normal (non-lab) runs: idles the watchdog without joining or freeing anything,
 // flushes the technical report to TCP and SD log.txt, parks the main thread if a worker thread faulted,
 // paints the friendly crash screen on both displays, and waits for START (or HOME -> Close) before returning to leave().
@@ -630,9 +681,7 @@ ARGCRASH_LATE static void argcrashEmergency(const char* report, int waitMs) {
         R216_PICK(argcrashPaintGated, argcrashPaintScreens)(kind, false);
     }
 
-    bool unattendedRun = argcrashLaunch != nullptr &&
-                         (argcrashLaunch->exitAfter || argcrashLaunch->timeoutSeconds > 0);
-    if (unattendedRun) {
+    if (exitScreenUnattended()) {
         for (int i = 0; i < 15; i++) gspWaitForVBlank();
         if (deferredLeaveEvent != nullptr) __real_LightEvent_Signal(deferredLeaveEvent);
         return;
@@ -643,7 +692,7 @@ ARGCRASH_LATE static void argcrashEmergency(const char* report, int waitMs) {
         gspWaitForVBlank();
         hidScanInput();
         if ((hidKeysDown() & KEY_START) != 0) break;
-        if (!__real_aptMainLoop()) break;
+        if (!crashAptLoop()) break;
         if ((++frames % 30) == 0) R216_PICK(argcrashPaintGated, argcrashPaintScreens)(kind, false);
 #if !defined(NDEBUG) || defined(CTRPORT_CRASH_TEST)
         if (argcrashTestAutoExit && frames >= 30) break;
@@ -765,7 +814,9 @@ ARGCRASH_FUNC static void workerCrashMain(void* arg) {
     (void) arg;
     svcSleepThread(100000000LL);
     invokeEmulatorException(ERRF_EXCEPTION_DATA_ABORT, (void*) (uintptr_t) &workerCrashMain);
-    *(volatile u32*) 8 = 0xDEADu;
+    uintptr_t faultAddress = 8;
+    __asm__ volatile("" : "+r"(faultAddress)); // Deliberate hardware abort in the diagnostic build.
+    *(volatile u32*) faultAddress = 0xDEADu;
 }
 
 ARGCRASH_FUNC static void argcrashReadTestFile(void) {
@@ -836,6 +887,7 @@ ARGCRASH_FUNC static void argcrashRunTestTrigger(void) {
         // Corrupt a heap block's dlmalloc chunk header so free() faults inside _free_r while holding __malloc_lock.
         volatile u32* p = (volatile u32*) malloc(128);
         if (p != nullptr) {
+            __asm__ volatile("" : "+r"(p)); // The test deliberately writes to the allocator header.
             p[0] = 0x00000008u; // fake prev chunk fd -> unmapped address 0x00000008
             p[1] = 0x00000008u; // fake prev chunk bk -> unmapped address 0x00000008
             p[-2] = 0u;         // prev_size = 0 (coalesce self)
@@ -886,6 +938,7 @@ ARGCRASH_FUNC static void argcrashRunTestTrigger(void) {
 // ===[ Linker Wrappers ]===
 
 ARGCRASH_LATE bool __wrap_CtrLaunchArgs_parse(CtrLaunchArgs* args, int argc, char** argv) {
+    CtrExit_markMainThread();
     bool res = CTR_LAUNCHARGS_AFTER_ARGCRASH(args, argc, argv);
     argcrashLaunch = args;
     if (argc > 1) argcrashDiagFiles = true;
@@ -924,7 +977,7 @@ ARGCRASH_LATE void __wrap_CtrMemory_markGameThread(void) {
         R_FAILED(svcOpenThread(&argcrashMainThread, CUR_PROCESS_HANDLE, threadId))) {
         argcrashMainThread = 0;
     }
-    argcrashGfxReady = true;
+    CtrExit_workerScreenReady();
     realLabMode = CtrLab_active();
     struct stat st;
     for (size_t i = 0; i < 6 && !argcrashDiagFiles; i++) {
@@ -936,6 +989,13 @@ ARGCRASH_LATE void __wrap_CtrMemory_markGameThread(void) {
         inDefaultLabStart = false;
         CtrLab_booted();
     }
+}
+
+// The exit clock's lab budget (ctr_exit.c's CtrExit_begin). Before the start above (and before realLabMode's
+// snapshot) only main.c's lab can be active; during and after it, this file's own flags say the guard is the players'
+// crash guard. A failed start leaves CtrLab_active false: a player's run too.
+ARGCRASH_LATE bool CtrArgcrash_realLab(void) {
+    return CtrLab_active() && !inDefaultLabStart && !argcrashNormalGuard;
 }
 
 ARGCRASH_LATE void __wrap_CtrWatchdog_watch(Runner* runner) {
@@ -965,6 +1025,7 @@ ARGCRASH_LATE void __wrap_CtrLab_exiting(int seconds) {
 }
 
 ARGCRASH_LATE void __wrap_CtrLab_poll(void) {
+    CtrExit_pollWorkerFatal();
     bool isMain = (getThreadLocalStorage() == argcrashMainTls);
     if (isMain) argcrashMainParked = true;
     CTR_LABPOLL_AFTER_ARGCRASH();
@@ -973,7 +1034,7 @@ ARGCRASH_LATE void __wrap_CtrLab_poll(void) {
 
 ARGCRASH_LATE void __wrap_CtrLog_emergency(const char* text, int waitMs) {
     __real_CtrLog_emergency(text, waitMs);
-    if (argcrashGfxReady && !cleanExitStarted) {
+    if (argcrashGfxReady == ARGCRASH_GFX_READY && !cleanExitStarted) {
         R216_PICK(argcrashPaintGated, argcrashPaintScreens)(argcrashClassifyReport(text), false);
     }
 }
@@ -1019,7 +1080,7 @@ ARGCRASH_LATE void __wrap_platformLog(const logType type, const char* format, va
 }
 
 ARGCRASH_LATE Result __wrap_svcOutputDebugString(const char* str, s32 length) {
-    Result rc = ARGCRASH_SD_DEBUG_OUT(str, length); // UTSCOURD-001
+    Result rc = ARGCRASH_SD_DEBUG_OUT(str, length);
     if (str != nullptr) {
         if (startsWith(str, strErrFatalPrefix)) {
             pendingScreenActive = true;
@@ -1037,8 +1098,16 @@ ARGCRASH_LATE Result __wrap_svcOutputDebugString(const char* str, s32 length) {
     return rc;
 }
 
+// The game's HOME, sleep and close: the native APT boundary (above crashAptLoop).
+static __attribute__((noipa, section(".text_exitsafe_fatal"))) bool exitSafeAptLoop(void) {
+    bool outermost = nativeAptEnter();
+    bool running = R216_PICK(homeaudioEnter, __real_aptMainLoop)();
+    return nativeAptLeave(outermost, running);
+}
+
 ARGCRASH_LATE bool __wrap_aptMainLoop(void) {
-    argcrashGfxReady = true;
+    if (argcrashGfxReady != ARGCRASH_GFX_CLOSING) argcrashGfxReady = ARGCRASH_GFX_READY;
+    CtrExit_pollWorkerFatal();
     if (pendingScreenActive && pendingScreenKind != CRASH_NONE) {
         if (!pendingScreenPainted) {
             pendingScreenPainted = true;
@@ -1075,16 +1144,18 @@ ARGCRASH_LATE bool __wrap_aptMainLoop(void) {
     }
     argcrashRunTestTrigger();
 #endif
-    return R216_PICK(homeaudioEnter, __real_aptMainLoop)();
+    return exitSafeAptLoop();
 }
 
 ARGCRASH_LATE void __wrap_svcBreak(UserBreakType breakReason) {
+    CtrExit_postWorkerFatal(CTR_WORKER_BREAK);
     lastErrorKind = CRASH_BREAK;
     argcrashFail(strReasonBreak, strDetailBreak);
     __real_svcBreak(breakReason);
 }
 
 ARGCRASH_LATE void __wrap_exit(int status) {
+    CtrExit_postWorkerFatal(CTR_WORKER_ABORT);
     if (!cleanExitStarted && !pendingScreenActive) {
         if (lastErrorKind == CRASH_NONE) lastErrorKind = CRASH_ABORT;
         argcrashFail(strReasonExit, status == 0 ? strDetailExit0 : strDetailExit1);
@@ -1092,19 +1163,19 @@ ARGCRASH_LATE void __wrap_exit(int status) {
     __real_exit(status);
 }
 
-// ---- SCOURS4-004 on UT Old's frozen late layout (RULES 3adf7ac34: the release link's freebytes H1 holes have no
+// ---- For UT Old's frozen late layout (the release link's freebytes holes have no
 // pad, so late code there grows only append-only). argcrashPaintScreens paints each framebuffer with
 // argcrashPaintFixed, which calls the old paintBuffer only where that returns at once (no framebuffer). The new
 // function sits between the old caller and the old callee, so GCC's call graph keeps its order and every old
 // function, constant and static keeps its place and size (only the call's target changes). Own section, appended in
-// late_reserve.ld. SCOURS4-005 (the crash screen stops the loading bar) is the next block (R216b; UNDERTALE only).
+// late_reserve.ld. The next block makes the crash screen stop the loading bar (UNDERTALE only).
 #if defined(__3DS__) && defined(__GNUC__)
 #define ARGCRASH_FIX __attribute__((noinline, noipa, section(".text_argcrashfix")))
 #else
 #define ARGCRASH_FIX __attribute__((noinline, noipa))
 #endif
 
-// SCOURS4-004: paintBuffer, but a line breaks at a space when the next word would end past the rule, not only past
+// Like paintBuffer, but a line breaks at a space when the next word would end past the rule, not only past
 // ruleW - 48, and no pixel lands past the edge. With no framebuffer it calls paintBuffer, which then returns at once
 // (that call keeps paintBuffer's place, above). It paints the left buffer only (argcrashPaintScreens presents
 // mono). The console font is libctru's default one (nothing here sets another): its glyphs are there, 256 from
@@ -1174,12 +1245,12 @@ ARGCRASH_FIX static void argcrashPaintFixed(u8* fb, u16 fbW, u16 fbH, GSPGPU_Fra
 
     GSPGPU_FlushDataCache(fb, fbBytes);
 }
-// ---- UTSCOURD-001 (change auditfixe2), UNDERTALE only: a stop because the SD card couldn't be read gets its own title.
+// ---- UNDERTALE only: a stop because the SD card couldn't be read gets its own title.
 // The overlay reader's stop (z_overlayread.c's overlayreadUnreadable: a save that's there but can't be read) and the
 // data.win check's (z_datarefuse.c's datarefuseUnreadable) reach __wrap_svcOutputDebugString as "[ERROR] Fatal: ..."
 // lines with neither "Saving failed", "New 3DS" nor "bytecode version", so they are CRASH_DATAWIN, whose title
-// ("Game files are missing. Run the builder again.") is wrong advice for a card that can't be read. Append-only
-// (RULES 3adf7ac34): z_argcrash_sd.h, included on a line that was blank, sends that wrap's call of the real
+// points to copying game files. Append-only:
+// z_argcrash_sd.h, included on a line that was blank, sends that wrap's call of the real
 // svcOutputDebugString to argcrashSdOut and argcrashPaintScreens's call of argcrashPaintFixed to argcrashPaintSd.
 // No kind is added, so crashDescs and every old constant, static and function keep their place and size; the old
 // classification is untouched (a line with "Saving failed", "New 3DS" or "bytecode version" keeps its title). Own
@@ -1200,13 +1271,15 @@ ARGCRASH_FIX static void argcrashPaintFixed(u8* fb, u16 fbW, u16 fbH, GSPGPU_Fra
 ARGCRASH_SD_STR(strSdFatalPrefix, "[ERROR] Fatal: ");
 // The two messages' own words (one line of each, so fatalSummary's line joins can't split them); a test pins them
 // to z_overlayread.c and z_datarefuse.c.
-ARGCRASH_SD_STR(strSdOverlay, "from the SD card. It wasn't changed.");
-ARGCRASH_SD_STR(strSdDataWin, "data.win couldn't be read to check it.");
+static const char strSdOverlay[40] ARGCRASH_SD_RODATA = "could not be read from the SD card.";
+static const char strSdDataWin[40] ARGCRASH_SD_RODATA = "data.win could not be read.";
 ARGCRASH_SD_STR(strSdTitle, "* The SD card couldn't be read. Check the card and try again.");
 ARGCRASH_SD_STR(strSdCode, "ERR-SD-READ");
+static const char strSdStalled[] __attribute__((section(".rodata_exitsafe_exit"))) =
+    "* The SD card stopped answering. Check the card and try again.";
 
 // Whether the latest "[ERROR] Fatal: " line was an SD read (set before that line's kind, both before any paint).
-static volatile bool argcrashSdRead ARGCRASH_SD_BSS;
+static volatile uint8_t argcrashSdRead ARGCRASH_SD_BSS;
 
 extern const ScreenLine argcrashSdLines[8] __asm__("screenLines");
 extern const char argcrashSdPressStart[] __asm__("strPressStart");
@@ -1260,7 +1333,7 @@ ARGCRASH_SD static void argcrashPaintSd(u8* fb, u16 fbW, u16 fbH, GSPGPU_Framebu
     }
 
     const char* dynText[3] = {
-        strSdTitle,
+        argcrashSdRead == 2 ? strSdStalled : strSdTitle,
         strSdCode,
         exiting ? argcrashSdQuitting : argcrashSdPressStart,
     };
@@ -1296,7 +1369,7 @@ ARGCRASH_SD static void argcrashPaintSd(u8* fb, u16 fbW, u16 fbH, GSPGPU_Framebu
     GSPGPU_FlushDataCache(fb, fbBytes);
 }
 
-// ---- UTSCOURD F4 (change auditfixe2; regaudit F4): the data.win check's stop is an SD read only when the card failed.
+// ---- The data.win check's stop is an SD read only when the card failed.
 // When its 64 KB read buffer couldn't be allocated (ctr_data_version.c's CtrDataVersion_buffer), the check answers
 // CTR_DATA_UNREADABLE and z_datarefuse.c stops with the same message as for a card that can't be read; that screen
 // gets CRASH_OOM's title and code (the console ran out of memory, or the .cia hint), as any other out-of-memory stop.
@@ -1309,15 +1382,13 @@ extern volatile bool ctrDataVersionNoMemory;
 #endif
 ARGCRASH_MEM static void argcrashPaintMem(u8* fb, u16 fbW, u16 fbH, GSPGPU_FramebufferFormat fmt, bool isTop,
                                           ArgcrashKind kind, bool exiting) {
-    if (kind == CRASH_DATAWIN && argcrashSdRead && ctrDataVersionNoMemory) kind = CRASH_OOM;
+    if (kind == CRASH_DATAWIN && argcrashSdRead == 1 && ctrDataVersionNoMemory) kind = CRASH_OOM;
     argcrashPaintSd(fb, fbW, fbH, fmt, isTop, kind, exiting);
 }
-#include "z_fatalgfx.inc"
 #endif
 
-// R333: fatal exitStep("done") also logs after gfxExit. The shared painter must
-// become unavailable before graphics are released, including every fatal kind.
-// Own appended sections preserve all old bodies, constants and static addresses.
+#include "z_fatalgfx.inc"
+
 #ifdef ENABLE_WAD16
 #define SAVEAUDIT_FATAL __attribute__((noinline, noipa, section(".text_saveauditfatal")))
 #define SAVEAUDIT_FATAL_RO __attribute__((section(".rodata_saveauditfatal")))
@@ -1335,6 +1406,8 @@ SAVEAUDIT_FATAL static Result saveauditFatalOut(const char* str, s32 length) {
     return rc;
 }
 
+static void saveauditPaintRule(u8*, u16, GSPGPU_FramebufferFormat, int, int, u32);
+
 SAVEAUDIT_FATAL static void saveauditFatalPaint(u8* fb, u16 fbW, u16 fbH, GSPGPU_FramebufferFormat fmt,
                                                bool isTop, ArgcrashKind kind, bool exiting) {
     if (kind != CRASH_DATAWIN || !saveauditFolderFatal || fb == nullptr || fbW == 0 || fbH == 0) {
@@ -1348,7 +1421,7 @@ SAVEAUDIT_FATAL static void saveauditFatalPaint(u8* fb, u16 fbW, u16 fbH, GSPGPU
     for (int x = textX; x < textX + ruleW; x++) {
         argcrashSdPixel(fb, fbH, fmt, x, 30, 0xFFFFFFu);
         argcrashSdPixel(fb, fbH, fmt, x, 86, 0x505868u);
-        argcrashSdPixel(fb, fbH, fmt, x, 166, 0x505868u);
+        saveauditPaintRule(fb, fbH, fmt, x, 166, 0x505868u);
         argcrashSdPixel(fb, fbH, fmt, x, 204, 0xFFFFFFu);
     }
     const char* dynText[3] = {saveauditFolderTitle, saveauditFolderCode,
@@ -1380,12 +1453,28 @@ SAVEAUDIT_FATAL static void saveauditFatalPaint(u8* fb, u16 fbW, u16 fbH, GSPGPU
     }
     GSPGPU_FlushDataCache(fb, bytes);
 }
+// Draw the hint once at the start of the rule, before the existing cache flush.
+__attribute__((noinline, noipa, section(".text_uifix5")))
+static void saveauditPaintRule(u8* fb, u16 fbH, GSPGPU_FramebufferFormat fmt, int x, int y, u32 rgb) {
+    extern __typeof__(argcrashSdPixel) paintPixel __asm__("argcrashSdPixel");
+    paintPixel(fb, fbH, fmt, x, y, rgb);
+    if (x != (fbH == 320u ? 4 : 28)) return;
+    static const char sdCheck[] __attribute__((section(".rodata_uifix5"))) = "Check the SD card on a PC.";
+    const ConsoleFont* font = &consoleGetDefault()->font;
+    for (const char* s = sdCheck; *s; s++, x += 8) {
+        const u8* glyph = font->gfx + ((unsigned char) *s - font->asciiOffset) * 8u;
+        for (int r = 0; r < 8; r++) {
+            for (int c = 0; c < 8; c++) {
+                if ((glyph[r] & (0x80u >> c)) && fbH > (unsigned) ((x + c) << (fbH == 800u)))
+                    paintPixel(fb, fbH, fmt, x + c, y + 6 + r, 0xFFFFFFu);
+            }
+        }
+    }
+}
 #endif
-#line 1311
 
-#ifdef ENABLE_WAD16 // SCOURS4-005, R216b..R216c: UNDERTALE only (ctr_r216_ut.h)
-#line 1312
-// ---- SCOURS4-005 (R188e..R188i; R216b: ported to the 1.0 layout, and c26rev2 R216 finding 1). Every crash-screen
+#ifdef ENABLE_WAD16 // UNDERTALE only (ctr_r216_ut.h)
+// ---- The crash-screen paint gate, in the 1.0 layout. Every crash-screen
 // paint call (above) goes to argcrashPaintGated, which calls argcrashPaintScreens. Own sections after every other
 // late input of the release builds (late_reserve.ld: .text_argcrashgate, .bss.argcrashfix_late), so no earlier late
 // code, constant or static moves: the old callers differ only in their calls' targets.
@@ -1401,7 +1490,7 @@ bool CtrLoadscreen_halt(void);    // z_loadscreen.c: the loading bar stops; true
 bool CtrLoadscreen_drawing(void); // z_loadscreen.c: a bar draw is still live (no wait)
 u32 CtrLab_fatalAt(void);         // ctr_lab.c: the fatal claim's clock for the save guard (0 before the claim)
 bool CtrRosalina_quiet(void); bool CtrDimlight_crashQuiet(void); // restore before claiming the crash painter
-void CtrArgcrash_depart(ArgcrashKind kind, void (*paint)(ArgcrashKind, bool)); // R216c: file end
+void CtrArgcrash_depart(ArgcrashKind kind, void (*paint)(ArgcrashKind, bool)); // file end
 
 // An ordinary bar draw is one frame: the bar into the back buffer and a swap, no wait for the GPU or VBlank, so a few
 // ms (with the loadshot.txt test hook a draw also writes a picture to the card first). One that holds the gate for a
@@ -1410,7 +1499,7 @@ void CtrArgcrash_depart(ArgcrashKind kind, void (*paint)(ArgcrashKind, bool)); /
 // can't show anything new: no draw starts once the halt has come, and the one still live skips its swap
 // (z_loadscreen.c lsSwapGated). A swap already past its check may still present once, the crash screen's slot (double
 // buffering is off by then), at worst with an old right eye in 3D; that and its pixel writes already under way are
-// covered by the next repaint (R188i: no wait on the crash path is unbounded, so a frame can be stale, never dark).
+// covered by the next repaint (no wait on the crash path is unbounded, so a frame can be stale, never dark).
 #define ARGCRASH_STUCK_TICKS ((u32) SYSCLOCK_ARM11)
 static u32 argcrashStuckTick ARGCRASH_FIX_BSS; // the first refusal's tick (odd: at most 1 early, never 0); else 0
 static bool argcrashOverStuck ARGCRASH_FIX_BSS; // the last paint went over a stuck draw
@@ -1421,25 +1510,25 @@ extern volatile bool argcrashPendingActive __asm__("pendingScreenActive");
 extern volatile bool argcrashPendingPainted __asm__("pendingScreenPainted");
 extern const void* argcrashMainTlsRef __asm__("argcrashMainTls");
 
-// SCOURS4-005 (R188e..R188i): every crash-screen paint ends up on screen without painting into a frame a live draw
-// owns, and nothing on the way waits without a bound. R188h (c26rev2 R188g): one thread paints at a time. The first
+// Every crash-screen paint ends up on screen without painting into a frame a live draw
+// owns, and nothing on the way waits without a bound. One thread paints at a time. The first
 // to claim argcrashPainter (ldrex/strex) keeps it, with no handoff, while it can still run, and alone owns the state
-// below; it may come back in (a fault inside its own paint). It lets go only when it parks for good (R216b:
-// CtrArgcrash_labSleep, below). Every other thread's call returns without painting. The halt stops the bar and waits up
-// to 50 ms for a draw already started. While a draw is still live this asks again, up to a second from the first
+// below; it may come back in (a fault inside its own paint). It lets go only when it parks for good
+// (CtrArgcrash_labSleep, below). Every other thread's call returns without painting. The halt stops the bar and waits
+// up to 50 ms for a draw already started. While a draw is still live this asks again, up to a second from the first
 // refusal, and paints as soon as it ends. A draw that holds the gate past the second is stuck (its thread may be
-// parked for good inside its swap: c26rev2 R188h finding 1): the crash screen paints over it (the repaints too). The
+// parked for good inside its swap): the crash screen paints over it (the repaints too). The
 // pending screen's paint (__wrap_aptMainLoop asks once, each frame until it has) is asked for again while the stuck
 // draw holds the gate (no wait: the gate is only read) and paints once more when it ends, in case the draw's last
 // pixels covered it.
 // The backlight goes on a gsp::Lcd session of this call's own, best-effort (as ctr_rosalina.c's rosaBacklight):
-// never libctru's shared gspLcdInit session, which another thread may be opening (c26rev2 R188g finding 2). The
+// never libctru's shared gspLcdInit session, which another thread may be opening. The
 // painter lights after its frames are presented; every other thread's call lights at once, without painting, so a
-// painter held anywhere can't keep presented frames dark (R188h finding 2). Lit before the first frame, the screens
+// painter held anywhere can't keep presented frames dark. Lit before the first frame, the screens
 // show the old picture until it comes. The srv and gsp::Lcd requests have no deadline of the caller's: lighting is
-// best-effort, as accepted (R216).
-// R216b4: after the claim, a paint fixes the save guard's clock if nothing has yet (ctr_lab.c's end: the clock read
-// on the claimer's way in; no look after the claim moves it). R240 F1 (c26rev6): first, ctr_rosalina.c's watcher is
+// best-effort.
+// After the claim, a paint fixes the save guard's clock if nothing has yet (ctr_lab.c's end: the clock read
+// on the claimer's way in; no look after the claim moves it). First, ctr_rosalina.c's watcher is
 // stopped (CtrRosalina_quiet: a flag, then a wait of at most 100 ms for it to end), so a Rosalina combo can no longer
 // clear the bottom error or switch the bottom off: this light goes past ctr_screens.c's dark mark, which the watcher
 // reads.
@@ -1462,7 +1551,7 @@ ARGCRASH_GATE static void argcrashPaintGated(ArgcrashKind kind, bool exiting) {
         }
         painted = clear || !argcrashOverStuck || !pending;
         if (painted) argcrashPaintScreens(kind, exiting);
-        // R216c: the departing screen has no later frame to repair it (file end).
+        // The departing screen has no later frame to repair it (file end).
         if (painted && exiting && !quiet) CtrArgcrash_depart(kind, argcrashPaintScreens);
         argcrashOverStuck = !clear;
         if (clear) argcrashStuckTick = 0;
@@ -1486,21 +1575,21 @@ ARGCRASH_GATE static void argcrashPaintGated(ArgcrashKind kind, bool exiting) {
     }
 }
 
-// R188g: argcrashPaintScreens's backlight call, which now never runs there (the call's target only, so that function
-// keeps its size): argcrashPaintGated sets the backlight on a session of its own (R188h, R188i).
+// argcrashPaintScreens's backlight call, which now never runs there (the call's target only, so that function
+// keeps its size): argcrashPaintGated sets the backlight on a session of its own.
 ARGCRASH_GATE static Result argcrashLcdSkip(void) {
     return -1;
 }
 
-// R216b (c26rev2 R216 finding 1): the painter keeps argcrashPainter only while its thread can still run. Every
+// The painter keeps argcrashPainter only while its thread can still run. Every
 // svcSleepThread in ctr_lab.c is this (a rename at that file's top), which sleeps the same way; a sleep of a second
 // or more is one of its sleeps for good: standAside's (a thread that faults, or calls CtrLab_fail, while another
 // thread leaves), CtrLab_poll's (the game thread stopped for another thread's leave), and fallbackMain's 25 s before
 // the exit (its thread never paints). After any of them the thread only sleeps again or ends the run.
 // If the sleeping thread holds the token, it lets it go here (a compare-exchange from its own TLS pointer, with
 // release order, so its writes to the state above come first), and the thread that leaves, the fatal report's
-// owner, paints on its next call (argcrashEmergency repaints each 30 frames). Before that every call of the leaver
-// lit the screens without painting, and the old picture stayed (R216: A claims the token, is preempted before its
+// owner, paints on its next call (argcrashEmergency repaints each 30 frames). Otherwise every call of the leaver
+// would light the screens without painting, and the old picture would stay (A claims the token, is preempted before its
 // first frame, B faults and takes the leave, then A faults and parks in standAside). The parked thread never runs
 // paint code again, so two threads still never paint at once; its paint may have stopped halfway (a fault inside
 // it), and every paint draws both screens from the start. No wait; nothing else changes for a thread that holds no
@@ -1513,10 +1602,10 @@ ARGCRASH_GATE void CtrArgcrash_labSleep(s64 ns) {
     svcSleepThread(ns);
 }
 
-// R216d: this block's #ifdef ENABLE_WAD16 now opens at the SCOURS4-005 header above
-// R216b5 (c26rev2 R216b4 finding 2; UNDERTALE only, as ctr_rosalina.c's part): argcrashPaintGated's first call is
+// This block's #ifdef ENABLE_WAD16 opens at the header above.
+// UNDERTALE only, as ctr_rosalina.c's part: argcrashPaintGated's first call is
 // this (CMakeLists.txt renames its CtrRosalina_quiet call). It stops the Rosalina watcher as before and says whether
-// the watcher is quiet (R216c: argcrashPaintGated keeps the answer). While the watcher is not yet quiet (being
+// the watcher is quiet (argcrashPaintGated keeps the answer). While the watcher is not yet quiet (being
 // created, or still running past the 100 ms wait), a clear it had already checked for can still land after this call's
 // paint, so the pending screen's paint (__wrap_aptMainLoop's one-shot screen, which the game thread alone asks for and
 // owns the flag of) is asked for again. That repairs only while frames keep coming: each frame repaints until the
@@ -1536,7 +1625,7 @@ ARGCRASH_GATE bool CtrArgcrash_quietBody(void) {
     return quiet;
 }
 
-// R216c (c26rev2 R216b5 LOW): the departing screen ("returning to HOME": argcrashEmergency's last paint, and each of
+// The departing screen ("returning to HOME": argcrashEmergency's last paint, and each of
 // main.c exitAfterScreen's exit steps) is a paint after which no frame comes, so the pending paint asked for above is
 // never made, and a clear the watcher had already checked for could land after it and stay (the bottom text erased,
 // the backlight on). So when a departing paint finds the watcher not yet quiet, its painter (argcrashPaintGated, inside
@@ -1564,17 +1653,270 @@ __asm__(".global CtrArgcrash_quiet\n"
         ".global CtrArgcrash_depart\n"
         ".type CtrArgcrash_depart, %function\n"
         ".set CtrArgcrash_depart, CtrArgcrash_departBody\n");
+
 #endif
 
-// HOME: the sound stops with the picture (change homeaudio, maintainer 11-06: "the music keeps playing [when] the games screen
-// is frozen"). The game thread stops making frames as it enters libctru's jump to the HOME Menu, but libctru puts the
+#define EXITSAFE_FATAL __attribute__((noinline, section(".text_exitsafe_fatal")))
+#define EXITSAFE_BSS __attribute__((section(".bss_exitsafe_fatal,\"aw\",%nobits @")))
+static unsigned workerFatal EXITSAFE_BSS;
+static struct { uintptr_t pc, lr, far; } workerCrash EXITSAFE_BSS;
+void __real_svcSleepThread(s64 ns);
+void __real_CtrExit_begin(int seconds);
+
+static EXITSAFE_FATAL void reportWorkerCrash(unsigned kind) {
+    char report[112];
+    int length = snprintf(report, sizeof(report), "Worker fatal (kind %u)\npc %08lx lr %08lx fault address %08lx\n",
+                          kind, (unsigned long)workerCrash.pc, (unsigned long)workerCrash.lr,
+                          (unsigned long)workerCrash.far);
+    if (length > 0 && (size_t)length < sizeof(report)) __real_svcOutputDebugString(report, length);
+    writeCrashFile(report);
+}
+
+static EXITSAFE_FATAL __attribute__((noreturn)) void exitAfterError(ArgcrashKind kind, bool worker) {
+    if (!worker) CtrExit_begin(5);
+    CtrLab_setExitNote("error");
+    CtrLab_aimHost(true);
+    CtrLab_holdErrorScreen();
+    if (argcrashGfxReady != ARGCRASH_GFX_READY || aptShouldClose()) {
+        CtrExit_enterRecovery();
+        CtrExitFiles_errorExit();
+    }
+    __atomic_store_n(&CtrExit_started, CTR_EXIT_ERROR_SCREEN, __ATOMIC_RELEASE);
+    argcrashInCrash = true;
+    __real_CtrWatchdog_watch(nullptr);
+    R216_PICK(argcrashPaintGated, argcrashPaintScreens)(kind, false);
+    if (worker) {
+        static const char painted[] = "Worker fatal screen handler returned on main.\n";
+        __real_svcOutputDebugString(painted, sizeof(painted) - 1);
+    }
+    bool unattended = exitScreenUnattended();
+#if !defined(NDEBUG) || defined(CTRPORT_CRASH_TEST)
+    unattended |= argcrashTestAutoExit;
+#endif
+    for (unsigned frames = 0; (frames < 15 || !unattended) && crashAptLoop(); frames++) {
+        // Acknowledgement must still work if video teardown has stopped delivering VBlank events.
+        __real_svcSleepThread(16666667);
+        hidScanInput();
+        if ((hidKeysDown() & KEY_START) != 0) {
+#if defined(CTRPORT_EXITTRAIL) && defined(ENABLE_WAD16)
+            if (!worker) CtrExitTrail_usScreen(true);
+#endif
+            break;
+        }
+        if (frames % 30 == 29) R216_PICK(argcrashPaintGated, argcrashPaintScreens)(kind, false);
+    }
+    if (!aptShouldClose()) R216_PICK(argcrashPaintGated, argcrashPaintScreens)(kind, true);
+    CtrExit_enterRecovery();
+    CtrExitFiles_errorExit();
+}
+
+__attribute__((noreturn, noipa, section(".text_exitsafe_exit"))) void CtrExit_stalledRead(void) {
+#ifdef ENABLE_WAD16
+    argcrashSdRead = 2;
+#endif
+    static const char error[] = "The SD card stopped answering.\n";
+    __real_svcOutputDebugString(error, sizeof(error) - 1);
+    exitAfterError(CRASH_DATAWIN, false);
+}
+
+EXITSAFE_FATAL void CtrExit_markMainThread(void) {
+    argcrashMainTls = getThreadLocalStorage();
+}
+
+EXITSAFE_FATAL void CtrExit_workerScreenReady(void) {
+    argcrashGfxReady = ARGCRASH_GFX_READY;
+    CtrExit_pollWorkerFatal();
+}
+
+EXITSAFE_FATAL void CtrExit_postWorkerCrash(enum CtrWorkerFatal kind, uintptr_t pc, uintptr_t lr, uintptr_t far) {
+    const void* mainTls = argcrashMainTls;
+    if (mainTls == nullptr || getThreadLocalStorage() == mainTls) return;
+    unsigned empty = 0;
+    if (__atomic_compare_exchange_n(&workerFatal, &empty, CTR_WORKER_CONSUMED, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+        workerCrash.pc = pc;
+        workerCrash.lr = lr;
+        workerCrash.far = far;
+        __atomic_store_n(&workerFatal, kind, __ATOMIC_RELEASE);
+    }
+    // Signal a join without running the libctru trampoline's cleanup or entering the allocator.
+    svcExitThread();
+}
+
+EXITSAFE_FATAL void CtrExit_postWorkerFatal(enum CtrWorkerFatal kind) {
+    CtrExit_postWorkerCrash(kind, (uintptr_t)__builtin_return_address(0), 0, 0);
+}
+
+static EXITSAFE_FATAL void logLateWorkerFatal(unsigned kind) {
+    static const char prefix[] __attribute__((section(".rodata_exitsafe_fatal"))) =
+        "Worker fatal after the last drawable checkpoint (kind 0)\n";
+    char report[sizeof(prefix)];
+    memcpy(report, prefix, sizeof(report));
+    report[sizeof(report) - 4] = (char) ('0' + kind);
+    __real_svcOutputDebugString(report, sizeof(report) - 1);
+    if (*CtrExit_logState.file != nullptr) {
+        // Try the existing queue once. An exiting or faulting writer may own its lock.
+        CtrExit_logState.postBefore(RECORD_TEXT, report, sizeof(report), 0);
+    }
+}
+
+EXITSAFE_FATAL void CtrExit_pollWorkerFatal(void) {
+    unsigned kind = __atomic_load_n(&workerFatal, __ATOMIC_ACQUIRE);
+    if (kind == 0 || kind == CTR_WORKER_CONSUMED || getThreadLocalStorage() != argcrashMainTls) return;
+    if (argcrashGfxReady == ARGCRASH_GFX_CLOSING) {
+        __atomic_store_n(&workerFatal, CTR_WORKER_CONSUMED, __ATOMIC_RELEASE);
+        logLateWorkerFatal(kind);
+        return;
+    }
+    if (argcrashGfxReady == ARGCRASH_GFX_STARTING) {
+        // gfxInit itself waits for the GSP worker after allocating and submitting both framebuffers.
+        if (gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr) == nullptr) return;
+        argcrashGfxReady = ARGCRASH_GFX_READY;
+        GSPGPU_SetLcdForceBlack(0);
+    }
+    // Defer drawing while APT hands the displays to and from the system.
+    if (argcrashInApt) return;
+    __atomic_store_n(&workerFatal, CTR_WORKER_CONSUMED, __ATOMIC_RELEASE);
+    ArgcrashKind screen = CRASH_ABORT;
+    if (kind == CTR_WORKER_BREAK) screen = CRASH_BREAK;
+    else if (kind >= CTR_WORKER_DATA) screen = (ArgcrashKind)(CRASH_ARM_DATA + kind - CTR_WORKER_DATA);
+#ifdef ENABLE_WAD16
+    argcrashSdRead = 0;
+#endif
+    // Arm the guard without the bench-row stdio flush: the dead worker may own a newlib lock.
+    __real_CtrExit_begin(5);
+    reportWorkerCrash(kind);
+    exitAfterError(screen, true);
+}
+
+#define EXITSAFE_WAIT_NS 50000000LL
+Result __real_svcWaitSynchronization(Handle handle, s64 ns);
+Result __real_svcWaitSynchronizationN(s32* out, const Handle* handles, s32 count, bool all, s64 ns);
+Result __real_svcArbitrateAddress(Handle arbiter, u32 addr, ArbitrationType type, s32 value, s64 ns);
+Result __real_svcArbitrateAddressNoTimeout(Handle arbiter, u32 addr, ArbitrationType type, s32 value);
+
+static EXITSAFE_FATAL bool onWaitMain(void) {
+    return argcrashMainTls != nullptr && getThreadLocalStorage() == argcrashMainTls;
+}
+
+// Keep zero and short waits as a single kernel call. A long wait gets an absolute budget across the slices.
+#define EXITSAFE_RUN_WAIT(ns, call, satisfied) do { \
+    if (!onWaitMain()) return (call); \
+    CtrExit_pollWorkerFatal(); \
+    if (0 <= (ns) && (ns) <= EXITSAFE_WAIT_NS) { \
+        Result result = (call); \
+        CtrExit_pollWorkerFatal(); \
+        return result; \
+    } \
+    const s64 budget = (ns); \
+    const u64 start = budget < 0 ? 0 : svcGetSystemTick(); \
+    for (;;) { \
+        (ns) = EXITSAFE_WAIT_NS; \
+        if (budget >= 0) { \
+            const u64 elapsed = (svcGetSystemTick() - start) * 1000u / CPU_TICKS_PER_MSEC; \
+            if ((u64)budget / 1000u <= elapsed) (ns) = 0; \
+            else if ((u64)budget / 1000u - elapsed < EXITSAFE_WAIT_NS / 1000u) (ns) = budget - elapsed * 1000u; \
+        } \
+        Result result = (call); \
+        CtrExit_pollWorkerFatal(); \
+        if (R_DESCRIPTION(result) != RD_TIMEOUT) return result; \
+        if (satisfied) return 0; \
+        if ((ns) < EXITSAFE_WAIT_NS) return result; \
+    } \
+} while (0)
+
+#if defined(CTRPORT_EXITSAFE_BFPROBE) || defined(CTRPORT_EXITSAFE_EXTERNAL_WAITS)
+#define EXITSAFE_KERNEL(name) CtrExitWait_##name
+#else
+#define EXITSAFE_KERNEL(name) __wrap_##name
+#endif
+
+EXITSAFE_FATAL Result EXITSAFE_KERNEL(svcWaitSynchronization)(Handle handle, s64 ns) {
+    EXITSAFE_RUN_WAIT(ns, __real_svcWaitSynchronization(handle, ns), false);
+}
+
+EXITSAFE_FATAL Result EXITSAFE_KERNEL(svcWaitSynchronizationN)(s32* out, const Handle* handles, s32 count, bool all, s64 ns) {
+    EXITSAFE_RUN_WAIT(ns, __real_svcWaitSynchronizationN(out, handles, count, all, ns), false);
+}
+
+#ifndef CTRPORT_EXITSAFE_EXTERNAL_WAITS
+EXITSAFE_FATAL Result __wrap_svcArbitrateAddress(Handle arbiter, u32 addr, ArbitrationType type, s32 value, s64 ns) {
+    if (type != ARBITRATION_WAIT_IF_LESS_THAN_TIMEOUT) return __real_svcArbitrateAddress(arbiter, addr, type, value, ns);
+    EXITSAFE_RUN_WAIT(ns, __real_svcArbitrateAddress(arbiter, addr, type, value, ns),
+                     __atomic_load_n((const s32*)(uintptr_t)addr, __ATOMIC_ACQUIRE) >= value);
+}
+#endif
+
+#if defined(ENABLE_WAD16) || defined(CTRPORT_EXITSAFE_EXTERNAL_WAITS)
+#define EXITSAFE_ARBITER CtrExitWait_svcArbitrateAddressNoTimeout
+#else
+#define EXITSAFE_ARBITER __wrap_svcArbitrateAddressNoTimeout
+#endif
+EXITSAFE_FATAL Result EXITSAFE_ARBITER(Handle arbiter, u32 addr, ArbitrationType type, s32 value) {
+    // This is libctru's contended LightLock/LightEvent path, including CondVar's lock reacquisition.
+    // Decrement waits modify the word atomically. Do so only on the first slice.
+    if (type == ARBITRATION_SIGNAL || !onWaitMain()) return __real_svcArbitrateAddressNoTimeout(arbiter, addr, type, value);
+    ArbitrationType timed = type == ARBITRATION_WAIT_IF_LESS_THAN ? ARBITRATION_WAIT_IF_LESS_THAN_TIMEOUT :
+        ARBITRATION_DECREMENT_AND_WAIT_IF_LESS_THAN_TIMEOUT;
+    for (;;) {
+        CtrExit_pollWorkerFatal();
+        Result result = __real_svcArbitrateAddress(arbiter, addr, timed, value, EXITSAFE_WAIT_NS);
+        if (R_DESCRIPTION(result) != RD_TIMEOUT) return result;
+        // A signal can satisfy the word at the slice boundary. Recheck it before sleeping again.
+        if (__atomic_load_n((const s32*)(uintptr_t)addr, __ATOMIC_ACQUIRE) >= value) return 0;
+        timed = ARBITRATION_WAIT_IF_LESS_THAN_TIMEOUT;
+    }
+}
+#undef EXITSAFE_ARBITER
+
+EXITSAFE_FATAL void EXITSAFE_KERNEL(svcSleepThread)(s64 ns) {
+    CtrExit_pollWorkerFatal();
+    if ((0 <= ns && ns <= EXITSAFE_WAIT_NS) || !onWaitMain()) {
+        __real_svcSleepThread(ns);
+        return;
+    }
+    for (; EXITSAFE_WAIT_NS < ns || ns < 0; ns -= ns < 0 ? 0 : EXITSAFE_WAIT_NS) {
+        __real_svcSleepThread(EXITSAFE_WAIT_NS);
+        CtrExit_pollWorkerFatal();
+    }
+    if (ns != 0) __real_svcSleepThread(ns);
+}
+#undef EXITSAFE_RUN_WAIT
+#undef EXITSAFE_KERNEL
+
+EXITSAFE_FATAL void CtrExit_waitCondition(CondVar* cond, LightLock* lock) {
+    if (onWaitMain()) {
+        CondVar_WaitTimeout(cond, lock, EXITSAFE_WAIT_NS);
+        CtrExit_pollWorkerFatal();
+    } else {
+#if defined(CTRPORT_EXITSAFE_BFPROBE) || defined(CTRPORT_EXITSAFE_EXTERNAL_WAITS)
+        CondVar_Wait(cond, lock);
+#else
+        extern void __real_CondVar_Wait(CondVar*, LightLock*);
+        __real_CondVar_Wait(cond, lock);
+#endif
+    }
+}
+
+#if !defined(CTRPORT_EXITSAFE_BFPROBE) && !defined(CTRPORT_EXITSAFE_EXTERNAL_WAITS)
+EXITSAFE_FATAL void __wrap_CondVar_Wait(CondVar* cond, LightLock* lock) {
+    CtrExit_waitCondition(cond, lock);
+}
+#endif
+
+EXITSAFE_FATAL size_t CtrExit_abortAllocation(void) {
+    CtrExit_postWorkerFatal(CTR_WORKER_ABORT);
+    return CtrMemory_failedAllocation();
+}
+
+// HOME: the sound stops with the picture, so the music does not keep playing while the game's screen is frozen.
+// The game thread stops making frames as it enters libctru's jump to the HOME Menu, but libctru puts the
 // DSP to sleep only after PrepareToJumpToHomeMenu, every suspend hook, the system VRAM save and the screen hand-over.
 // So the game's channels pause here first (ctr_audio_system.c's end has the why and the paths), and go on when the game
 // is back. aptShouldJumpToHome is the test aptMainLoop itself makes. Close from the HOME Menu returns false: no resume,
 // as the options menu's Quit. Not on a crash screen: it stops nothing, and a crash may have left an audio lock held.
-// UNDERTALE only for 1.0, as the crash net above (parked for the DELTARUNE round, until DR work
-// resume): DELTARUNE keeps its bytes. The two flags by their link names: naming the statics here would move them. The
-// wrap calls an alias: seeing this function as a callee, GCC puts the wrap after __wrap_svcBreak and __wrap_exit.
+// UNDERTALE only, as the crash net above: DELTARUNE keeps its bytes. The two flags by their link names: naming the
+// statics here would move them. The wrap calls an alias: seeing this function as a callee, GCC puts the wrap after
+// __wrap_svcBreak and __wrap_exit.
 #ifdef ENABLE_WAD16
 #define HOMEAUDIO_CODE __attribute__((noinline, noipa, section(".text_homeaudio")))
 void CtrAudio_homeFreeze(void); void mlHomeFreeze(void); // musicloop: cuts a stopped stream's fade, then CtrAudio_homeFreeze

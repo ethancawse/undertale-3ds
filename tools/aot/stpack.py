@@ -21,12 +21,13 @@ glyph's leftmost ink column from the pen minus 2 * (left + the bitmap's first in
 smalltext_carry.nominal_x), then `rows` u16 row masks (bit x = column x from the glyph's left), then per PC row i8
 leftmost and i8 rightmost ink column from the pen (127, -128 for an empty row): the extents "carry" spacing tests
 contact on (smalltext_carry.py).
-Optional UNDERTALE ATX1 trailer (stasrtext.py): u32 font index, u32 text length,
+Optional UNDERTALE ATX2 trailer (stasrtext.py): u32 font index, u32 STRG index, u32 raw string fingerprint,
 128 u8 alternate-entry indices (entry + 1), two i8 row shifts, u8 first affected
-line, u8 reserved, then that many bytes of preprocessed draw text. Variant 4
-entries are selected only for an exact match and only after the first line.
-Optional ASY1 extension: u32 font index, u32 text length, then original writer
-text. Only that writer's first line uses original PC y in carry's PC-contact test.
+line and u8 reserved. Variant 4 entries are selected only for an exact match
+of the resolved draw text and only after the first line.
+Optional ASY2 extension: u32 font index, u32 STRG index, u32 raw string fingerprint. Only the resolved
+writer string's first line uses original PC y in carry's PC-contact test. ATX2 and its optional extension
+end with 44 zero bytes reserved for the runtime rule.
 Keys (z_smalltext.c, ini names): 1 crisp_ut_dialogue (fnt_plain), 2 crisp_dr_dialogue (fnt_dotumche), 3 crisp_ut_hud
 (fnt_curs), 4 crisp_sans (fnt_comicsans), 5 crisp_papyrus (fnt_papyrus).
 
@@ -44,32 +45,36 @@ import stglyphs as sg  # noqa: E402
 
 MAGIC = b'DTST'
 VERSION = 2
-# fnt_comicsans (Sans, key 4 crisp_sans): the PC-height remake (smoothux 10-24, sansfont 10-26), in the release tables.
-# fnt_dotumche (DELTARUNE's enemy bubbles, key 2 crisp_dr_dialogue): in the release tables since DELTARUNE New's
-# Crisp text (sansfont round 3, 10-26), with fnt_comicsans: each chapter's pack holds those two.
+# fnt_comicsans (Sans, key 4 crisp_sans): the PC-height remake, in the release tables.
+# fnt_dotumche (DELTARUNE's enemy bubbles, key 2 crisp_dr_dialogue): in the release tables for DELTARUNE New's
+# Crisp text, with fnt_comicsans: each chapter's pack holds those two.
 FONT_KEYS = {n: k for n, k in (('fnt_plain', 1), ('fnt_dotumche', 2), ('fnt_curs', 3), ('fnt_comicsans', 4), ('fnt_papyrus', 5),
                                ('fnt_main', 1), ('fnt_maintext', 1))
              if n in sg.FONT_PARAMS}
 # Fonts packed for UNDERTALE only. DELTARUNE's chapters have an fnt_main that is a different font (1x) from UNDERTALE's
 # 2x one (fnt_main, key 1: the game-over refusal line), packed as DR_LIKE says. Their fnt_comicsans is UNDERTALE's
-# (the same ink and metrics; sansfont round 3), so it is packed for both.
-# fnt_maintext (key 1): UNDERTALE's ending credits and small 1x text, our PC-height remake (sansfont 10-26). The runtime
+# (the same ink and metrics), so it is packed for both.
+# fnt_maintext (key 1): UNDERTALE's ending credits and small 1x text, our PC-height remake. The runtime
 # takes at most six fonts a pack (z_smalltext.c ST_FONTS); UNDERTALE's pack holds six with it.
 UT_ONLY = ('fnt_maintext',)
 # DELTARUNE's fnt_main (1x: the save menu, choices, small-face text) has UNDERTALE's fnt_maintext ink and metrics
-# (chapters 2-5 byte for byte, chapter 1 the same ink in taller glyph boxes; drfonts 10-27), so its pack entry
-# keeps its own name and key 1 and takes fnt_maintext's parameters and corrections (the approved PC-height remake).
+# (chapters 2-5 byte for byte, chapter 1 the same ink in taller glyph boxes), so its pack entry
+# keeps its own name and key 1 and takes fnt_maintext's parameters and corrections (the PC-height remake).
 DR_LIKE = {'fnt_main': 'fnt_maintext'}
 VARIANT_FIX = {'W': 1, '*': 2}
 VARIANT_KR = 3
 OUT_EXTS = ('.dtst', '.dtsm', '.dtsb')  # the packs, and UNDERTALE's Smoothing menu data and bubble table (stmenu.py)
 KR_SPRITE = 'spr_krmeter'  # UNDERTALE's KR label (23x10, white letters on black)
+# In every mode, the K's middle column is opened beside its arms, so the label does not read
+# as HR; instructions over the derived label, as stglyphs.PATCHES: (x, y, before, after), 1 = ink.
+KR_NOTCH = [(4, 1, 1, 0), (4, 3, 1, 0)]
 
 
 def kr_label(dw):
-    """UNDERTALE's KR label for Crisp (round 4b: the KR text was blurry): the KR meter sprite's
-    frame 0 (23x10) at its even rows and columns, the texels a whole-pixel draw at an even place shows: 5 rows of 12,
-    or None when the sprite isn't there or isn't that shape."""
+    """UNDERTALE's KR label for Crisp (keeps the KR text from being blurry): the KR meter sprite's
+    frame 0 (23x10) at its even rows and columns, the texels a whole-pixel draw at an even place shows, with KR_NOTCH
+    when its `before`s hold, under one empty row (hudart: the 5-row letters one native row lower, centred on the HP
+    line's 7-row digits): 6 rows of 12, or None when the sprite isn't there or isn't that shape."""
     for p in dw.plist('SPRT'):
         if not p or dw.string(dw.u32(p)) != KR_SPRITE:
             continue
@@ -83,7 +88,11 @@ def kr_label(dw):
             for x, px in enumerate(row):
                 a[t['ty'] + y][t['tx'] + x] = px
         white = [[px[3] > 127 and min(px[:3]) > 127 for px in row] for row in a]
-        return [row[0::2] for row in white[0::2]]
+        label = [row[0::2] for row in white[0::2]]
+        if all(label[y][x] == bool(b) for x, y, b, _ in KR_NOTCH):
+            for x, y, _, after in KR_NOTCH:
+                label[y][x] = bool(after)
+        return [[False] * len(label[0])] + label
     return None
 
 
@@ -130,7 +139,7 @@ def pack(path, quiet=False, game=None, keep=None):
         if keep is not None:
             keep[name] = (rows, glyphs, pc_rows, adv)
         # Additional entries are ignored by the default lookup and menu preview.
-        # Only an exact match of this private pack's draw text selects them.
+        # Only an exact match of the draw text selects them.
         shift = sg.row_shifts(glyphs)
         if name == 'fnt_plain' and stacked is not None:
             extra, stacked_rule = stasrtext.variants(dw, glyphs, rows, adv, stacked[1])
@@ -163,15 +172,15 @@ def pack(path, quiet=False, game=None, keep=None):
             print(f'smalltext: {name}: {len(glyphs)} glyphs, {rows} rows, cell {width}, '
                   f'row shift {shift[0]}/{shift[1]}, corrections {fixes or "none"}{kr}')
     if stacked_rule is not None:
-        out += stasrtext.trailer(stacked[0], stacked[1], stacked_rule, stasrtext.motion(path, dw))
+        out += stasrtext.trailer(stacked[0], stacked[2], stacked[3], stacked_rule, stasrtext.motion(path, dw))
     return bytes(out), names
 
 
 def generator_stamp():
     """The generator lines of build()'s cache stamp: these generators' sources, and the font tables as stglyphs merged
     them, with the optional tools/analysis/stglyphs_extra.py (present in a repository checkout, absent from the
-    release export) named by its contents or as absent. A change to any of them repacks (gptsmoothux2rev R4: the
-    split-out tables were outside the stamp, so an edit there kept a stale pack)."""
+    release export) named by its contents or as absent. A change to any of them repacks (with the split-out
+    tables outside the stamp, an edit there would keep a stale pack)."""
     here = os.path.dirname(os.path.abspath(__file__))
     gen = hashlib.sha1()
     for f in ('stpack.py', 'stglyphs.py', 'fontverdict.py', 'stmenu.py', 'stasrtext.py'):
@@ -179,7 +188,7 @@ def generator_stamp():
         if f == 'stmenu.py' and not os.path.isfile(path):
             # UNDERTALE's Smoothing menu data: DELTARUNE's builder source kit leaves it out (pipeline.py), and
             # DELTARUNE never imports it. Named as absent (a present file hashes exactly as before), so the kit
-            # still packs DELTARUNE's Crisp text (integrate21 stage73: the DR builder had no glyphs).
+            # still packs DELTARUNE's Crisp text.
             gen.update(b'absent:stmenu.py')
             continue
         with open(path, 'rb') as fh:

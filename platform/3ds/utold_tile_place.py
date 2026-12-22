@@ -20,7 +20,7 @@ sys.path.insert(0,str(HERE))
 import utold_tile_elf as elf
 from utold_tile_elf import snapshot
 # The devkitARM bin folder: utold_tile_compile sets it from the compiler command CMake runs. Never a fixed
-# install path (11-17 playtester: devkitPro under the user folder).
+# install path (devkitPro can sit under the user folder).
 ARM=None
 
 def tool(name):

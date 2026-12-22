@@ -1,4 +1,4 @@
-// SCOURW6-001: submit an open menu's pending edit before common loop teardown.
+// Submit an open menu's pending edit before common loop teardown.
 // main.c's two calls are redirected by compile definitions, keeping its slots.
 #if defined(ENABLE_WAD16)
 #include "ctr_menu.h"

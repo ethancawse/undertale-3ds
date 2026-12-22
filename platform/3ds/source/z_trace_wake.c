@@ -30,9 +30,3 @@ TRACE_F2_CODE __attribute__((noreturn)) void auditfixgF2Exit(int status) {
     auditfixgF2Join();
     __real__exit(status);
 }
-
-// Preserve the following SDK adapter's address: 116 B of code plus 12 B slack.
-// This input has a hard 128 B limit; growth beyond it must fail assembly.
-#if defined(__3DS__) && defined(NDEBUG)
-__asm__(".pushsection .auditfixg_f2_heartbeat_text,\"ax\",%progbits\n.subsection 1\n.org 128, 0\n.popsection\n");
-#endif

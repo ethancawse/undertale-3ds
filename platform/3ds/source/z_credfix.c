@@ -2,8 +2,8 @@
 // (platform/3ds/late_reserve.ld): nothing here moves existing code or data, and it runs once per data.win check.
 //
 // UNDERTALE's True Pacifist ending reads credits.txt (its credits loader, the PC branch) for the names that fly at the
-// player in the special thanks; without it that room runs with no names at all, after the whole game (maintainer's run,
-// 2026-10-26). DELTARUNE's Chapter 1 reads its English text from lang/lang_en.json (its language loader, after
+// player in the special thanks; without it that room runs with no names at all, after the whole game.
+// DELTARUNE's Chapter 1 reads its English text from lang/lang_en.json (its language loader, after
 // file_exists); the other chapters' lang folders hold only lang_ja.json, so only Chapter 1 is checked. The builder
 // copies both. When the file is missing next to data.win, the player gets the same one-time notice as for a missing
 // music file (CtrNotice), naming the path to copy it to, when the game starts instead of when it reads the file.
@@ -35,8 +35,12 @@ static const char credfixNeeded[] CREDFIX_RO = "/lang/lang_en.json";
 static const char credfixPart[] CREDFIX_RO = "chapter1_windows";
 static const char credfixKind[] CREDFIX_RO = "Missing text";
 #endif
-// The missing music notice's advice (ctr_notice.c, __wrap_CtrNotice_missing).
-static const char credfixAdvice[37] CREDFIX_RO = "Run the builder again."; // 37 bytes: its slot's size
+// Keep the advice in its 37-byte slot on both games.
+#ifdef ENABLE_WAD16
+static const char credfixAdvice[37] CREDFIX_RO = "Copy credits.txt from the PC game.";
+#else
+static const char credfixAdvice[37] CREDFIX_RO = "Copy lang_en.json from the PC game.";
+#endif
 static const char credfixLog[] CREDFIX_RO = "%s: %s\n";
 
 CREDFIX_CODE CtrDataVersionResult CTR_DATAVERSION_CREDFIX(const char* path, const char* game, const char* part,

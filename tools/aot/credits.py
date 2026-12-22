@@ -5,15 +5,13 @@ is stored in this repository (only the names of the game's text keys and scripts
 credits follow, from docs/release/credits-port.txt.
 - UNDERTALE: the short credits' entries (the credits_short_* keys of the English text table, in the game's order;
   the console versions' variants left out), headings yellow and names white, as the game draws them.
-- DELTARUNE: the last chapter's credits list (its credit script: each entry's heading lines and names), headings grey
-  and names white.
 Without game data (or if the data has no such credits) the file holds this port's credits only.
 
 Output lines: a colour letter (Y yellow, G grey, W white) and the text; an empty line is a gap.
-UNDERTALE's text ends with END_GAP empty lines (CREDCLIP-002). The page stops its roll with the text's last line at
+UNDERTALE's text ends with END_GAP empty lines. The page stops its roll with the text's last line at
 y 226 (ctr_legal.c: lui.height - 112), so 8 more lines (14 px each) stop it with the last name, the port's own credit, at
-y 114, the middle of the 240-row page (maintainer, 11-06: "it stops when my name is in the middle"). DELTARUNE's text has no
-gap and stays as it was: that fix was captured on UNDERTALE only (z_credclip.c is linked into UNDERTALE only).
+y 114, the middle of the 240-row page. The gap is for
+UNDERTALE only, which alone links z_credclip.c.
 
        py -3 -I tools/aot/credits.py --game <undertale|deltarune> --romfs <build>/romfs [--data <game folder>]
 """

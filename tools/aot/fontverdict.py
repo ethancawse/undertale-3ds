@@ -36,6 +36,7 @@ import hashlib
 from pathlib import Path
 import struct
 import sys
+from tempfile import TemporaryDirectory
 import time
 import zlib
 
@@ -44,8 +45,6 @@ VERSION = 1  # Main's packed equality, byte-identical for Steam and DELTARUNE ta
 GOG_VERSION = 2  # Decoded equality only for this measured GOG container.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import data_versions
-GOG_KEYS = {row for row in data_versions.load_table()[1]
-            if row[:3] == ('undertale', 'root', 62951906)}
 TILE_MAX = 256
 PARTIAL_ALPHA_TOLERANCE = struct.unpack("<f", struct.pack("<f", 0.02))[0]
 SOFT_AREA_MIN_PIXELS = 64
@@ -75,7 +74,8 @@ class Win:
         if d[:4] != b"FORM":
             raise SystemExit("not a data.win: " + path)
         self.size = len(d)
-        self.gog_smart = self.size == 62951906 and ('undertale', 'root', self.size, hashlib.sha256(d).hexdigest()) in GOG_KEYS
+        self.gog_smart = self.size == 62951906 and (
+            'undertale', 'root', self.size, hashlib.sha256(d).hexdigest()) in data_versions.load_table()[1]
         self.chunks = {}
         pos, end = 8, 8 + struct.unpack_from("<I", d, 4)[0]
         while pos + 8 <= end:
@@ -236,7 +236,8 @@ def sext(v, bits):
 
 
 def qoi_decode(buf, rows_needed):
-    """GameMaker's QOI ('fioq'): RGBA rows, the first rows_needed of them."""
+    """GameMaker's QOI ('fioq'): RGBA rows, the first rows_needed of them. The steps are
+    ported from UndertaleModTool (GPL-3.0; THIRD_PARTY_NOTICES), 2026."""
     if buf[:4] != b"fioq":
         return None
     w, h, length = struct.unpack_from("<HHI", buf, 4)
@@ -646,19 +647,22 @@ def write(path, win, verdicts):
         f.write(out)
 
 
-def build_tables(game, data, romfs, target=None):
+def build_tables(game, data, romfs, target=None, cache_dir=None, cache_off=None):
     """build.sh: one table per data.win of the game into <romfs>/fonts/<data.win folder>.dtfv, the name the runtime
     looks up (undertale, deltarune for the chapter select, chapterN_windows), and beside it the item verdicts
     (tools/aot/itemverdict.py) as <name>.dtiv. Skipped when the inputs are unchanged. UNDERTALE, and DELTARUNE for
     New 3DS (target n3ds), also get symmetric halving's plain items (tools/aot/symverdict.py) beside each as
-    <name>.dtsy. UNDERTALE also gets Smart smoothing's whole-rows table (tools/aot/thinrule.py) as <name>.dttr."""
-    import hashlib
+    <name>.dtsy. UNDERTALE also gets Smart smoothing's whole-rows table (tools/aot/thinrule.py) as <name>.dttr.
+    cache_dir: each table made from the same data.win by the same generator code in any build tree is taken from the
+    shared cache there, and each table made here is kept there (tools/aot/derived_cache.py); cache_off says why
+    there is none."""
     import os
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the script's folder off the path
     import corpus
     import itemverdict
     import prepare
     import inkart
+    import derived_cache
     found = prepare.find_data(game, data)
     # This runs even when ordinary verdict tables are cached or no data is found.
     # The private atlas is full-hash checked and any stale output is removed first.
@@ -669,67 +673,95 @@ def build_tables(game, data, romfs, target=None):
     wins = [("undertale" if game == "undertale" else key, path) for key, path, _ in corpus.parts(game, found)]
     if game == "deltarune" and os.path.isfile(os.path.join(found, "data.win")):
         wins.insert(0, ("deltarune", os.path.join(found, "data.win")))
-    out_dir = os.path.join(romfs, "fonts")
-    os.makedirs(out_dir, exist_ok=True)
-    stamp = []
-    for gen in (__file__, itemverdict.__file__):
-        with open(gen, "rb") as f:
-            stamp.append("generator " + hashlib.sha1(f.read()).hexdigest())
+    out_dir = Path(romfs) / "fonts"
+    out_dir.mkdir(parents=True, exist_ok=True)
     # Symmetric halving's table: UNDERTALE, and DELTARUNE's New 3DS builds (its Old builds compile z_symverdict.c empty,
     # so their tables and stamp stay as they were).
     sym = game == "undertale" or target == "n3ds"
     exts = (".dtfv", ".dtiv", ".dtsy") if sym else (".dtfv", ".dtiv")
-    if sym:
-        import symverdict
-        with open(symverdict.__file__, "rb") as f:
-            stamp.append("generator " + hashlib.sha1(f.read()).hexdigest())
     # Whole rows (thinrule, first update): UNDERTALE only (z_thinrule.c is compiled for it alone).
     rows = game == "undertale"
     if rows:
-        import thinrule
         exts += (".dttr",)
-        with open(thinrule.__file__, "rb") as f:
-            stamp.append("generator " + hashlib.sha1(f.read()).hexdigest())
-    # Include optional GOG profile inputs so a changed/removed profile cannot leave a stale trailer cached.
-    for extra in ('gog_smart.py', 'gog-smart-1.08.json'):
-        profile_path = Path(__file__).with_name(extra)
-        stamp.append(extra + ' ' + (hashlib.sha1(profile_path.read_bytes()).hexdigest() if profile_path.is_file() else 'absent'))
-    for name, path in wins:
-        st = os.stat(path)
-        stamp.append(f"{name} {st.st_size} {st.st_mtime_ns}")
     # Beside the RomFS folder, so that it isn't packaged.
-    stamp_path = os.path.join(os.path.dirname(os.path.abspath(romfs)), "fonts-inputs.txt")
+    stamp_path = Path(romfs).absolute().parent / "fonts-inputs.txt"
     names = {name + ext for name, _ in wins for ext in exts}
-    try:
-        with open(stamp_path, encoding="utf-8") as f:
-            same = f.read() == "\n".join(stamp) + "\n" and all(os.path.isfile(os.path.join(out_dir, n)) for n in names)
-    except OSError:
-        same = False
-    if same:
+    def owns_table(name):
+        return '/' not in name and name.endswith((".dtfv", ".dtiv", ".dtsy", ".dttr"))
+
+    cache = derived_cache.from_args(cache_dir, cache_off) if cache_dir or cache_off else None
+    inputs = [(name, path, derived_cache.file_sha(path)) for name, path in wins]
+    producer = cache.producer if cache is not None else derived_cache.code_digest()
+    local_key = derived_cache.input_key("fonts", [game, target, sorted(names), [(name, sha) for name, _, sha in inputs]],
+                                        producer)
+    if derived_cache.stamp_matches(stamp_path, local_key, out_dir, owns_table):
         print(f"fonts: {len(wins)} font and item tables up to date in {out_dir}")
         return 0
-    for old in os.listdir(out_dir):
-        if old.endswith((".dtfv", ".dtiv", ".dtsy", ".dttr")) and old not in names:
-            os.remove(os.path.join(out_dir, old))
     t0 = time.time()
-    for name, path in wins:
-        win, verdicts = analyse(path, quiet=True)
-        write(os.path.join(out_dir, name + ".dtfv"), win, verdicts)
-        win, items, _ = itemverdict.analyse(path, quiet=True, game=game)
-        itemverdict.write(os.path.join(out_dir, name + ".dtiv"), win, items)
-        if rows:
-            if win.gog_smart:
-                import gog_smart
-                items, _ = gog_smart.item_overrides(win, items)
-            win, table = thinrule.analyse(path, fine=thinrule.fine_items(items))
-            thinrule.write(os.path.join(out_dir, name + ".dttr"), win, table)
-        if sym:
-            win, bits = symverdict.analyse(path, game=game)
-            symverdict.write(os.path.join(out_dir, name + ".dtsy"), win, bits)
-    with open(stamp_path, "w", encoding="utf-8", newline="\n") as f:
-        f.write("\n".join(stamp) + "\n")
+    stamp_path.unlink(missing_ok=True)
+    with TemporaryDirectory(prefix='.fonts-', dir=stamp_path.parent) as folder:
+        staged = Path(folder)
+        hits = build_verdicts(game, inputs, exts, staged, cache)
+        files = derived_cache.read_outputs(staged)
+        if derived_cache.output_names(files) != names:
+            raise ValueError('unexpected font table output inventory')
+        derived_cache.install(out_dir, staged, files, owns_table)
+        derived_cache.write_stamp(stamp_path, local_key, files)
+    if cache is not None:
+        derived_cache.report("%d of %d tables from the cache" % (hits, len(wins) * len(exts)))
     print(f"fonts: {len(wins)} font and item tables written to {out_dir} in {time.time() - t0:.1f} s")
     return 0
+
+
+def build_verdicts(game, inputs, exts, out_dir, cache):
+    import itemverdict
+
+    hits = 0
+    for name, path, sha in inputs:
+        need, keys = list(exts), {}
+        if cache is not None:
+            # One entry per table: DELTARUNE's Old and New builds share their .dtfv and .dtiv.
+            need = []
+            for ext in exts:
+                filename = name + ext
+                keys[ext] = cache.key("fonts" + ext, [game, name, sha])
+                files = cache.load(keys[ext], {filename})
+                if files is None:
+                    need.append(ext)
+                    continue
+                output = out_dir / filename
+                payload = files[0][1]
+                try:
+                    output.write_bytes(payload)
+                    if output.read_bytes() != payload:
+                        raise OSError('staged table differs from the receipt')
+                except OSError:
+                    need.append(ext)
+                else:
+                    hits += 1
+        if ".dtfv" in need:
+            win, verdicts = analyse(path, quiet=True)
+            write(out_dir / (name + ".dtfv"), win, verdicts)
+        if ".dtiv" in need or ".dttr" in need:
+            win, items, _ = itemverdict.analyse(path, quiet=True, game=game)
+            if ".dtiv" in need:
+                itemverdict.write(out_dir / (name + ".dtiv"), win, items)
+            if ".dttr" in need:
+                import thinrule
+                if win.gog_smart:
+                    import gog_smart
+                    items, _ = gog_smart.item_overrides(win, items)
+                win, table = thinrule.analyse(path, fine=thinrule.fine_items(items))
+                thinrule.write(out_dir / (name + ".dttr"), win, table)
+        if ".dtsy" in need:
+            import symverdict
+            win, bits = symverdict.analyse(path, game=game)
+            symverdict.write(out_dir / (name + ".dtsy"), win, bits)
+        if cache is not None:
+            for ext in need:
+                filename = name + ext
+                cache.store(keys[ext], [(filename, (out_dir / filename).read_bytes())])
+    return hits
 
 
 def main():
@@ -741,11 +773,13 @@ def main():
     ap.add_argument("--data", help="build mode: the game folder (else as tools/aot/prepare.py finds it)")
     ap.add_argument("--romfs", help="build mode: the RomFS folder to write fonts/<name>.dtfv into")
     ap.add_argument("--target", choices=("o3ds", "n3ds"), help="build mode: the build's target (DELTARUNE n3ds: .dtsy too)")
+    ap.add_argument("--cache-dir", help="build mode: the shared cache of derived tables (tools/aot/derived_cache.py)")
+    ap.add_argument("--cache-off", help="build mode: why there is no shared cache (build.sh: a release build)")
     args = ap.parse_args()
     if args.game:
         if not args.romfs:
             ap.error("--game needs --romfs")
-        return build_tables(args.game, args.data, args.romfs, args.target)
+        return build_tables(args.game, args.data, args.romfs, args.target, args.cache_dir, args.cache_off)
     if not args.data_win:
         ap.error("give a data.win, or --game and --romfs")
     t0 = time.time()

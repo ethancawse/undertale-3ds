@@ -1,8 +1,8 @@
-// ofloader (change omegaflowey, GO 11-02; UNDERTALE only): the audio loader thread keeps the few files it reads
+// ofloader (UNDERTALE only): the audio loader thread keeps the few files it reads
 // sounds from (data.win, adpcm-sfx.dtsp) open, instead of closing one and opening the other each time a request's
 // file differs from the last. On the SD card an open is a lookup in the game folder's directory, and the console's FS
-// serves it ahead of a read the game thread issued at the same moment: on the o2DS (11-01 on) each such reopen of
-// adpcm-sfx.dtsp took 64 ms and held the game thread's read for as long (docs/3ds-hardware.md, "o2DS card, 11-01").
+// serves it ahead of a read the game thread issued at the same moment: on the Old 2DS each such reopen of
+// adpcm-sfx.dtsp took 64 ms and held the game thread's read for as long (docs/3ds-hardware.md).
 // ctr_audio_system.c's loader (loaderThreadMain) and flowend's decode-time reads (__wrap_CtrDecoder_read) call these
 // in place of open and close (ctr_audio_system.h's CTR_LOADER_* names), so their code keeps its size and only the
 // call targets change. Everything here runs on the loader thread.
@@ -23,7 +23,7 @@
 #include "ctr_open_files.h"
 #include "log.h"
 
-// dofl (change titancpu, GO 11-03, docs/perf/sd-open-design.md B1): DELTARUNE runs the same code. Its loader reads
+// dofl (docs/perf/sd-open-design.md): DELTARUNE runs the same code. Its loader reads
 // sounds from data.win and the chapter's audiogroup in turn, and reopened each about 7-10 times a Flowery minute
 // (~32 ms an open on the console, a main-thread read queued behind it). Its code, constants and statics go in their
 // own sections, appended after flowerhw stfix (late_reserve.ld), so nothing before them moves; UNDERTALE's stay where they
@@ -98,7 +98,7 @@ static OL_CODE void olInit(void) {
 }
 
 #ifdef OL_ADOPT
-// DELTARUNE (c26rev R150 F1): retires an ended loader's cache, on a thread that knows the loader is gone (its join, or
+// DELTARUNE: retires an ended loader's cache, on a thread that knows the loader is gone (its join, or
 // the next loader). The wake has no event; the keeper is removed under the open-files lock, so no shed or wake is asked
 // of it again and a later thread given the old Thread's allocation never matches it. Every kept file is closed except
 // the one the loader held: its own last close (loaderThreadMain's end, newlib's close) ended that descriptor already,
@@ -220,11 +220,11 @@ OL_CODE void CtrOfLoader_wait(LightEvent* event) {
 }
 
 #ifdef OL_ADOPT
-// DELTARUNE (c26rev R150 F1): stopLoaderThread's join. Once the loader has ended (joined, so nothing can be reading
+// DELTARUNE: stopLoaderThread's join. Once the loader has ended (joined, so nothing can be reading
 // its files), the thread that stops it retires the cache (olRetire), so a chapter whose loader never starts keeps no
 // file or keeper of the last one's. A failed join retires nothing: the loader may still run.
 OL_CODE Result CtrOfLoader_join(Thread thread, u64 timeoutNs) {
-    Result rc = threadJoin(thread, timeoutNs);
+    Result rc = CtrAudio_exitJoin(thread, timeoutNs);
     if (R_SUCCEEDED(rc) && ol.ready) olRetire();
     return rc;
 }

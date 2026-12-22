@@ -13,20 +13,80 @@
 
 #include "audio_system.h"
 #include "ctr_audio_decoder.h"
+#include "ctr_exit.h"
 #include "ctr_log.h"
 #include "ctr_notice.h"
 #include "ctr_watchdog.h"
 #include "data_win.h"
 #include "gettime.h"
 #include "log.h"
+#include "silentaudit.h"
+#ifdef CTRPORT_FALLSCAN
+#include "ctr_fallback.h"
+#endif
 #include "stb_ds.h"
 #include "utils.h"
 #include "ctr_audio_utaudio.h" // utaudio: late code at the end of this file
+#if defined(ENABLE_WAD16) && defined(CTRPORT_HAVE_TREMOR)
+#if !defined(CTRPORT_SANS_MUSIC_FROZEN)
+#define CTR_SANS_MUSIC_HOOKS
+void CtrSansMusic_publish(LightLock* lock);
+#undef GOM_PUBLISH
+#define GOM_PUBLISH(lock) CtrSansMusic_publish(lock)
+bool CtrSansMusic_streamReadAhead(CtrDecoder* decoder);
+#define STREAM_READ_AHEAD CtrSansMusic_streamReadAhead
+#endif
+#if defined(CTR_SANS_MUSIC_HOOKS) || defined(CTRPORT_SANS_MUSIC_BODY)
+#define CTR_SANS_MUSIC_STATE
+#endif
+#endif
+#ifndef STREAM_READ_AHEAD
+#define STREAM_READ_AHEAD CtrDecoder_startReadAhead
+#endif
 #ifdef ENABLE_WAD16
 static Thread packopenThreadCreate(ThreadFunc, void*, size_t, int, int, bool);
 static void packopenPrime(CtrAudioSystem*, const char*);
 #endif
-#line 24
+// musiclate: a stream start's log line gives its time after the game's play call (UNDERTALE): the earliest of
+// the stream's request, the voice's first wait for a stream context (pendSince) and, for a play that waited for its
+// sound's source (SOURCE_PENDING), the first audio update that saw it pending (the play's frame or the next). The
+// opener takes the figure under the stream's lock before it publishes CTX_PLAYING. The ticks live in arrays of their
+// own (before openStream), so the audio object keeps the layout the boost contract pins; each use sits on an existing
+// line, so DELTARUNE's preprocessed file and every later __LINE__ are as before. The opener thread runs on the audio
+// core (core 1 on Old), whose system tick is not kept equal to the game core's: a start read a little before its
+// play's tick logs 0 ms (the unsigned difference would print about 6.9e13 ms).
+#ifdef ENABLE_WAD16
+#define PLAYTICK_STREAM(ca, s, v) musiclateStart((ca), (s), (v))
+#define PLAYTICK_SEEN(ca, vi) musiclateSeen((ca), (vi))
+#define PLAYTICK_SNAP(ca, s) ({ u64 snapNow_ = svcGetSystemTick(), snapAt_ = musiclateStreamTick[(s) - (ca)->streams]; \
+    musiclateStreamMs[(s) - (ca)->streams] = snapNow_ > snapAt_ ? TICKS_TO_MS(snapNow_ - snapAt_) : 0.0; })
+#define PLAYTICK_FMT ", %.1f ms after its play"
+#define PLAYTICK_ARG(ca, s) , musiclateStreamMs[(s) - (ca)->streams]
+#else
+#define PLAYTICK_STREAM(ca, s, v) ((void) 0)
+#define PLAYTICK_SEEN(ca, vi) ((void) 0)
+#define PLAYTICK_SNAP(ca, s) ((void) 0)
+#define PLAYTICK_FMT ""
+#define PLAYTICK_ARG(ca, s)
+#endif
+#if defined(ENABLE_WAD16) && defined(CTRPORT_HAVE_TREMOR) && defined(CTRPORT_TARGET_O3DS) && defined(CTRPORT_FIGHTLOAD) && !defined(CTR_AUDIO_PCM_HASH)
+#define FLOWHITCH_MEMSPARE 1
+static void memspareStamp(CtrAudioSystem* ca, int ctx, int32_t sound);
+static void memspareClose(CtrDecoder* dec);
+static int32_t memspareRead(CtrDecoder* dec, int16_t* out, uint32_t maxFrames);
+static void memspareRoom(bool active);
+static bool memspareRoomActive(void);
+#define MEMSPARE_STAMP(ca, ctx, sound) memspareStamp(ca, ctx, sound)
+#define MEMSPARE_CLOSE(dec) memspareClose(dec)
+#define MEMSPARE_ROOM(active) memspareRoom(active)
+#define MEMSPARE_ACTIVE() memspareRoomActive()
+#else
+#define FLOWHITCH_MEMSPARE 0
+#define MEMSPARE_STAMP(ca, ctx, sound) ((void) 0)
+#define MEMSPARE_CLOSE(dec) ((void) 0)
+#define MEMSPARE_ROOM(active) ((void) 0)
+#define MEMSPARE_ACTIVE() false
+#endif
 
 // ===[ Limits ]===
 
@@ -63,8 +123,8 @@ static void packopenPrime(CtrAudioSystem*, const char*);
 // held at most 1.7 MB.
 #define SFX_SHED_KEEP_BYTES (2u * 1024u * 1024u)
 #define SFX_SHED_RECENT_MS 10000.0
-
-#define DECODE_STACK_SIZE (128 * 1024)
+#include "z_memreclaim.h" // MEMRECLAIM_SMALL_STACKS (UNDERTALE Old: the stacks below, sized from stackpeak rows)
+#define DECODE_STACK_SIZE (MEMRECLAIM_SMALL_STACKS ? 24 * 1024 : 128 * 1024)
 #define DECODE_IDLE_TIMEOUT_NS (100LL * 1000 * 1000)
 // Old 3DS: the share of the system core the decode thread may use there
 // (the loader and read-ahead threads share it). In Azahar's Old 3DS, one
@@ -83,7 +143,7 @@ static void packopenPrime(CtrAudioSystem*, const char*);
 // Embedded sounds being read by the loader thread at once.
 #define LOAD_SLOTS 16
 // The loader also decodes Vorbis (see PrepJob).
-#define LOADER_STACK_SIZE (64 * 1024)
+#define LOADER_STACK_SIZE (MEMRECLAIM_SMALL_STACKS ? 16 * 1024 : 64 * 1024)
 // Short compressed sounds (and external files) up to this size once decoded
 // are decoded into the SFX cache on the loader thread instead of being
 // streamed: opening a stream costs tens of ms of decode thread time on every
@@ -173,6 +233,10 @@ typedef struct {
     double seekSeconds;
     bool opened; // channel configured and owned by this stream
     bool failed;
+#if defined(ENABLE_WAD16) && defined(CTRPORT_HAVE_TREMOR)
+    bool spatial;
+    bool pairLayer; // atomic filter only; the request and layer state need the lock
+#endif
     uint32_t sampleRate;
     uint32_t channels;
     uint64_t totalFrames;
@@ -230,10 +294,14 @@ typedef struct {
     int32_t soundIndex;
     char* path; // external file (owned), or NULL for an AUDO blob
     const uint8_t* mem; // AUDO blob; stays loaded while the job runs
-    uint32_t memSize;
+    union {
+        uint32_t memSize; // AUDO blob
+        uint32_t planFloorBytes; // external file: zero for a demand decode
+    };
 
     bool ok; // DONE: pcm holds `frames` frames
     bool stream; // DONE: play it as a stream instead
+    uint16_t reservedKiB; // game thread's allocation, unchanged while the loader decodes
     uint32_t channels;
     uint32_t sampleRate;
     uint32_t frames;
@@ -273,7 +341,8 @@ typedef struct {
     uint32_t serial;
     bool loop;
     bool paused;
-
+    bool ownGainSet; // cleared when binding a new voice, not when re-keying a live tail
+    bool menuCue; // in the padding before gain; reset with the rest of the voice on every claim
     float gain;
     float fadeStart, fadeTarget, fadeRemaining, fadeTotal;
     float pitch;
@@ -372,7 +441,7 @@ struct CtrAudioSystem {
     float* soundLengths; // per SOND index, < 0 until known; UT future offsets follow
     bool* warned; // per SOND index: unsupported format already reported
     uint8_t* soundForms; // per SOND index, SoundForm
-    bool* noBackgroundRead; // per SOND index: a background read failed, read it directly
+    SA_PICK(uint8_t, bool)* noBackgroundRead; // per SOND index: a background read failed, read it directly
 
     StreamEntry streamEntries[MAX_STREAM_ENTRIES]; int32_t* lcStop; // lcstop's (UNDERTALE): in the hole before streams
     StreamContext streams[STREAM_CONTEXTS];
@@ -393,6 +462,9 @@ struct CtrAudioSystem {
 
     // Decode and opener thread statistics (statsLock).
     LightLock statsLock;
+#ifdef CTR_SANS_MUSIC_STATE
+    struct SansMusicState* sansMusic; // the existing alignment slot before threadBusyTicks
+#endif
     u64 threadBusyTicks;
     u64 threadDecodeTicks;
     double threadDecodedSeconds;
@@ -415,16 +487,18 @@ struct CtrAudioSystem {
 #ifdef CTRPORT_AUDIOBOOST
     void* audioBoostState; // existing alignment hole, Old only
 #endif
-#line 409
     LoadRequest loads[LOAD_SLOTS];
     PrepJob preps[PREP_SLOTS]; // loadLock, like loads
     LightLock loadLock;
     LightEvent loadEvent;
     Thread loader;
     volatile bool loaderQuit;
+#ifdef CTRPORT_MUSAHEAD
+    struct MusicAheadState* musicAhead; // alignment hole before frameTicks
+#endif
 
     // Game thread statistics.
-    u64 frameTicks; // audio work since the last update() returned; the [audio] "game ms/frame" figure. From stage 75zk (sndcut) UNDERTALE's stops and deferred burst plays are not in it
+    u64 frameTicks; // audio work since the last update() returned; the [audio] "game ms/frame" figure. UNDERTALE's stops and deferred burst plays (sndcut) are not in it
     u64 windowTicks, windowMaxFrameTicks;
     u64 windowLoadTicks;
     u64 windowStart;
@@ -447,7 +521,18 @@ void audparClearVoice(Voice* v, CtrAudioSystem* ca, int32_t soundIndex);
 float audparGetTrackPosition(AudioSystem* audio, int32_t soundOrInstance);
 void audparSetTrackPosition(AudioSystem* audio, int32_t soundOrInstance, float positionSeconds);
 #endif
-#line 434
+#if defined(ENABLE_WAD16) && defined(CTRPORT_HAVE_TREMOR)
+void CtrAudioSystem_roomAheadShutdown(CtrAudioSystem* ca);
+void CtrAudioSystem_roomAheadPoll(CtrAudioSystem* ca, const char* playing);
+static bool roomAheadFailed(CtrAudioSystem* ca, const char* stage);
+#endif
+#ifdef CTRPORT_MUSAHEAD
+__attribute__((noinline, noipa)) static int CtrMusicAhead_battle(CtrAudioSystem* ca);
+__attribute__((noinline, noipa)) static void CtrMusicAhead_note(const char* state);
+void CtrMusicAhead_shutdown(void);
+#else
+#define CtrMusicAhead_shutdown CtrReadAhead_shutdown
+#endif
 
 // ===[ Small helpers ]===
 
@@ -508,7 +593,6 @@ static void msglockFinal(CtrAudioSystem* ca);
 #define MSGLOCK_FINAL drainMessages
 #define MSGLOCK_KEEP
 #endif
-#line 497
 MSGLOCK_KEEP static void drainMessages(CtrAudioSystem* ca) {
     for (;;) {
         char line[MESSAGE_LENGTH];
@@ -632,7 +716,7 @@ static void loadAudoBlob(DataWin* group, uint32_t audioFile) {
             bool ok = lseek(fd, start, SEEK_SET) == start;
             uint32_t done = 0;
             while (ok && done < total) {
-                ssize_t n = read(fd, data + done, total - done);
+                ssize_t n = SA_PICK(Sa_audioRead, read)(fd, data + done, total - done);
                 if (n <= 0) ok = false;
                 else done += (uint32_t) n;
             }
@@ -653,6 +737,24 @@ static void loadAudoBlob(DataWin* group, uint32_t audioFile) {
     }
     DataWin_loadAudoIfNeeded(group, audioFile);
 }
+
+#ifdef SA_ENABLED
+// Only the direct-demand branch gets here. The underlying reader handles both
+// descriptor and stdio reads, including retries and failed physical requests.
+static __attribute__((noipa, section(".text_silentaudit_sound"))) void saReadDirect(CtrAudioSystem* ca, int32_t id) {
+    const Sound* sound = &ca->base.audioGroups[0]->sond.sounds[id];
+    DataWin* group = ca->base.audioGroups[sound->audioGroup];  // validated by audoEntryFor
+    uint32_t file = (uint32_t)sound->audioFile;
+    unsigned cause = ca->noBackgroundRead[id];
+    if (!cause && ca->loader && ca->groupPaths && group->lazyLoadFile && !group->mappedFile &&
+        sound->audioGroup >= 0 && sound->audioGroup < (int32_t)arrlen(ca->groupPaths) &&
+        ca->groupPaths[sound->audioGroup] && group->audo.entries[file].present &&
+        group->audo.entries[file].dataSize) cause = 3;
+    unsigned saved = Sa_soundScope(cause);
+    loadAudoBlob(group, file);
+    Sa_soundRestore(saved);
+}
+#endif
 
 // The blob of an AUDO entry can be dropped once decoded only when the group
 // reads AUDO lazily from its file (then DataWin_loadAudoIfNeeded reloads it).
@@ -758,11 +860,41 @@ static void seekStream(CtrAudioSystem* ca, StreamContext* s, double seekSeconds,
 // open is done here too, so the decode thread gets a stream ready to fill.
 // Returns true if it tried to open one.
 #ifdef ENABLE_WAD16
-// Retain the release entry slot; only the failed-open policy changes in late text.
-#define openStream upd1AudioOpen
-__attribute__((noinline, noipa, used, section(".text.late.upd1")))
+// musiclate: the play time of the stream each context started (game thread, under the stream's lock at its request),
+// the opener's figure from it (taken under that lock before the stream plays), and the first sight of each voice's
+// play pending in an audio update (game thread; the voice serial tells a new play from the slot's last one).
+static u64 musiclateStreamTick[STREAM_CONTEXTS];
+static double musiclateStreamMs[STREAM_CONTEXTS];
+static uint32_t musiclateSeenSerial[VOICE_COUNT];
+static u64 musiclateSeenTick[VOICE_COUNT];
+__attribute__((noinline)) static void musiclateSeen(CtrAudioSystem* ca, int vi) {
+    if (musiclateSeenSerial[vi] == ca->voices[vi].serial + 1u) return;
+    musiclateSeenSerial[vi] = ca->voices[vi].serial + 1u;
+    musiclateSeenTick[vi] = svcGetSystemTick();
+}
+__attribute__((noinline)) static void musiclateStart(CtrAudioSystem* ca, StreamContext* s, const Voice* v) {
+    int vi = (int) (v - ca->voices);
+    u64 t = svcGetSystemTick();
+    if (v->pendSince != 0 && v->pendSince < t) t = v->pendSince;
+    if (musiclateSeenSerial[vi] == v->serial + 1u && musiclateSeenTick[vi] < t) t = musiclateSeenTick[vi];
+    musiclateStreamTick[s - ca->streams] = t;
+}
 #endif
-#line 737
+#ifdef ENABLE_WAD16
+__attribute__((noinline, noipa, used, optimize("Os"), section(".text_gomusic")))
+static void gomOpening(CtrAudioSystem* ca, StreamContext* s);
+#ifdef CTRPORT_HAVE_TREMOR
+static bool loadclassLayer(const char* name);
+static void loadclassOpening(CtrAudioSystem* ca, StreamContext* s);
+static void loadclassAdvanceClock(StreamContext* s, Voice* v, double advance);
+#define GOM_OPENING(ca, s) loadclassOpening(ca, s)
+#else
+#define GOM_OPENING(ca, s) gomOpening(ca, s)
+#endif
+__attribute__((noinline, noipa, used, section(".text.late.upd1")))
+#else
+#define GOM_OPENING(ca, s) ((void) 0)
+#endif
 static bool openStream(CtrAudioSystem* ca, StreamContext* s) {
     LightLock_Lock(&s->lock);
     bool requested = s->state == CTX_OPEN_REQUESTED;
@@ -779,7 +911,7 @@ static bool openStream(CtrAudioSystem* ca, StreamContext* s) {
     bool ok = s->path != NULL ? CtrDecoder_openFile(&s->decoder, s->path) : CtrDecoder_openMemory(&s->decoder, s->memData, s->memSize);
     u64 openTicks = svcGetSystemTick() - t0;
     double openMs = TICKS_TO_MS(openTicks);
-    bool readAhead = ok && s->path != NULL && CtrDecoder_startReadAhead(&s->decoder);
+    bool readAhead = ok && s->path != NULL && STREAM_READ_AHEAD(&s->decoder);
 
     // A position set before the stream opened.
     double seekSeconds = 0.0;
@@ -817,7 +949,7 @@ static bool openStream(CtrAudioSystem* ca, StreamContext* s) {
         ndspChnSetFormat(ch, s->channels == 2 ? NDSP_FORMAT_STEREO_PCM16 : NDSP_FORMAT_MONO_PCM16);
         ndspChnSetRate(ch, (float) s->sampleRate * clampPitch(s->pitch));
         ndspChnSetMix(ch, s->mix);
-        ndspChnSetPaused(ch, s->paused);
+        GOM_OPENING(ca, s); ndspChnSetPaused(ch, s->paused);
         for (int i = 0; i < STREAM_BUFFERS; i++) s->bufs[i].wb.status = NDSP_WBUF_FREE;
         s->nextBuf = 0;
         s->fillFrames = 0;
@@ -825,7 +957,7 @@ static bool openStream(CtrAudioSystem* ca, StreamContext* s) {
         s->everQueued = false;
         s->starved = false;
         s->opened = true;
-        s->state = CTX_PLAYING;
+        PLAYTICK_SNAP(ca, s); s->state = CTX_PLAYING;
     } else if (!ok) {
         s->failed = true;
     }
@@ -855,27 +987,15 @@ static bool openStream(CtrAudioSystem* ca, StreamContext* s) {
         finishStream(s);
         return true;
     }
-    postMessage(ca, "Audio: stream '%s' started: %lu Hz, %lu ch, %.1f s, opened in %.1f ms%s%s\n", s->name,
+    postMessage(ca, "Audio: stream '%s' started: %lu Hz, %lu ch, %.1f s, opened in %.1f ms" PLAYTICK_FMT "%s%s\n", s->name,
                 (unsigned long) s->sampleRate, (unsigned long) s->channels,
-                s->sampleRate > 0 ? (double) s->totalFrames / s->sampleRate : 0.0, openMs,
+                s->sampleRate > 0 ? (double) s->totalFrames / s->sampleRate : 0.0, openMs PLAYTICK_ARG(ca, s),
                 s->path == NULL ? "" : readAhead ? ", read ahead" : ", read directly (no free ring)",
                 doSeek ? ", seeked" : "");
     LightEvent_Signal(&ca->event);
     return true;
 }
 
-#ifdef ENABLE_WAD16
-#undef openStream
-#if defined(__arm__)
-__attribute__((naked, noinline, used, section(".text.openStream")))
-static bool openStream(CtrAudioSystem* ca __attribute__((unused)), StreamContext* s __attribute__((unused))) {
-    __asm__("b upd1AudioOpen\n.space 1632");
-}
-#else
-static bool openStream(CtrAudioSystem* ca, StreamContext* s) { return upd1AudioOpen(ca, s); }
-#endif
-#endif
-#line 835
 
 // Tops up one playing stream and finishes it once it has played out or was
 // stopped. Opening is the opener thread's (openStream).
@@ -896,7 +1016,6 @@ MM_CODE static bool mmSfxPlanned(int32_t);
 MM_CODE static int apAdmit(int32_t, uint32_t, uint32_t);
 MM_CODE static int apQueue(int32_t, uint32_t, uint32_t);
 #endif
-#line 827
 __attribute__((noinline, noipa, optimize("Os"), section(".text.audofix_late"))) static void audofixSeekClear(StreamContext* s); static void serviceStream(CtrAudioSystem* ca, StreamContext* s, DecodeStats* stats) {
 #ifdef CTRPORT_ADPCM_MUSIC
     mmServiceLock(&s->lock);
@@ -910,7 +1029,6 @@ __attribute__((noinline, noipa, optimize("Os"), section(".text.audofix_late"))) 
 #else
     LightLock_Unlock(&s->lock);
 #endif
-#line 832
     if (state != CTX_PLAYING && state != CTX_DRAINING) return;
     if (stop) {
 #ifdef CTR_AUDIO_PCM_HASH
@@ -990,7 +1108,7 @@ __attribute__((noinline, noipa, optimize("Os"), section(".text.audofix_late"))) 
 
             if (s->fillFrames == STREAM_BUFFER_FRAMES || (s->eof && s->fillFrames > 0)) {
                 uint32_t bytes = s->fillFrames * s->channels * sizeof(int16_t);
-                DSP_FlushDataCache(b->pcm, bytes);
+                gunFlushLink(b->pcm, bytes);
                 b->wb.data_pcm16 = b->pcm;
                 b->wb.nsamples = s->fillFrames;
                 b->wb.looping = false;
@@ -1053,8 +1171,10 @@ static void rampStep(CtrAudioSystem* ca);
 #if defined(ENABLE_WAD16)
 #define LightEvent_WaitTimeout lmDecodeWait
 #endif
-#line 971
 static void decodeThreadMain(void* arg) {
+#ifdef CTRPORT_FALLSCAN
+    if (CtrFallback_currentCore() == 0) CtrFallback_note(CTR_FALLBACK_AUDIO_DECODE_GAMECORE);
+#endif
     CtrAudioSystem* ca = (CtrAudioSystem*) arg;
     CtrWatchdog_nameThread("audio decode");
     u64 lastPassStart = svcGetSystemTick();
@@ -1091,7 +1211,6 @@ static void decodeThreadMain(void* arg) {
 }
 
 #undef LightEvent_WaitTimeout
-#line 1007
 static void openerThreadMain(void* arg) {
     CtrAudioSystem* ca = (CtrAudioSystem*) arg;
     CtrWatchdog_nameThread("audio open");
@@ -1116,7 +1235,6 @@ static void ndspFrameCallback(void* data) {
 #if defined(ENABLE_WAD16) && defined(CTR_AUDIO_PCM_HASH)
     latSample((CtrAudioSystem*) data);
 #endif
-#line 1028
     LightEvent_Signal(&((CtrAudioSystem*) data)->event);
 }
 
@@ -1172,7 +1290,14 @@ static PrepState runPrepProbe(PrepJob* job) {
 }
 
 // Loader thread: decodes the whole sound into the buffer the game thread gave.
-// A failure here falls back to streaming, which reports its own errors.
+// Only the whole sound is cached: the decoder gives exactly its own length, which
+// the buffer (sized from the probe) holds, then ends (a read of 0, into a scratch
+// frame outside the buffer), and stood nothing in for lost data on the way
+// (dec.concealed). Its length can be shorter than the probe's (a Vorbis stream
+// whose first granule isn't 0). A read error, an end before that length (a card
+// read that fails ends the source early), more frames than that length, hidden
+// lost data, or a length the decoder doesn't know leaves the sound to stream,
+// which plays as it always has.
 static void runPrepDecode(CtrAudioSystem* ca, PrepJob* job) {
     u64 start = svcGetSystemTick();
     job->ok = false;
@@ -1181,18 +1306,25 @@ static void runPrepDecode(CtrAudioSystem* ca, PrepJob* job) {
     CtrDecoder dec;
     bool opened = job->path != NULL ? CtrDecoder_openFile(&dec, job->path) : CtrDecoder_openMemory(&dec, job->mem, job->memSize);
     uint32_t done = 0;
-    if (opened && dec.channels == job->channels) {
+    bool whole = false;
+    if (opened && dec.channels == job->channels && dec.totalFrames > 0 && dec.totalFrames <= job->frames) {
+        uint32_t want = (uint32_t) dec.totalFrames;
         int16_t* out = (int16_t*) job->pcm;
-        while (done < job->frames && !ca->loaderQuit) {
-            int32_t got = CtrDecoder_read(&dec, out + done * job->channels, job->frames - done);
-            if (0 >= got) break;
-            done += (uint32_t) got;
+        int32_t got = 1;
+        while (!ca->loaderQuit && done < want && got > 0) {
+            got = CtrDecoder_read(&dec, out + done * job->channels, want - done);
+            if (got > 0) done += (uint32_t) got;
         }
-        job->sampleRate = dec.sampleRate;
+        if (done == want && got > 0 && !ca->loaderQuit) {
+            int16_t past[2]; // the read after its length must find the end
+            got = CtrDecoder_read(&dec, past, 1);
+        }
+        whole = done == want && got == 0 && !dec.concealed;
     }
     if (opened) CtrDecoder_close(&dec);
-    if (done > 0 && !ca->loaderQuit) {
+    if (whole && !ca->loaderQuit) {
         job->frames = done;
+        job->sampleRate = dec.sampleRate;
         DSP_FlushDataCache(job->pcm, done * job->channels * sizeof(int16_t));
         job->ok = true;
         job->stream = false;
@@ -1282,8 +1414,20 @@ static bool startLoaderThread(CtrAudioSystem* ca) {
 #else
     ca->loader = threadCreate(loaderThreadMain, ca, LOADER_STACK_SIZE, priority, ca->threadCore == 0 ? -2 : ca->threadCore, false);
 #endif
-#line 1189
     return ca->loader != NULL;
+}
+
+__attribute__((noipa, section(".text_exitsafe_exit"))) void CtrAudio_stalledShutdown(void) {
+    for (int ch = 0; ch < VOICE_COUNT; ch++) ndspChnReset(ch);
+    ndspExit();
+    CtrExit_stalledRead();
+}
+
+__attribute__((noipa, section(".text_exitsafe_exit"))) Result CtrAudio_exitJoin(Thread thread, u64 timeout) {
+    if (!__atomic_load_n(&CtrExit_started, __ATOMIC_ACQUIRE)) return threadJoin(thread, timeout);
+    Result result = threadJoin(thread, 2000000000ULL);
+    if (result != 0) CtrAudio_stalledShutdown();
+    return result;
 }
 
 static void stopLoaderThread(CtrAudioSystem* ca) {
@@ -1312,7 +1456,6 @@ static void stopLoaderThread(CtrAudioSystem* ca) {
 #ifdef CTRPORT_PACER_ARENA // E1b: static, as a global here GCC put two existing late functions in another order
 static void CtrArena_loadSignal(LightEvent* ev); // (flowendPlaySound, CtrAudioSystem_chainFlowburst): check_layout
 #endif
-#line 1254
 static bool requestLoad(CtrAudioSystem* ca, int32_t soundIndex, int32_t groupIndex, DataWin* group, const AudioEntry* entry) {
     if (ca->loader == NULL || groupIndex < 0 || groupIndex >= (int32_t) arrlen(ca->groupPaths) || ca->groupPaths[groupIndex] == NULL) return false;
     if (group->lazyLoadFile == NULL || group->mappedFile != NULL || !entry->present || entry->dataSize == 0) return false;
@@ -1346,7 +1489,6 @@ static bool requestLoad(CtrAudioSystem* ca, int32_t soundIndex, int32_t groupInd
 #else
     LightEvent_Signal(&ca->loadEvent);
 #endif
-#line 1283
     return true;
 }
 
@@ -1411,6 +1553,7 @@ static bool requestPrepare(CtrAudioSystem* ca, int32_t soundIndex, char* path, c
         job->soundIndex = soundIndex;
         job->path = path;
         job->mem = mem;
+        // For an external path the blob size is unused; a planned request supplies its floor instead.
         job->memSize = memSize;
         job->state = PREP_PROBE;
     }
@@ -1503,7 +1646,6 @@ uint32_t CtrAudioSystem_shedSfx(uint32_t bytes) {
 }
 
 #include "ctr_sfxcopy.inc" // sfxcopy: sfxIsDualMono, sfxCopyPcm (late code)
-#line 1412 // sfxcopy: main's numbering (the __LINE__ trap)
 // Copies a PCM WAV into linear memory in the format NDSP plays. Stereo files
 // whose channels are identical are stored as mono. False if the WAV is empty
 // or (with *outOfMemory set) no linear block that size is free.
@@ -1526,7 +1668,6 @@ static bool buildSfx(CtrAudioSystem* ca, CachedSfx* c, const CtrDecoder* wav, co
     }
 
     sfxCopyPcm(pcm, src, frames, bytesPerSample, dualMono, bytes);
-#line 1448 // sfxcopy: main's numbering (the __LINE__ trap)
     DSP_FlushDataCache(pcm, bytes);
 
     c->pcm = pcm;
@@ -1559,20 +1700,67 @@ static bool blobStreaming(CtrAudioSystem* ca, const uint8_t* data) {
     return streaming;
 }
 
+#ifdef ENABLE_WAD16
+static bool plannedDecodeFits(CtrAudioSystem* ca, uint32_t bytes, uint32_t floorBytes);
+static uint8_t* plannedDecodeAlloc(CtrAudioSystem* ca, uint32_t bytes, uint32_t floorBytes);
+#endif
+#if defined(ENABLE_WAD16) && defined(CTRPORT_FIGHTLOAD)
+// Game-thread ownership of the lookahead's own-file jobs. The loader never recycles a prep slot.
+static uint32_t childPreps, childRetiredPreps;
+static bool childPrepClaimed(const CtrAudioSystem* ca, int32_t sound) {
+    for (int i = 0; i < VOICE_COUNT; i++) {
+        const Voice* voice = &ca->voices[i];
+        if ((voice->kind == VOICE_STREAM || voice->kind == VOICE_PENDING) && voice->soundIndex == sound) return true;
+    }
+    return false;
+}
+#endif
+
 // Moves the loader's sound decoding along: gives measured sounds a buffer
 // and installs finished ones in the cache. Game thread.
+#ifdef ENABLE_WAD16
+static void collectPrepsMasked(CtrAudioSystem* ca, uint32_t mask) {
+#else
 static void collectPreps(CtrAudioSystem* ca) {
+#endif
     for (int i = 0; i < PREP_SLOTS; i++) {
+#ifdef ENABLE_WAD16
+        if ((mask & (1u << i)) == 0) continue;
+#endif
         PrepJob* job = &ca->preps[i];
         LightLock_Lock(&ca->loadLock);
         PrepState state = job->state;
         LightLock_Unlock(&ca->loadLock);
+#ifdef ENABLE_WAD16
+        if (state != PREP_MEASURED && state != PREP_DONE) continue;
+        bool planned = job->path != NULL && job->planFloorBytes != 0;
+#ifdef CTRPORT_FIGHTLOAD
+        uint32_t bit = 1u << i;
+        if ((childRetiredPreps & bit) && !childPrepClaimed(ca, job->soundIndex)) {
+            if (job->pcm != NULL) linearFree(job->pcm);
+            job->pcm = NULL;
+            goto release;
+        }
+#endif
+#endif
         if (state == PREP_MEASURED) {
             uint32_t bytes = job->frames * job->channels * (uint32_t) sizeof(int16_t);
-            evictSfx(ca, bytes, false);
-            uint8_t* pcm = (uint8_t*) linearAlloc(bytes);
-            while (pcm == NULL && evictSfx(ca, bytes, true)) pcm = (uint8_t*) linearAlloc(bytes);
+            uint8_t* pcm;
+#ifdef ENABLE_WAD16
+            if (planned) {
+                pcm = plannedDecodeAlloc(ca, bytes, job->planFloorBytes);
+                if (pcm == NULL) goto release; // speculative refusal is not FORM_STREAMED
+            } else
+#endif
+            {
+                evictSfx(ca, bytes, false);
+                pcm = (uint8_t*) linearAlloc(bytes);
+                while (pcm == NULL && evictSfx(ca, bytes, true)) pcm = (uint8_t*) linearAlloc(bytes);
+            }
             job->pcm = pcm;
+#ifdef ENABLE_WAD16
+            job->reservedKiB = pcm != NULL ? (bytes + 1023u) / 1024u : 0;
+#endif
             LightLock_Lock(&ca->loadLock);
             job->state = PREP_DECODE;
             LightLock_Unlock(&ca->loadLock);
@@ -1585,6 +1773,14 @@ static void collectPreps(CtrAudioSystem* ca) {
         const Sound* sound = &ca->base.audioGroups[0]->sond.sounds[si];
         if (job->ok) {
             CachedSfx* c = &ca->sfxCache[si];
+#ifdef ENABLE_WAD16
+            // Other plays or worker installs can have consumed the capacity after we allocated.
+            if (planned && c->pcm == NULL && !plannedDecodeFits(ca, 0, 0)) {
+                linearFree(job->pcm);
+                job->pcm = NULL;
+                goto release;
+            }
+#endif
             if (c->pcm == NULL) {
                 c->pcm = job->pcm;
                 c->bytes = job->frames * job->channels * (uint32_t) sizeof(int16_t);
@@ -1613,21 +1809,44 @@ static void collectPreps(CtrAudioSystem* ca) {
             if (entry != NULL && entry->data == job->mem && !blobStreaming(ca, entry->data)) releaseAudoBlob(group, entry);
         } else {
             // Too long, or the probe could not make sense of it: it plays as a
-            // stream, which reports a file it cannot open on every play.
-            if (job->pcm != NULL) linearFree(job->pcm);
+            // stream, which reports a file it cannot open on every play. With a
+            // buffer, the decode didn't give the whole sound (runPrepDecode).
+            if (job->pcm != NULL) {
+                logQuiet("Audio: '%s' did not decode whole into the cache (UNEXPECTED): it plays as a stream\n", sound->name);
+                linearFree(job->pcm);
+            }
             job->pcm = NULL;
+#if defined(ENABLE_WAD16) && defined(CTRPORT_FIGHTLOAD)
+            // A failed optional read is not a permanent playback decision for the destination room.
+            if ((childPreps & bit) && !childPrepClaimed(ca, si)) goto release;
+#endif
             ca->soundForms[si] = FORM_STREAMED;
             if (job->stream && job->sampleRate > 0 && job->frames > 0) {
                 ca->soundLengths[si] = (float) job->frames / (float) job->sampleRate;
             }
         }
+#ifdef ENABLE_WAD16
+release:
+#ifdef CTRPORT_FIGHTLOAD
+        childPreps &= ~(1u << i);
+        childRetiredPreps &= ~(1u << i);
+#endif
+#endif
         free(job->path);
         job->path = NULL;
         LightLock_Lock(&ca->loadLock);
+#ifdef ENABLE_WAD16
+        job->reservedKiB = 0;
+#endif
         job->state = PREP_FREE;
         LightLock_Unlock(&ca->loadLock);
     }
 }
+#ifdef ENABLE_WAD16
+static void collectPreps(CtrAudioSystem* ca) {
+    collectPrepsMasked(ca, UINT32_MAX);
+}
+#endif
 
 // ===[ Lengths ]===
 
@@ -1647,7 +1866,7 @@ static float streamEntryLength(CtrAudioSystem* ca, int32_t streamIndex) {
 // Length of a SOND asset in seconds, cached once known. Before a sound has
 // played this probes its headers on the game thread (for an external file an
 // open and two small reads; no decoder setup).
-__attribute__((noinline, noipa, optimize("Os"), section(".text.audofix_late"))) static void audofixReleaseBlob(CtrAudioSystem* ca, int32_t soundIndex, DataWin* group, AudioEntry* entry); static float soundLength(CtrAudioSystem* ca, int32_t soundIndex) { __asm__ volatile(".rept 30; nop; .endr"); // audofix F1: keeps the size (the release is a late call)
+__attribute__((noinline, noipa, optimize("Os"), section(".text.audofix_late"))) static void audofixReleaseBlob(CtrAudioSystem* ca, int32_t soundIndex, DataWin* group, AudioEntry* entry); static float soundLength(CtrAudioSystem* ca, int32_t soundIndex) {
     if (soundIndex >= AUDIO_STREAM_INDEX_BASE) return streamEntryLength(ca, soundIndex);
     if (soundIndex < 0 || (uint32_t) soundIndex >= ca->soundCount) return 0.0f;
     if (ca->soundLengths[soundIndex] >= 0.0f) return ca->soundLengths[soundIndex];
@@ -1670,9 +1889,9 @@ __attribute__((noinline, noipa, optimize("Os"), section(".text.audofix_late"))) 
             free(section);
         } else {
             loadAudoBlob(group, (uint32_t) sound->audioFile);
+            if (entry->data == NULL && entry->present && entry->dataSize > 0) return 0.0f; // not read now (memory, card): unknown, not 0 s; asked again
             if (entry->data != NULL) ok = CtrDecoder_probeMemory(entry->data, entry->dataSize, &info);
-            // Small WAVs are cached from a fresh read when they play; compressed or
-            // huge sounds play from the blob, so keep those.
+            // Small WAVs are cached from a fresh read when they play; compressed or huge sounds play from the blob, so keep those.
             bool smallWav = ok && info.kind == CTR_DECODER_WAV && info.totalFrames * info.channels * 2u <= SFX_CACHE_MAX_ENTRY_BYTES;
             if (smallWav) audofixReleaseBlob(ca, soundIndex, group, entry); // audofix F1: kept while a stream reads it (file end)
         }
@@ -1844,7 +2063,13 @@ static void stopStreamVoice(CtrAudioSystem* ca, Voice* v) {
     LightLock_Lock(&s->lock);
     if (s->state != CTX_DONE && !s->stopRequested) {
         s->stopRequested = true;
-        if (s->opened) ndspChnWaveBufClear(s->channel);
+        if (s->opened) {
+#ifdef ML_STOP_CLEAR
+            ML_STOP_CLEAR(s);
+#else
+            ndspChnWaveBufClear(s->channel);
+#endif
+        }
         s->opened = false;
         stopped = true;
     }
@@ -1945,7 +2170,7 @@ static int claimVoice(CtrAudioSystem* ca, int32_t priority) {
         }
     }
     if (victim < 0) return -1;
-    stopVoice(ca, victim);
+    AUDIOID_STEAL(ca, victim);
     return victim;
 }
 
@@ -1957,6 +2182,9 @@ static void streamApply(CtrAudioSystem* ca, Voice* v, const float mix[12], bool 
     memcpy(s->mix, mix, sizeof(s->mix));
     s->pitch = v->pitch;
     s->paused = paused;
+#if defined(ENABLE_WAD16) && defined(CTRPORT_HAVE_TREMOR)
+    s->spatial = v->spatial;
+#endif
     if (s->opened && !s->stopRequested) {
         ndspChnSetMix(s->channel, s->mix);
         ndspChnSetRate(s->channel, (float) s->sampleRate * clampPitch(s->pitch));
@@ -1975,11 +2203,14 @@ __attribute__((unused)) static int findFreeStreamContext(CtrAudioSystem* ca) { /
 
 #define CLAIM_WAIT (-2)
 
-// A free stream context, -1 if none can be had, or CLAIM_WAIT when one is on
-// its way out: the caller retries on a later frame rather than blocking the
-// game thread while the decode thread finishes whatever it is doing.
+// A free stream context, -1 if none can be had, or a wait code. The caller
+// retries on a later game update instead of blocking for the decode thread
+// (CLAIM_WAIT) or for a stopped stream's staged cut (ML_CUT_WAIT).
 __attribute__((noinline, noipa, optimize("Os"), section(".text.audofix_late"))) static int audofixFreeStreamContext(CtrAudioSystem* ca); static int claimStreamContext(CtrAudioSystem* ca, int32_t priority, int forVoice) {
-    int ctx = audofixFreeStreamContext(ca); ML_CLAIM(ca, ctx); // audofix S2 (file end; ML_CLAIM: musicloop, its nops: same size)
+    int ctx = audofixFreeStreamContext(ca); ML_CLAIM(ca, ctx); // audofix S2 and musicloop (file end)
+#ifdef ML_CUT_WAIT
+    if (ctx == ML_CUT_WAIT) return ctx; // an otherwise free context whose staged cut is not safe yet
+#endif
     if (ctx >= 0) return ctx;
 
     // All contexts busy. If none is already on its way out (stopped, waiting
@@ -1997,7 +2228,7 @@ __attribute__((noinline, noipa, optimize("Os"), section(".text.audofix_late"))) 
                 (v->priority == ca->voices[victim].priority && v->serial < ca->voices[victim].serial)) victim = i;
         }
         if (victim < 0) return -1;
-        stopVoice(ca, victim);
+        AUDIOID_STEAL(ca, victim);
     }
     LightEvent_Signal(&ca->event);
     return CLAIM_WAIT;
@@ -2011,10 +2242,14 @@ static void startStream(CtrAudioSystem* ca, int vi, int ctx, char* path, const u
     s->owner = vi;
     s->channel = vi;
     s->path = path;
-    s->memData = mem;
+    s->memData = mem; MEMSPARE_STAMP(ca, ctx, v->soundIndex);
     s->memSize = memSize;
     snprintf(s->name, sizeof(s->name), "%s", name);
-    s->loop = v->loop;
+#if defined(ENABLE_WAD16) && defined(CTRPORT_HAVE_TREMOR)
+    s->spatial = v->spatial;
+    __atomic_store_n(&s->pairLayer, loadclassLayer(s->name), __ATOMIC_RELAXED);
+#endif
+    s->loop = v->loop; PLAYTICK_STREAM(ca, s, v);
     memset(s->mix, 0, sizeof(s->mix));
     s->mix[0] = gain;
     s->mix[1] = gain;
@@ -2081,13 +2316,16 @@ static void shutdownAudio(CtrAudioSystem* ca) {
     if (ca->opener != NULL) {
         ca->openerQuit = true;
         LightEvent_Signal(&ca->openEvent);
-        threadJoin(ca->opener, U64_MAX);
+        CtrAudio_exitJoin(ca->opener, U64_MAX);
         threadFree(ca->opener);
         ca->opener = NULL;
     }
+#if defined(ENABLE_WAD16) && defined(CTRPORT_HAVE_TREMOR)
+    CtrAudioSystem_roomAheadShutdown(ca);
+#endif
     ca->quit = true;
     LightEvent_Signal(&ca->event);
-    threadJoin(ca->thread, U64_MAX);
+    CtrAudio_exitJoin(ca->thread, U64_MAX);
     threadFree(ca->thread);
     ca->thread = NULL;
 
@@ -2098,7 +2336,7 @@ static void shutdownAudio(CtrAudioSystem* ca) {
         s->path = NULL;
         s->state = CTX_FREE;
     }
-    CtrReadAhead_shutdown();
+    CtrMusicAhead_shutdown();
     for (int ch = 0; ch < VOICE_COUNT; ch++) ndspChnReset(ch);
     ndspExit();
     ca->ndspReady = false;
@@ -2213,14 +2451,12 @@ static void ctrInit(AudioSystem* audio, DataWin* dataWin, FileSystem* fileSystem
 #if defined(ENABLE_WAD16)
     ca->soundLengths = (float*) audparLengthStorage(allocCount * sizeof(float), __FILE__, 2131);
 #else
-#line 2131
     ca->soundLengths = (float*) safeMalloc(allocCount * sizeof(float));
 #endif
-#line 2132
     for (uint32_t i = 0; i < allocCount; i++) ca->soundLengths[i] = -1.0f;
     ca->warned = (bool*) safeCalloc(allocCount, sizeof(bool));
     ca->soundForms = (uint8_t*) safeCalloc(allocCount, sizeof(uint8_t));
-    ca->noBackgroundRead = (bool*) safeCalloc(allocCount, sizeof(bool));
+    ca->noBackgroundRead = (SA_PICK(uint8_t, bool)*) safeCalloc(allocCount, sizeof(bool));
     ca->initialized = true;
     ca->windowStart = svcGetSystemTick();
 
@@ -2276,7 +2512,12 @@ static void ctrDestroy(AudioSystem* audio) {
     CtrAudioSystem* ca = (CtrAudioSystem*) audio;
     shutdownAudio(ca);
     MSGLOCK_FINAL(ca); // includes any missing file reported during shutdown
-    if (gShutdownTarget == ca) gShutdownTarget = NULL;
+    if (gShutdownTarget == ca) {
+#if defined(ENABLE_WAD16) && defined(CTRPORT_FIGHTLOAD)
+        childPreps = childRetiredPreps = 0;
+#endif
+        gShutdownTarget = NULL;
+    }
 
     for (int i = 0; i < MAX_STREAM_ENTRIES; i++) free(ca->streamEntries[i].path);
     for (int32_t i = 0; i < (int32_t) arrlen(ca->groupPaths); i++) free(ca->groupPaths[i]);
@@ -2302,7 +2543,6 @@ AM_CODE static void amStatsUnlock(LightLock* lock);
 #define LightLock_Lock amStatsLock
 #define LightLock_Unlock amStatsUnlock
 #endif
-#line 2210
 static void logWindowStats(CtrAudioSystem* ca) {
     u64 now = svcGetSystemTick();
     double wallMs = TICKS_TO_MS(now - ca->windowStart);
@@ -2369,7 +2609,6 @@ static void logWindowStats(CtrAudioSystem* ca) {
 #undef LightLock_Lock
 #undef LightLock_Unlock
 #endif
-#line 2272
 static void ctrUpdate(AudioSystem* audio, float deltaTime) {
     CtrAudioSystem* ca = (CtrAudioSystem*) audio;
     u64 t0 = svcGetSystemTick();
@@ -2393,7 +2632,15 @@ static void ctrUpdate(AudioSystem* audio, float deltaTime) {
             }
             changed = true;
         }
-        if (!v->paused && !ca->suspended) v->clockSeconds += (double) deltaTime * clampPitch(v->pitch);
+        if (!v->paused && !ca->suspended) {
+            double advance = (double) deltaTime * clampPitch(v->pitch);
+#if defined(ENABLE_WAD16) && defined(CTRPORT_HAVE_TREMOR)
+            if (v->kind == VOICE_STREAM && __atomic_load_n(&ca->streams[v->ctx].pairLayer, __ATOMIC_RELAXED))
+                loadclassAdvanceClock(&ca->streams[v->ctx], v, advance);
+            else
+#endif
+                v->clockSeconds += advance;
+        }
         if (v->kind == VOICE_VIRTUAL) {
             if (!v->paused && !ca->suspended) v->virtualSeconds += (double) deltaTime * clampPitch(v->pitch);
         } else if (changed) {
@@ -2413,7 +2660,7 @@ static void ctrUpdate(AudioSystem* audio, float deltaTime) {
     ca->windowTicks += ca->frameTicks;
     if (ca->frameTicks > ca->windowMaxFrameTicks) ca->windowMaxFrameTicks = ca->frameTicks;
     ca->frameTicks = 0;
-    ca->windowFrames++;
+    ca->windowFrames++; MUSKEEP_FRAME();
     ca->windowSeconds += deltaTime;
     if (ca->windowSeconds >= STATS_INTERVAL_SECONDS) logWindowStats(ca);
 #ifdef CTR_AUDIO_SELFTEST
@@ -2558,7 +2805,7 @@ static SourceStatus resolveSoundSource(CtrAudioSystem* ca, int32_t soundIndex, V
         if (entry->data == NULL && !ca->noBackgroundRead[soundIndex] && requestLoad(ca, soundIndex, sound->audioGroup, group, entry)) {
             return SOURCE_PENDING;
         }
-        if (entry->data == NULL) loadAudoBlob(group, (uint32_t) sound->audioFile);
+        if (entry->data == NULL) SA_PICK(saReadDirect(ca, soundIndex), loadAudoBlob(group, (uint32_t) sound->audioFile));
         if (entry->data != NULL && CtrDecoder_sniff(entry->data, entry->dataSize) == CTR_DECODER_VORBIS) {
             return streamWhileCaching(ca, soundIndex, NULL, entry->data, entry->dataSize, src);
         }
@@ -2594,6 +2841,39 @@ static const char* voiceName(CtrAudioSystem* ca, const Voice* v) {
 static bool beginStreamVoice(CtrAudioSystem* ca, int vi, char* path, const uint8_t* mem, uint32_t memSize) {
     Voice* v = &ca->voices[vi];
     int ctx = claimStreamContext(ca, v->priority, vi);
+#ifdef ML_CUT_WAIT
+    // UNDERTALE: the voices in their one grace for a staged cut (game thread; a new wait drops the voice's bit).
+    _Static_assert(VOICE_COUNT <= 32, "mlWaitGrace holds one bit per voice");
+    static uint32_t mlWaitGrace __attribute__((section(".bss.musicloop_late")));
+    if (ctx == CLAIM_WAIT || ctx == ML_CUT_WAIT) {
+        u64 now = svcGetSystemTick();
+        uint32_t grace = 1u << vi;
+        if (!v->waitStream) {
+            v->kind = VOICE_PENDING;
+            v->waitStream = true;
+            v->pendPath = path;
+            v->pendMem = mem;
+            v->pendMemSize = memSize;
+            v->pendSince = now;
+            mlWaitGrace &= ~grace;
+            return true;
+        }
+        double elapsed = TICKS_TO_MS(now - v->pendSince);
+        if ((mlWaitGrace & grace) != 0) {
+            if (elapsed < ML_CUT_GRACE_MS) return true;
+        } else if (elapsed < STREAM_WAIT_MS) {
+            return true;
+        } else if (ctx == ML_CUT_WAIT) {
+            // Before the quarantine this retry could already have started. Give the staged cut one bounded grace
+            // period, starting at this retry (the wall clock might have kept going while HOME stopped callbacks).
+            mlWaitGrace |= grace;
+            v->pendSince = now;
+            return true;
+        }
+        logWarn("Audio: timed out waiting for a stream to stop\n");
+        ctx = -1;
+    }
+#else
     if (ctx == CLAIM_WAIT) {
         if (!v->waitStream) {
             v->kind = VOICE_PENDING;
@@ -2608,6 +2888,7 @@ static bool beginStreamVoice(CtrAudioSystem* ca, int vi, char* path, const uint8
         logWarn("Audio: timed out waiting for a stream to stop\n");
         ctx = -1;
     }
+#endif
     if (v->waitStream) {
         path = v->pendPath;
         mem = v->pendMem;
@@ -2657,6 +2938,7 @@ static void startPendingVoices(CtrAudioSystem* ca) {
     for (int vi = 0; vi < VOICE_COUNT; vi++) {
         Voice* v = &ca->voices[vi];
         if (v->kind != VOICE_PENDING) continue;
+        PLAYTICK_SEEN(ca, vi);
         if (v->waitStream) {
             beginStreamVoice(ca, vi, NULL, NULL, 0);
             continue;
@@ -2723,7 +3005,7 @@ static int32_t playSoundImpl(CtrAudioSystem* ca, int32_t soundIndex, int32_t pri
 
     int vi = claimVoice(ca, priority);
     if (vi < 0) {
-        free(src.path);
+        AUDIOID_REFUSED_FREE(src.path);
         return -1;
     }
     Voice* v = &ca->voices[vi];
@@ -2733,7 +3015,6 @@ static int32_t playSoundImpl(CtrAudioSystem* ca, int32_t soundIndex, int32_t pri
 #else
     memset(v, 0, sizeof(*v));
 #endif
-#line 2631
     v->instanceId = nextInstanceId(ca);
     v->soundIndex = soundIndex;
     v->priority = priority;
@@ -2746,11 +3027,9 @@ static int32_t playSoundImpl(CtrAudioSystem* ca, int32_t soundIndex, int32_t pri
 #if !defined(ENABLE_WAD16)
     v->ctx = -1;
 #endif
-#line 2641
 #if defined(ENABLE_WAD16) && defined(CTR_AUDIO_PCM_HASH)
     latRequest(ca, vi);
 #endif
-#line 2641
 
     if (!ca->ndspReady) {
         v->kind = VOICE_VIRTUAL;
@@ -2836,7 +3115,6 @@ static bool ctrIsPlaying(AudioSystem* audio, int32_t soundOrInstance) {
     return false;
 }
 #endif
-#line 2760
 
 static void setPaused(CtrAudioSystem* ca, int32_t soundOrInstance, bool all, bool paused) {
     for (int i = 0; i < VOICE_COUNT; i++) {
@@ -3000,7 +3278,6 @@ static float ctrGetTrackPosition(AudioSystem* audio, int32_t soundOrInstance) {
         return 0.0f;
     }
 #endif
-#line 2875
 #if defined(ENABLE_WAD16)
     return audparGetTrackPosition(audio, soundOrInstance);
 #else
@@ -3013,7 +3290,6 @@ static float ctrGetTrackPosition(AudioSystem* audio, int32_t soundOrInstance) {
     return 0.0f;
 #endif
 }
-#line 2882
 
 static void ctrSetTrackPosition(AudioSystem* audio, int32_t soundOrInstance, float positionSeconds) {
 #if defined(ENABLE_WAD16)
@@ -3047,7 +3323,6 @@ static void ctrSetTrackPosition(AudioSystem* audio, int32_t soundOrInstance, flo
     ca->frameTicks += svcGetSystemTick() - t0;
 #endif
 }
-#line 2910
 
 static float ctrGetSoundLength(AudioSystem* audio, int32_t soundOrInstance) {
     CtrAudioSystem* ca = (CtrAudioSystem*) audio;
@@ -3190,7 +3465,7 @@ static bool ctrDestroyStream(AudioSystem* audio, int32_t streamIndex) {
 
 // ===[ Creation ]===
 
-__attribute__((noinline, section(".text.pcmwait_late"))) static void pcmWaitUpdate(AudioSystem* audio, float deltaTime); __attribute__((noinline, noipa, optimize("Os"), section(".text.audofix_late"))) static bool audofixIsPlaying(AudioSystem* audio, int32_t id); FLOWEND_BURST_DECL AUDOFIX_FEED_DECL LCSTOP_DECL static AudioSystemVtable ctrAudioSystemVtable = {
+__attribute__((noinline, section(".text.pcmwait_late"))) static void pcmWaitUpdate(AudioSystem* audio, float deltaTime); FLOWEND_BURST_DECL AUDOFIX_FEED_DECL LCSTOP_DECL static AudioSystemVtable ctrAudioSystemVtable = {
     .init = ctrInit,
     .destroy = ctrDestroy,
     .update = CTR_UPDATE_ENTRY,
@@ -3200,7 +3475,7 @@ __attribute__((noinline, section(".text.pcmwait_late"))) static void pcmWaitUpda
     .setListenerPosition = ctrSetListenerPosition,
     .stopSound = CTR_STOP_ENTRY,
     .stopAll = CTR_STOPALL_ENTRY, // lcstop (file end)
-    .isPlaying = audofixIsPlaying, // audofix M1 (file end)
+    .isPlaying = ctrIsPlaying,
     .pauseSound = ctrPauseSound,
     .resumeSound = ctrResumeSound,
     .pauseAll = ctrPauseAll,
@@ -3256,7 +3531,7 @@ void CtrAudioSystem_setDataWinPath(CtrAudioSystem* ca, const char* path) {
 
 // ===[ Options menu pause (menupause) ]===
 // While the in-game options menu is open every sound holds where it is: the game step was already paused, the music
-// was not ("i think the game does pause, buyt the music doesnt"). Late code, linked in by two wraps
+// was not. Late code, linked in by two wraps
 // (CMakeLists.txt): the menu's open wrap (ctr_screens.c) calls CtrLegal_close first, and CtrLegal_close has no other
 // caller outside ctr_legal.c, so __wrap_CtrLegal_close holds the audio as the menu opens; __wrap_CtrMenu_close
 // releases it on every close (Resume, Quit, Performance test and the scheduled test menu).
@@ -3264,24 +3539,23 @@ void CtrAudioSystem_setDataWinPath(CtrAudioSystem* ca, const char* path) {
 //   the game paused stays paused afterwards. NDSP pauses a channel in place: the queued buffers stay queued and play
 //   on from the same sample, and the decode thread finds no free buffer (no decoding, no underrun: a paused stream
 //   never counts as one).
-// - No fade (stopdead; playtest 10-29: all game audio stops dead on the menu frame and resumes at the same sample):
+// - No fade, all game audio stops dead on the menu frame and resumes at the same sample:
 //   the open pauses every game channel at once, in the game frame that shows the menu's first page, and the close
-//   lets them go on at the next audio update. The master volume is never touched. (Until 11-01 the master volume
-//   stepped down over six audio updates before the channels paused and back up over six after the close, and the
-//   hold also waited while a menu sound played, so the music went on for about 200 ms under the menu and came back
-//   late after it.) Neither the open nor the close waits on the DSP on the game thread (smoothux menu1: a fade
-//   of six 5 ms sleeps once held the menu's first frames 35 ms and the game's first frame after the close 30 ms).
+//   lets them go on at the next audio update. The master volume is never touched. (Stepping the master volume
+//   down over six audio updates before the channels pause and back up over six after the close, with the
+//   hold also waiting while a menu sound plays, lets the music go on for about 200 ms under the menu and come back
+//   late after it.) Neither the open nor the close waits on the DSP on the game thread (a fade
+//   of six 5 ms sleeps holds the menu's first frames 35 ms and the game's first frame after the close 30 ms).
 // - While held, the audio update runs with no elapsed time, so the game's fades, group fades and sound clocks hold
 //   too; an open video's clock holds with its sound (CtrVideo_menuPause).
 // - The release is deferred to the next audio update: Quit leaves the loop without one, so the music doesn't come
 //   back for the moment before the game exits; Resume and the Performance test's picker run one on their next frame.
 // - Sleep doesn't use the suspend flag and HOME leaves this hold alone (this file's end). NDSP saves and restores itself,
 //   and the video has its own mask bits), so they nest with this hold either way round.
-// - The menu's own sounds (CtrAudio_menuSound, from ctr_optmenu.c) start unpaused during the hold, one read in the
-//   background too (audofix M1: it starts at a later update, and the held update unpauses it through the vtable's
-//   isPlaying). They take a game voice like any sound (a free one, else the game's lowest-priority one, held or
-//   not) and use up an instance id; pausemus's exact menu-sound path (no game voice or id) stays parked.
-// - Not held (pausemus's reading): positioned sounds' gain ramps run on the
+// - The menu's own sounds (CtrAudio_menuSound, from ctr_optmenu.c) stay out of the Options hold, including ones
+//   that finish a background read during it. They use the same backend voice/channel policy as game sounds;
+//   UNDERTALE's audhandle wrapper gives them private instance IDs outside the script sequence.
+// - Not held: positioned sounds' gain ramps run on the
 //   system clock (rampStep), and UNDERTALE's callback-fed SFX tails (utaFrameCallback) keep counting down; a stream
 //   decodes into a buffer the DSP had already freed before the pause (the same samples, played after the close).
 #define MENUPAUSE_CODE __attribute__((noinline, section(".text.late.menupause")))
@@ -3300,10 +3574,7 @@ static uint8_t menuHeld MENUPAUSE_BSS;
 static bool menuReleasePending MENUPAUSE_BSS;
 static u64 menuHeldSince MENUPAUSE_BSS;
 static void (*menuRealUpdate)(AudioSystem* audio, float deltaTime) MENUPAUSE_BSS;
-// The menu's sounds (change gamedir2): new code and state in that change's own late sections, at the end of the late
-// blocks (late_reserve.ld), named outside .text.late.* and .bss.late.* so the catch-alls leave them there.
 #define MENUSOUND_CODE __attribute__((noinline, section(".text_gamedir2_late")))
-static int32_t menuVoice __attribute__((section(".bss.gamedir2_late"))); // the instance of the menu's last sound
 // The vtable's functions, called through a pointer the compiler can't see through: a plain ca->base.vtable->suspend
 // call was speculatively devirtualized (ctrSuspend inlined behind a check), which changed where ctrSuspend's own copy
 // was emitted and moved every function after it in this object by 72 B.
@@ -3320,16 +3591,12 @@ MENUPAUSE_CODE __attribute__((noipa)) static void menuSetLevel(CtrAudioSystem* c
     if (ca->ndspReady) ndspSetMasterVol(gain * (float) level / (float) MENUPAUSE_RAMP_FRAMES);
 }
 
-// The audio update while held (stopdead). The open's first update (in the frame that opened the menu: main.c's paused
-// branch runs it after CtrMenu_open) pauses every game channel where it is; no time passes after that. The menu's sound,
-// started just before it, stays out: a DSP frame between its start and this pause split it, heard as two blips (menusound,
-// 11-06). The close: the channels go on at the next update, from the same sample, with the game's time running again; a
-// menu sound still sounding plays on beside them. One read in the background starts unpaused (isPlaying: audofix M1).
-// The .rept: nops at the entry, so menuHeldUpdate keeps its earlier 0x244 B and nothing after it moves.
+static void menuResumeCues(CtrAudioSystem* ca);
+
+// The first update pauses game channels in place, leaving already playing menu cues alone so the open never splits
+// its cue into two blips. On close the next update resumes the game from the same samples.
 MENUPAUSE_CODE static void menuHeldUpdate(AudioSystem* audio, float deltaTime) {
-    __asm__ volatile(".rept 26\n nop\n .endr");
     CtrAudioSystem* ca = (CtrAudioSystem*) audio;
-    if (menuVoice != 0) (void) MENUPAUSE_OPAQUE(ca->base.vtable->isPlaying)(audio, menuVoice);
     if (menuReleasePending) {
         if (menuHeld == 1) { // the channels are paused (else the menu closed before its first update)
             CtrVideo_menuPause(false);
@@ -3346,7 +3613,7 @@ MENUPAUSE_CODE static void menuHeldUpdate(AudioSystem* audio, float deltaTime) {
     if (menuHeld > 1) {
         ca->suspended = true;
         for (int i = 0; i < VOICE_COUNT; i++) {
-            if (ca->voices[i].instanceId != menuVoice && voiceLive(ca, i)) applyVoice(ca, i);
+            if (!ca->voices[i].menuCue && voiceLive(ca, i)) applyVoice(ca, i);
         }
         menuHeld = 1;
         ML_MENU_PAUSE(true);
@@ -3354,6 +3621,7 @@ MENUPAUSE_CODE static void menuHeldUpdate(AudioSystem* audio, float deltaTime) {
         logInfo(menuHeldText, (unsigned long) CtrAudioSystem_underruns(ca));
     }
     MENUPAUSE_OPAQUE(menuRealUpdate)(audio, 0.0f);
+    menuResumeCues(ca);
 }
 
 // The menu's open: the hold starts at its first audio update (menuHeldUpdate), later in the same frame.
@@ -3368,7 +3636,6 @@ MENUPAUSE_CODE static void menuHold(void) {
     ctrAudioSystemVtable.update = menuHeldUpdate;
     menuReleasePending = false;
     menuHeld = MENUPAUSE_RAMP_FRAMES + 1;
-    __asm__ volatile("nop"); // one instruction: the section keeps main's size, so nothing linked after it moves
 }
 
 // A sound of the options menu (the game's own cursor and choice sounds), started unpaused while the hold has the
@@ -3378,8 +3645,16 @@ MENUSOUND_CODE void CtrAudio_menuSound(AudioSystem* audio, int32_t id) {
     if (ca == NULL || id < 0) return;
     bool held = ca->suspended;
     ca->suspended = false;
-    menuVoice = MENUPAUSE_OPAQUE(audio->vtable->playSound)(audio, id, 100, false);
+    int32_t instance = MENUPAUSE_OPAQUE(audio->vtable->playSound)(audio, id, 100, false);
     ca->suspended = held;
+    if (isInstanceId(instance)) {
+        for (int i = 0; i < VOICE_COUNT; i++) {
+            Voice* v = &ca->voices[i];
+            if (v->kind == VOICE_FREE || v->instanceId != instance) continue;
+            v->menuCue = true;
+            break;
+        }
+    }
 }
 
 MENUPAUSE_CODE void __wrap_CtrLegal_close(void) {
@@ -3392,35 +3667,6 @@ MENUPAUSE_CODE void __wrap_CtrMenu_close(void* menu) {
     if (menuHeld) menuReleasePending = true;
 }
 
-// ===[ utaudio: the setup notice for a missing sound file, a pass-through (late code; see ctr_audio_utaudio.h) ]===
-//
-// An earlier version skipped the notice for two music files, on the belief that Steam never ships them. That
-// was wrong (corrected 2026-10-21): UNDERTALE 1.08's Windows and macOS depots both
-// ship them (212 .ogg files; a Steam "Verify integrity of game files" restores them), so a missing one is a broken
-// install and gets the notice like any other file. utaNoticeMissing only hands over to CtrNotice_missing now.
-// Its slot and the table's keep their earlier sizes, never read, so nothing linked after them moves.
-
-// Never read: the earlier 40 B table in the late text block, kept as zeros (late_reserve.ld). The fill below names it.
-static const char utaUnshipped[][20] __attribute__((used, section(".rodata.utaudio_in_text"))) = {
-    "",
-    "",
-};
-
-// Still a C function with its one callee, so GCC orders the file's functions and strings as in main and callers
-// see the real callee (a naked stub changes both: docs/3ds-hardware.md). A branch over the fill, then the tail call:
-// 4 + 196 + 4 B, the earlier 204 B (main f9aaa519). The fill's first word names the table, so --gc-sections keeps it.
-UTA_LATE_R5 static void utaNoticeMissing(const char* kind, const char* path) {
-    __asm__ volatile("b 1f\n\t"
-                     ".word utaUnshipped\n\t"
-                     ".space 192\n"
-                     "1:");
-    UTA_PHYS_NOTICE(kind, path);
-}
-//
-//
-//
-//
-//
 
 // ===[ utaudio: declick on cut and loop seams (late code; see ctr_audio_utaudio.h) ]===
 //
@@ -3536,7 +3782,6 @@ static uint8_t utaPeak UTA_BSS, utaPeakAll UTA_BSS, utaPeakHeld UTA_BSS;
 static u64 utaCbTicks UTA_BSS, utaCbMaxTicks UTA_BSS, utaLastLog UTA_BSS;
 
 #endif
-#line 3368
 static const char utaLogFormat[] UTA_RODATA = "Audio: declick %lu tails, %lu yielded, %lu moved, %lu unstarted, %lu hard, "
                                               "%lu starved; %lu pieces; peak %u channels (%u in all, %u holding a tail); "
                                               "callback %.1f us avg, %.1f max\n";
@@ -3566,7 +3811,6 @@ AS_CODE static bool adSfxPacked(const void* data);
 #define UTA_RAW_ADD(p, buf) do { if (!adSfxPacked((buf)->data_vaddr)) UTA_PHYS_ADD(p, buf); } while (0)
 #endif
 UTA_LATE static int utaPhys(int id) {
-#line 3389
     return utaMapped && id >= 0 && id < UTA_CHANNELS ? utaMap[id] : id;
 }
 
@@ -3608,7 +3852,6 @@ UTA_LATE static void utaForget(int p, UtaChan* c) {
 #if defined(CTRPORT_ADPCM_SFX) || defined(CTRPORT_ADPCM_MUSIC) || defined(CTRPORT_ADPCM_SFXPACK)
     adSfxForget(p);
 #endif
-#line 3427
     c->state = UTA_IDLE;
     c->segs = 0;
     memset(utaWb[p], 0, sizeof(utaWb[p]));
@@ -3675,7 +3918,6 @@ UTA_LATE static uint32_t utaSeamOffsets(const UtaChan* c, const UtaSeg* g, float
 #endif
     const int16_t* x = (const int16_t*) g->data;
     uint32_t ch = c->chans;
-#line 3490
     for (uint32_t k = 0; k < 2; k++) {
         off[k] = 0.0f;
         if (k >= ch || !c->trigger[k]) continue;
@@ -3708,7 +3950,6 @@ UTA_LATE static void utaBuildSeam(int p, UtaChan* c, const UtaSeg* g, uint32_t f
     const int16_t* x = (const int16_t*) g->data;
     int16_t* dst = (int16_t*) (utaSeamPcm + (uint32_t) p * UTA_SEAM_MAX * 4);
 #endif
-#line 3517
     uint32_t ch = c->chans;
     for (uint32_t j = 0; j < m; j++) {
         float w = utaSeamWeight(j, n);
@@ -3772,7 +4013,6 @@ UTA_LATE static void utaFeed(int p, UtaChan* c) {
 #else
         utaQueue(p, c, g->data + c->off * c->bytes, n, c->cur, c->off, UTA_PIECE_SOUND);
 #endif
-#line 3574
         c->off += n;
         u += n;
     }
@@ -3798,6 +4038,13 @@ UTA_LATE static void utaMirror(int p, UtaChan* c) {
     }
 }
 
+#ifdef ENABLE_WAD16
+// Keep the active reset's call slot: its channel lease must end under utaLock, before the new owner configures it.
+void gomResetLink(int p) __asm__("gomReset");
+#define GOM_RESET_CHANNEL(p) gomResetLink(p)
+#else
+#define GOM_RESET_CHANNEL(p) UTA_PHYS_RESET(p)
+#endif
 UTA_LATE static void utaChnReset(int id) {
     if (!utaActive || id < 0 || id >= UTA_CHANNELS) {
         UTA_PHYS_RESET(utaPhys(id));
@@ -3832,9 +4079,9 @@ UTA_LATE static void utaChnReset(int id) {
     UtaChan* c = &utaChan[p];
     memset(c, 0, sizeof(UtaChan));
     // Reset first, then zero the pieces: until the reset, libctru's list still links them and the NDSP thread can
-    // walk it at any moment (a zeroed piece ends the list early: the 10-30 o3ds and 10-22 o2ds crashes at
+    // walk it at any moment (a zeroed piece ends the list early: the Old 3DS and Old 2DS crashes at
     // ndspiReadChnState, docs/3ds-hardware.md).
-    UTA_PHYS_RESET(p);
+    GOM_RESET_CHANNEL(p);
     utaForget(p, c);
     LightLock_Unlock(&utaLock);
 }
@@ -3847,7 +4094,6 @@ UTA_LATE static void utaChnSetFormat(int id, u16 format) {
 #ifdef CTRPORT_ADPCM_MUSIC
     if (mmControl(id, 4, NULL)) return;
 #endif
-#line 3642
     UTA_PHYS_FORMAT(utaPhys(id), format);
 }
 
@@ -3855,12 +4101,10 @@ UTA_LATE static void utaChnSetRate(int id, float rate) {
 #ifdef CTRPORT_ADPCM_MUSIC
     if (mmControl(id, 1, &rate)) return;
 #endif
-#line 3646
     int p = utaPhys(id);
 #if defined(CTRPORT_ADPCM_SFX) || defined(CTRPORT_ADPCM_MUSIC) || defined(CTRPORT_ADPCM_SFXPACK)
     adSfxRate(p, rate);
 #endif
-#line 3637
     if (p >= 0 && p < UTA_CHANNELS) utaChan[p].rate = rate;
     UTA_PHYS_RATE(p, rate);
 }
@@ -3869,7 +4113,6 @@ UTA_LATE static void utaChnSetMix(int id, float mix[12]) {
 #ifdef CTRPORT_ADPCM_MUSIC
     if (mmControl(id, 0, mix)) return;
 #endif
-#line 3642
     UTA_PHYS_MIX(utaPhys(id), mix);
 }
 
@@ -3877,7 +4120,6 @@ UTA_LATE static void utaChnSetPaused(int id, bool paused) {
 #ifdef CTRPORT_ADPCM_MUSIC
     if (mmControl(id, 2, &paused)) return;
 #endif
-#line 3646
     int p = utaPhys(id);
     if (p >= 0 && p < UTA_CHANNELS) utaChan[p].paused = paused;
 #ifdef ENABLE_WAD16
@@ -3893,7 +4135,6 @@ UTA_LATE static void utaChnWaveBufClear(int id) {
 #ifdef CTRPORT_ADPCM_MUSIC
     if (mmControl(id, 3, NULL)) return;
 #endif
-#line 3654
     int p = utaPhys(id);
     if (utaActive && id >= 0 && id < UTA_CHANNELS && p >= 0 && p < UTA_CHANNELS) {
         LightLock_Lock(&utaLock);
@@ -3902,7 +4143,6 @@ UTA_LATE static void utaChnWaveBufClear(int id) {
 #if defined(CTRPORT_ADPCM_SFX) || defined(CTRPORT_ADPCM_MUSIC) || defined(CTRPORT_ADPCM_SFXPACK)
             adSfxCaptureTail(p, c);
 #endif
-#line 3669
             for (int i = 0; i < 2; i++) c->seg[i].mirror = NULL;
             if (c->state == UTA_FEED && !c->paused) c->state = UTA_PENDING;
             else utaClearPhys(p, c);
@@ -3918,10 +4158,9 @@ UTA_LATE static void utaChnWaveBufClear(int id) {
 
 // Whether a cached sound's loop seam is smoothed, per channel; measured once per cached copy. Game thread.
 #define UTA_SEAM_WAVCOPY 0x8000u // audiomain U1: in an entry's format, measured on a copy of the sound's AUDO WAV
-#line 3683
+#define UTA_SEAM_LOCAL 0x4000u // local verdict; must not answer a seek whose first seam can be queued immediately
 UTA_LATE static const UtaSeamSound* utaSeamSound(const Voice* v) {
     const CachedSfx* s = v->sfx;
-#line 3685
     int chans = s->format & 3;
     if (((s->format >> 2) & 3) != 1 || chans < 1 || chans > 2 || s->frames < 4 * UTA_TAIL_MAX) return NULL;
     if (v->soundIndex < 0 || (uint32_t) v->soundIndex >= utaCa->soundCount) return NULL;
@@ -3935,6 +4174,12 @@ UTA_LATE static const UtaSeamSound* utaSeamSound(const Voice* v) {
     // tag, compared and never read through; the samples are the voice's own.
     uint16_t key = s->format;
     if (s->reload == SFX_RELOAD_AUDO_WAV && s->bytes == s->frames * (uint32_t) chans * 2u) key |= UTA_SEAM_WAVCOPY;
+#if defined(ENABLE_WAD16)
+    // A nonzero start offset queues a remainder followed by a full loop. The remainder can be shorter than
+    // utaFeed's lookahead, so that first seam must use the old file-wide rule, not slCachedFix's later rule.
+    if (v->wbCount == 1 && s->frames >= s->sampleRate && __atomic_load_n(&utaCa->slState, __ATOMIC_ACQUIRE) != NULL)
+        key |= UTA_SEAM_LOCAL;
+#endif
     UtaSeamSound* same = NULL;
     for (int i = 0; i < UTA_SEAM_SOUNDS; i++) {
         UtaSeamSound* e = &utaSeamSounds[i];
@@ -3954,6 +4199,34 @@ UTA_LATE static const UtaSeamSound* utaSeamSound(const Voice* v) {
     e->frames = s->frames;
     e->format = key;
     bool any = false;
+#if defined(ENABLE_WAD16)
+    // g85entry: with seamlocal on, a cached loop's triggers are the local rule's: slCachedFix sets them right after the
+    // play or the update that started the channel, long before a loop of a second or more reaches its seam. Reading
+    // all of a long copy for the file-wide rule, which slCachedFix then replaces, held a frame on Old (about 11 ms for
+    // G85's first loop, 2.1 s of stereo, at its first attack). The local rule's verdict (slTrigger's, written out here:
+    // a new call would move this file's emission order) on the same samples goes in now instead, so the triggers the
+    // seam is built with are the ones slCachedFix gives, as before.
+    if (key & UTA_SEAM_LOCAL) {
+        for (int c = 0; c < chans; c++) {
+            int32_t m = 0;
+            for (uint32_t i = 1; i < s->frames; i++) {
+                if (i == 442u && s->frames > 883u) i = s->frames - 441u; // seamlocal's SL_W: 441 steps each end
+                int32_t d = x[i * (uint32_t) chans + (uint32_t) c] - x[(i - 1u) * (uint32_t) chans + (uint32_t) c];
+                if (d < 0) d = -d;
+                if (d > m) m = d;
+            }
+            maxStep[c] = m < 128 ? 128 : m; // seamlocal's SL_FLOOR
+            step[c] = abs((int32_t) x[c] - (int32_t) x[(s->frames - 1) * (uint32_t) chans + (uint32_t) c]);
+            if (step[c] >= UTA_SEAM_RATIO * maxStep[c]) any = true;
+        }
+        for (int c = 0; c < 2; c++) e->trigger[c] = (int8_t) (c < chans && any && step[c] > 0); // both once either
+        if (any) {
+            utaPost(utaCa, utaSeamFormat, utaCa->base.audioGroups[0]->sond.sounds[v->soundIndex].name, utaCached,
+                    (long) step[0], (long) maxStep[0], (long) step[1], (long) maxStep[1], utaSmoothed);
+        }
+        return e;
+    }
+#endif
     for (int c = 0; c < 2; c++) {
         e->trigger[c] = 0;
         if (c >= chans) continue;
@@ -3975,7 +4248,6 @@ UTA_LATE static const UtaSeamSound* utaSeamSound(const Voice* v) {
     }
     return e;
 }
-#line 3721
 
 UTA_LATE static void utaChnWaveBufAdd(int id, ndspWaveBuf* buf) {
     int p = utaPhys(id);
@@ -3996,7 +4268,6 @@ UTA_LATE static void utaChnWaveBufAdd(int id, ndspWaveBuf* buf) {
 #else
     const UtaSeamSound* seam = buf->looping && utaSeamPcm != NULL ? utaSeamSound(v) : NULL;
 #endif
-#line 3733
     LightLock_Lock(&utaLock);
     UtaChan* c = &utaChan[p];
     if (c->state == UTA_PENDING || c->state == UTA_TAILING) {
@@ -4029,7 +4300,6 @@ UTA_LATE static void utaChnWaveBufAdd(int id, ndspWaveBuf* buf) {
 #if defined(CTRPORT_ADPCM_SFX) || defined(CTRPORT_ADPCM_MUSIC) || defined(CTRPORT_ADPCM_SFXPACK)
     adSfxSegment(p, c, v, buf);
 #endif
-#line 3762
     g->data = (const uint8_t*) buf->data_vaddr;
     g->frames = buf->nsamples;
     g->looping = buf->looping;
@@ -4132,7 +4402,6 @@ UTA_LATE static void utaStop(int p, UtaChan* c, uint32_t cb) {
 #else
             src = g->data + c->off * c->bytes;
 #endif
-#line 3860
             c->off++;
             any = true;
         }
@@ -4209,14 +4478,12 @@ UTA_LATE __attribute__((used)) static void utaFrameCallback(void* data) {
 #ifdef CTRPORT_ADPCM_MUSIC
     mmFrame();
 #endif
-#line 3933
     utaEngineCallback(data);
 }
 
 UTA_LATE static void utaSetCallback(ndspCallback callback, void* data) {
 #if defined(ENABLE_WAD16) && defined(CTR_AUDIO_PCM_HASH)
     latReset();
-    __asm__ volatile("nop"); // Preserve the next original double literal pool's phase in this observer.
 #endif
     if (callback == NULL) {
         // Shutting down: no more tails; the channels are still reset through the mapping, which covers all of them.
@@ -4252,7 +4519,6 @@ UTA_LATE static void utaSetCallback(ndspCallback callback, void* data) {
 
 // The loop seam of the stream whose decoder this is, or NULL for any other decoder (sounds decoded into the cache).
 UTA_LATE static UtaSeam* utaSeamFor(CtrDecoder* dec, int* index) {
-#line 3963
     if (utaCa == NULL) return NULL;
     uintptr_t base = (uintptr_t) &utaCa->streams[0], d = (uintptr_t) dec;
     if (d < base || d >= base + sizeof(utaCa->streams)) return NULL;
@@ -4263,7 +4529,6 @@ UTA_LATE static UtaSeam* utaSeamFor(CtrDecoder* dec, int* index) {
 }
 
 UTA_LATE static bool utaDecOpenFile(CtrDecoder* dec, const char* path) {
-#line 3973
     int i;
     UtaSeam* s = utaSeamFor(dec, &i);
     if (s != NULL) {
@@ -4273,7 +4538,6 @@ UTA_LATE static bool utaDecOpenFile(CtrDecoder* dec, const char* path) {
 #ifdef CTRPORT_ADPCM_MUSIC
     if (mmDecOpen(dec, path)) return true;
 #endif
-#line 3979
     return UTA_PHYS_OPEN_FILE(dec, path);
 }
 
@@ -4288,7 +4552,6 @@ UTA_LATE static bool utaDecOpenMemory(CtrDecoder* dec, const uint8_t* data, uint
 }
 
 UTA_LATE static bool utaDecSeek(CtrDecoder* dec, uint64_t frame) {
-#line 3993
     int i;
     UtaSeam* s = utaSeamFor(dec, &i);
     if (s != NULL) {
@@ -4296,13 +4559,15 @@ UTA_LATE static bool utaDecSeek(CtrDecoder* dec, uint64_t frame) {
         s->splice = loop;
         s->fromZero = frame == 0;
         s->atEnd = false;
-        if (!loop) s->remain = 0;
+        if (!loop) {
+            s->remain = 0;
+            s->have = 0; // A seek breaks sample adjacency, not the measured seam calibration.
+        }
     }
 #ifdef CTRPORT_ADPCM_MUSIC
     bool result;
     if (mmDecSeek(dec, frame, &result)) return result;
 #endif
-#line 4002
     return UTA_PHYS_SEEK(dec, frame);
 }
 
@@ -4313,7 +4578,6 @@ UTA_LATE static int32_t utaDecRead(CtrDecoder* dec, int16_t* out, uint32_t maxFr
 #else
     int32_t got = UTA_PHYS_READ(dec, out, maxFrames);
 #endif
-#line 4007
     int idx = 0;
     UtaSeam* s = utaSeamFor(dec, &idx);
     if (s == NULL || !utaCa->streams[idx].loop) return got;
@@ -4328,16 +4592,16 @@ UTA_LATE static int32_t utaDecRead(CtrDecoder* dec, int16_t* out, uint32_t maxFr
     bool measuring = s->fromZero && !s->measured;
     if (s->splice) {
         s->splice = false;
-        if (s->measured && s->have >= 2) {
-            // The step a sample-exact loop makes here, against the file's own largest; a step that big is the file's
-            // end not meeting its start. Continue the end's slope instead, and let the difference decay over ~3 ms.
+        if (s->measured && s->have > 0) {
+            // Smooth a qualifying seam over ~3 ms. Continue the end's slope if two adjacent samples were read;
+            // after a seek to the final frame, hold that value instead of using an unrelated preceding sample.
             int32_t step[2] = { 0, 0 };
             bool any = false;
             for (uint32_t c = 0; c < chans; c++) {
                 step[c] = abs((int32_t) out[c] - (int32_t) s->last[c]);
                 s->offset[c] = 0.0f;
                 if (step[c] > 0 && step[c] >= UTA_SEAM_RATIO * s->maxStep[c]) {
-                    s->offset[c] = (float) (2 * (int32_t) s->last[c] - (int32_t) s->prev[c] - (int32_t) out[c]);
+                    s->offset[c] = (float) (s->last[c] - out[c] + (s->have >= 2 ? s->last[c] - s->prev[c] : 0));
                     any = true;
                 }
             }
@@ -4546,7 +4810,7 @@ UTSFX_DATA static struct {
     volatile bool held; // queued in the room change's frame: the worker waits for the next frame (after the room's texture prefetch)
     uint32_t seq;
     uint32_t floorBytes;
-    uint8_t* piece; // linear memory, the worker's
+    uint8_t* piece; // heap (memreclaim: the CPU's read buffer, never the DSP's), the worker's
     char path[UTSFX_PATH];
     CtrAudioSystem* wrapped;
     const AudioSystemVtable* inner;
@@ -4701,12 +4965,20 @@ UTSFX_CODE static bool usCopy(int fd, UtSfxJob* job) {
 
 bool CtrMemory_allowRelief(bool allow); // ctr_memory.h: off, so a failed malloc here never takes linear memory
 
+#if defined(CTRPORT_SANS_MUSIC_FROZEN) && defined(CTRPORT_HAVE_TREMOR)
+// The audio build adapter redirects these release instructions after GCC has laid out the original bodies.
+#define CTR_SFXDUP_RELEASE_SLOTS
+#else
+uint32_t CtrSfxdup_freeWav(const UtSfxJob* job);
+#ifdef CTRPORT_ADPCM_SFXPACK
+void CtrSfxdup_finishPack(CtrAudioSystem* ca, UtSfxJob* job, bool done);
+#endif
+#endif
 #ifdef CTRPORT_ADPCM_SFXPACK
 #define AP_JOB 0xFFFFFFFFu // job->header of a pack job (WAV jobs: 0 or 4)
 MM_CODE static bool apCopy(UtSfxJob* job);
 MM_CODE static void apFinish(CtrAudioSystem* ca, UtSfxJob* job, bool done);
 #endif
-#line 4394
 UTSFX_CODE static void usWorkerMain(void* arg) {
     (void) arg;
     CtrMemory_allowRelief(false);
@@ -4736,7 +5008,6 @@ UTSFX_CODE static void usWorkerMain(void* arg) {
             if (0 > fd) fd = open(usw.path, O_RDONLY);
             bool ok = fd >= 0 && usCopy(fd, job);
 #endif
-#line 4414
             LightLock_Lock(&usw.lock);
             job->ticks = svcGetSystemTick() - start;
             job->state = ok ? UTSFX_JOB_DONE : UTSFX_JOB_FAILED; usDoneCount = usDoneCount + 1u; // usfast: one more finished
@@ -4770,10 +5041,13 @@ UTSFX_CODE static void usInstall(void) {
         uint8_t state = job->state;
         usw.workTicks += job->ticks;
 #ifdef CTRPORT_ADPCM_SFXPACK
+#ifdef CTR_SFXDUP_RELEASE_SLOTS
         if (job->header == AP_JOB) apFinish(ca, job, state == UTSFX_JOB_DONE);
+#else
+        if (job->header == AP_JOB) CtrSfxdup_finishPack(ca, job, state == UTSFX_JOB_DONE);
+#endif
         else
 #endif
-#line 4446
         if (state == UTSFX_JOB_FAILED) {
             usw.failed++;
 #ifdef UTSFX_VERIFY
@@ -4846,8 +5120,12 @@ UTSFX_CODE static void usInstall(void) {
                 usw.installed++;
                 usw.installedKb += (job->bytes + 1023u) / 1024u;
             } else {
+#ifdef CTR_SFXDUP_RELEASE_SLOTS
                 linearFree(job->pcm);
                 usw.dropped++;
+#else
+                usw.dropped += CtrSfxdup_freeWav(job);
+#endif
             }
             job->pcm = NULL;
         }
@@ -4874,7 +5152,6 @@ UTSFX_CODE static int32_t usPlaySound(AudioSystem* audio, int32_t soundIndex, in
 #ifdef CTR_AUDIO_PCM_HASH
     latCall((CtrAudioSystem*) audio, soundIndex);
 #endif
-#line 4543
     if (usw.started) usInstall();
     return usw.inner->playSound(audio, soundIndex, priority, loop);
 }
@@ -4911,9 +5188,32 @@ UTSFX_CODE void CtrAudioSystem_sfxPlanStats(uint32_t out[4], double* ms) {
     usw.workTicks = 0;
 }
 
+// The worker's read buffer comes from the heap: only the CPU reads it (the copy it fills is made in linear memory), so
+// linear memory keeps its 32 KiB for sounds and textures. The plain heap only, with relief off (CtrMemory_allowRelief):
+// an optional buffer never spills into linear memory (the floor the plan keeps) and never makes the reliever push out
+// idle packed copies or tiles. It is asked for once a session, with the worker's thread (a start that fails is not
+// tried again): without either the plan copies nothing more and each of its sounds loads at its first play, as it did
+// before the plan. The log says which, once. Appended late code and constants (late_reserve.ld), so the worker's own
+// code keeps its size (each is the same call as before, to a new target).
+#define USPIECE_TEXT __attribute__((noinline, noipa, section(".text_memreclaim")))
+#define USPIECE_CONST __attribute__((aligned(4), section(".rodata_memreclaim_in_text")))
+USPIECE_TEXT static void* usPieceAlloc(size_t bytes) {
+    static const char text[] USPIECE_CONST = "Audio: no heap for the sound plan's %lu KB read buffer; its sounds load at their first play\n";
+    bool relief = CtrMemory_allowRelief(false);
+    void* piece = malloc(bytes);
+    CtrMemory_allowRelief(relief);
+    if (piece == NULL) logWarn(text, (unsigned long) (bytes / 1024u));
+    return piece;
+}
+USPIECE_TEXT static Thread usStartWorker(ThreadFunc entry, void* arg, size_t stack, int prio, int core, bool detached) {
+    static const char text[] USPIECE_CONST = "Audio: could not start the sound plan's worker thread; its sounds load at their first play\n";
+    Thread thread = threadCreate(entry, arg, stack, prio, core, detached);
+    if (thread == NULL) logWarn(text);
+    return thread;
+}
 // Queues a planned sound's copy for the worker: 1 queued, 0 already cached or queued, -1 not now (no DSP, the game's
-// own path has it, not a small embedded sound read lazily from its file, over the cap with what is queued, no worker).
-// kib: the plan's size of the copy.
+// own path has it, not an embedded sound read lazily from its file, over the cap with what is queued, no worker). kib:
+// the plan's size of the copy. A big WAV that plays from its section of data.win (asrsfx: a fight's recorded one) too.
 int CtrAudioSystem_queueSfx(int32_t soundIndex, uint32_t kib, uint32_t floorBytes);
 UTSFX_CODE int CtrAudioSystem_queueSfx(int32_t soundIndex, uint32_t kib, uint32_t floorBytes) {
     CtrAudioSystem* ca = gShutdownTarget;
@@ -4928,7 +5228,7 @@ UTSFX_CODE int CtrAudioSystem_queueSfx(int32_t soundIndex, uint32_t kib, uint32_
     DataWin* group = ca->base.audioGroups[g];
     if (group->lazyLoadFile == NULL || group->mappedFile != NULL || sound->audioFile < 0 || (uint32_t) sound->audioFile >= group->audo.count) return -1;
     AudioEntry* entry = &group->audo.entries[sound->audioFile];
-    if (!entry->present || entry->data != NULL || entry->dataSize == 0 || entry->dataSize >= AUDO_SECTION_MIN_BYTES) return -1;
+    if (!entry->present || entry->data != NULL || entry->dataSize == 0) return -1;
     bool busy = false;
     LightLock_Lock(&ca->loadLock);
     for (int i = 0; i < LOAD_SLOTS; i++) {
@@ -4958,7 +5258,7 @@ UTSFX_CODE int CtrAudioSystem_queueSfx(int32_t soundIndex, uint32_t kib, uint32_
     if (!usw.started) {
         if (usw.startFailed) return -1;
         usw.startFailed = true;
-        usw.piece = (uint8_t*) linearAlloc(UTSFX_PIECE);
+        usw.piece = (uint8_t*) usPieceAlloc(UTSFX_PIECE);
         if (usw.piece == NULL) return -1;
         LightLock_Init(&usw.lock);
         LightEvent_Init(&usw.event, RESET_ONESHOT);
@@ -4968,9 +5268,9 @@ UTSFX_CODE int CtrAudioSystem_queueSfx(int32_t soundIndex, uint32_t kib, uint32_
         svcGetThreadPriority(&priority, CUR_THREAD_HANDLE);
         priority += 2;
         if (priority > 0x3F) priority = 0x3F;
-        usw.thread = threadCreate(usWorkerMain, NULL, UTSFX_STACK, priority, ca->threadCore == 0 ? -2 : ca->threadCore, true);
+        usw.thread = usStartWorker(usWorkerMain, NULL, UTSFX_STACK, priority, ca->threadCore == 0 ? -2 : ca->threadCore, true);
         if (usw.thread == NULL) {
-            linearFree(usw.piece);
+            free(usw.piece);
             usw.piece = NULL;
             return -1;
         }
@@ -5057,7 +5357,7 @@ UTSFX_CODE int CtrAudioSystem_preloadSfx(int32_t soundIndex, uint32_t bytes, uin
 #endif
 
 #ifdef CTRPORT_SPIKEREC
-// change spikerec (z_spikerec.c, playtest builds only): the game thread's sound load time in this stats window so far
+// spikerec (z_spikerec.c, playtest builds only): the game thread's sound load time in this stats window so far
 // (logWindowStats clears it), read once a frame on the game thread.
 __attribute__((noinline, section(".text.spikerec_late"))) uint64_t CtrAudioSystem_spikeLoadTicks(AudioSystem* audio) {
     return ((CtrAudioSystem*) audio)->windowLoadTicks;
@@ -5080,8 +5380,8 @@ __attribute__((noinline, section(".text.spikerec_late"))) uint64_t CtrAudioSyste
 #define CREDFIX_CODE __attribute__((noinline, section(".text.credfix_late")))
 #define CREDFIX_BSS __attribute__((section(".bss.credfix_late")))
 
+// One audio backend owns the DSP channels; each bound Voice marks whether its slot has a gain.
 static float credfixVoiceGain[VOICE_COUNT] CREDFIX_BSS;
-static int32_t credfixVoiceId[VOICE_COUNT] CREDFIX_BSS;
 
 void credfixSetSoundGain(AudioSystem* audio, int32_t soundOrInstance, float gain, uint32_t timeMs);
 float credfixGetSoundGain(AudioSystem* audio, int32_t soundOrInstance);
@@ -5111,7 +5411,7 @@ static Sound* CREDFIX_CODE credfixAsset(CtrAudioSystem* ca, int32_t soundIndex) 
 
 // A voice's own gain: 1 until the game sets it.
 static float CREDFIX_CODE credfixOwnGain(CtrAudioSystem* ca, int vi) {
-    return credfixVoiceId[vi] == ca->voices[vi].instanceId ? credfixVoiceGain[vi] : 1.0f;
+    return ca->voices[vi].ownGainSet ? credfixVoiceGain[vi] : 1.0f;
 }
 
 void CREDFIX_CODE credfixSetSoundGain(AudioSystem* audio, int32_t soundOrInstance, float gain, uint32_t timeMs) {
@@ -5136,7 +5436,7 @@ void CREDFIX_CODE credfixSetSoundGain(AudioSystem* audio, int32_t soundOrInstanc
                 continue;
             }
             credfixVoiceGain[i] = gain;
-            credfixVoiceId[i] = ca->voices[i].instanceId;
+            ca->voices[i].ownGainSet = true;
             CREDFIX_NOTE(ca, 0, ca->voices[i].soundIndex, gain, gain * asset->volume);
             setVoiceGain(ca, i, gain * asset->volume, timeMs);
         }
@@ -5195,32 +5495,12 @@ void credcapSetSoundGain(AudioSystem* audio, int32_t soundOrInstance, float gain
     }
 }
 
-// ctrSetSoundGain's and ctrGetSoundGain's slots keep main's extent (0x144 and 0xd4 bytes on all four targets): the
-// padding after each jump, in a later subsection of the function's own section, is past its code and outside its
-// symbol, and nothing branches there (tools/analysis/check_credfix_slots.py). A top-level asm, so the functions' own
-// code is the same as without it.
-#define CREDFIX_SETGAIN_PAD "320" // 0x144 - the 4-byte jump
-#define CREDFIX_GETGAIN_PAD "208" // 0xd4 - the 4-byte jump
-#include "ctr_audio_system_credfix_layout.inc" // before the pads below: it must name every section first
-#if defined(__3DS__) && defined(NDEBUG)
-__asm__(".pushsection .text.ctrSetSoundGain, 1\n.space " CREDFIX_SETGAIN_PAD "\n.popsection");
-__asm__(".pushsection .text.ctrGetSoundGain, 1\n.space " CREDFIX_GETGAIN_PAD "\n.popsection");
-#endif
-
-// sfxcopy (aotprof): with buildSfx's loops in ctr_sfxcopy.inc's late code, prepareAudoSource is 424 B shorter
-// (0x658 -> 0x4b0 on all four targets, GCC 16.1.0). Zero bytes after its code, in a later subsection of its own
-// section and outside its symbol, keep its slot at main's extent; nothing branches there
-// (tools/analysis/check_sfxcopy_slot.py).
-#define SFXCOPY_PAD "424"
-#if defined(__3DS__) && defined(NDEBUG)
-__asm__(".pushsection .text.prepareAudoSource, 1\n.space " SFXCOPY_PAD "\n.popsection");
-#endif
+#include "ctr_audio_system_credfix_layout.inc" // the object's section order
 // usfast (aotprof): usInstall runs on every play, audio update and room change, and took the worker's lock and scanned
 // all its jobs each time. The worker counts finished jobs (done or failed) under its lock, beside the state write
 // (usDoneCount); usInstall reads the count under the lock when it scans (usDoneSeen) and returns at once while the two
 // match: no job has finished since, and every scan frees every job it finds, so nothing waits for a later scan. A
-// count the game core has not seen yet is found by the next call, as if the worker had finished a moment later. The
-// lines above sit on existing lines and this block before the #line below, so no line number moves (__LINE__ trap).
+// count the game core has not seen yet is found by the next call, as if the worker had finished a moment later.
 #ifdef UTSFX_FASTCHECK
 // Gate build only (define it at the top of the utsfx section; never in a shipped build): each time usInstall skips,
 // take the lock and look for a finished job whose count it has already seen. One would be a lost install.
@@ -5244,12 +5524,11 @@ UTSFX_CODE static void usFastCheck(void) {
 #else
 static inline void usFastCheck(void) {} // shipped builds: the skip makes no call
 #endif
-#line 4889 // sfxcopy: main's numbering (the __LINE__ trap)
 
 // ===[ flowend: queued sound reads go between the pieces of a cache decode (late code, both games) ]===
 // The loader thread ran a whole-sound decode into the SFX cache to its end (runPrepDecode), and a sound read queued
 // meanwhile waited for all of it: Photoshop Flowey's mouth beam (its beam sound) queued behind the alarm's
-// 2.9-3.1 s decode on the Old models and was heard about a second late (row flowend-o3ds-1: the read finished 68 ms
+// 2.9-3.1 s decode on the Old models and was heard about a second late (the read finished 68 ms
 // after the decode). The loader's decode reads are wrapped (CMakeLists.txt, --wrap=CtrDecoder_read): on the loader
 // thread, each read asks for at most FLOWEND_DECODE_FRAMES frames (about 27 ms of decoding on the Old 3DS) and first
 // does one queued read, as loaderThreadMain does them (readRequest's work), through a descriptor opened for it and
@@ -5261,17 +5540,36 @@ static inline void usFastCheck(void) {} // shipped builds: the skip makes no cal
 int32_t __real_CtrDecoder_read(CtrDecoder* dec, int16_t* out, uint32_t maxFrames); int32_t audofixReadLink(CtrDecoder* dec, int16_t* out, uint32_t maxFrames);
 int32_t __wrap_CtrDecoder_read(CtrDecoder* dec, int16_t* out, uint32_t maxFrames);
 
-// ===[ flowhitch rev 3 (change flowend r22c; UNDERTALE): the first buffer of a spare, decoded ahead ]===
+// ===[ flowhitch (UNDERTALE): the first buffer of a spare, decoded ahead ]===
 // A stream's first buffer (4,096 frames, 93 ms of sound) is decoded before anything is queued: 37-45 ms on the Old
-// models even for a stream opened ahead (Azahar Old, timing mode, run r22-hdiag-flowey-old), so a pre-opened song
+// models even for a stream opened ahead (Azahar Old, timing mode), so a pre-opened song
 // started 1-2 frames after its play call and a shed cue replayed as a stream 3-10 frames after (its open too). The
 // opener decodes each spare's first buffer at its next wait (FlowhitchPre, one per spare: the next-file spare, the
 // phase-song spare and three shed-cue spares), and the decode thread's first reads of the stream that took that spare
 // copy it. A spare's decoder position is set back to 0 after the decode ahead, so the stream reads frame 0 first, as
 // before, and the decoder continues where the copy ends (pcm_offset == end). A seek or another decoder fails that test.
-#if defined(ENABLE_WAD16) && defined(CTRPORT_HAVE_TREMOR) // Tremor's decoder state (stb_vorbis builds: the real calls)
+#if FLOWHITCH_MEMSPARE
+// omegasfxcap F1 (fightload port, UNDERTALE Old): in a room whose sound plan has a stream scene (Omega Flowey's: its
+// big cues, the buzzing cue and the two repeat songs stream there), a fourth shed-cue spare and a longer recent list;
+// three and four elsewhere, as before. The o2ds started the repeat songs' later plays 4.0-8.8 ms after their play with
+// it (bb-omegasfx-f1-coverage-o2ds); with three, Azahar opened two of them cold again (44 ms).
+#define FLOWHITCH_SLOTS 4
+#define FLOWHITCH_RECENT 6
+// The memory spare has its own first-buffer transfer, independent of the file-spare registry.
+static CtrDecoder* memspareDec __attribute__((section(".bss.flowhitch_late"))); // set up at frame 0, or NULL (opener)
+bool CtrAudioSystem_chainOpenMemspare(CtrDecoder* dec, const uint8_t* data, uint32_t size);
+static bool memspareStep(CtrAudioSystem* ca);
+static void memspareStop(void);
+#define MEMSPARE_STEP(ca) memspareStep(ca)
+#define MEMSPARE_STOP() memspareStop()
+#else
 #define FLOWHITCH_SLOTS 3 // the shed cues' spares (below)
+#define FLOWHITCH_RECENT 4
+#define MEMSPARE_STEP(ca) false
+#define MEMSPARE_STOP() ((void) 0)
+#endif
 #define FLOWHITCH_PRE (2 + FLOWHITCH_SLOTS)
+#if defined(ENABLE_WAD16) && defined(CTRPORT_HAVE_TREMOR) // Tremor's decoder state (stb_vorbis builds: the real calls)
 #define FLOWHITCH_PRE_FRAMES STREAM_BUFFER_FRAMES
 typedef struct {
     const void* key; // the spare's vorbis_info: a taken spare's decoder carries it
@@ -5284,8 +5582,8 @@ int32_t CtrAudioSystem_chainReadFlowhitch(CtrDecoder* dec, int16_t* out, uint32_
 #define FLOWHITCH_READ_NEXT CtrAudioSystem_chainReadFlowhitch
 bool CtrAudioSystem_chainOpenFlowhitch(CtrDecoder* dec, const char* path);
 #define FLOWHITCH_OPEN_NEXT CtrAudioSystem_chainOpenFlowhitch
-void CtrAudioSystem_chainNoteFlowhitch(const char* state); void CtrAudioSystem_chainNoteLoadclass(const char* state); void CtrAudioSystem_chainNotePair(const char* state); void CtrAudioSystem_chainNoteBootahead(const char* state);
-#define FLOWHITCH_NOTE_NEXT CtrAudioSystem_chainNoteBootahead // bootahead's link, then loadclass 4c's, then loadclass's (all at this file's end), then flowhitch's
+void CtrAudioSystem_chainNoteFlowhitch(const char* state); void CtrAudioSystem_chainNoteLoadclass(const char* state); void CtrAudioSystem_chainNotePair(const char* state); void CtrAudioSystem_chainNoteBootahead(const char* state); void CtrAudioSystem_chainNoteCastnext(const char* state); void CtrAudioSystem_chainNoteMusguess(const char* state);
+#define FLOWHITCH_NOTE_NEXT CtrAudioSystem_chainNoteMusguess // musguess's link (ctr_musguess.inc), castnext's (it runs the rest first), bootahead's, then loadclass 4c's, then loadclass's (all at this file's end), then flowhitch's
 void __real_CtrReadAhead_shutdown(void); // UNDERTALE's link wraps it (usstop, at this file's end)
 void CtrAudioSystem_chainStopFlowhitch(void);
 #if defined(CTRPORT_TARGET_O3DS) // UNDERTALE Old (Tremor): hplcopy's workers are stopped and joined first (its block)
@@ -5297,12 +5595,15 @@ void hplAptExitLink(void) __asm__("hplAptExit");
 #else
 #define FLOWHITCH_STOP_NEXT CtrAudioSystem_chainStopFlowhitch
 #endif
-#line 4933
 
 // The read link after flowend's (decode thread, and the rare other reader): a taken spare's first frames come from
 // the copy decoded ahead.
 __attribute__((noinline, noipa, optimize("Os"), section(".text.flowhitch_late"))) int32_t CtrAudioSystem_chainReadFlowhitch(
     CtrDecoder* dec, int16_t* out, uint32_t maxFrames) {
+#if FLOWHITCH_MEMSPARE
+    int32_t prepared = memspareRead(dec, out, maxFrames);
+    if (prepared >= 0) return prepared;
+#endif
     for (int k = 0; dec->kind == CTR_DECODER_VORBIS && FLOWHITCH_PRE > k; k++) {
         const FlowhitchPre* e = &flowhitchPre[k];
         uint32_t at = (uint32_t) dec->positionFrames;
@@ -5321,7 +5622,6 @@ __attribute__((noinline, noipa, optimize("Os"), section(".text.flowhitch_late"))
 #define FLOWHITCH_OPEN_NEXT __real_CtrDecoder_openFile
 #define FLOWHITCH_NOTE_NEXT __real_CtrWatchdog_note
 #endif
-#line 4905 // flowhitch rev 3: main's numbering (the __LINE__ trap)
 #ifdef ENABLE_WAD16
 // A cached looping sound's seam check (utaSeamSound) read every frame of the copy on the game thread at its first
 // looped play: 591 KB took 17.4 ms and 870 KB 25.9 ms of game-thread audio on the o2ds (argutflowey L5). For a
@@ -5340,8 +5640,8 @@ __attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) void fl
     for (int k = 0; k < PREP_SLOTS; k++) {
         PrepJob* job = &ca->preps[k];
         const int16_t* x = (const int16_t*) job->pcm;
-        uint32_t ch = job->channels, i = (uint32_t) (out - x), end = i + (uint32_t) got * ch;
-        if (job->state != PREP_BUSY || x == NULL || ch - 1 > 1 || out < x || i >= job->frames * ch) continue;
+        uintptr_t at = ((uintptr_t) out - (uintptr_t) x) / sizeof(int16_t); uint32_t ch = job->channels, i = (uint32_t) at, end = i + (uint32_t) got * ch;
+        if (job->state != PREP_BUSY || x == NULL || ch - 1 > 1 || at >= (uintptr_t) job->frames * ch) continue; // as numbers: out can be in no copy
         int32_t* m = flowendSeamMax[k];
         if (i == 0) m[0] = m[1] = 0, i = ch;
         else if (i != flowendSeamAt[k]) got = -1; // not in order: no result for this copy
@@ -5433,6 +5733,10 @@ int __wrap_CtrAudioSystem_queueSfx(int32_t soundIndex, uint32_t kib, uint32_t fl
 uint32_t __wrap_CtrAudioSystem_shedSfx(uint32_t bytes);
 
 // The kept sounds that are in the cache: lastUse at the top (back = false: the last room's back to the bottom).
+#ifdef CTRPORT_FIGHTLOAD
+void CtrFightload_raiseKeep(void); // this file's end
+void CtrFightload_shedKeep(bool begin, u64 now);
+#endif
 __attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) static void flowendRaiseKept(bool back) {
     CtrAudioSystem* ca = gShutdownTarget;
     if (ca == NULL) return;
@@ -5440,6 +5744,9 @@ __attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) static 
         CachedSfx* c = &ca->sfxCache[(uint16_t) flowendKeep[i]];
         if (c->pcm != NULL && (!back || c->lastUse == FLOWEND_KEPT_USE)) c->lastUse = back ? 0 : FLOWEND_KEPT_USE;
     }
+#ifdef CTRPORT_FIGHTLOAD
+    if (!back) CtrFightload_raiseKeep(); // fightload: the fight's whole planned set, kept as the list is
+#endif
 }
 
 // Each audio update, before collectPreps installs a finished background decode: its seam verdict, from the loader's
@@ -5492,13 +5799,13 @@ __attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) static 
 // room missed the cache: it played as a stream while the audio loader probed and decoded it into the cache again
 // (probe 144-190 ms, decode 2.4 s on the Old models), taking back the linear memory the guard had just freed. Omega
 // Flowey's turn-4 buzz and its destroyed theme did this, and the game thread waited on the newlib heap lock or
-// the loader's loadLock for 10-69 ms in that window (bfprobe3, o3DS XL): held frames of 42.7-59.4 ms (change flowend
-// r20b, case 2). Each sound of at least FLOWHITCH_MIN_BYTES that a shed frees is marked FORM_STREAMED, so its later
+// the loader's loadLock for 10-69 ms in that window (Old 3DS XL): held frames of 42.7-59.4 ms.
+// Each sound of at least FLOWHITCH_MIN_BYTES that a shed frees is marked FORM_STREAMED, so its later
 // plays stream as before but queue no new probe or decode from streamWhileCaching, until the next room change puts
 // its form back. Other paths can still cache it again (a small embedded WAV's buildSfx, a prepare job already in
 // flight, the sound plan's worker); those keep valid playback and only lessen the saving. A smaller one
 // is decoded again as before: one played often is cheaper to decode once than to open at every play (Omega Flowey's
-// 74 KB flame loop, marked too in a first build, was opened 49 times instead of 14 in the Azahar run). Plays, voices
+// 74 KB flame loop, when marked too, was opened 49 times instead of 14 on Azahar). Plays, voices
 // and samples are the same; only which buffer a later play reads from differs (the stream's, not the cache copy's).
 #define FLOWHITCH_MAX 32u
 #define FLOWHITCH_MIN_BYTES (256u * 1024u)
@@ -5514,7 +5821,7 @@ __attribute__((noinline, noipa, optimize("Os"), section(".text.flowhitch_late"))
     if (n > FLOWHITCH_SOUNDS) n = FLOWHITCH_SOUNDS;
     uint32_t was[FLOWHITCH_SOUNDS / 32u];
     for (uint32_t i = 0; n > i; i++) {
-        if ((i & 31u) == 0) was[i >> 5] = 0; // each word set before its first bit (c26rev r33 LOW)
+        if ((i & 31u) == 0) was[i >> 5] = 0; // each word set before its first bit
         if (ca->sfxCache[i].pcm != NULL && ca->sfxCache[i].bytes >= FLOWHITCH_MIN_BYTES) was[i >> 5] |= 1u << (i & 31u);
     }
     uint32_t shed = CTR_SHEDSFX_AFTER_FLOWHITCH(bytes);
@@ -5533,10 +5840,9 @@ __attribute__((noinline, noipa, optimize("Os"), section(".text.flowhitch_late"))
 __attribute__((noinline, noipa, optimize("Os"), section(".text.flowhitch_late"))) void CtrAudioSystem_chainPlanFlowhitch(void) {
     CtrAudioSystem* ca = gShutdownTarget;
     for (uint32_t i = flowhitchCount; ca != NULL && i-- > 0;) ca->soundForms[(uint16_t) flowhitchSound[i]] = flowhitchForm[i];
-    flowhitchCount = 0;
+    flowhitchCount = 0; MEMSPARE_ROOM(false);
     __real_CtrAudioSystem_beginSfxPlan();
 }
-#line 5070 // flowhitch: main's numbering (the __LINE__ trap)
 __attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) void __wrap_CtrAudioSystem_beginSfxPlan(void) {
     flowendRaiseKept(true);
     flowendKeepCount = 0;
@@ -5562,7 +5868,6 @@ __attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) int __w
 #else
     int got = CTR_PRELOADSFX_AFTER_FLOWEND(soundIndex, bytes, floorBytes);
 #endif
-#line 5072
     flowendLayer();
     return got;
 }
@@ -5578,7 +5883,6 @@ __attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) int __w
 #else
     int got = __real_CtrAudioSystem_queueSfx(soundIndex, kib, floorBytes);
 #endif
-#line 5081
     flowendLayer();
     return got;
 }
@@ -5595,7 +5899,13 @@ __attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) uint32_
         played[i] = c->lastPlayTick;
         c->lastPlayTick = now;
     }
+#ifdef CTRPORT_FIGHTLOAD
+    CtrFightload_shedKeep(true, now); // fightload: the fight's planned set counts as just played too
+#endif
     uint32_t shed = CTR_SHEDSFX_AFTER_FLOWEND(bytes);
+#ifdef CTRPORT_FIGHTLOAD
+    CtrFightload_shedKeep(false, now);
+#endif
     for (uint32_t i = n; i-- > 0;) ca->sfxCache[(uint16_t) flowendKeep[i]].lastPlayTick = played[i];
     return shed;
 }
@@ -5604,7 +5914,7 @@ __attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) uint32_
 // Photoshop Flowey's finale makes 61-63 plays in a single step, about 21 voices are free, and claimVoice gives
 // each later play the oldest voice: about 40 voices were started (DSP channel set up, the feeder's first three DSP
 // frames queued; with the SFX pack, decoded and flushed) and stopped again (a tail) inside the same step, none of
-// them heard past a blip. 22-29 ms of a 41.8 ms step went into the plays (o3ds row flowend-fd2-o3ds-1A, flowdiag2).
+// them heard past a blip. 22-29 ms of a 41.8 ms step went into the plays (Old 3DS).
 // From the step's FLOWEND_BURST_FIRST+1th play of a cached sound on, the voice is claimed and filled in exactly as
 // playSoundImpl does, but left VOICE_PENDING, as a sound still being read is: the frame's audio update (after the
 // draw, before the frame is shown) starts it with the same startVoiceSource, and a pending voice taken by a later
@@ -5614,9 +5924,9 @@ __attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) uint32_
 #define FLOWEND_BURST_FIRST 4u
 static uint32_t flowendBurstPlays __attribute__((section(".bss.flowburst_late")));
 // The voices left pending this way, one bit each (VOICE_COUNT 24). sfxInUse counts VOICE_SFX voices only, so
-// until a pending voice starts, evictSfx could free its sound (c26rev r4 F2). Only buildSfx (a cache miss's play)
+// until a pending voice starts, evictSfx could free its sound. Only buildSfx (a cache miss's play)
 // and collectPreps (in the update's startPendingVoices) evict, and keepLinearFloor's shed frees an unused sound
-// played over SFX_SHED_RECENT_MS ago (c26rev r11d), so they are started first: before any play this code hands to
+// played over SFX_SHED_RECENT_MS ago, so they are started first: before any play this code hands to
 // ctrPlaySound, at the update before ctrUpdate runs (main.c: the room-change preload comes after the update), and in
 // the shed's wrap chain. The sound is then in the cache and in use, as on the old path, and starts without a read.
 static uint32_t flowendDeferred __attribute__((section(".bss.flowburst_late"))); static void inflightStartDeferred(CtrAudioSystem* ca, int32_t soundIndex);
@@ -5649,7 +5959,7 @@ __attribute__((noinline, optimize("Os"), section(".text.flowburst_late"))) stati
         }
     }
     if (victim < 0) return -1;
-    stopVoice(ca, victim);
+    AUDIOID_STEAL(ca, victim);
     return victim;
 }
 
@@ -5729,14 +6039,13 @@ __attribute__((noinline, optimize("Os"), section(".text.flowburst_late"))) stati
 #if defined(ENABLE_WAD16) && defined(CTR_AUDIO_PCM_HASH)
         latRequest(ca, vi);
 #endif
-#line 5229
         v->kind = VOICE_PENDING;
         flowendDeferred |= 1u << vi;
         // As played now for the cache's shedding and eviction until the update starts it (sfxInUse counts SFX voices).
         c->lastUse = ++ca->useClock;
         c->lastPlayTick = svcGetSystemTick();
     }
-    __asm__ volatile(".rept 13; nop; .endr"); // sndcut: no frameTicks (end of file); inflight: its call passes soundIndex (one more instruction); the same size, so nothing moves
+    if (id < 0) AUDIOID_REFUSED(); // audioid: a claim that found no voice, counted (ctr_audioid.inc)
     return id;
 }
 
@@ -5746,7 +6055,7 @@ __attribute__((noinline, optimize("Os"), section(".text.flowburst_late"))) stati
 // (1) then a cache miss's play of a small embedded sound Y (read here, built under the cap: buildSfx's evictSfx), and
 // (2) the update's order (flowendStartDeferred, then evictSfx as collectPreps does, also forced). Each time X must stay
 // cached and its voice must be VOICE_SFX on X's entry at once: started, without a read. (3) Control: a deferred play,
-// then evictSfx with no start first, frees X (the c26rev r4 F2 mechanism, so the test can fail).
+// then evictSfx with no start first, frees X (so the test can fail).
 static uint32_t flowendTestFrames __attribute__((section(".bss.flowburst_late")));
 __attribute__((noinline, section(".text.flowburst_test"))) static int flowendTestVoice(CtrAudioSystem* ca, int32_t id) {
     for (int i = 0; i < VOICE_COUNT; i++) {
@@ -5782,7 +6091,7 @@ __attribute__((noinline, section(".text.flowburst_test"))) static void flowendBu
     flowendBurstPlays = FLOWEND_BURST_FIRST;
     int32_t id1 = flowendPlaySound(&ca->base, x, 0, false);
     bool pend1 = flowendTestPending(ca, id1);
-    bool nbr = ca->noBackgroundRead[y];
+    SA_PICK(uint8_t, bool) nbr = ca->noBackgroundRead[y];
     ca->noBackgroundRead[y] = true;
     uint32_t loads = ca->windowCacheLoads, bytes0 = ca->cacheBytes;
     ca->cacheBytes += CTR_SFX_CACHE_BYTES;
@@ -5879,7 +6188,7 @@ __attribute__((noinline, optimize("Os"), section(".text.flowburst_late"))) stati
 // ===[ flowend: the next created stream opened ahead of its play (late code, both games) ]===
 // A stream's open (CtrDecoder_openFile: the file, then Tremor's headers and seekable scan) takes 110-240 ms on the Old
 // models, and the music starts that much after its cue: Photoshop Flowey's finale_3 (the heavy drums) came in 192 ms
-// after finale_2 stopped (row flowend-o3ds-1). A game creates the parts of a piece of music together and plays them in
+// after finale_2 stopped. A game creates the parts of a piece of music together and plays them in
 // that order (audio_create_stream takes the lowest free slot, so later creations have higher slots), so when the opener
 // thread opens a created stream, the active created stream in the next higher slot is the likely next one. UNDERTALE
 // plays its music as sounds with their own files (no created streams), named in order: a <name>_1, its loop
@@ -5909,6 +6218,14 @@ static uint8_t flowendAheadState __attribute__((section(".bss.flowend_late"))); 
 static const char flowendWaiting[] __attribute__((section(".rodata.flowend_in_text"))) = "waiting for a stream to open";
 static const char flowendAheadLog[] __attribute__((section(".rodata.flowend_in_text"))) = "Audio: opened '%s' ahead in %.1f ms\n";
 static const char flowendNextName[] __attribute__((section(".rodata.flowend_in_text"))) = "%.*s%lu%s";
+#ifdef CTR_UNDYNE_MUSIC // undmusic (ctr_undyne_music.inc): the transformation songs opened ahead in the phase-song spare
+static uint32_t undyneOwned, undyneTried; // opener thread: the visit word whose cue the spare holds; the last cue tried
+static void undyneClean(const char* playing);
+static bool undyneWait(CtrAudioSystem* ca, u64 t0);
+#endif
+#if defined(CTRPORT_FIGHTGAL) && defined(ENABLE_WAD16) && defined(CTRPORT_HAVE_TREMOR)
+static void galcueFresh(const char* keep); // galcue (fight gallery builds only; ctr_musguess.inc's end)
+#endif
 
 bool __real_CtrDecoder_openFile(CtrDecoder* dec, const char* path);
 bool __wrap_CtrDecoder_openFile(CtrDecoder* dec, const char* path);
@@ -5923,13 +6240,13 @@ __attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) static 
 }
 
 #ifdef ENABLE_WAD16
-// flowend r20 (UNDERTALE): Photoshop Flowey's phase songs are opened ahead into a second spare. The fight's bullet
+// flowend (UNDERTALE): Photoshop Flowey's phase songs are opened ahead into a second spare. The fight's bullet
 // master plays its phase song at its Create and its SOUL warning a fixed frame count later (754 frames into part1,
-// 678 into part2), so a song that opens late (part1 195-231 ms, part2 again 146-167 ms on the Old models, cand26)
+// 678 into part2), so a song that opens late (part1 195-231 ms, part2 again 146-167 ms on the Old models)
 // puts every warning that far ahead of the music, where PC's lands on it. The number guess cannot reach them: part1
 // follows the laugh, part2's own guess is part3 (never played), and the one spare is kept 120 s for the SOUL songs.
 // This table names the song after each, as the FNV-1a hash of its file name before the extension (the data's own
-// names are looked up, as z_textfront.c's scripts are): intro and laugh -> part1 (the laugh plays from memory, with
+// names are found by that hash at run time, never written here): intro and laugh -> part1 (the laugh plays from memory, with
 // no open to guess from), part1 -> part2, part2 -> part1 (the second round), destroyed3 -> wind2 (the end-choice
 // room after the restart); a 0 closes the spare (the finale: part1 is not played again). Its own spare, so the 6s_N
 // chain keeps the first; a table name skips the number guess. Same quiet second and take as the first spare; each
@@ -5941,7 +6258,7 @@ static uint8_t flowendSongState __attribute__((section(".bss.flowpre_late"))); /
 static const uint32_t flowendSongs[][2] __attribute__((section(".rodata.flowend_in_text"))) = {
     {0x26B8DF80u, 0x5638720Au}, {0x328062AFu, 0x5638720Au}, {0x5638720Au, 0x55387077u}, {0x55387077u, 0x5638720Au},
     {0x3B1C020Eu, 0}, {0x3EE40FFEu, 0x9B1C49AAu}};
-extern const uint32_t CtrLoadmix_songs[2][2]; // Additional guesses reuse this spare and flowhitch's first buffer.
+extern const uint32_t CtrFadefix_songs[4][2]; // Additional guesses reuse this spare and flowhitch's first buffer.
 #ifdef CTR_AUDIO_PCM_HASH
 bool CtrLoadmix_preparing(void); // The diagnostic selector covers the entire unit, including these guesses.
 #endif
@@ -5950,6 +6267,9 @@ static const char flowendSongName[] __attribute__((section(".rodata.flowend_in_t
 __attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) static void flowendSongDrop(void) {
     if (flowendSongState == 2) CtrDecoder_close(&flowendSong);
     flowendSongState = 0;
+#ifdef CTR_UNDYNE_MUSIC
+    undyneOwned = 0; // undmusic: the spare is no longer the visit's
+#endif
 }
 
 // The FNV-1a hash of a file name's last part before its extension; *len gets that length.
@@ -5964,22 +6284,16 @@ __attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) static 
 
 // Opener thread, at the quiet second after opening path: true when the table names path (its number guess is skipped).
 __attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) static bool flowendSongGuess(CtrAudioSystem* ca, const char* path) {
-    __asm__ volatile("nop"); // phase pad: the loader and update code after keeps stage72's phase
-#if !defined(CTR_AUDIO_PCM_HASH)
-    // Retain rev 3m's 444 B release slot: the extra table entries simplified
-    // its body by 64 B. Every following existing late body keeps its address.
-    __asm__ volatile(".rept 16\n nop\n .endr");
-#endif
     const char* base;
     size_t len;
     uint32_t h = flowendSongHash(path, &base, &len);
     const size_t originalCount = sizeof(flowendSongs) / sizeof(flowendSongs[0]);
-    size_t count = originalCount + 2;
+    size_t count = originalCount + sizeof(CtrFadefix_songs) / sizeof(CtrFadefix_songs[0]);
 #ifdef CTR_AUDIO_PCM_HASH
     if (!CtrLoadmix_preparing()) count = originalCount;
 #endif
     for (size_t k = 0; count > k; k++) {
-        const uint32_t* song = k < originalCount ? flowendSongs[k] : CtrLoadmix_songs[k - originalCount];
+        const uint32_t* song = k < originalCount ? flowendSongs[k] : CtrFadefix_songs[k - originalCount];
         if (song[0] != h) continue;
         if (song[1] == 0) {
             flowendSongDrop();
@@ -6004,13 +6318,23 @@ __attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) static 
     return false;
 }
 
+#ifdef CTRPORT_MUSAHEAD
+static void musicAheadChainTaken(CtrAudioSystem* ca, const char* path);
+#endif
+
 // Opener thread: the play that asks for the spare's path takes it as it is (as the first spare's take does).
-__attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) static bool flowendSongTake(CtrDecoder* dec, const char* path) {
+__attribute__((noinline, used, optimize("Os"), section(".text.flowend_late"))) static bool flowendSongTake(CtrDecoder* dec, const char* path) {
     if (flowendSongState != 2 || strcmp(flowendSongPath, path) != 0) return false;
     memcpy(dec, &flowendSong, sizeof(*dec));
     dec->vf.datasource = dec; // Tremor's callbacks get the decoder
     if (dec->vf.ready_state >= FLOWEND_INITSET) dec->vf.vb.vd = &dec->vf.vd;
     flowendSongState = 0;
+#ifdef CTR_UNDYNE_MUSIC
+    undyneOwned = 0; // undmusic: taken by its play
+#endif
+#ifdef CTRPORT_MUSAHEAD
+    musicAheadChainTaken(gShutdownTarget, path);
+#endif
     return true;
 }
 
@@ -6079,19 +6403,19 @@ __attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) static 
 }
 
 #ifdef ENABLE_WAD16
-// ===[ flowhitch rev 3: three spares for the shed cues (change flowend r22c) ]===
+// ===[ flowhitch: three spares for the shed cues ]===
 // A cue of FLOWHITCH_MIN_BYTES or more that the guard shed replays as a stream for the rest of the room; its open
-// took 160-310 ms on the Old consoles (alarm, repeat_1), where cand27's cache hit started in the frame of the call.
+// took 160-310 ms on the Old consoles (alarm, repeat_1), where a cache hit starts in the frame of the call.
 // At a quiet second, as the other spares, the opener keeps open the files of the three shed cues played most recently
 // (Omega Flowey replays alarm, repeat_1 and endnote), and a replay takes its spare as the others are taken. A room change
 // unmarks them; they close. Only the open of a cue's first play after a shed is paid, as before.
 #include "ctr_open_files.h" // the spares are a kept-open cache: an open that finds the card's files crowded closes them
-// Each held decoder (760 B with Tremor) is on the heap, not in late BSS: the image stays at stage75i's page count.
+// Each held decoder (760 B with Tremor) is on the heap, not in late BSS: the image's page count doesn't grow.
 static CtrDecoder* flowhitchSlot[FLOWHITCH_SLOTS] __attribute__((section(".bss.flowhitch_late"))); // with its path
 static char* flowhitchSlotPath[FLOWHITCH_SLOTS] __attribute__((section(".bss.flowhitch_late"))); // NULL: closed
 static int16_t flowhitchSlotSound[FLOWHITCH_SLOTS] __attribute__((section(".bss.flowhitch_late")));
 static int16_t flowhitchNoFile __attribute__((section(".bss.flowhitch_late"))); // sound index + 1 of a cue no spare can hold
-#define FLOWHITCH_RECENT 4
+// FLOWHITCH_RECENT: with FLOWHITCH_SLOTS (flowhitch rev 3's block)
 static int16_t flowhitchRecent[FLOWHITCH_RECENT] __attribute__((section(".bss.flowhitch_late"))); // sound index + 1, latest first
 static int8_t flowhitchKeeper __attribute__((section(".bss.flowhitch_late"))); // CtrOpenFiles keeper id + 2 (1: none free)
 // The keeper's owner is flowhitchCa, not the audio system: a wake another thread copied before the keeper went can
@@ -6103,14 +6427,14 @@ static uint32_t flowhitchWaking __attribute__((section(".bss.flowhitch_late")));
 
 #include "renderer.h" // rev 4's room link reads the runner's room
 #include "runner.h"
-// flowhitch rev 4 (change flowend r25): the musical's two cold song starts. Its first song has no open before it in the
+// flowhitch: the musical's two cold song starts. Its first song has no open before it in the
 // room to guess from, and the song it plays twice in a row is cold the second time (the number-guess spare already
-// holds the song after it): 179-193 and 185-188 ms of open on the Old models (cand26), each a song start that late
+// holds the song after it): 179-193 and 185-188 ms of open on the Old models, each a song start that late
 // against the PC game's. The room link marks the musical's room (the FNV-1a hash of its name, as the song table's);
 // at the opener's waits the phase-song spare (idle there) takes the first song's file once the room is entered, and
 // the repeated song's file again once it starts. Both are opened at a quiet second, as every spare is; a spare left
-// over is closed when the room changes (either song) or another file opens (the repeated one). Rev 4's code and statics
-// are in their own sections after rev 3's (.text/.bss.flowhitch4_late, late_reserve.ld), so rev 3's keep their addresses.
+// over is closed when the room changes (either song) or another file opens (the repeated one). This code and its
+// statics are in .text/.bss.flowhitch4_late (late_reserve.ld), after the older flowhitch code, whose addresses stay.
 #define FLOWHITCH_SONG_ROOM 0xD60BB10Fu // the room's name
 #define FLOWHITCH_SONG_FIRST 0x9A2B3ECEu // its first song's file name, before the extension
 #define FLOWHITCH_SONG_AGAIN 0x992B3D3Bu // the song it plays twice in a row
@@ -6130,7 +6454,12 @@ static void flowhitchOwner(CtrAudioSystem* ca); // rev 4, the same
 __attribute__((noinline, optimize("Os"), section(".text.flowhitch_late"))) static void flowhitchShed(void* owner) {
     (void) owner;
     flowendDropAhead();
+#ifdef CTR_SANS_MUSIC_HOOKS
+    extern void CtrSansMusic_shedSongs(void);
+    CtrSansMusic_shedSongs();
+#else
     flowendSongDrop();
+#endif
     for (int j = 0; FLOWHITCH_SLOTS > j; j++) {
         if (flowhitchSlotPath[j] == NULL) continue;
         CtrDecoder_close(flowhitchSlot[j]);
@@ -6162,8 +6491,13 @@ __attribute__((noinline, noipa, optimize("Os"), section(".text.flowhitch_late"))
     for (int k = 0; FLOWHITCH_PRE > k; k++) {
         free(flowhitchPre[k].pcm);
         flowhitchPre[k].pcm = NULL;
-    }
+    } MEMSPARE_STOP(); // no stream reads the memory spare's bytes now: every thread of the system is joined
+#ifdef CTR_SANS_MUSIC_HOOKS
+    extern void CtrSansMusic_shutdownRings(void);
+    CtrSansMusic_shutdownRings();
+#else
     __real_CtrReadAhead_shutdown();
+#endif
 }
 
 // Whether the guard shed sound si this room (the game thread's marks; a stale read only opens or closes a spare).
@@ -6188,7 +6522,7 @@ __attribute__((noinline, noipa, optimize("Os"), section(".text.flowhitch_late"))
         flowhitchSlotPath[j] = NULL;
         ok = true;
     }
-    if (!ok) ok = __real_CtrDecoder_openFile(dec, path);
+    if (!ok) ok = CtrMuskeep_open(dec, path); // muskeep: the song's kept decoder, else the file
     // The sound of the stream that owns dec, if a cue (its first play caches it) or a shed one: the latest first.
     CtrAudioSystem* ca = gShutdownTarget;
     uintptr_t off = (uintptr_t) dec - (uintptr_t) &ca->streams[0].decoder;
@@ -6197,7 +6531,13 @@ __attribute__((noinline, noipa, optimize("Os"), section(".text.flowhitch_late"))
     int32_t si = vi >= 0 && VOICE_COUNT > vi ? ca->voices[vi].soundIndex : -1;
     if (si < 0 || (uint32_t) si >= ca->soundCount || (ca->soundForms[si] == FORM_STREAMED && !flowhitchMarked(si))) return ok;
     int i = 0;
+#if FLOWHITCH_MEMSPARE
+    int recent = MEMSPARE_ACTIVE() ? FLOWHITCH_RECENT : 4;
+    if (recent == 4) flowhitchRecent[4] = flowhitchRecent[5] = 0;
+    while (recent - 1 > i && flowhitchRecent[i] != si + 1) i++;
+#else
     while (FLOWHITCH_RECENT - 1 > i && flowhitchRecent[i] != si + 1) i++;
+#endif
     for (; i > 0; i--) flowhitchRecent[i] = flowhitchRecent[i - 1];
     flowhitchRecent[0] = (int16_t) (si + 1);
     return ok;
@@ -6218,7 +6558,7 @@ __attribute__((noinline, noipa, optimize("Os"), section(".text.flowhitch_late"))
     for (int i = 0; STREAM_CONTEXTS > i; i++) {
         if (ca->streams[i].state == CTX_OPEN_REQUESTED) return;
     }
-    flowhitchSongs(ca);
+    flowhitchSongs(ca); if (MEMSPARE_STEP(ca)) return; // the memory spare's upkeep first: one open per wait
     CtrDecoder* held[FLOWHITCH_PRE]; // no initializer list: a constant copy would land in .rodata, before the late sections
     held[0] = flowendAheadState == 2 ? &flowendAhead : NULL;
     held[1] = flowendSongState == 2 ? &flowendSong : NULL;
@@ -6241,11 +6581,37 @@ __attribute__((noinline, noipa, optimize("Os"), section(".text.flowhitch_late"))
         }
         if (d == NULL || e->pcm != NULL || d->positionFrames != 0) continue;
         uint32_t ch = d->channels, got = 0;
-        int16_t* pcm = malloc(FLOWHITCH_PRE_FRAMES * ch * sizeof(int16_t));
+        uint32_t bytes = FLOWHITCH_PRE_FRAMES * ch * sizeof(int16_t);
+#if FLOWHITCH_MEMSPARE
+        bool optional = k >= 2 && MEMSPARE_ACTIVE(); // the room's admission (memspareRoom); relief off, so a failure declines
+        bool relief = optional ? CtrMemory_allowRelief(false) : true;
+#endif
+        int16_t* pcm = malloc(bytes);
         int32_t r = 1;
         while (pcm != NULL && FLOWHITCH_PRE_FRAMES > got && r > 0) {
             r = __real_CtrDecoder_read(d, pcm + got * ch, FLOWHITCH_PRE_FRAMES - got);
             if (r > 0) got += (uint32_t) r;
+        }
+#if FLOWHITCH_MEMSPARE
+        if (optional) {
+            CtrMemory_allowRelief(relief);
+            if (pcm == NULL || r < 0) {
+                free(pcm);
+                CtrDecoder_close(d);
+                free(d);
+                free(flowhitchSlotPath[k - 2]);
+                flowhitchNoFile = (int16_t) (flowhitchSlotSound[k - 2] + 1);
+                flowhitchSlotPath[k - 2] = NULL;
+                utaPost(ca, "Audio: EXPECTED file spare predecode declined (PCM allocation or read)\n");
+                return;
+            }
+        }
+#endif
+        // A partial read must not become the song's prefix. Leave the play its normal file open.
+        if (k == 0 && (pcm == NULL || r < 0 || (r == 0 && got < d->totalFrames)) &&
+            roomAheadFailed(ca, pcm == NULL ? "PCM allocation" : "first read")) {
+            free(pcm);
+            return;
         }
         d->positionFrames = 0;
         e->key = d->vf.vi;
@@ -6258,7 +6624,8 @@ __attribute__((noinline, noipa, optimize("Os"), section(".text.flowhitch_late"))
         return;
     int32_t want[FLOWHITCH_SLOTS]; // the three shed cues played most recently
     int w = 0;
-    for (int i = 0; FLOWHITCH_RECENT > i && FLOWHITCH_SLOTS > w; i++) {
+    bool expanded = MEMSPARE_ACTIVE();
+    for (int i = 0; (expanded ? FLOWHITCH_RECENT : 4) > i && (expanded ? FLOWHITCH_SLOTS : 3) > w; i++) {
         if (flowhitchRecent[i] != 0 && flowhitchMarked(flowhitchRecent[i] - 1)) want[w++] = flowhitchRecent[i] - 1;
     }
     while (FLOWHITCH_SLOTS > w) want[w++] = -1;
@@ -6283,12 +6650,22 @@ __attribute__((noinline, noipa, optimize("Os"), section(".text.flowhitch_late"))
         }
         if (si < 0 || (uint32_t) si >= ca->soundCount || si + 1 == flowhitchNoFile || held || j < 0) continue;
         const Sound* sound = &ca->base.audioGroups[0]->sond.sounds[si];
+#if FLOWHITCH_MEMSPARE
+        bool optional = MEMSPARE_ACTIVE(); // the room's admission (memspareRoom); relief off, so a failure declines
+        bool relief = optional ? CtrMemory_allowRelief(false) : true;
+#endif
         char* path = (sound->flags & (AUDIO_ENTRY_FLAG_REGULAR | AUDIO_ENTRY_FLAG_IS_EMBEDDED | AUDIO_ENTRY_FLAG_IS_COMPRESSED)) ==
                              AUDIO_ENTRY_FLAG_REGULAR
                          ? resolveExternalPath(ca, sound)
                          : NULL; // a file of its own, as playSoundImpl streams it
         CtrDecoder* d = malloc(sizeof(CtrDecoder));
         bool ok = path != NULL && d != NULL && __real_CtrDecoder_openFile(d, path);
+#if FLOWHITCH_MEMSPARE
+        if (optional) {
+            CtrMemory_allowRelief(relief);
+            if (!ok && path != NULL) utaPost(ca, "Audio: EXPECTED file spare declined for '%s' (open or allocation)\n", sound->name);
+        }
+#endif
         if (ok && d->kind != CTR_DECODER_VORBIS) {
             CtrDecoder_close(d);
             ok = false;
@@ -6326,7 +6703,16 @@ __attribute__((noinline, optimize("Os"), section(".text.flowhitch4_late"))) stat
 #if defined(CTRPORT_TARGET_O3DS) && !defined(CTRPORT_DODGEFRONT)
 #error "UNDERTALE Old: this file needs CTRPORT_DODGEFRONT (CMakeLists.txt), or its link skips textfront's chain"
 #endif
+#ifdef CTR_SANS_MUSIC_HOOKS
+void CtrSansMusic_room(struct Renderer* renderer);
+bool CtrSansMusic_take(CtrDecoder* decoder, const char* path);
+#define SANS_MUSIC_PREFETCH CtrSansMusic_room
+#define SANS_MUSIC_TAKE CtrSansMusic_take
+#else
 void CTR_PREFETCHROOM_AFTER_FLOWHITCH(struct Renderer* renderer);
+#define SANS_MUSIC_PREFETCH CTR_PREFETCHROOM_AFTER_FLOWHITCH
+#define SANS_MUSIC_TAKE flowendSongTake
+#endif
 // The prefetchRoom chain's link after roomplan's (game thread, once per room change).
 __attribute__((noinline, noipa, optimize("Os"), section(".text.flowhitch4_late"))) void CtrRenderer_chainFlowhitch(struct Renderer* renderer) {
     Runner* runner = renderer->runner;
@@ -6334,7 +6720,7 @@ __attribute__((noinline, noipa, optimize("Os"), section(".text.flowhitch4_late")
     int32_t room = runner != NULL ? runner->currentRoomIndex : -1;
     const char* name = dw != NULL && room >= 0 && dw->room.count > (uint32_t) room ? dw->room.rooms[room].name : NULL;
     flowhitchRoomMark(name != NULL && flowhitchFileHash(name) == FLOWHITCH_SONG_ROOM);
-    CTR_PREFETCHROOM_AFTER_FLOWHITCH(renderer);
+    SANS_MUSIC_PREFETCH(renderer);
 }
 
 // Opener thread, at a wait: the spares' owner. A game that has opened no file yet (a bench that boots into the musical's
@@ -6398,7 +6784,6 @@ __attribute__((noinline, optimize("Os"), section(".text.flowhitch4_late"))) stat
     }
 }
 #endif
-#line 5562 // flowhitch rev 3: main's numbering (the __LINE__ trap)
 __attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) bool __wrap_CtrDecoder_openFile(CtrDecoder* dec, const char* path) {
     CtrAudioSystem* ca = gShutdownTarget;
     if (ca == NULL || ca->opener == NULL || threadGetCurrent() != ca->opener) return __real_CtrDecoder_openFile(dec, path);
@@ -6409,7 +6794,16 @@ __attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) bool __
 #endif
     }
     flowendAheadOwner = ca;
-    flowendLastOpen = svcGetSystemTick();
+#ifdef ENABLE_WAD16
+    CtrAudioSystem_roomAheadPoll(ca, path);
+#ifdef CTR_UNDYNE_MUSIC
+    undyneClean(path); // undmusic: a cancelled visit's spare, or a twin of the first spare this play takes
+#endif
+#if defined(CTRPORT_FIGHTGAL) && defined(CTRPORT_HAVE_TREMOR)
+    galcueFresh(path); // galcue: an entry asked for before this play goes first, so this open is the later one
+#endif
+#endif
+    flowendLastOpen = svcGetSystemTick(); MUSKEEP_OPENING(dec, path);
     bool ok = true;
     if (flowendAheadState == 2 && strcmp(flowendAheadPath, path) == 0) {
         memcpy(dec, &flowendAhead, sizeof(*dec));
@@ -6418,7 +6812,7 @@ __attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) bool __
         flowendAheadState = 0;
     } else
 #ifdef ENABLE_WAD16
-    if (!flowendSongTake(dec, path))
+    if (!SANS_MUSIC_TAKE(dec, path))
 #endif
     {
         ok = FLOWHITCH_OPEN_NEXT(dec, path);
@@ -6433,14 +6827,7 @@ __attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) bool __
 }
 
 __attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) void __wrap_CtrWatchdog_note(const char* state) {
-#ifdef ENABLE_WAD16 // phase pad: the late code after this keeps stage72's phase mod 32
-#ifdef CTRPORT_TARGET_O3DS
-    __asm__ volatile("nop; nop; nop; nop; nop; nop");
-#else
-    
-#endif
-#endif
-    FLOWHITCH_NOTE_NEXT(state);
+    FLOWHITCH_NOTE_NEXT(state); MUSKEEP_NOTE(state);
     CtrAudioSystem* ca = gShutdownTarget;
     if (ca == NULL || ca->opener == NULL || threadGetCurrent() != ca->opener || strcmp(state, flowendWaiting) != 0) return;
     // Any stream context changing (a state or a path: short streamed sounds such as a flame loop open from memory,
@@ -6454,6 +6841,9 @@ __attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) void __
         flowendCtxSig = sig;
         flowendLastOpen = t0;
     }
+#ifdef CTR_UNDYNE_MUSIC
+    if (undyneWait(ca, t0)) return; // undmusic: a transformation song's open takes this quiet second
+#endif
 #ifdef ENABLE_WAD16
     if ((flowendAheadState != 1 && !flowendGuessDue && flowendSongState != 1) || flowendAheadOwner != ca || ca->openerQuit ||
         FLOWEND_AHEAD_IDLE_MS > TICKS_TO_MS(t0 - flowendLastOpen))
@@ -6476,13 +6866,16 @@ __attribute__((noinline, optimize("Os"), section(".text.flowend_late"))) void __
         CtrDecoder_close(&flowendAhead);
         ok = false;
     }
+#ifdef ENABLE_WAD16
+    if (!ok) roomAheadFailed(ca, "file open");
+#endif
     flowendAheadState = ok ? 2 : 0;
     flowendAheadTick = svcGetSystemTick();
     if (ok) MSGLOCK_POST(ca, flowendAheadLog, flowendAheadPath, TICKS_TO_MS(svcGetSystemTick() - t0));
 }
 #endif
 
-// change stallfix (rev 3, ctr_benchheld.inc): the game thread's sound load time in this stats window so far (logWindowStats
+// stallfix (ctr_benchheld.inc): the game thread's sound load time in this stats window so far (logWindowStats
 // clears it), read once a measured bench frame on the game thread, for the bench's held-frame lines. Late code at the
 // end of the file (platform/3ds/late_reserve.ld, .text.stallfix_late). Not in DELTARUNE Old builds (CTRPORT_BENCH_HELD).
 #ifdef CTRPORT_BENCH_HELD
@@ -6581,10 +6974,10 @@ AM_CODE static void amStatsUnlock(LightLock* lock) {
 #ifdef CTRPORT_ADPCM_SFXPACK
 #include "ctr_adpcm_pack.inc"
 #endif
-// ===[ flowpitch: every voice at the game's frame clock (late code, both games; change flowend, 2026-10-28) ]===
+// ===[ flowpitch: every voice at the game's frame clock (late code, both games) ]===
 // Every rate this file sets goes through here (ctr_audio_utaudio.h's ndspChnSetRate): each voice, music, sound effect
 // or stream, gets its rate times CTR_MUSIC_RATE_SCALE (ctr_music_clock.h), so its samples keep pace with the game's
-// 29.9156 frames a second, as the whole game does (review decision 10-28: no music/sfx split, nothing to classify). Set
+// 29.9156 frames a second, as the whole game does (no music/sfx split, nothing to classify). Set
 // with the rate, so once per start and per pitch, gain or pause change, as before; nothing per frame. What the game
 // reads stays in the sound's own time: the track position (the DSP's sample position over the sample rate), lengths
 // and loops are counted in samples, and audio_sound_get_pitch returns the game's pitch. The silent path (no DSP)
@@ -6683,7 +7076,7 @@ static uint32_t pcmWaitOff PCMWAIT_BSS; // frees made with the DSP off (a new co
 static uint32_t pcmWaitCountedOff PCMWAIT_BSS;
 static uint32_t pcmWaitCounted PCMWAIT_BSS; // bytes the update added to pcmWaitCountedCa's cacheBytes
 static CtrAudioSystem* pcmWaitCountedCa PCMWAIT_BSS;
-void __wrap_linearFree(void* mem); void audofixFreeLink(void* mem);
+void __wrap_linearFree(void* mem); bool audofixFreeLink(void* mem);
 u32 __wrap_linearSpaceFree(void);
 void* __real_malloc(size_t size);
 void __real_free(void* ptr);
@@ -6816,16 +7209,16 @@ PCMWAIT_TEXT static void pcmWaitPush(PcmWaitNote* n) {
 }
 
 // Frees the waiting blocks no channel reads any more, every one with the DSP off (any thread); the rest go back on
-// the list. Nothing comes off while uta is shut down with the DSP still on.
+// the list. Nothing comes off while uta is shut down with the DSP still on. A block the free link keeps (the drone
+// feed's reader is still in it) goes back with its note and counts as they are: no allocation here (audretire).
 PCMWAIT_TEXT static void pcmWaitFlush(void) {
     if (__atomic_load_n(&pcmWaitHead, __ATOMIC_ACQUIRE) == NULL || pcmWaitState() == PCMWAIT_KEEP) return;
     PcmWaitNote* n = __atomic_exchange_n(&pcmWaitHead, NULL, __ATOMIC_ACQ_REL);
     while (n != NULL) {
         PcmWaitNote* next = n->next;
-        if (pcmWaitBusy(n->pcm, n->size)) {
+        if (pcmWaitBusy(n->pcm, n->size) || !AUDOFIX_FREE_LINK(n->pcm)) {
             pcmWaitPush(n);
         } else {
-            AUDOFIX_FREE_LINK(n->pcm);
             __atomic_fetch_sub(&pcmWaitBytes, n->size, __ATOMIC_RELAXED);
             __atomic_fetch_sub(&pcmWaitPending, 1, __ATOMIC_RELAXED);
             pcmWaitDelete(n);
@@ -6834,7 +7227,8 @@ PCMWAIT_TEXT static void pcmWaitFlush(void) {
     }
 }
 
-// Every linearFree of this file (the .set above).
+// Every linearFree of this file (the .set above). A block the free link keeps (a drone reader is in it) is noted, not
+// logged, like one a channel reads; with the DSP off its size is not looked up, so its note counts 0 bytes.
 PCMWAIT_TEXT void CtrAudio_pcmWaitFree(void* mem) {
     pcmWaitFlush();
     uint8_t* pcm = (uint8_t*) mem;
@@ -6842,26 +7236,23 @@ PCMWAIT_TEXT void CtrAudio_pcmWaitFree(void* mem) {
     if (state == PCMWAIT_DSP_OFF) __atomic_fetch_add(&pcmWaitOff, 1, __ATOMIC_RELAXED);
     size_t size = pcm != NULL && state != PCMWAIT_DSP_OFF ? linearGetSize(pcm) : 0;
     int busy = size != 0 ? pcmWaitBusy(pcm, size) : 0;
-    if (busy != 0) {
-        if (busy == 1) { // a channel is seen to read it (not a cut the DSP may not have taken yet)
-            uint32_t ever = __atomic_add_fetch(&pcmWaitEver, 1, __ATOMIC_RELAXED);
-            if (16 >= ever || (ever & (ever - 1)) == 0) // the first 16, then 32, 64...
-                logInfo(pcmWaitLog, (unsigned long) (size / 1024u), (unsigned long) ever);
-        }
-        PcmWaitNote* n = pcmWaitNew();
-        if (n == NULL) {
-            logInfo(pcmWaitKeptLog, (unsigned long) (size / 1024u));
-            __atomic_fetch_add(&pcmWaitBytes, size, __ATOMIC_RELAXED); // lost for good: it counts against the cache
-            return;
-        }
-        n->pcm = pcm;
-        n->size = size;
-        __atomic_fetch_add(&pcmWaitBytes, size, __ATOMIC_RELAXED);
-        __atomic_fetch_add(&pcmWaitPending, 1, __ATOMIC_RELAXED);
-        pcmWaitPush(n);
+    if (busy == 0 && AUDOFIX_FREE_LINK(mem)) return;
+    if (busy == 1) { // a channel is seen to read it (not a cut the DSP may not have taken yet)
+        uint32_t ever = __atomic_add_fetch(&pcmWaitEver, 1, __ATOMIC_RELAXED);
+        if (16 >= ever || (ever & (ever - 1)) == 0) // the first 16, then 32, 64...
+            logInfo(pcmWaitLog, (unsigned long) (size / 1024u), (unsigned long) ever);
+    }
+    PcmWaitNote* n = pcmWaitNew();
+    if (n == NULL) {
+        logInfo(pcmWaitKeptLog, (unsigned long) (size / 1024u));
+        __atomic_fetch_add(&pcmWaitBytes, size, __ATOMIC_RELAXED); // lost for good: it counts against the cache
         return;
     }
-    AUDOFIX_FREE_LINK(mem);
+    n->pcm = pcm;
+    n->size = size;
+    __atomic_fetch_add(&pcmWaitBytes, size, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&pcmWaitPending, 1, __ATOMIC_RELAXED);
+    pcmWaitPush(n);
 }
 
 // Every linearSpaceFree of this file (the .set above): the idle waiting blocks are freed first.
@@ -6884,7 +7275,7 @@ PCMWAIT_TEXT void* __wrap_CtrMemory_linearAllocOnce(size_t size) {
 // The cut stamp moves only forward: a clear that read the count and was held up before storing it can't put back an
 // older count over a later clear's (that later clear's wait would end early). The count is read after the stamp it
 // replaces, so it is never older than that stamp's (a later stamp makes the swap fail and the count is read again).
-// No comparison of counts: a stamp of any age is replaced (none is too old to compare, flushrev F2).
+// No comparison of counts: a stamp of any age is replaced (none is too old to compare).
 PCMWAIT_TEXT static void pcmWaitStampCut(void) {
     uint32_t cur = __atomic_load_n(&pcmWaitCutCb, __ATOMIC_ACQUIRE);
     uint32_t now;
@@ -6954,7 +7345,7 @@ PCMWAIT_TEXT static void pcmWaitUpdate(AudioSystem* audio, float deltaTime) {
 }
 
 #ifdef ENABLE_WAD16
-// ===[ usstop: the sound plan's worker is idle before the audio system's memory goes (UT-002, credfix 2026-10-29) ]===
+// ===[ usstop: the sound plan's worker is idle before the audio system's memory goes ]===
 //
 // The copy worker above is detached and never stopped. At the exit it could still be inside an FS read into linear
 // memory (usw.piece, a copy's PCM) while shutdownAudio freed the sound cache and libctru's __libctru_exit unmapped the
@@ -6969,32 +7360,32 @@ PCMWAIT_TEXT static void pcmWaitUpdate(AudioSystem* audio, float deltaTime) {
 // A copy still under way after 2 s (an SD read that does not come back) must not have memory unmapped under it, and
 // the exit must still end (no wait without an end: a read that never returns would leave the player on a frozen
 // screen). So the wait only records the request (usWant), and the thread that really owns the exit decides, at its
-// own aptExit, from what it can see there (rev 3, after c26rev round 10):
+// own aptExit, from what it can see there:
 // - The owner is the one thread past z_leavekeep.c's CTR_EXIT_ONCE: main returning from main, or a filesRecover or
 //   lab leave thread (CtrLeavekeep_exit). Only the owner runs __appExit and its aptExit (a lab leave also calls
 //   aptExit itself, earlier, before the gate: see the return address below).
 // - It keeps the heap when main asked (usWant) or when its own exit is already a keep exit (lkKeepHeap = itself: a
-//   filesRecover owner keeps it whether main's wait has run out yet or not). CtrLeavekeep_ownerKeep adds the owner
+//   filesRecover owner keeps it whether main's wait has run out yet or not). CtrLeavekeep_ownerKeep adds that thread
 //   to lkEntered, so __wrap_svcControlMemory's "a second thread is in the exit" test holds: a count that only grows,
-//   so no other thread can undo the keep (rev 2 overwrote lkKeepHeap with main's id, and a filesRecover owner's
-//   frees then went through; c26rev r10 F1).
+//   so no other thread can undo the keep (overwriting lkKeepHeap with main's id would let a filesRecover owner's
+//   frees go through).
 // - The keep needs no return address at the frees. The first thread into this aptExit records, once (an atomic
 //   compare-and-swap, before it calls the real aptExit), whether the loader gave a return address: no aptExit has
 //   run before that, so the address it reads is the loader's. Every later entry, the owner's too, uses that record:
 //   a lab leave's own aptExit (ctr_lab.c, before it reaches the exit gate) may have set aptExit's address already, so
-//   reading the address again at the owner would take it for a loader's (rev 4, c26rev r11b). When the loader gave
+//   reading the address again at the owner would take it for a loader's. When the loader gave
 //   none and aptExit set its own (aptExitProcess, for an application that is not chainloading: a .3dsx on Azahar, a
 //   CIA), the address goes aside until svcExitProcess, where libctru's __libctru_exit would have called it (after
 //   envDestroyHandles and __sync_fini). Main never reads the return address. A loader that gave an address of its
 //   own keeps the old exit: it gets its memory back as before.
-// - A keep on a record of "no loader address" is final (rev 5, c26rev r11f): it sets usVeto, and every MEMOP_FREE
+// - A keep on a record of "no loader address" is final: it sets usVeto, and every MEMOP_FREE
 //   after that is skipped below z_leavekeep.c's test (its call to the real svcControlMemory comes here first). That
 //   test also wants a NULL return address, and a lab leave's aptExit that overlaps the owner's (past its last
 //   reference, not yet at its store of aptExitProcess) can set one after the owner's wrap has looked: the frees
 //   would then go through. Nothing clears usVeto. That late address is libctru's own hand-back, called once by
 //   __libctru_exit after the skipped frees, as without this fix.
 // - svcExitProcess's wrap lets only the owner take the set-aside address, with an atomic exchange: the 15 s waiter in
-//   CTR_EXIT_ONCE and main.c's out-of-memory exit go straight to svcExitProcess as before (c26rev r10 F4).
+//   CTR_EXIT_ONCE and main.c's out-of-memory exit go straight to svcExitProcess as before.
 bool CtrLeavekeep_ownerKeep(bool want);
 #define USSTOP_TEXT __attribute__((noinline, section(".text.usstop_late")))
 #define USSTOP_RO __attribute__((section(".rodata.usstop_in_text")))
@@ -7004,34 +7395,35 @@ static bool usWant USSTOP_BSS;            // the wait ran out with a copy still 
 static void (*usExitTo)(void) USSTOP_BSS; // aptExit's return address, set aside by the owner until svcExitProcess
 static u32 usLoader USSTOP_BSS;           // 0 before the first aptExit, then 1: the loader gave none, 2: it gave one
 // usVeto: the owner kept the heap with no loader address, so no more heap frees. Its own section, placed after every
-// existing late BSS selector (c26rev r11g): in .bss.usstop_late it would move usExitTo and the late statics after it.
+// existing late BSS selector: in .bss.usstop_late it would move usExitTo and the late statics after it.
 static bool usVeto __attribute__((section(".bss.usstop_veto")));
 #ifdef CTRPORT_EXITTRAIL
 // The provoke test (exit trail builds only, --ini usprovoke=N, or N in the game folder's usprovoke.txt for Azahar,
 // which passes no arguments): a thread like the worker (its core, priority and stack size) holds a job slot BUSY and
 // reads the data file in 32 KB pieces into usw.piece, back to back, so an FS read is in flight when the exit frees
-// memory. 1: the stop is skipped (cand25's exit: the reads run until the process ends). 2: the stop holds it; the
+// memory. 1: the stop is skipped (the reads run until the process ends). 2: the stop holds it; the
 // reader ends its job at the next piece, as the worker would after its copy. 3 to 12: the reader never ends its job
 // (a copy whose read does not come back), so the wait runs out:
-// 3: main owns the exit; the heap is kept (rev 3).
-// 4: as 3 without the keep (099bfe4c4's exit, the control arm: the heap is unmapped under the reader).
-// 5: c26rev r10 F1's order on rev 3: 5 ms into the wait a thread G takes the exit as filesRecover does
+// 3: main owns the exit; the heap is kept.
+// 4: as 3 without the keep (the control arm: the heap is unmapped under the reader).
+// 5: 5 ms into the wait a thread G takes the exit as filesRecover does
 //    (CtrLeavekeep_exit: keep = owner = G) and stops before aptExit until main's wait has run out and marked; main
 //    then sleeps 8 s (still in its teardown, before its own _exit) while G's exit runs on.
-// 6: as 5 with rev 2's mark and srvExit (542eaccb4: keep = main, the return address set aside at srvExit), the
-//    control arm for F1.
-// 7: c26rev r10 F4 on rev 3: as 3, plus a thread W that calls svcExitProcess (as the 15 s waiter and main.c's
+// 6: as 5 with keep = main as the mark and the return address set aside at srvExit, the
+//    control arm for 5.
+// 7: as 3, plus a thread W that calls svcExitProcess (as the 15 s waiter and main.c's
 //    out-of-memory exit do) while the owner holds the loaded set-aside address in svcExitProcess's wrap.
-// 8: as 7 with rev 2's take (load, clear, call: no owner test, no exchange), the control arm for F4.
-// 9: c26rev r11b F1 on rev 4: as 5, and after main has marked, a thread L calls aptExit as a lab leave does before
+// 8: as 7 with a plain take (load, clear, call: no owner test, no exchange), the control arm for 7.
+// 9: as 5, and after main has marked, a thread L calls aptExit as a lab leave does before
 //    the exit gate (ctr_lab.c) and returns (it is the first aptExit: the real one sets aptExitProcess as the return
 //    address); only then does G go into its aptExit.
-// 10: as 9 with rev 3's own read of the return address at G's aptExit, the control arm for r11b.
-// 11: c26rev r11f on rev 5: as 9, but L stops INSIDE the real aptExit, past its last reference and before its
+// 10: as 9 with a plain read of the return address at G's aptExit, the control arm for 9.
+// 11: as 9, but L stops INSIDE the real aptExit, past its last reference and before its
 //    store of aptExitProcess (at its first srvGetServiceHandleDirect: the APT command aptExit sends just before that
 //    store). Main marks once L has stopped; G runs its whole aptExit wrap (the keep and the veto, with no address to
 //    set aside), then lets L go on and waits until L's aptExit has returned (the store done) before its frees.
-// 12: as 11 without the veto (rev 4), the control arm for r11f.
+// 12: as 11 without the veto, the control arm for 11.
+// 13: main alone shows the stalled-read error. Install a test loader callback if hb:ldr supplied none.
 // The exit's log is closed before atexit runs shutdownAudio, so the test's lines go to the boot trail (labboot.txt,
 // lab runs), to usstop.txt in the game folder, and to Azahar's log (svcOutputDebugString; usSay makes Azahar flush).
 // With usprovoke.txt (Azahar), the run also leaves after its bench as --exit-after would.
@@ -7046,6 +7438,7 @@ CtrLaunchArgs* CtrBenchIo_launch(void);
 void CtrLeavekeep_state(u32* out);
 void CtrLeavekeep_rev2Keep(void);
 void CtrLeavekeep_exit(int status) __attribute__((noreturn));
+bool CtrExitTrail_useLoaderSentinel(void);
 static const char usProvokeKey[] USSTOP_TRO = "usprovoke=";
 static const char usProvokeFile[] USSTOP_TRO = "sdmc:/3ds/undertale-3ds/usprovoke.txt";
 static const char usProvokeFileMode[] USSTOP_TRO = "r";
@@ -7053,6 +7446,7 @@ static const char usKeptLog[] USSTOP_TRO = "usstop: a copy is still under way: t
 static const char usUnkeptLog[] USSTOP_TRO = "usstop: a copy is still under way: control arm, the heap is NOT kept\n";
 static const char usRev2Log[] USSTOP_TRO = "usstop: a copy is still under way: rev 2's mark (control arm)\n";
 static int usMode USSTOP_BSS;
+static bool usStalledReadPainted USSTOP_BSS;
 static const char usTrailPath[] USSTOP_TRO = "sdmc:/3ds/undertale-3ds/usboot.txt";
 static volatile uint32_t usStackAt USSTOP_BSS; // a word of the stalled reader's stack (heap)
 static const char usExitBoth[] USSTOP_TRO = "usstop: after the heap frees: the copy's buffer and its stack are still mapped";
@@ -7076,7 +7470,7 @@ static volatile uint32_t usL USSTOP_BSS;      // 11, 12: L's thread id + 1
 static volatile uint32_t usLParked USSTOP_BSS; // 11, 12: L has stopped inside the real aptExit
 static volatile uint32_t usLGo USSTOP_BSS;    // 11, 12: G's aptExit wrap is done; L goes on
 static volatile uint32_t usVetoed USSTOP_BSS; // MEMOP_FREE calls the veto skipped
-#define US_G(m) ((m) == 5 || (m) == 6 || (m) >= 9) // the modes with G
+#define US_G(m) ((m) == 5 || (m) == 6 || ((m) >= 9 && (m) <= 12)) // the modes with G
 #define US_W(m) ((m) == 7 || (m) == 8)             // the modes with W
 #include <stdarg.h>
 #include "ctr_boot_trail.h"
@@ -7090,6 +7484,13 @@ USSTOP_TTEXT static void usSay(const char* text) {
     svcOutputDebugString(text, (s32) strlen(text));
     Handle none;
     svcOpenThread(&none, CUR_PROCESS_HANDLE, 0xFFFFFFF0u);
+}
+USSTOP_TTEXT void CtrExitTrail_usScreen(bool acknowledged) {
+    if (usMode != 13 || (usStalledReadPainted && !acknowledged)) return;
+    usStalledReadPainted = true;
+    const char* text = acknowledged ? "usstop: error acknowledged with START" : "usstop: SD error painted on main";
+    usSay(text);
+    CtrBootTrail_mark(text);
 }
 USSTOP_TTEXT static void usNote(const char* format, ...) {
     va_list list;
@@ -7168,7 +7569,8 @@ USSTOP_TTEXT void CtrSrvExit_chainUsstop(void) {
         u32 s[6];
         usState(usBeforeHead, s);
         // Rev 5: the veto skips them whatever z_leavekeep.c's test says.
-        bool veto = __atomic_load_n(&usVeto, __ATOMIC_ACQUIRE);
+        bool veto = __atomic_load_n(&usVeto, __ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&CtrExit_started, __ATOMIC_ACQUIRE) >= CTR_EXIT_ERROR_SCREEN;
         if (veto) usSay(usVetoSet);
         usSay(veto || (s[3] == 0 && ((s[0] != 0 && s[0] == s[1]) || s[2] > 1)) ? usWillSkip : usWillFree);
     }
@@ -7201,8 +7603,8 @@ USSTOP_TTEXT static void usProvokeMain(void* arg) {
         LightLock_Unlock(&usw.lock);
         if (stop) break;
         if (usw.held) {
-            // 3 to 12: the read that does not come back. The job stays BUSY and the thread goes on using its stack
-            // and usw.piece (heap and linear heap), 1 ms apart, until the process ends it or an unmap faults it.
+            // 3 to 13: the read that does not come back. The job stays BUSY and the thread goes on using its stack
+            // and usw.piece (both heap), 1 ms apart, until the process ends it or an unmap faults it.
             volatile uint32_t mark[8];
             usStackAt = (uint32_t) (uintptr_t) &mark[0];
             for (uint32_t n = 0;; n++) {
@@ -7231,7 +7633,7 @@ USSTOP_TTEXT static int usProvoke(void) {
             fclose(f);
         }
     }
-    if (1 > mode || mode > 12) return 0;
+    if (1 > mode || mode > 13) return 0;
     usMode = mode;
     UtSfxJob* job = NULL;
     LightLock_Lock(&usw.lock);
@@ -7253,10 +7655,12 @@ USSTOP_TTEXT static int usProvoke(void) {
     }
     svcSleepThread(200000000LL); // reading by now
     usNote(usProvokeLog, mode, (unsigned long) usSpinCount);
-    // 3 to 12: the loader's return address (NULL on Luma3DS's hb:ldr and on Azahar; aptExit may set its own later).
+    // 3 to 13: the loader's return address (NULL on Luma3DS's hb:ldr and on Azahar; aptExit may set its own later).
     if (mode >= 3) {
         // The boot trail outlives fsExit (z_exittrail.c); a lab run has it open already (labboot.txt).
         CtrBootTrail_open(usTrailPath);
+        if (mode == 13 && CtrExitTrail_useLoaderSentinel())
+            usNote("usstop: simulated loader callback installed\n");
         usNote(usRetLog, (unsigned long) (uintptr_t) __system_retAddr);
     }
     return mode;
@@ -7367,7 +7771,7 @@ USSTOP_TTEXT static void usDirect(void) {
         svcSleepThread(3000000000LL);
     }
 }
-// 6 and 8: rev 2's take (542eaccb4): load, clear, call.
+// 6 and 8: the plain take: load, clear, call.
 USSTOP_TTEXT static void usRev2ExitTo(void) {
     void (*to)(void) = usExitTo;
     if (to != NULL) {
@@ -7415,14 +7819,19 @@ USSTOP_TEXT void __wrap_CtrReadAhead_shutdown(void) {
         }
         if (mode != 4 && mode != 6)
 #endif
-        // Only the request: the exit's owner acts on it at its aptExit (below).
+        // The old exittrail arms still pass the veto request to aptExit. The product shows the error before teardown.
         if (busy) __atomic_store_n(&usWant, true, __ATOMIC_RELEASE);
+#ifndef CTRPORT_EXITTRAIL
+        if (busy) CtrAudio_stalledShutdown();
+#else
+        if (busy && (mode == 0 || mode == 13)) CtrAudio_stalledShutdown();
+#endif
 #ifdef CTRPORT_EXITTRAIL
         if (busy) usAfterMark(mode);
         }
 #endif
     }
-    FLOWHITCH_STOP_NEXT(); // flowhitch's stop link (change flowend r22e), which calls the real one
+    FLOWHITCH_STOP_NEXT(); // flowhitch's stop link, which calls the real one
 }
 // aptExit (exit trail builds: after z_exittrail.c's wrap). Only the exit's owner gets a keep from
 // CtrLeavekeep_ownerKeep; the lab leave's own earlier aptExit call (ctr_lab.c, not the owner yet) passes through, but
@@ -7485,10 +7894,10 @@ USSTOP_TEXT Result CtrSvcControlMemory_usstop(u32* addr_out, u32 addr0, u32 addr
     }
     return __real_svcControlMemory(addr_out, addr0, addr1, size, op, perm);
 }
-// Rev 5 pad (lead 10-29): rev 5 grew this file's .text.usstop_late by 92 B (aptExit +16, the function above 76), so
-// everything after it lost its cand26 cache-line phase (92 = 28 mod 32), the per-frame flowend burst code too. The
+// Pad: this file's .text.usstop_late grew by 92 B (aptExit +16, the function above 76), so without the pad
+// everything after it loses its cache-line phase (92 = 28 mod 32), the per-frame flowend burst code too. The
 // svcExitProcess wrap therefore has its own section, and late_reserve.ld puts this 4 B word between the two: 92 + 4 =
-// 96 = 3 x 32, every later late symbol keeps its cand26 phase. Never executed. Re-check if usstop's code size changes.
+// 96 = 3 x 32, every later late symbol keeps its phase. Never executed. Re-check if usstop's code size changes.
 __attribute__((used, section(".text.usstop_pad"))) static const u32 usstopPad = 0;
 void __real_svcExitProcess(void) __attribute__((noreturn));
 void __wrap_svcExitProcess(void) __attribute__((noreturn));
@@ -7514,6 +7923,7 @@ __attribute__((noinline, section(".text.usstop_exit"))) void __wrap_svcExitProce
     }
 #ifdef CTRPORT_EXITTRAIL
     usDirect();
+    if (usMode == 13) usSay("usstop: entering kernel process exit");
 #endif
     __real_svcExitProcess();
 }
@@ -7552,12 +7962,12 @@ __attribute__((noinline, optimize("Os"), section(".text.sndcut_late"))) static v
     }
 }
 
-// inflight (change flowend r35; UNDERTALE): flowendPlaySound's miss path starts the step's deferred voices first because
+// inflight (flowend; UNDERTALE): flowendPlaySound's miss path starts the step's deferred voices first because
 // the play may build the sound's buffer and evict (buildSfx). A miss whose background read is already on its way
 // can't: resolveSoundSource returns SOURCE_PENDING before any build (loadInFlight, copied here so ctr_audio_system.c's
 // early text keeps its code). Omega Flowey's burst plays one sound effect 30 times in one step; when keepLinearFloor has
 // shed it since its last play, the first play queues its read and every later one missed, so all 57 deferred voices
-// were started and stopped again inside the step (o2ds row flowend-setp34: the first burst's stops 6.9 ms, plays
+// were started and stopped again inside the step (Old 2DS: the first burst's stops 6.9 ms, plays
 // 13.2 ms, against 0.6 and 0.8; its frame 57.5 ms). Those voices now wait for the update, as in every other burst.
 __attribute__((noinline, optimize("Os"), section(".text.inflight_late"))) static void inflightStartDeferred(CtrAudioSystem* ca, int32_t soundIndex) {
     bool keep = false;
@@ -7572,14 +7982,14 @@ __attribute__((noinline, optimize("Os"), section(".text.inflight_late"))) static
         }
         LightLock_Unlock(&ca->loadLock);
         // DONE stays in flight until collectLoads (this thread). A read still queued or busy may fail before the play
-        // looks (c26rev r81): resolveSoundSource then asks again, and that is pending too only if a slot is free and
+        // looks: resolveSoundSource then asks again, and that is pending too only if a slot is free and
         // background reads are still allowed for it. Only this thread takes a free slot or sets noBackgroundRead.
         keep = done || (reading && freeSlot && !ca->noBackgroundRead[soundIndex]);
     }
     if (!keep) flowendStartDeferred(ca);
 }
 
-// utburst (change flowend r37, UNDERTALE): Omega Flowey's held vine sound calls (engine/src/z_utburst.c) are made
+// utburst (UNDERTALE): Omega Flowey's held vine sound calls (engine/src/z_utburst.c) are made
 // together, a vine's stops then plays, each play's sound stopped again by the next vine's stops; from the batch's
 // first play on, the step's plays are left for the update to start (flowendPlaySound's deferral, as from the step's
 // FLOWEND_BURST_FIRST+1th play). Named outside .text.late.* so no catch-all above takes it; last.
@@ -7589,17 +7999,17 @@ __attribute__((noinline, optimize("Os"), section(".text.utburst_late"))) void Ct
 #endif
 
 #if defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS)
-// omegaflowey L2 (UNDERTALE Old): the sound plan's stream scene for the new room (z_utsfx.c, after beginSfxPlan put
+// UNDERTALE Old: the sound plan's stream scene for the new room (z_utsfx.c, after beginSfxPlan put
 // the last room's marks back). Each listed sound that isn't cached or streamed already gets flowhitch's mark: it
 // plays as a stream for the rest of the room, with no linear cache copy and no background decode (streamWhileCaching
 // skips FORM_STREAMED), and the next room change puts its form back (chainPlanFlowhitch). Omega Flowey's fight
 // decoded nine such sounds (296-914 KB each, 6.4 MB in all) into the cache in the background, and keepLinearFloor
-// shed 7.4-7.9 MB of the room's other sounds for them, which were then read and decoded again in play (change
-// omegaflowey). Plays, voices and samples are the same; a play reads the
-// stream's buffer, not a cache copy. Returns how many it marked.
+// shed 7.4-7.9 MB of the room's other sounds for them, which were then read and decoded again in play.
+// Plays, voices and samples are the same; a play reads the stream's buffer, not a cache copy.
+// Returns how many it marked.
 __attribute__((noinline, optimize("Os"), section(".text.omegaflowey_late"))) uint32_t CtrAudioSystem_streamPlan(const uint8_t* entries, uint32_t count) {
     CtrAudioSystem* ca = gShutdownTarget;
-    uint32_t before = flowhitchCount;
+    uint32_t before = flowhitchCount; MEMSPARE_ROOM(count > 0);
     if (ca == NULL) return 0;
     for (; count > 0 && FLOWHITCH_MAX > flowhitchCount; count--, entries += 4) {
         uint16_t si;
@@ -7613,30 +8023,25 @@ __attribute__((noinline, optimize("Os"), section(".text.omegaflowey_late"))) uin
 }
 #endif
 
-// audofix (c26rev r90 + review B; both games): fixes last in .late.text so ctr_audio_system.c's early text keeps its
-// addresses (each call site keeps its function's size, nop-padded where the call is shorter than the code it replaces).
-//
-// M1: the options menu's hold waits while the menu's last sound plays (menuHeldUpdate), and pauses the game's sounds
-// (setSuspended) once its fade is down. A menu sound that missed the SFX cache (shed since its last play, so read in
-// the background) only starts at a later audio update, inside the hold, so applyVoice started it paused like the
-// game's sounds: it never played on, the hold waited on it for good, and the game's sounds stayed paused after the menu
-// closed, until a later menu sound found the cache. The hold asks the vtable's isPlaying about the menu's sound, so
-// isPlaying (this wrapper; ctrIsPlaying for every other id, and when no hold is on) unpauses that sound first, as
-// CtrAudio_menuSound starts a cached one: it plays as soon as it is read, then the release goes on. (menuHeldUpdate
-// keeps its code: a direct call there grew it, the vtable entry is a pointer of the same size.)
-__attribute__((noinline, noipa, optimize("Os"), section(".text.audofix_late"))) static bool audofixIsPlaying(AudioSystem* audio, int32_t id) {
-    CtrAudioSystem* ca = (CtrAudioSystem*) audio;
-    for (int i = 0; menuHeld != 0 && id == menuVoice && i < VOICE_COUNT; i++) {
-        if (ca->voices[i].instanceId != id || !voiceLive(ca, i)) continue;
+// Resolve Options pauses after the held update has started any newly ready cues. Do not remove explicit pauses.
+__attribute__((noinline, noipa, optimize("Os"), section(".text.audofix_late"))) static void menuResumeCues(CtrAudioSystem* ca) {
+    for (int i = 0; i < VOICE_COUNT; i++) {
+        Voice* v = &ca->voices[i];
+        if (!v->menuCue || v->paused) continue;
+        if (v->kind == VOICE_SFX) {
+            if (!utaChan[utaPhys(i)].paused) continue;
+        } else if (v->kind != VOICE_STREAM || !ca->streams[v->ctx].paused) {
+            continue;
+        }
         bool held = ca->suspended;
         ca->suspended = false;
         applyVoice(ca, i);
         ca->suspended = held;
     }
-    return ctrIsPlaying(audio, id);
 }
 
-// F1: soundLength frees a small WAV's AUDO blob once it has read the length (the sound is copied into the SFX cache
+// audofix (both games): late fixes to the existing audio paths.
+// soundLength frees a small WAV's AUDO blob once it has read the length (the sound is copied into the SFX cache
 // from a fresh read when it plays). When that copy found no linear memory, prepareAudoSource streams the WAV from the
 // blob itself, so a length query while that stream plays, or while its voice waits for a stream context, freed the
 // memory the stream reads. The blob is now kept then, as collectPreps and prepareAudoSource keep it.
@@ -7680,11 +8085,11 @@ __attribute__((noinline, noipa, optimize("Os"), section(".text.audofix_late"))) 
 }
 
 #if defined(ENABLE_WAD16) && defined(CTRPORT_HAVE_TREMOR)
-// audofix drone (playtest 11-01, UNDERTALE): a stream whose sound is whole in the SFX cache reads the cached copy.
+// audofix drone (UNDERTALE): a stream whose sound is whole in the SFX cache reads the cached copy.
 // The rising drone before Asriel (a looped sound, its pitch +0.007 a frame from 0.8 to about
 // 4.06) stuttered and cut out in the fade to white on the Old 3DS: a stream is decoded from Ogg Vorbis at the file's
 // rate, so its decode cost grows with the pitch (this one: about 27% of core 1 per 1x), and from about 3.65x the
-// decode thread could not keep up (95% busy, 22 ms queued; the playtest's log). The sound had been decoded into the cache
+// decode thread could not keep up (95% busy, 22 ms queued). The sound had been decoded into the cache
 // in the background long before (streamWhileCaching), but a playing stream never looked at the copy.
 // Exact: the copy is the same decoder's output for the same file (runPrepDecode), so frame n of the copy is frame n
 // of the stream, and the read hands the stream the frames it would have decoded, from its own position. The loop
@@ -7692,30 +8097,35 @@ __attribute__((noinline, noipa, optimize("Os"), section(".text.audofix_late"))) 
 // call, in front of the real read).
 // Game thread (each audio update): a stream's context gets its sound's copy (pointer, length, rate, channels and
 // the stream's name), and the copy counts as just played, so the texture cache's shedding passes it by and LRU
-// eviction takes it last. Any free of a published copy (pcmwait's real frees, at once or after its wait) takes it off
-// first and waits for a copy in progress (audofixFeeding: a Dekker pair, full barriers on both sides). Decode thread: a context whose
-// copy matches its decoder (Vorbis, channels, rate, length, name: a new stream in the context is not fed until the
-// next update) copies from the decoder's position and moves it on. When the copy goes while fed, the real decoder is
-// sought to that position first (it stood where the feed began), so the stream goes on exactly.
+// eviction takes it last. Any free of a copy (pcmwait's real frees, at once or after its wait) takes it off first; a
+// copy in progress in any context (audofixFeeding) keeps the block on pcmwait's list for a later flush (audofixFree).
+// The game thread unpublishes a changed feed but does not replace its metadata while a reader holds it. It tries
+// again on the next update, without waiting. Decode thread: a context whose copy matches its decoder (Vorbis,
+// channels, rate, length, name: a new stream in the context is not fed
+// until the next update) copies from the decoder's position and moves it on. When the copy goes while fed, the real
+// decoder is sought to that position first (it stood where the feed began), so the stream goes on exactly.
 #define AUDOFIX_FEED_CODE __attribute__((noinline, noipa, optimize("Os"), section(".text.audofix_feed")))
 #define AUDOFIX_FEED_BSS __attribute__((section(".bss.audofix_late")))
 typedef struct {
-    const int16_t* volatile pcm; // the copy, or NULL; written by the game thread only
+    const int16_t* pcm; // atomic publication: game thread publishes, any thread can clear its own block
     uint32_t frames, rate, channels;
     char name[sizeof(((StreamContext*) 0)->name)];
 } AudofixFeed;
+#define AUDOFIX_PCM(f) __atomic_load_n(&(f)->pcm, __ATOMIC_RELAXED)
 static AudofixFeed audofixFeeds[STREAM_CONTEXTS] AUDOFIX_FEED_BSS;
-static const int16_t* volatile audofixFeeding[STREAM_CONTEXTS] AUDOFIX_FEED_BSS; // the copy the decode thread reads now
+static const int16_t* audofixFeeding[STREAM_CONTEXTS] AUDOFIX_FEED_BSS; // atomic: the copy the decode thread holds
 static uint32_t audofixFedEnd[STREAM_CONTEXTS] AUDOFIX_FEED_BSS; // decode thread: where its last copy left the decoder
 static const char audofixFeedLog[] __attribute__((section(".rodata.audofix_in_text"))) =
     "Audio: stream '%s' reads its cached copy from frame %lu\n";
-void audofixFree(void* mem);
+bool audofixFree(void* mem);
 
-AUDOFIX_FEED_CODE static void audofixUnfeed(int k) {
-    const int16_t* old = audofixFeeds[k].pcm;
-    audofixFeeds[k].pcm = NULL;
-    __sync_synchronize();
-    while (old != NULL && audofixFeeding[k] == old) svcSleepThread(0);
+// Game thread: unpublish before checking the reader. The paired fences ensure either the reader sees the clear on
+// validation or we see its hold. Even a hold on an already-unpublished copy prevents a metadata rewrite.
+AUDOFIX_FEED_CODE static bool audofixUnfeed(int k, bool replacing) {
+    __atomic_store_n(&audofixFeeds[k].pcm, NULL, __ATOMIC_RELEASE);
+    if (!replacing) return false; // no metadata to write
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    return __atomic_load_n(&audofixFeeding[k], __ATOMIC_ACQUIRE) == NULL;
 }
 
 AUDOFIX_FEED_CODE static void audofixUpdate(AudioSystem* audio, float deltaTime) {
@@ -7733,16 +8143,13 @@ AUDOFIX_FEED_CODE static void audofixUpdate(AudioSystem* audio, float deltaTime)
         }
         const int16_t* pcm = NULL;
         if (c != NULL && (c->format == NDSP_FORMAT_STEREO_PCM16 || c->format == NDSP_FORMAT_MONO_PCM16)) pcm = (const int16_t*) c->pcm;
-        if (pcm != f->pcm || (pcm != NULL && memcmp(f->name, s->name, sizeof(f->name)) != 0)) {
-            audofixUnfeed(k);
-            if (pcm != NULL) {
-                f->frames = c->frames;
-                f->rate = c->sampleRate;
-                f->channels = c->format == NDSP_FORMAT_STEREO_PCM16 ? 2u : 1u;
-                memcpy(f->name, s->name, sizeof(f->name));
-                __sync_synchronize();
-                f->pcm = pcm;
-            }
+        if ((pcm != AUDOFIX_PCM(f) || (pcm != NULL && memcmp(f->name, s->name, sizeof(f->name)) != 0)) &&
+            audofixUnfeed(k, pcm != NULL)) {
+            f->frames = c->frames;
+            f->rate = c->sampleRate;
+            f->channels = c->format == NDSP_FORMAT_STEREO_PCM16 ? 2u : 1u;
+            memcpy(f->name, s->name, sizeof(f->name));
+            __atomic_store_n(&f->pcm, pcm, __ATOMIC_RELEASE);
         }
         if (pcm != NULL) {
             c->lastPlayTick = svcGetSystemTick();
@@ -7751,40 +8158,57 @@ AUDOFIX_FEED_CODE static void audofixUpdate(AudioSystem* audio, float deltaTime)
     }
 }
 
-// pcmwait's real frees (CtrAudio_pcmWaitFree's and pcmWaitFlush's: every linearFree of this file ends there).
-AUDOFIX_FEED_CODE void audofixFree(void* mem) {
-    for (int k = 0; mem != NULL && k < STREAM_CONTEXTS; k++) {
-        if (audofixFeeds[k].pcm == mem) audofixUnfeed(k);
+// pcmwait's real frees (CtrAudio_pcmWaitFree's and pcmWaitFlush's: every linearFree of this file ends there; any
+// thread): true when the block is freed. A context still publishing it is cleared (a compare-and-swap: a later copy
+// the game thread published is left alone). Then, after a full barrier, one look at every context's reader decides: a
+// reader still in the block (published until now or already taken off) keeps it on pcmwait's list for a later flush.
+AUDOFIX_FEED_CODE bool audofixFree(void* mem) {
+    if (mem != NULL) {
+        for (int k = 0; k < STREAM_CONTEXTS; k++) {
+            const int16_t* pub = (const int16_t*) mem;
+            // On failure acquire the publication that replaced this block (including another thread's clear).
+            __atomic_compare_exchange_n(&audofixFeeds[k].pcm, &pub, NULL, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        }
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        for (int k = 0; k < STREAM_CONTEXTS; k++) {
+            if (__atomic_load_n(&audofixFeeding[k], __ATOMIC_RELAXED) == mem) return false;
+        }
+        __atomic_thread_fence(__ATOMIC_ACQUIRE); // readers that already released their copies
     }
     __wrap_linearFree(mem);
+    return true;
 }
 
-// flowhitch's read link's last call (any thread; only the stream contexts' decoders are fed).
+// flowhitch's read link's last call (any thread; only the stream contexts' decoders are fed). The hold is stored
+// before the publication is validated and cleared after the copy's last read of the metadata and PCM.
 AUDOFIX_FEED_CODE int32_t audofixFeedRead(CtrDecoder* dec, int16_t* out, uint32_t maxFrames) {
     CtrAudioSystem* ca = *ctrPcmWaitUta.target;
     uintptr_t off = (uintptr_t) dec - (uintptr_t) &ca->streams[0].decoder;
     uint32_t k = off / sizeof(StreamContext);
     if (ca != NULL && dec->kind == CTR_DECODER_VORBIS && off % sizeof(StreamContext) == 0 && STREAM_CONTEXTS > k) {
         AudofixFeed* f = &audofixFeeds[k];
-        const int16_t* p = f->pcm;
-        audofixFeeding[k] = p;
-        __sync_synchronize();
-        uint32_t at = (uint32_t) dec->positionFrames, n = 0;
-        bool feed = p != NULL && f->pcm == p && dec->channels == f->channels && dec->sampleRate == f->rate &&
-                    dec->totalFrames == f->frames && f->frames >= dec->positionFrames &&
-                    memcmp(f->name, ca->streams[k].name, sizeof(f->name)) == 0;
-        if (feed) {
-            n = f->frames - at;
-            if (n > maxFrames) n = maxFrames;
-            memcpy(out, p + at * f->channels, n * f->channels * sizeof(int16_t));
-        }
-        __sync_synchronize();
-        audofixFeeding[k] = NULL;
-        if (feed) {
-            if (audofixFedEnd[k] == 0) MSGLOCK_POST(ca, audofixFeedLog, ca->streams[k].name, (unsigned long) at);
-            dec->positionFrames = at + n;
-            audofixFedEnd[k] = at + n;
-            return (int32_t) n;
+        const int16_t* p = AUDOFIX_PCM(f);
+        uint32_t at = (uint32_t) dec->positionFrames;
+        if (p != NULL) {
+            __atomic_store_n(&audofixFeeding[k], p, __ATOMIC_RELAXED);
+            __atomic_thread_fence(__ATOMIC_SEQ_CST);
+            // Acquire the validated publication, not the first load: the allocator can reuse an address.
+            bool feed = __atomic_load_n(&f->pcm, __ATOMIC_ACQUIRE) == p && dec->channels == f->channels &&
+                        dec->sampleRate == f->rate && dec->totalFrames == f->frames && f->frames >= dec->positionFrames &&
+                        memcmp(f->name, ca->streams[k].name, sizeof(f->name)) == 0;
+            uint32_t n = 0;
+            if (feed) {
+                n = f->frames - at;
+                if (n > maxFrames) n = maxFrames;
+                memcpy(out, p + at * f->channels, n * f->channels * sizeof(int16_t));
+            }
+            __atomic_store_n(&audofixFeeding[k], NULL, __ATOMIC_RELEASE);
+            if (feed) {
+                if (audofixFedEnd[k] == 0) MSGLOCK_POST(ca, audofixFeedLog, ca->streams[k].name, (unsigned long) at);
+                dec->positionFrames = at + n;
+                audofixFedEnd[k] = at + n;
+                return (int32_t) n;
+            }
         }
         if (audofixFedEnd[k] == at && at != 0) (CtrDecoder_seek)(dec, at);
         audofixFedEnd[k] = 0;
@@ -7792,17 +8216,17 @@ AUDOFIX_FEED_CODE int32_t audofixFeedRead(CtrDecoder* dec, int16_t* out, uint32_
     return __real_CtrDecoder_read(dec, out, maxFrames);
 }
 // The two links by name: aliases GCC doesn't see, so flowhitch's and pcmwait's functions call what looks to it like
-// the same external function as before (a call to a function of this file reorders flowend's block: b8).
+// the same external function as before (a call to a function of this file reorders flowend's block).
 __asm__(".set audofixReadLink, " HPL_READ_LINK "\n.set audofixFreeLink, audofixFree\n"); // hplcopy's read first on Old
 #endif
 
 #if defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS)
-// ===[ omegaflowey W1: a planned compressed sound effect is decoded at the room change (late code, UNDERTALE Old) ]===
+// ===[ omegaflowey: a planned compressed sound effect is decoded at the room change (late code, UNDERTALE Old) ]===
 // Omega Flowey's flame loop (a 0.43 s embedded Ogg) is stopped and played again by every flame, one every ~67 ms. Not
 // cached yet, each play opened a memory stream (12-52 ms on the opener thread), and the background decode its first
 // play asked for took 1.68 s on the Old models' share of the system core, so the first ~1.7 s of each attack opened
-// 16-18 streams: the plays sounded ~20-23 ms of their ~67 ms (some none), and held frames clustered there (change
-// omegaflowey). The copy was then shed between attacks, and the next one began
+// 16-18 streams: the plays sounded ~20-23 ms of their ~67 ms (some none), and held frames clustered there.
+// The copy was then shed between attacks, and the next one began
 // again. The sound plan now lists such a sound first in its room's scene (build_sfxplan.py's warm sounds): flowend's
 // preload wrapper keeps it from shedding for the room, and here, where the real preloadSfx copies WAVs only, its
 // blob is read (as its first play would read it) and its decode into the cache is asked for at the room change. Plays
@@ -7850,12 +8274,12 @@ __asm__(".set CtrAudioSystem_chainFlame, flamePreload\n");
 #endif
 
 #if defined(ENABLE_WAD16) && defined(CTRPORT_PACER_SHARE) // CMakeLists.txt: UT Old, Tremor, the checked libvorbisidec.a
-// ===[ pacer C3: Vorbis streams with the same codebooks share one decoded set (late code, UNDERTALE Old) ]===
+// ===[ pacer: Vorbis streams with the same codebooks share one decoded set (late code, UNDERTALE Old) ]===
 // Tremor's vorbis_synthesis_init (a stream's first read, on the decode thread, core 1) decodes every codebook of the
 // stream's setup header again for each stream: one calloc, then per book vorbis_book_init_decode (sort, code words,
 // unquantized values, first table: ~470 allocations for UNDERTALE's main header) and the static book's free. UNDERTALE
 // has 216 Vorbis streams but only 5 distinct setup headers; 206 streams (sound effects and music alike)
-// carry the same 38 books, so the work is the same every time (change pacer, C3). Here the first
+// carry the same 38 books, so the work is the same every time. Here the first
 // stream with a given set of static books builds the decoded books once, and every later stream whose static books are
 // byte for byte equal (every field vorbis_book_init_decode reads: dim, entries, each length, map type, q_min, q_delta,
 // q_quant, q_sequencep and each quantized value) uses that set. vorbis_book_init_decode is a pure function of those
@@ -7869,8 +8293,8 @@ __asm__(".set CtrAudioSystem_chainFlame, flamePreload\n");
 // them). A field that does not fit the compare key or a failed build falls through to Tremor's own loop unchanged.
 // The offsets below are Tremor's private codec_setup_info and codebook (no installed header declares them): CMake
 // defines CTRPORT_PACER_SHARE only for the libvorbisidec.a whose disassembly they were read from (sha256 check), so
-// any other Tremor build runs its own path. Weak references, as C2's: a strong one would pull Tremor's members out of libvorbisidec.a in another order and
-// move every Tremor function; vorbisfile.o's own calls bring them in.
+// any other Tremor build runs its own path. Weak references: a strong one would pull Tremor's members out of
+// libvorbisidec.a in another order and move every Tremor function; vorbisfile.o's own calls bring them in.
 typedef struct PacerStaticBook {
     long dim;
     long entries;
@@ -7917,7 +8341,7 @@ static const char pacerShareLog[] __attribute__((section(".pacer_share_ro"))) = 
 static const char pacerShareHow[] __attribute__((section(".pacer_share_ro"))) = "osbkn";
 #define PACER_US(ticks) ((unsigned long) ((u32) (ticks) / 268u)) // 268.1 ARM11 ticks a microsecond
 #ifndef PACER_PAUSE
-#define PACER_PAUSE(n) // a yield at each publication point in the host stress test
+#define PACER_PAUSE(n) // a yield at each publication point in the host stress test (scratch/c3/hosttest)
 #endif
 
 // The compare key: per book dim, entries, then maptype, q_min, q_delta, q_quant, q_sequencep (4 B each, as stored),
@@ -7986,7 +8410,7 @@ PACER_CODE static int pacerShareCas(PacerShareSet* set, int pin) {
 }
 
 // A stream lets go of a set. Lock free: vorbis_info_clear also runs on the main thread and the decode thread, which
-// must never wait on a lock that a starved low-priority worker holds (change pacer lk3w1: newlib's heap lock, 28 ms).
+// must never wait on a lock that a starved low-priority worker holds (newlib's heap lock: 28 ms).
 // used: a stream's real use (stamps the set newest; a key compare that missed does not). The stamp is stored while the
 // reference is held. When the count reaches 0, the older of it and each other idle set is claimed and freed right here, on
 // this thread, as Tremor's clear frees a stream's books today: at most one idle set is ever kept (sequentially consistent
@@ -8083,7 +8507,7 @@ PACER_CODE static int pacerShareBooks(void* ci) {
             slot = &pacerShare.sets[i];
             drop = *slot;
         }
-    if (slot) { // held before it is visible, fullbooks last (R155 F1: a plain struct copy let a release free it)
+    if (slot) { // held before it is visible, fullbooks last (a plain struct copy let a release free it)
         __atomic_store_n(&slot->refs, 1, __ATOMIC_SEQ_CST);
         PACER_PAUSE(6);
         slot->key = mine.key;
@@ -8126,20 +8550,20 @@ PACER_CODE void __wrap_vorbis_info_clear(vorbis_info* vi) {
 #endif
 
 #if defined(ENABLE_WAD16) && defined(CTRPORT_PACER_ARENA) // CMakeLists.txt: UNDERTALE Old 3DS, newlib's allocators wrapped
-// ===[ pacer A + E1: the audio threads' blocks come from an arena of their own (late code, UNDERTALE Old) ]===
+// ===[ pacer arena: the audio threads' blocks come from an arena of their own (late code, UNDERTALE Old) ]===
 // newlib has one heap lock for every thread. On the Old models the audio threads (decode, stream opener, loader, UT sfx
 // worker) all run on core 1, whose app time limit (SYSCORE_PERCENT) pauses them whatever their priority, and the loader
 // (lowest) is also preempted by the decode thread's refills: one paused inside malloc or free held the lock, and the
-// game thread waited 23.6 and 28.5 ms for it at its next allocation (omegaflowey's lock trace, 56d83f348 / f81e401c3;
-// the loader's cache-decode open and close, f13782 and f5456). Here those threads' blocks of up to PA_SMALL bytes come
+// game thread waited 23.6 and 28.5 ms for it at its next allocation in Omega Flowey (the loader's cache-decode open
+// and close). Here those threads' blocks of up to PA_SMALL bytes come
 // from one block carved from the heap at their first allocation, under a lock only they take, and every other thread's
-// stay on the heap. E1: pacer A took only the audio threads' blocks of up to 31 bytes and their callocs, because
-// devkitARM's malloc asks _memalign_r for 32-byte alignment above 31 bytes and A sent memalign to the heap (the E1
-// arenalog census: ~10 heap-lock takes a second left in Omega Flowey, 0.7 a second with blocks up to 16 KB). The arena
-// now takes alignments up to 32, realloc(NULL), and blocks up to 256 KB (the loader's sound file reads, Tremor's larger
+// stay on the heap. An arena for only the audio threads' blocks of up to 31 bytes and their callocs is not enough:
+// devkitARM's malloc asks _memalign_r for 32-byte alignment above 31 bytes, and with memalign left to the heap Omega
+// Flowey still had ~10 heap-lock takes a second (0.7 a second with blocks up to 16 KB in the arena). The arena
+// takes alignments up to 32, realloc(NULL), and blocks up to 256 KB (the loader's sound file reads, Tremor's larger
 // tables, the 66 KB tail probe), and a heap block an audio thread frees waits for the game thread to free it
 // (paHeapDrain), so the audio threads take the heap lock only at the carving, when the arena is full (counted and
-// logged) and for a realloc of a heap block or a larger block (none in the census). Every free and realloc goes by
+// logged) and for a realloc of a heap block or a larger block (none seen). Every free and realloc goes by
 // address, whatever the thread. Another thread never takes the arena's lock: an arena block it frees goes on a
 // lock-free list that the next audio-thread call frees, and its realloc of one copies it to the heap. newlib's own
 // calloc and realloc read heap chunk headers, so an audio thread inside them allocates from the heap (bypass);
@@ -8162,7 +8586,7 @@ PACER_CODE void __wrap_vorbis_info_clear(vorbis_info* vi) {
 #define PA_NEXT(b) (((char**) ((b) + 4))[0])
 #define PA_BACK(b) (((char**) ((b) + 4))[1])
 #define PA_CODE __attribute__((optimize("Os"), section(".pacer_arena")))
-#ifndef PA_TEST_HOOK_MINE // the host test's scheduling points; empty in the game
+#ifndef PA_TEST_HOOK_MINE // the host test's scheduling points (scratch/arena/hosttest); empty in the game
 #define PA_TEST_HOOK_MINE()
 #define PA_TEST_HOOK_CARVE()
 #endif
@@ -8232,12 +8656,12 @@ void CtrArena_freeR(struct _reent* r, void* p); // ctr_memory.c's free path ends
 // main thread's handle is NULL). pa.who holds each kind's running thread: a thread stores its own handle there as it
 // starts and takes it out when its entry function returns, before libctru can free its Thread or hand the address to a
 // new thread, so a stored handle always names a live thread and a match can only be the caller itself. Nothing is read
-// through a handle and no audio-system object is read (r2 read the audio system's thread handles, which ctrDestroy
-// frees while other threads may still be allocating: c26rev R159 F2). Every thread starts through ctr_memory.c's
-// threadTrampoline: the link wraps threadCreate, so libctru's Thread always holds the trampoline as its entry (r3 read
-// that and never matched). The trampoline calls CtrLab_runThread with the real entry, and memory_report.c's wrap of
-// it ends here under CTRPORT_PACER_ARENA (only its call's target changes; a check script reads the
-// chain in each ELF). Not a thread-local byte: a .tbss variable moves all of .bss (r4 draft, check_layout).
+// through a handle and no audio-system object is read (ctrDestroy frees the audio system's thread handles while
+// other threads may still be allocating). Every thread starts through ctr_memory.c's threadTrampoline: the link
+// wraps threadCreate, so libctru's Thread always holds the trampoline as its entry, and comparing that entry with a
+// real one never matches. The trampoline calls CtrLab_runThread with the real entry, and memory_report.c's wrap of
+// it ends here under CTRPORT_PACER_ARENA (only its call's target changes; wrapcheck.py checks the
+// chain in each ELF). Not a thread-local byte: a .tbss variable moves all of .bss (check_layout).
 // One owner per kind: a thread claims its kind's slot only while it is empty (compare-and-swap) and only the owner
 // clears it, so a second thread of a kind alive at the same time stays on the heap for its whole life. The owner alone
 // reaches its kind's per-kind state (pa.bypass[], read and written without atomics). The game starts no such second
@@ -8270,8 +8694,8 @@ PA_CODE void CtrArena_runThread(void (*entry)(void*), void* arg) {
 }
 
 // An arena block's address lies in [lo, lo + PA_SPAN). lo is one word, stored once (release) after the arena is
-// valid and never again, so a reader sees 0 or the final base, never a mix. r2 stored lo and span separately, and a
-// free(NULL) that read the old lo and the new span took NULL for an arena block (c26rev R159 F1). NULL, every address
+// valid and never again, so a reader sees 0 or the final base, never a mix. With lo and span stored separately, a
+// free(NULL) that read the old lo and the new span would take NULL for an arena block. NULL, every address
 // while lo is 0 and every heap address go to newlib. A relaxed load is enough: a thread holding an arena block got it
 // through a hand-off that already orders the base's store before it, and a non-zero lo is always the final one.
 PA_CODE static int paMine(const void* p) {
@@ -8629,7 +9053,7 @@ PA_CODE void CtrArena_freeR(struct _reent* r, void* p) {
 #endif
 
 #if defined(ENABLE_WAD16)
-// gomusic (change omegaflowey, UNDERTALE only). The Flowey heart's first game over starts one song three times in one
+// gomusic (UNDERTALE only). The Flowey heart's first game over starts one song three times in one
 // game step, as three looping streams at one gain. On PC the copies start within a buffer of each other and
 // sound as one louder song. Here the opener thread opens streams
 // one at a time (60-350 ms each), so the copies started 134-536 ms apart: the song heard over itself, as an echo.
@@ -8639,7 +9063,7 @@ PA_CODE void CtrArena_freeR(struct _reent* r, void* p) {
 // step or more after it was asked for: it waited for a stream context, or (the first play of a song in a session) for
 // the cache probe that finds the song too long to cache (CACHING_STREAMS_MAX). gomUpdate notes each step's last voice
 // serial, so such a copy still joins the step it was asked for in (gomStepOf). The first member to open plays at once
-// (the leader). Each later one opens paused (gomPhysPaused holds its first pause write), is sent to
+// (the leader). Each later one opens paused (gomOpening arms the hold before the pause write), is sent to
 // the sample the leader will be at GOM_MARGIN DSP frames on, and is unpaused in the frame callback in which the leader
 // reaches that sample (gomDspCallback), so it joins sample-locked. Until then the leader's mix is scaled by the copies
 // still to join that will sound as it does (same pitch and gain: gomLeaderMix, through gomPhysMix), so the song is as
@@ -8660,7 +9084,7 @@ PA_CODE void CtrArena_freeR(struct _reent* r, void* p) {
 #define GOM_MARGIN 30 // DSP frames (4.9 ms each) from a follower's plan to its join: its seek and first buffers
 #define GOM_LEAD 1 // frames from the callback that unpauses a channel to the first frame it plays
 #define GOM_TRIES 3 // plans before a follower runs alone
-#define GOM_HOLD_FRAMES 120 // a follower waits this long (about 590 ms) past its hold or planned join, then runs alone
+#define GOM_HOLD_FRAMES 120 // about 590 ms; the leaving deadline does not release queued PCM from before a pending seek
 #define GOM_MEASURE 40 // frames after a join to measure the offset again
 #define GOM_UNSET (-2147483647 - 1)
 #define GOM_STEPS 32 // steps remembered (about 1 s): a copy that started later than that is not joined
@@ -8674,7 +9098,7 @@ typedef struct {
     volatile uint8_t group; // 0, or the group's first context + 1
     volatile uint8_t phase;
     uint8_t tries, logged;
-    int8_t phys; // physical channel + 1 while held; 0 otherwise (the zeroed BSS holds nothing)
+    int8_t phys; // physical channel + 1 while held; 0 otherwise; writes under utaLock
     uint8_t copy;
     const char* said; // the log line's word for what it did
     uint32_t target; // a follower's first sample
@@ -8692,7 +9116,7 @@ static struct {
     volatile uint32_t held; // physical channels held paused (bit p)
     volatile uint32_t frame; // frame callbacks
     volatile uint32_t seq; // odd while a leader snapshot is written
-    volatile uint8_t active; // a group is open
+    uint8_t active; // idle, active scan, or a group published since the scan began
     uint32_t stepNext; // steps noted (gomUpdate)
     volatile uint32_t mixSet; // contexts whose mix gomPhysMix has kept (bit k)
     volatile uint32_t logs; // contexts with a log line for gomUpdate to post (bit k)
@@ -8701,6 +9125,8 @@ static struct {
         uint32_t batch0, batch1, serialEnd; // a step's audio window and the first voice serial after it
     } steps[GOM_STEPS];
 } gom GOM_BSS;
+
+enum { GOM_IDLE, GOM_ACTIVE, GOM_PUBLISHED };
 
 static const char gomJoinFormat[] __attribute__((section(".rodata.gomusic_in_text"))) =
     "Audio: gomusic '%s' copy %u %s %.0f ms after its cue: sample %lu, residual %ld, offset %ld then %ld, %u plan(s)\n";
@@ -8748,7 +9174,7 @@ GOM_CODE static void gomUpdate(AudioSystem* audio, float deltaTime) {
     uint32_t i = gom.stepNext % GOM_STEPS;
     gom.steps[i].batch0 = (uint32_t) ca->windowStart;
     gom.steps[i].batch1 = ca->windowFrames;
-    gom.steps[i].serialEnd = ca->serialCounter;
+    __atomic_store_n(&gom.steps[i].serialEnd, ca->serialCounter, __ATOMIC_RELAXED);
     gom.stepNext++;
     uint32_t logs = __atomic_exchange_n(&gom.logs, 0u, __ATOMIC_ACQ_REL); // not from the callback: posting takes a lock
     for (int k = 0; logs != 0 && k < STREAM_CONTEXTS; k++) {
@@ -8770,7 +9196,7 @@ GOM_CODE static int gomStepOf(GomCtx* g) {
     uint32_t n = gom.stepNext < GOM_STEPS ? gom.stepNext : GOM_STEPS;
     for (uint32_t i = 0; i < n; i++) {
         uint32_t e = (gom.stepNext - 1 - i) % GOM_STEPS;
-        if ((int32_t) (g->serial - gom.steps[e].serialEnd) >= 0) break; // asked for after this step
+        if ((int32_t) (g->serial - __atomic_load_n(&gom.steps[e].serialEnd, __ATOMIC_RELAXED)) >= 0) break; // asked for after this step
         found = (int) e;
         if (i + 1 == n && gom.stepNext > GOM_STEPS) return -1; // older than the steps noted
     }
@@ -8784,7 +9210,7 @@ GOM_CODE static int gomStepOf(GomCtx* g) {
 // in the step itself, the second game over's pitches in the next (its alarm, set to 1 by the alarm that plays).
 GOM_CODE static bool gomSettled(const GomCtx* g) {
     uint32_t n = gom.stepNext;
-    return n >= 2 && (int32_t) (gom.steps[(n - 2) % GOM_STEPS].serialEnd - g->serial) > 0;
+    return n >= 2 && (int32_t) (__atomic_load_n(&gom.steps[(n - 2) % GOM_STEPS].serialEnd, __ATOMIC_RELAXED) - g->serial) > 0;
 }
 
 // Two members that would sound as one from one position: same pitch and gain, neither paused.
@@ -8795,18 +9221,57 @@ GOM_CODE static bool gomSame(const CtrAudioSystem* ca, int a, int b) {
            !x->spatial && !y->spatial;
 }
 
-// A context gives its hold up (any thread): the channel gets the engine's own pause state, through the room-load and
-// play-through holds, whoever owns it by now.
+// Stream operations take their context lock before utaLock. The channel reset and the final pause pass take only
+// utaLock (no context lookups under it); neither can act on an out-of-date lease after the physical channel changes hands.
+GOM_CODE static void gomHold(GomCtx* g, int p) {
+    LightLock_Lock(&utaLock);
+    __atomic_store_n(&g->phys, (int8_t) (p + 1), __ATOMIC_RELAXED);
+    __atomic_fetch_or(&gom.held, 1u << p, __ATOMIC_RELEASE);
+    LightLock_Unlock(&utaLock);
+}
+
+GOM_CODE static void gomDrop(GomCtx* g, int p) {
+    __atomic_store_n(&g->phys, (int8_t) 0, __ATOMIC_RELAXED);
+    __atomic_fetch_and(&gom.held, ~(1u << p), __ATOMIC_RELEASE);
+}
+
+// Called from utaChnReset with utaLock held. Revoke the old lease without playing it. Its eventual cleanup must not
+// release the replacement's pause (nor its own join lease, if the replacement is another layer).
+GOM_CODE __attribute__((used)) static void gomReset(int p) {
+    if ((__atomic_load_n(&gom.held, __ATOMIC_RELAXED) >> p) & 1u) {
+        for (int k = 0; k < STREAM_CONTEXTS; k++) {
+            if (gom.c[k].phys != p + 1) continue;
+            gomDrop(&gom.c[k], p);
+            break;
+        }
+    }
+    UTA_PHYS_RESET(p);
+}
+
+// Release only a still-owned physical lease. The caller owns the context lock; only a channel reset can change
+// its lease meanwhile, and can only clear it. After taking utaLock, restore the logical pause and transport holds.
 GOM_CODE static void gomUnhold(CtrAudioSystem* ca, GomCtx* g) {
-    int p = __atomic_exchange_n(&g->phys, (int8_t) 0, __ATOMIC_ACQ_REL) - 1;
-    if (p < 0) return;
-    __atomic_fetch_and(&gom.held, ~(1u << p), __ATOMIC_ACQ_REL);
-    int i = *CtrLoadmix_legacy.mapped ? CtrLoadmix_legacy.inverse[p] : p;
-    const UtaChan* c = &CtrLoadmix_legacy.channels[p];
-    bool logical = c->state != UTA_IDLE ? c->paused : ca->suspended || ca->voices[i].paused;
-    // (The pause write's own entry: a direct call from here up to startStream makes GCC emit two existing late functions
-    // in another order, and check_layout refuses that. With the bit clear it goes straight on to ptPhysPaused.)
-    audofixPtPaused(p, logical || lmHeld());
+    if (__atomic_load_n(&g->phys, __ATOMIC_RELAXED) == 0) return;
+    LightLock_Lock(&utaLock);
+    int p = g->phys - 1;
+    if (p >= 0) {
+        gomDrop(g, p);
+        int i = *CtrLoadmix_legacy.mapped ? CtrLoadmix_legacy.inverse[p] : p;
+        const UtaChan* c = &CtrLoadmix_legacy.channels[p];
+        bool logical = c->state != UTA_IDLE ? c->paused : ca->suspended || ca->voices[i].paused;
+        audofixPtPaused(p, logical || lmHeld());
+    }
+    LightLock_Unlock(&utaLock);
+}
+
+// Read the mask and write the pauses in the same critical section as the physical reset. An empty mask needn't wait:
+// a new lease after the check comes from an opener, which pauses the channel before the decoder can queue it.
+GOM_CODE __attribute__((used)) static void gomReassert(void) {
+    if (__atomic_load_n(&gom.held, __ATOMIC_ACQUIRE) == 0) return;
+    LightLock_Lock(&utaLock);
+    for (uint32_t held = __atomic_load_n(&gom.held, __ATOMIC_RELAXED); held != 0; held &= held - 1)
+        UTA_PHYS_PAUSED(__builtin_ctz(held), true);
+    LightLock_Unlock(&utaLock);
 }
 
 GOM_CODE static void gomLog(int k, const char* said) {
@@ -8832,7 +9297,7 @@ GOM_CODE static void gomRequested(LightLock* lock) {
     for (int k = 0; ca != NULL && k < STREAM_CONTEXTS; k++) {
         StreamContext* s = &ca->streams[k];
         GomCtx* g = &gom.c[k];
-        if (s->state != CTX_OPEN_REQUESTED || s->owner < 0 || s->owner >= VOICE_COUNT || gomStamped(ca, k)) continue;
+        if (&s->lock != lock || s->state != CTX_OPEN_REQUESTED || s->owner < 0 || s->owner >= VOICE_COUNT || gomStamped(ca, k)) continue;
         const Voice* v = &ca->voices[s->owner];
         gomUnhold(ca, g); // a held copy stopped and this context reused before the callback saw it
         g->group = 0;
@@ -8879,7 +9344,7 @@ GOM_CODE static void gomRequested(LightLock* lock) {
         }
         if (g->group != 0) {
             g->copy = copies;
-            gom.active = 1;
+            __atomic_store_n(&gom.active, GOM_PUBLISHED, __ATOMIC_RELEASE);
 #ifdef CTR_AUDIO_CAPTURE_WRAP_H
             CtrCap_trigger();
 #endif
@@ -8903,24 +9368,25 @@ GOM_CODE static int gomLeader(CtrAudioSystem* ca, int group, int self) {
 }
 
 // A follower's plan: the sample the leader will be at when the callback `margin` frames on unpauses it, as a seek.
-// Under the follower's lock; needs the leader's snapshot (false when there is none yet).
-GOM_CODE static bool gomPlan(CtrAudioSystem* ca, int k, int leader, uint32_t margin) {
+// Under the follower's lock; needs the leader's snapshot (false when there is none yet). A layer holds both locks.
+GOM_CODE static bool gomPlan(CtrAudioSystem* ca, int k, int leader, uint32_t margin, bool leaderLocked) {
     GomCtx* g = &gom.c[k];
     const GomCtx* l = &gom.c[leader];
     StreamContext* s = &ca->streams[k];
     uint32_t pos, frame;
     float step;
     for (;;) {
-        uint32_t seq = gom.seq;
-        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        uint32_t seq = leaderLocked ? 0 : gom.seq;
+        if (!leaderLocked) __atomic_thread_fence(__ATOMIC_ACQUIRE);
         pos = l->snapPos;
         frame = l->snapFrame;
         step = l->snapStep;
+        if (leaderLocked) break;
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         if (!(seq & 1u) && seq == gom.seq) break;
     }
     if (step <= 0.0f || s->sampleRate == 0) return false;
-    uint32_t join = gom.frame + margin;
+    uint32_t join = __atomic_load_n(&gom.frame, __ATOMIC_RELAXED) + margin;
     double target = (double) pos + (double) (join - frame + GOM_LEAD) * step;
     if (s->totalFrames > 0) target = fmod(target, (double) s->totalFrames);
     g->target = (uint32_t) (target + 0.5);
@@ -8972,41 +9438,39 @@ GOM_CODE void gomPhysMix(int p, float mix[12]) {
     GOM_MIX_NEXT(p, mix);
 }
 
-// lmPaused's physical pause write (any thread), before the play-through hold. A group member's first write is the
-// opener's (openStream, under the stream's lock): a follower is held from there.
-GOM_CODE void gomPhysPaused(int p, bool paused) {
-    CtrAudioSystem* ca = utaCa;
-    if ((unsigned) p < 32 && ((gom.held >> p) & 1u)) {
-        paused = true;
-    } else if (gom.active && ca != NULL && (unsigned) p < UTA_CHANNELS) {
-        for (int k = 0; k < STREAM_CONTEXTS; k++) {
-            StreamContext* s = &ca->streams[k];
-            GomCtx* g = &gom.c[k];
-            if (g->group == 0 || g->phase != GOM_NONE || s->state != CTX_OPENING || s->opened || gomPhys(s) != p ||
-                !gomStamped(ca, k))
-                continue;
-            int leader = gomLeader(ca, g->group, k);
-            if (leader < 0) {
-                g->phase = GOM_LEADER; // plays at once, at the group's gain
-                gomLeaderMix(ca, k);
-                break;
-            }
-            if (s->seekPending || ca->streams[leader].seekPending || !gomSettled(g) || !gomSame(ca, k, leader)) {
-                gomAlone(ca, k);
-                break;
-            }
-            g->phys = (int8_t) (p + 1);
-            g->phase = GOM_HELD;
-            g->joinFrame = gom.frame;
-            s->sampleRate = s->decoder.sampleRate;
-            s->totalFrames = s->decoder.totalFrames;
-            gomPlan(ca, k, leader, GOM_MARGIN); // seeks before the decode thread fills a buffer; else the callback plans
-            __atomic_fetch_or(&gom.held, 1u << p, __ATOMIC_ACQ_REL);
-            paused = true;
-            break;
-        }
+// Only openStream judges this context, under its lock after opening the decoder and before its first pause write.
+// A mixer repair can write the same channel before then; it must not clear the group before gounder can join it.
+GOM_CODE static void gomOpening(CtrAudioSystem* ca, StreamContext* s) {
+    if (__atomic_load_n(&gom.active, __ATOMIC_ACQUIRE) == GOM_IDLE) return;
+    int k = (int) (s - ca->streams);
+    GomCtx* g = &gom.c[k];
+    if (g->group == 0 || g->phase != GOM_NONE || !gomStamped(ca, k)) return;
+    int p = gomPhys(s);
+    if ((unsigned) p >= UTA_CHANNELS || ((__atomic_load_n(&gom.held, __ATOMIC_RELAXED) >> p) & 1u)) return;
+    int leader = gomLeader(ca, g->group, k);
+    if (leader < 0) {
+        g->phase = GOM_LEADER; // plays at once, at the group's gain
+        gomLeaderMix(ca, k);
+        return;
     }
-    ptPhysPaused(p, paused);
+    if (s->seekPending || ca->streams[leader].seekPending || !gomSettled(g) || !gomSame(ca, k, leader)) {
+        gomAlone(ca, k);
+        return;
+    }
+    g->phase = GOM_HELD;
+    g->joinFrame = __atomic_load_n(&gom.frame, __ATOMIC_RELAXED);
+    gomPlan(ca, k, leader, GOM_MARGIN, false); // seeks before the decode thread fills a buffer; else the callback plans
+    gomHold(g, p);
+}
+
+// The physical lease is separate from the game's pause: an unjoined follower has not played its queued samples.
+static inline bool gomPhysHeld(int p) {
+    return (unsigned) p < 32 && ((__atomic_load_n(&gom.held, __ATOMIC_RELAXED) >> p) & 1u) != 0;
+}
+
+// Any physical pause write honors an existing hold, then the room-load hold. It never judges a stream.
+GOM_CODE void gomPhysPaused(int p, bool paused) {
+    ptPhysPaused(p, paused || gomPhysHeld(p));
 }
 
 // The callback's release of a held channel, at its join.
@@ -9051,6 +9515,10 @@ GOM_CODE static bool gomReady(const StreamContext* s) {
     return queued >= 2 || s->state == CTX_DRAINING;
 }
 
+// With the follower locked, an outstanding seek plus queued history means the worker hasn't cleared its previous
+// queue. The deadline cannot let that queue play; it can release an empty channel even if the worker hasn't refilled.
+#define GOM_LEAVE_EXPIRED(s, age) ((int32_t) (age) > GOM_HOLD_FRAMES && !((s)->seekPending && (s)->everQueued))
+
 // Leader minus follower, in samples, as the DSP last reported both. Under the follower's lock.
 GOM_CODE static bool gomOffset(CtrAudioSystem* ca, int leader, const StreamContext* s, int p, int32_t* out) {
     if (leader < 0 || LightLock_TryLock(&ca->streams[leader].lock) != 0) return false;
@@ -9067,27 +9535,31 @@ GOM_CODE static void gomDspCallback(void* data) {
     CtrAudioSystem* ca = (CtrAudioSystem*) data;
     // (menuHeld too: the menu's own sounds clear the suspend flag for a moment.) A stop still gives its channel back below.
     bool frozen = ca->suspended || menuHeld != 0;
-    if (!frozen) gom.frame++;
-    if (!gom.active) return;
-    uint32_t now = gom.frame;
+    uint32_t now = __atomic_load_n(&gom.frame, __ATOMIC_RELAXED);
+    if (!frozen) __atomic_store_n(&gom.frame, ++now, __ATOMIC_RELAXED);
+    if (__atomic_load_n(&gom.active, __ATOMIC_RELAXED) == GOM_IDLE) return;
+    // One DSP consumer. Read the publication before scanning, without closing the opener's admission gate.
+    __atomic_exchange_n(&gom.active, GOM_ACTIVE, __ATOMIC_ACQ_REL);
     bool open = false;
     for (int k = 0; k < STREAM_CONTEXTS; k++) {
         GomCtx* g = &gom.c[k];
         if (g->group == 0 || g->phase == GOM_DONE) continue;
         StreamContext* s = &ca->streams[k];
-        if (!gomStamped(ca, k) || s->stopRequested) { // stopped or gone: its channel is the engine's again
+        if (LightLock_TryLock(&s->lock) != 0) { open = true; continue; }
+        if (g->group == 0 || g->phase == GOM_DONE) { LightLock_Unlock(&s->lock); continue; }
+        if (s->stopRequested || s->state == CTX_DONE || !gomStamped(ca, k)) {
             gomUnhold(ca, g);
             g->phase = GOM_DONE;
+            LightLock_Unlock(&s->lock);
             continue;
         }
         open = true;
-        if (frozen) continue;
-        if (g->phase == GOM_NONE) {
-            // opened unheld (before its group formed): the leader, or, behind another leader, left as it plays
-            if (s->opened && gomLeader(ca, g->group, -1) != k) g->phase = GOM_DONE;
+        if (frozen || g->phase == GOM_NONE) {
+            // Opened unheld (before its group formed): the leader, or, behind another leader, left as it plays.
+            if (!frozen && s->opened && gomLeader(ca, g->group, -1) != k) g->phase = GOM_DONE;
+            LightLock_Unlock(&s->lock);
             continue;
         }
-        if (LightLock_TryLock(&s->lock) != 0) continue;
         int p = gomPhys(s);
         if (g->phase == GOM_LEADER) {
             uint32_t pos;
@@ -9124,7 +9596,7 @@ GOM_CODE static void gomDspCallback(void* data) {
             } else if (differs) {
                 // a seek just taken with nothing queued from it: whose it was shows in a moment
             } else if (g->phase == GOM_HELD) {
-                if (gomPlan(ca, k, leader, GOM_MARGIN)) LightEvent_Signal(&ca->event);
+                if (gomPlan(ca, k, leader, GOM_MARGIN, false)) LightEvent_Signal(&ca->event);
             } else if (have && (int32_t) (now - g->joinFrame) >= 0) {
                 float step = gom.c[leader].snapStep;
                 int32_t half = (int32_t) (step * 0.5f);
@@ -9136,14 +9608,14 @@ GOM_CODE static void gomDspCallback(void* data) {
                 } else if (ready && residual > half) {
                     // the leader is behind its plan (held by a room load, say): wait for it
                 } else if (g->tries < GOM_TRIES) {
-                    gomPlan(ca, k, leader, GOM_MARGIN << g->tries);
+                    gomPlan(ca, k, leader, GOM_MARGIN << g->tries, false);
                     LightEvent_Signal(&ca->event);
                 } else {
                     gomLeave(ca, k, now);
                 }
             }
         } else if (g->phase == GOM_LEAVING) {
-            if (gomReady(s) || (int32_t) (now - g->joinFrame) > GOM_HOLD_FRAMES) gomAlone(ca, k);
+            if (gomReady(s) || GOM_LEAVE_EXPIRED(s, now - g->joinFrame)) gomAlone(ca, k);
         } else if (g->phase == GOM_JOINED) {
             uint32_t since = now - g->joinFrame;
             int leader = gomLeader(ca, g->group, k);
@@ -9167,11 +9639,14 @@ GOM_CODE static void gomDspCallback(void* data) {
         gomLeaderMix(ca, k);
         LightLock_Unlock(&ca->streams[k].lock);
     }
-    uint32_t held = gom.held;
-    for (int p = 0; held != 0 && p < UTA_CHANNELS; p++) {
-        if ((held >> p) & 1u) UTA_PHYS_PAUSED(p, true); // after every other writer in this callback
+#ifndef CTRPORT_HAVE_TREMOR
+    gomReassert(); // this build has no layer callback after ours
+#endif
+    if (!open && __atomic_load_n(&gom.held, __ATOMIC_RELAXED) == 0) {
+        uint8_t scanned = GOM_ACTIVE;
+        // If the game published after the exchange, leave its notification for the next callback.
+        __atomic_compare_exchange_n(&gom.active, &scanned, GOM_IDLE, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
     }
-    if (!open && held == 0) gom.active = 0;
 }
 #endif
 
@@ -9204,7 +9679,7 @@ __attribute__((noinline, noipa, section(".text_sfxshed"))) void CtrAudioSystem_k
 
 // audpar: UT 1.08 includes paused instances in audio_is_playing (PC audpar-pause-01).
 // Music controllers use that membership to avoid starting another copy while a
-// track is paused. Keep audofixIsPlaying's menu hold handling and its call target.
+// track is paused. Menu cue handling is separate from the query.
 // The old 132 B query slot becomes a 4 B jump, with an unreachable 128 B tail.
 #if defined(ENABLE_WAD16)
 __attribute__((noinline, noipa, optimize("Os"), section(".text.late.audpar")))
@@ -9215,9 +9690,6 @@ bool audparIsPlaying(AudioSystem* audio, int32_t soundOrInstance) {
     }
     return false;
 }
-#if defined(__3DS__) && defined(NDEBUG)
-__asm__(".pushsection .text.ctrIsPlaying, 1\n.space 128\n.popsection");
-#endif
 #endif
 
 // audpar: PC UT stores asset positions as future-play offsets. Put the defaults
@@ -9266,32 +9738,40 @@ void audparSetTrackPosition(AudioSystem* audio, int32_t soundOrInstance, float p
     for (int i = 0; i < VOICE_COUNT; i++) {
         if (!voiceMatches(ca, i, soundOrInstance)) continue;
         Voice* v = &ca->voices[i];
-        v->clockSeconds = positionSeconds;
-        if (v->kind == VOICE_SFX) {
+        // Keep one four-way dispatch: the release adapter retains this table's original slot.
+        switch (v->kind) {
+        case VOICE_SFX:
+            v->clockSeconds = positionSeconds;
             ndspChnWaveBufClear(i);
             queueSfxBuffers(v, i, (uint32_t) (positionSeconds * (float) v->sfx->sampleRate));
-        } else if (v->kind == VOICE_STREAM) {
+            break;
+        case VOICE_STREAM: {
             StreamContext* s = &ca->streams[v->ctx];
             LightLock_Lock(&s->lock);
+            v->clockSeconds = positionSeconds;
             s->seekPending = true;
             s->seekSeconds = positionSeconds;
             LightLock_Unlock(&s->lock);
             v->lastPosition = positionSeconds;
             LightEvent_Signal(&ca->event);
-        } else if (v->kind == VOICE_VIRTUAL) {
+            break;
+        }
+        case VOICE_VIRTUAL:
+            v->clockSeconds = positionSeconds;
             v->virtualSeconds = positionSeconds;
-        } else if (v->kind == VOICE_PENDING) {
+            break;
+        case VOICE_PENDING:
+            v->clockSeconds = positionSeconds;
             v->startPosition = positionSeconds;
+            break;
+        case VOICE_FREE:
+            break; // skipped by voiceMatches
         }
     }
     ca->frameTicks += svcGetSystemTick() - t0;
 }
 
 #undef AUDPAR_OFFSET_CODE
-#if defined(__3DS__) && defined(NDEBUG) && !defined(CTR_AUDIO_PCM_HASH)
-__asm__(".pushsection .text.ctrGetTrackPosition, 1\n.space 980\n.popsection\n"
-        ".pushsection .text.ctrSetTrackPosition, 1\n.space 396\n.popsection\n");
-#endif
 #endif
 
 #if defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS) && defined(CTRPORT_HAVE_TREMOR)
@@ -9334,6 +9814,7 @@ static struct {
     uint64_t totalFrames;
     uint32_t batch0, batch1;
     uint8_t group, copies;
+    uint8_t flushBy; // GUN_FLUSH_*: how a copy's buffer leaves the data cache
 } gun GUN_BSS;
 
 extern __typeof__(gom) gunGom;
@@ -9353,6 +9834,15 @@ static const char gunEndFormat[] __attribute__((section(".rodata.gounder_in_text
     "Audio: gounder done: %u copies, %lu frames decoded, slowest %lu frames behind\n";
 static const char gunNoMemory[] __attribute__((section(".rodata.gounder_in_text"))) =
     "Audio: gounder no memory for the ring, the copies decode apart\n";
+static const char gunFlushFormat[] __attribute__((section(".rodata.gounder_in_text"))) =
+    "Audio: gounder flushes the copies' buffers by %s\n";
+static const char gunFlushSvc[] __attribute__((section(".rodata.gounder_in_text"))) = "the kernel";
+static const char gunFlushDsp[] __attribute__((section(".rodata.gounder_in_text"))) = "the dsp service";
+static const char gunFlushFailed[] __attribute__((section(".rodata.gounder_in_text"))) =
+    "the dsp service (svcFlushProcessDataCache failed)";
+#define GUN_FLUSH_UNASKED 0
+#define GUN_FLUSH_SVC 1
+#define GUN_FLUSH_DSP 2
 
 // A stream's decoder: its context, or -1 for any other decoder.
 GUN_CODE static int gunContext(const CtrAudioSystem* ca, const CtrDecoder* dec) {
@@ -9547,11 +10037,42 @@ GUN_CODE void gunClose(CtrDecoder* dec) {
         int k = gunContext(ca, dec);
         if (k >= 0 && ((gun.members >> k) & 1u)) gunDrop(ca, k);
     }
-    CtrDecoder_close(dec);
+    MEMSPARE_CLOSE(dec); CtrMuskeep_close(dec); // muskeep: kept a second for a replay of the song, else closed
+}
+
+// serviceStream's flush of a buffer it filled (decode thread). DSP_FlushDataCache asks the dsp sysmodule, on the system
+// core, to make the process's cache flush for us: an IPC that waits behind core 1, about 4 ms a buffer on the o2ds while
+// the group plays. Three copies queue three buffers a pass, so about 12 ms of a 38 ms pass went to it, and the decode
+// fell behind the copy at pitch 3 (6-12 underrun lines a run, and 0 with the kernel's flush). So a
+// copy's buffer leaves the cache by svcFlushProcessDataCache, the same flush without the trip, guarded as adFlush's
+// (ctr_adpcm_sfx_pieces.inc): a CIA's exheader grants it, and under the Homebrew Launcher only Luma (system info
+// 0x10000) opens it; elsewhere, and after any failure of it, the service as before. Every other buffer is the service's.
+GUN_CODE void gunFlush(const void* data, u32 bytes) {
+    uint32_t members = gun.members;
+    for (int k = 0; members != 0 && k < STREAM_CONTEXTS; k++) {
+        if (!((members >> k) & 1u)) continue;
+        const StreamContext* s = &utaCa->streams[k];
+        for (int i = 0; i < STREAM_BUFFERS; i++) {
+            if (s->bufs[i].pcm != data) continue;
+            if (gun.flushBy == GUN_FLUSH_UNASKED) {
+                s64 luma = 0;
+                gun.flushBy = !envIsHomebrew() || R_SUCCEEDED(svcGetSystemInfo(&luma, 0x10000, 0)) ? GUN_FLUSH_SVC : GUN_FLUSH_DSP;
+                utaPost(utaCa, gunFlushFormat, gun.flushBy == GUN_FLUSH_SVC ? gunFlushSvc : gunFlushDsp);
+            }
+            if (gun.flushBy == GUN_FLUSH_SVC) {
+                if (R_SUCCEEDED(svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32) (uintptr_t) data, bytes))) return;
+                gun.flushBy = GUN_FLUSH_DSP;
+                utaPost(utaCa, gunFlushFormat, gunFlushFailed);
+            }
+            DSP_FlushDataCache(data, bytes);
+            return;
+        }
+    }
+    DSP_FlushDataCache(data, bytes);
 }
 __asm__(".set gunOpenFileLink, gunOpenFile\n.set gunOpenMemoryLink, gunOpenMemory\n.set gunReadLink, gunRead\n"
         ".set gunSeekLink, gunSeek\n.set gunCloseLink, gunClose\n.set gunGom, gom\n.set gunGomStamped, gomStamped\n"
-        ".set gunGomSettled, gomSettled\n.set gunGomSame, gomSame\n");
+        ".set gunGomSettled, gomSettled\n.set gunGomSame, gomSame\n.set gunFlushLink, gunFlush\n");
 #endif
 
 // ===[ HOME: the sound stops with the picture (homeaudio) ]===
@@ -9674,26 +10195,66 @@ PACKOPEN_CODE static int packopenOpen(CtrAudioSystem* ca) {
     if (status == 0 && ca->loader != NULL) packopenPrime(ca, apPath);
     return status;
 }
+
+#include "ctr_benchromfs.h"
+#include "ctr_fallback.h"
+#include "ctr_place.h"
+#define STOREPACK_AUDIO __attribute__((noinline, noipa, optimize("Os"))) UT_EVENT_TEXT(storepack)
+#define STOREPACK_AUDIO_RO UT_EVENT_RODATA(storepack)
+static const char storepackRomfs[] STOREPACK_AUDIO_RO = "romfs";
+static const char storepackSfxPath[] STOREPACK_AUDIO_RO = "romfs:/adpcm-sfx.dtsp";
+static const char storepackSfxFallback[] STOREPACK_AUDIO_RO = "FALLBACK OLD_SOUND_PACK: UNEXPECTED (status %d)\n";
+static const char storepackSfxKind[] STOREPACK_AUDIO_RO = "The Old sound pack could not load.";
+static const char storepackSfxAdvice[] STOREPACK_AUDIO_RO = "Sound will use the PC game files.\nCopy the app from the download again.";
+
+STOREPACK_AUDIO static int storepackOpenSfx(char* path, int flags) {
+    // Distinguish a failed mount from open() failing on the mounted archive.
+    if (R_FAILED(CtrRomfs_init(storepackRomfs))) return -2;
+    const char* romfsPath = storepackSfxPath;
+    __asm__("" : "+r"(romfsPath)); // Keep the copy's bytes in the cold pool.
+    int fd = open(romfsPath, flags);
+    if (fd >= 0) memcpy(path, romfsPath, sizeof(storepackSfxPath));
+    return fd;
+}
+
+#ifndef CTRPORT_ADPCM_PACK_ROMFS_REQUIRED
+// Development and the retained builder can supply a loose pack when the mounted RomFS has no pack.
+__attribute__((noinline, noipa, optimize("Os"), section(".text_storepackdev")))
+static int storepackOpenSfxLoose(char* path, int flags) {
+    int fd = storepackOpenSfx(path, flags);
+    return fd == -1 && errno == ENOENT ? open(path, flags) : fd;
+}
+#endif
+
+STOREPACK_AUDIO static int storepackStartAudio(CtrAudioSystem* ca) {
+    int status = packopenOpen(ca);
+    if (status) {
+        logWarn(storepackSfxFallback, status);
+        CtrFallback_note(CTR_FALLBACK_OLD_SOUND_PACK);
+        CtrNotice_report(storepackSfxKind, storepackSfxPath, storepackSfxAdvice);
+    }
+    return status;
+}
 #endif
 #endif
 
-// ===[ loadclass: the boot's two songs and the cast roll's first song opened ahead (change loadclass, UNDERTALE) ]===
+// ===[ loadclass: the boot's two songs and the cast roll's first song opened ahead (UNDERTALE) ]===
 // The intro's slides run on alarms in frames from its Create, and its song (story.ogg) is played 4 frames in; the title
 // plays its noise burst (intronoise.ogg) on the frame the title is drawn; the cast roll starts its first song (cast_1)
 // at its Create and rolls the names in frames. Each of these opened cold: story 188 ms p50 (2,395 console opens, 96%
 // over 100 ms), intronoise 199 ms p50, cast_1 the same kind, so the music trailed the picture by that much where the PC
-// game's song sounds within 22 ms of its call (pcref). This link uses flowend's
-// phase-song spare, as its table rows and flowhitch rev 4 do, and its take: (1) at the opener's first waits, before any
+// game's song sounds within 22 ms of its call. This link uses flowend's
+// phase-song spare, as its table rows and flowhitch do, and its take: (1) at the opener's first waits, before any
 // file has been opened (the boot, behind the loading bar), it opens story.ogg into the spare at once, so the intro's play
 // takes it; (2) once story.ogg has opened it asks the spare for intronoise.ogg, and once leave.ogg (the true ending's
 // last song before the roll) has opened, for cast_1.ogg: flowend opens them at its quiet second. A boot spare nobody
-// took goes as soon as any other file opens (or the musical's room, flowhitch rev 4's, wants the spare); an
+// took goes as soon as any other file opens (or the musical's room, flowhitch's, wants the spare); an
 // intronoise spare goes once a file other than story.ogg opened last. Each song is asked for once: the spare's path
 // stays its last request. Its own section after packopen's (late_reserve.ld), so no earlier late code moves; its own
 // copies of flowend's helpers (a new caller of a flowend function reorders flowend's late code). No constants, no
 // statics: the hashes are the FNV-1a of the file names before the extension (RoomPlan_fnv1a, as the table's).
-// (3) The random battles' song (loadclass 4b). Every random encounter outside Hard Mode plays the same song from the
-// battle room's first frame, opened cold there (maintainer's card, s8b7: 604 ms the first time, 322-355 ms each time after).
+// (3) The random battles' song. Every random encounter outside Hard Mode plays the same song from the
+// battle room's first frame, opened cold there (604 ms the first time, 322-355 ms each time after).
 // The battle starter object's Create sets the area song's volume to 0 and pauses it, then flashes the SOUL with the
 // noise burst sound for 32 frames (about 1.07 s) before the room changes; the SOUL's fall sound comes in the same
 // frames. A song paused at volume 0 while either sound plays opens the battle song into the spare at once, so the
@@ -9722,6 +10283,9 @@ LOADCLASS_CODE static uint32_t loadclassHash(const char* file) {
 LOADCLASS_CODE static void loadclassDrop(void) {
     if (flowendSongState == 2) CtrDecoder_close(&flowendSong);
     flowendSongState = 0;
+#ifdef CTR_UNDYNE_MUSIC
+    undyneOwned = 0; // undmusic: the spare is no longer the visit's
+#endif
 }
 
 // Opener thread: asks the phase-song spare for the sound whose file name hashes to want, by the path its play opens
@@ -9834,7 +10398,7 @@ LOADCLASS_CODE void CtrAudioSystem_chainNoteLoadclass(const char* state) {
 // ===[ musicloop: a stopped stream fades out as on PC; a loop seam is smoothed on both channels ]===
 //
 // PC (UNDERTALE 1.08, GameMaker's OpenAL Soft) never cuts a playing stream: audio_stop_sound fades it out linearly from
-// its gain to silence over about 24 ms (change musicloop's pcref captures: the Ruins and first boss tracks, also stopped halfway
+// its gain to silence over about 24 ms (measured on PC: the Ruins and first boss tracks, also stopped halfway
 // through an audio_sound_gain fade). A track started in the same step starts at once and at its full gain while the old
 // one fades. A pause is a plain cut on PC too, so pauses are left alone. Here a stop cleared the stream's channel: the
 // DSP cut the music mid-waveform at its next 160-sample frame (a click). Now the stop leaves the stream's queued buffers
@@ -9842,15 +10406,18 @@ LOADCLASS_CODE void CtrAudioSystem_chainNoteLoadclass(const char* state) {
 // position it reports, then the 24 ms ramp, then silence. The channel is marked as holding a tail (utaudio's TAILING, no
 // segments, cur = the stream context), so a voice that starts a sound on it is moved to another channel (utaChnReset),
 // the frame callback cuts it once the ramp has played (one stand-in piece keeps it live until tailEnd), and the stream
-// context is not handed out again until then (its buffers are still queued). A stream already silent (mix 0, as after
-// a game fade to 0), paused, or with no more queued than the DSP may have read is cleared as before.
+// context is not handed out again until then (its buffers are still queued), nor until the DSP has had that cut: libctru
+// only stages a clear or reset, so the DSP may read the buffers for a few frames after the channel gives them up (the
+// bound pcmwait's free guard waits, PCMWAIT_CUT_CALLBACKS). A stream already silent (mix 0, as after a game fade to 0),
+// paused, or with no more queued than the DSP may have read is cleared at the stop as before, and its context is held
+// the same way until the DSP has had that clear.
 //
 // A loop seam: utaudio smooths a seam whose step is at least 4x the file's largest step, decided per channel, so
 // one deep loop's right channel (2438 against 677, 3.6x) kept its step beside a smoothed left channel (Undyne's house,
 // the True Lab). Now once one channel qualifies the other is smoothed too (utaudio's own ~3 ms decaying offset: on a
 // channel whose ends meet, the small difference between the end's slope continued and the start).
 //
-// The hooks (ctr_audio_utaudio.h) keep every existing function's size and call graph; see there.
+// The UNDERTALE hooks are in ctr_audio_utaudio.h.
 #if defined(ENABLE_WAD16)
 #define ML_CODE __attribute__((noinline, noipa, used, section(".text_musicloop")))
 #define ML_FADE_SECONDS 0.024f // PC's stop fade
@@ -9859,41 +10426,71 @@ LOADCLASS_CODE void CtrAudioSystem_chainNoteLoadclass(const char* state) {
 // The file's own function, by its assembler name (no new call-graph edge).
 UtaSeam* mlSeamFor(CtrDecoder* dec, int* index) __asm__("utaSeamFor");
 
-// True while a stopped stream's buffers fade out on a channel, so its context keeps them.
-ML_CODE static bool mlFading(int ctx) {
-    bool fading = false;
+// Under utaLock: one hold per stream context. The physical channel its stopped buffers fade out on, plus one (mlFade; 0
+// when none), and once its channel has given them up, the frame callback count then (mlCutCb, valid while its bit in
+// mlCutSet is set; mlCut). A stop with no fade stamps it just after its clear is staged; a fade's cut (at tailEnd, by
+// the options hold or HOME, or by a reset that takes the channel) is seen by mlFrameLock at the next frame callback.
+// Either count is the one a stamp taken just after the cut is staged reads (pcmWaitStampCut): a cut made in a frame
+// callback, or between two, is seen before the next one counts. A spent stamp's bit is dropped at the frame callback
+// after its wait (so no count's wrap brings it back), and audio start drops them all (mlRegister). A section of their
+// own, so the file's other statics keep their offsets.
+#define ML_BSS __attribute__((section(".bss.musicloop_late")))
+_Static_assert(STREAM_CONTEXTS <= 8, "mlCutSet holds one bit per stream context");
+static uint8_t mlFadeCh[STREAM_CONTEXTS] ML_BSS;
+static uint32_t mlCutCb[STREAM_CONTEXTS] ML_BSS;
+static uint8_t mlCutSet ML_BSS;
+
+// Under utaLock: the channel still belongs to this fade. Its logical voice may already be on another channel.
+ML_CODE static bool mlTailOwns(int k) {
+    int p = mlFadeCh[k] - 1;
+    if (p < 0) return false;
+    const UtaChan* c = &utaChan[p];
+    return c->state == UTA_TAILING && c->segs == 0 && c->cur == k;
+}
+
+// Under utaLock: a fade, or fewer than PCMWAIT_CUT_CALLBACKS callbacks since its physical cut. A fade's channel may
+// already have been released; hold it until the callback can stamp the cut, then count from that stamp.
+ML_CODE static bool mlHeld(int ctx) {
+    return mlFadeCh[ctx] != 0 || (((mlCutSet >> ctx) & 1u) != 0 && utaCb - mlCutCb[ctx] < PCMWAIT_CUT_CALLBACKS);
+}
+
+// Under utaLock: context k's channel has given its buffers up now (a clear staged, or a fade's channel seen without
+// it); held from this frame callback count on (mlHeld).
+ML_CODE static void mlCut(int k) {
+    mlFadeCh[k] = 0;
+    mlCutCb[k] = utaCb;
+    mlCutSet |= (uint8_t) (1u << k);
+}
+
+// claimStreamContext (ML_CLAIM, after audofixFreeStreamContext): skip only free contexts the DSP may still read.
+// Distinguish a fade (the existing wait, since its owner is gone) from a cut (otherwise already available). Look at
+// the hold and physical channel together so a callback cannot change the reason between those decisions.
+ML_CODE static int mlClaim(CtrAudioSystem* ca, int k) {
+    if (k < 0) return k;
     LightLock_Lock(&utaLock);
-    for (int p = 0; p < UTA_CHANNELS; p++) {
-        const UtaChan* c = &utaChan[p];
-        if (c->state == UTA_TAILING && c->segs == 0 && c->cur == ctx) fading = true;
+    if (mlHeld(k)) {
+        k = -1;
+        for (int i = 0; i < STREAM_CONTEXTS; i++) {
+            const StreamContext* s = &ca->streams[i];
+            if (s->state != CTX_FREE && (s->state != CTX_DONE || s->owner >= 0)) continue;
+            if (!mlHeld(i)) {
+                k = i;
+                break;
+            }
+            if (!mlTailOwns(i)) k = ML_CUT_WAIT;
+        }
     }
     LightLock_Unlock(&utaLock);
-    return fading;
+    return k;
 }
 
-// claimStreamContext (ML_CLAIM, after audofixFreeStreamContext): the free context k, unless its buffers still fade; then
-// another free one, or -1 (the claim waits a frame, as when every context is taken and one is on its way out).
-ML_CODE static int mlClaim(CtrAudioSystem* ca, int k) {
-    if (k < 0 || !mlFading(k)) return k;
-    for (int i = 0; i < STREAM_CONTEXTS; i++) {
-        const StreamContext* s = &ca->streams[i];
-        if ((s->state == CTX_FREE || (s->state == CTX_DONE && s->owner < 0)) && !mlFading(i)) return i;
-    }
-    return -1;
-}
+int mlPhysOf(int id) __asm__("utaPhys");
+void mlForget(int p, UtaChan* c) __asm__("utaForget");
+void mlStopClear(int id) __asm__("utaChnWaveBufClear");
 
-// Game thread, from stopStreamVoice (under the stream's lock; channel p idle in utaudio). True when the stream's
-// buffers were left to fade out on p; false when p is to be cleared now.
-ML_CODE static bool mlFade(int p) {
-    CtrAudioSystem* ca = utaCa;
-    if (ca == NULL) return false;
-    int id = utaInv[p], ctx = -1;
-    for (int k = 0; k < STREAM_CONTEXTS && ctx < 0; k++) {
-        const StreamContext* t = &ca->streams[k];
-        if (t->channel == id && t->stopRequested && t->opened && t->state != CTX_FREE && t->state != CTX_DONE) ctx = k;
-    }
-    if (ctx < 0) return false;
-    StreamContext* s = &ca->streams[ctx];
+// Game thread, from stopStreamVoice (under the stream's lock; channel p idle in utaudio), for stream context ctx. True
+// when the stream's buffers were left to fade out on p; false when p is to be cleared now.
+ML_CODE static bool mlFade(StreamContext* s, int p, int ctx) {
     UtaChan* c = &utaChan[p];
     if (s->paused || c->paused || s->channels < 1 || s->channels > 2) return false;
     bool audible = false;
@@ -9955,21 +10552,34 @@ ML_CODE static bool mlFade(int p) {
     LightLock_Lock(&utaLock);
     bool idle = c->state == UTA_IDLE;
     if (idle) {
+        mlForget(p, c);
         c->state = UTA_TAILING;
-        c->segs = 0;
         c->cur = (uint8_t) ctx;
         c->started = 1;
         utaWb[p][0].status = NDSP_WBUF_QUEUED; // a stand-in for the stream's buffers: the callback cuts at tailEnd
         c->tailEnd = utaCb + (uint32_t) ((float) (lead + len) / perFrame) + 6;
+        mlFadeCh[ctx] = (uint8_t) (p + 1);
     }
     LightLock_Unlock(&utaLock);
     return idle;
 }
 
-// UTA_PHYS_CLEAR: a stopped stream's channel fades (mlFade); every other clear is the physical one.
-ML_CODE static void mlPhysClear(int p) {
-    if (utaActive && p >= 0 && p < UTA_CHANNELS && utaChan[p].state == UTA_IDLE && mlFade(p)) return;
-    ML_CLEAR_NEXT(p);
+// stopStreamVoice supplies its own locked context before releasing the logical voice. No other clear (including a
+// seek on a decoder thread) should discover or change a context's hold. With utaudio off, shutdown owns the buffers.
+ML_CODE static void mlStop(StreamContext* s) {
+    int id = s->channel;
+    if (!utaActive) {
+        mlStopClear(id);
+        return;
+    }
+    int k = (int) (s - utaCa->streams);
+    int p = mlPhysOf(id);
+    // A group-held follower has never been heard; fading it would let cancellation of its lease start the old plan.
+    if (utaChan[p].state == UTA_IDLE && !gomPhysHeld(p) && mlFade(s, p, k)) return;
+    mlStopClear(id);
+    LightLock_Lock(&utaLock);
+    mlCut(k);
+    LightLock_Unlock(&utaLock);
 }
 
 
@@ -9982,7 +10592,7 @@ ML_CODE static int32_t mlRead(CtrDecoder* dec, int16_t* out, uint32_t maxFrames)
     if (got <= 0 || dec->channels != 2) return got;
     int idx = 0;
     UtaSeam* s = mlSeamFor(dec, &idx);
-    if (s == NULL || !s->splice || !s->measured || s->have < 2 || !utaCa->streams[idx].loop) return got;
+    if (s == NULL || !s->splice || !s->measured || s->have == 0 || !utaCa->streams[idx].loop) return got;
     int32_t step[2];
     bool any = false;
     for (int c = 0; c < 2; c++) {
@@ -10051,7 +10661,7 @@ ML_CODE void mlHomeFreeze(void) {
 // more than front left and right, is left unfaded. The pause write comes from any thread, under utaLock or a stream's
 // lock, so mlPhysPaused takes no lock: it and the callback change ML_IN_WANT by compare-and-swap. Once mlIn is 0 the
 // mix and pause writes go straight to the DSP, unlocked, so a fade ends (mlRetire) with its own last writes first and
-// mlIn = 0 last: a write that sees 0 then lands after them, never under them (R432c F1).
+// mlIn = 0 last: a write that sees 0 then lands after them, never under them.
 #define ML_IN_ARMED 1 // a resume will unpause it
 #define ML_IN_ZERO 2 // its silent mix is written, maybe not sent yet
 #define ML_IN_LATCHED 3 // the DSP has latched the silence; the unpause may go. Then ML_IN_LATCHED + j: step j written
@@ -10061,7 +10671,6 @@ void mlRegisterNext(ndspCallback callback, void* data) __asm__("lmRegister");
 void mlResumeSoundNext(AudioSystem* audio, int32_t soundOrInstance) __asm__("ctrResumeSound");
 void mlResumeAllNext(AudioSystem* audio) __asm__("ctrResumeAll");
 void mlResumeNext(AudioSystem* audio) __asm__("ctrResume");
-int mlPhysOf(int id) __asm__("utaPhys");
 
 // The gain at the end of fade-in frame j (1 = the first frame heard): PC's line there; 1 once past its end.
 ML_CODE static float mlInGain(int j) {
@@ -10139,6 +10748,10 @@ ML_CODE static void mlResume(AudioSystem* audio) {
 // the system's current vtable is patched too, should that copy ever come first).
 ML_CODE void mlRegister(ndspCallback callback, void* data) {
     CtrAudioSystem* ca = utaCa;
+    if (callback != NULL) { // a new audio system: no context of the last one is held (the callback isn't set yet)
+        memset(mlFadeCh, 0, sizeof(mlFadeCh));
+        mlCutSet = 0;
+    }
     for (int k = 0; callback != NULL && k < 2; k++) {
         AudioSystemVtable* t = k == 0 ? &ctrAudioSystemVtable : ca != NULL ? (AudioSystemVtable*) ca->base.vtable : NULL;
         if (t == NULL) continue;
@@ -10195,6 +10808,15 @@ ML_CODE void mlPhysPaused(int p, bool paused) {
 // callback): then each fading channel's next step.
 ML_CODE void mlFrameLock(LightLock* lock) {
     LightLock_Lock(lock);
+    // A stopped stream's fade whose channel has given it up since the last callback: from now its context waits only
+    // for the DSP to have had the cut (mlHeld). A cut whose wait has run out is spent.
+    for (int k = 0; k < STREAM_CONTEXTS; k++) {
+        if (mlFadeCh[k] != 0) {
+            if (!mlTailOwns(k)) mlCut(k);
+        } else if (((mlCutSet >> k) & 1u) != 0 && utaCb - mlCutCb[k] >= PCMWAIT_CUT_CALLBACKS) {
+            mlCutSet &= (uint8_t) ~(1u << k);
+        }
+    }
     CtrAudioSystem* ca = utaCa;
     for (int p = 0; p < UTA_CHANNELS && ca != NULL; p++) {
         UtaChan* c = &utaChan[p];
@@ -10241,14 +10863,25 @@ ML_CODE void mlFrameLock(LightLock* lock) {
 // sound in the pack is admitted here first, read from the pack on this thread (apAdmit, as msPlay does without a
 // reader slot). One already on its way (apIdle: a loader read or a decode has it) takes msPlay's usual path and waits
 // for that read. One the pack can't admit now (the cache's cap, linear memory) skips msPlay, whose reader request would
-// leave it pending (R435 F1: a 1,792 B voice with 1,024 B left under the cap): the original play reads its WAV here
+// leave it pending (a 1,792 B voice with 1,024 B left under the cap): the original play reads its WAV here
 // (noBackgroundRead), and buildSfx makes room as for any play. Named outside .text.late.* (the catch-all leaves
 // ctr_audio_system.o to its own lines anyway); appended, so no earlier code moves.
 #ifdef CTRPORT_ADPCM_SFXPACK
+#ifdef SA_ENABLED
+static __attribute__((noipa, section(".text_silentaudit_sound"))) int saDirectAdmit(int32_t sound, uint32_t budget, uint32_t floor) {
+    unsigned cause = mm.ca->noBackgroundRead[sound];
+    // For an unflagged sound msPlay gets here only when apRequest failed.
+    // Its only failure with a live loader is a full queue.
+    unsigned saved = Sa_soundScope(cause || !mm.ca->loader ? cause : 3);
+    int result = apAdmit(sound, budget, floor);
+    Sa_soundRestore(saved);
+    return result;
+}
+#endif
 __attribute__((noinline, optimize("Os"), section(".text_papvoice"))) static int32_t pvPlay(AudioSystem* audio, int32_t sound, int32_t priority, bool loop) {
     CtrAudioSystem* ca = mm.ca;
     if (ca != NULL && 0 <= sound && ca->soundCount > (uint32_t) sound && ca->noBackgroundRead[sound] && ca->sfxCache[sound].pcm == NULL &&
-        0 > apAdmit(sound, UINT32_MAX, 0) && apIdle(ca, sound)) {
+        0 > SA_PICK(saDirectAdmit, apAdmit)(sound, UINT32_MAX, 0) && apIdle(ca, sound)) {
         return mm.inner->playSound(audio, sound, priority, loop);
     }
     return msPlay(audio, sound, priority, loop);
@@ -10261,7 +10894,7 @@ __attribute__((noinline, optimize("Os"), section(".text_papvoice"))) void CtrAud
     for (uint32_t i = 0; count > i; i++) {
         uint16_t sound;
         memcpy(&sound, entries + (size_t) i * 4, 2);
-        if (ca->soundCount > sound) ca->noBackgroundRead[sound] = true;
+        if (ca->soundCount > sound) ca->noBackgroundRead[sound] = SA_PICK(2, true);
     }
 #ifdef CTRPORT_ADPCM_SFXPACK
     if (mm.ca == ca && mm.outer.playSound == msPlay) mm.outer.playSound = pvPlay;
@@ -10273,12 +10906,12 @@ __attribute__((noinline, optimize("Os"), section(".text_papvoice"))) void CtrAud
 // PAPVOICE_KIB in its planned size (build_sfxplan.py's VOICE_KIB): it takes flowend's queueSfx's own path to the
 // worker, without the flag, and its layer call, but is never put in flowend's kept list. So the scene keeps the same
 // FLOWEND_KEEP sounds as without its voices, and the voice's cache entry keeps its own lastUse: flowendRaiseKept, which
-// the layer call and each audio update run, raises only the kept list's sounds to FLOWEND_KEPT_USE (R435 F2; R435b F2:
-// putting the voice in the list and taking it out after the call left a cached voice raised, tied with a kept sound for
-// LRU eviction).
+// the layer call and each audio update run, raises only the kept list's sounds to FLOWEND_KEPT_USE (putting the
+// voice in the list and taking it out after the call left a cached voice raised, LRU-tied with a kept one).
+int plannedDecode(int32_t soundIndex, uint32_t kib, uint32_t floorBytes); // asrogg: a planned Ogg file (below)
 #define PAPVOICE_KIB 0x8000u
 __attribute__((noinline, optimize("Os"), section(".text_papvoice"))) int CtrAudioSystem_queuePlanned(int32_t soundIndex, uint32_t kib, uint32_t floorBytes) {
-    if ((kib & PAPVOICE_KIB) == 0) return __wrap_CtrAudioSystem_queueSfx(soundIndex, kib, floorBytes);
+    int file = plannedDecode(soundIndex, kib & ~PAPVOICE_KIB, floorBytes); if (file > -3) return file; if ((kib & PAPVOICE_KIB) == 0) return __wrap_CtrAudioSystem_queueSfx(soundIndex, kib, floorBytes);
     kib &= ~PAPVOICE_KIB;
 #ifdef CTRPORT_ADPCM_MUSIC
     int got = mmSfxPlanned(soundIndex) ? -1 : __real_CtrAudioSystem_queueSfx(soundIndex, kib, floorBytes);
@@ -10292,8 +10925,8 @@ __attribute__((noinline, optimize("Os"), section(".text_papvoice"))) int CtrAudi
 }
 #endif
 
-// logfix (change scanout, logaudit G8): the way in to postMessage for z_logfix.c, whose CtrLogfix_post the sound-effect
-// pack's posts now come to (ctr_adpcm_pack.inc's table). One branch in the appended late code (.text_logfix, an appended
+// logfix: the way in to postMessage for z_logfix.c, whose CtrLogfix_post the sound-effect
+// pack's posts now come to (ctr_adpcm_pack.inc's table). One branch in the appended late code (.text_logfix, a
 // late section, where a new name belongs), its arguments untouched: no code here changes or moves.
 #ifdef CTRPORT_ADPCM_SFXPACK
 void CtrLogfix_postMessage(void* ca, const char* format, ...);
@@ -10324,15 +10957,13 @@ __attribute__((noinline, noipa, section(".text_logfix"))) bool CtrLogfix_postLin
 }
 #endif
 
-// ===[ loadclass 4c: two layers of one song join sample-locked (change loadclass, UNDERTALE) ]===
-// (Respun after the S8b noon line: the code reviewed as R434c..R434g, in its own late section .text_lcpair, so no
-// earlier late code moves. Its only hooks into earlier code are call targets: flowend's note call goes to
-// CtrAudioSystem_chainNotePair (the join line, then loadclass's link), and the load mix's frame-callback
-// registration and pause alias to this block's links, as described below.)
+// ===[ loadclass: two layers of one song join sample-locked (UNDERTALE) ]===
+// openStream sets up the pair before the first physical pause write. The DSP callback steps it, then the opener
+// reports it from its note link. Pair admission and follow use the same context locks as stop and reuse.
 // Toriel's house plays its song and a quiet layer of it (gain 0.01, raised by the house's rooms) in one step, as two
 // looping streams; in its slowed version, the same song twice at pitch 0.4, gains 1 and 0.01. On PC both start
 // together and stay in step. Here the opener thread opens one stream at a time, so the layer started one open later:
-// 836 ms in maintainer's o3DS log (s8b7), and it stays that far behind, so when a room raises it the two are heard out of
+// 836 ms on an Old 3DS, and it stays that far behind, so when a room raises it the two are heard out of
 // step. Holding the first until the second opened would start the house's song that much later, so instead the first
 // plays at once (the leader) and the layer joins it at the leader's sample, as gomusic joins copies of one song: its
 // first pause write holds it (gomusic's hold bit, so every pause write keeps it paused), it is sent to the sample the
@@ -10340,15 +10971,15 @@ __attribute__((noinline, noipa, section(".text_logfix"))) bool CtrLogfix_postLin
 // From then on the two play as on PC; before it only the layer is missing (gain 0.01 in the house's first rooms).
 // Only these pairs (by name hash): the song and its layer, or the slowed song twice. Only two plays next to each other
 // (voice serials one apart: the house's music object plays them one after the other), asked for in the same game step
-// (no step gomusic noted ended between them: loadclassSameStep) and at equal game clocks (clockSeconds: so neither was
+// (no step gomusic noted ended between them) and at equal game clocks (clockSeconds: so neither was
 // paused through an update since). Same pitch, same rate, neither paused nor given a start position (a consumed one
 // too: seekSeconds).
 // Anything else runs as before. A layer that can't join (its leader stopped, paused, seeked or replaced, its own pause,
 // a plan missed GOM_TRIES times, or GOM_HOLD_FRAMES past its plan) leaves as gomusic's copies do (gomLeave): its plan,
 // taken or not, gives way to a seek to its first sample, and it stays held until that is queued, so it plays from its
-// start as before this code; a seek of the game's stays. LOADCLASS_LEAD_FRAMES bounds only when a layer may still be
-// admitted after its leader's open; an admitted layer's wait is bounded by its plans and GOM_HOLD_FRAMES (DSP frames,
-// which a menu or a suspend does not count).
+// start as before this code; a seek of the game's stays. LOADCLASS_LEAD_FRAMES bounds admission after the leader's
+// open. GOM_HOLD_FRAMES bounds plans and empty leaving queues, not a leaving layer still holding obsolete PCM. The
+// clock counts DSP frames outside menu and suspend holds.
 // The leader is noted in gomusic's context slot for its stream, which gomusic leaves alone for any other song (group 0,
 // no stamp): copy LOADCLASS_LEADS, its voice's serial in batch0, its sample in the snapshot gomPlan reads. A layer held
 // to join is copy LOADCLASS_JOINS, the leader's context in sound and its voice's serial in batch1. gomusic's state and helpers are reached by asm aliases,
@@ -10368,18 +10999,19 @@ extern __typeof__(gom) loadclassGom;
 extern __typeof__(menuHeld) loadclassMenuHeld;
 int loadclassGomPhys(const StreamContext* s);
 bool loadclassGomPos(const StreamContext* s, int p, uint32_t* out);
-bool loadclassGomPlan(CtrAudioSystem* ca, int k, int leader, uint32_t margin);
+bool loadclassGomPlan(CtrAudioSystem* ca, int k, int leader, uint32_t margin, bool leaderLocked);
 bool loadclassGomReady(const StreamContext* s);
 bool loadclassGomSeekedAway(const StreamContext* s, const GomCtx* g);
-bool loadclassGomOffset(CtrAudioSystem* ca, int leader, const StreamContext* s, int p, int32_t* out);
 void loadclassGomUnhold(CtrAudioSystem* ca, GomCtx* g);
+void loadclassGomHold(GomCtx* g, int p);
+void loadclassGomReassert(void);
 void loadclassGomDsp(void* data);
-void loadclassGomPaused(int p, bool paused);
+void loadclassGomOpening(CtrAudioSystem* ca, StreamContext* s);
 extern const char loadclassJoinFormat[], loadclassJoined[], loadclassRanAlone[];
 __asm__(".set loadclassGom, gom\n.set loadclassMenuHeld, menuHeld\n.set loadclassGomPhys, gomPhys\n.set loadclassGomPos, gomPos\n"
         ".set loadclassGomPlan, gomPlan\n.set loadclassGomReady, gomReady\n.set loadclassGomSeekedAway, gomSeekedAway\n"
-        ".set loadclassGomOffset, gomOffset\n.set loadclassGomUnhold, gomUnhold\n.set loadclassGomDsp, gomDspCallback\n"
-        ".set loadclassGomPaused, gomPhysPaused\n.set loadclassJoinFormat, gomJoinFormat\n.set loadclassJoined, gomJoined\n"
+        ".set loadclassGomUnhold, gomUnhold\n.set loadclassGomHold, gomHold\n.set loadclassGomReassert, gomReassert\n.set loadclassGomDsp, gomDspCallback\n"
+        ".set loadclassGomOpening, gomOpening\n.set loadclassJoinFormat, gomJoinFormat\n.set loadclassJoined, gomJoined\n"
         ".set loadclassRanAlone, gomRanAlone\n.set loadclassCallbackLink, loadclassSetCallback\n");
 
 LCPAIR_CODE static bool loadclassLayer(const char* name) {
@@ -10399,12 +11031,12 @@ LCPAIR_CODE static bool loadclassPair(const char* a, const char* b) {
 // the two plays exactly when some step's serialEnd is the later serial. The ring holds the last GOM_STEPS steps: when
 // every step it holds ended after both (none below the later serial; the zeroed BSS counts as below), it can't tell
 // and says no. The opener reads it while the game thread writes it, so a scan of single words is no snapshot: two
-// updates during one scan can replace the proof after it was read (R434f-1). It is read as one (loadclassRingSteps).
+// updates during one scan can replace the proof after it was read. It is read as one (loadclassRingSteps).
 // The clocks (the game thread writes them): a read during its update that does not hold still is taken as not equal.
 // Either no: the layer runs alone as before.
 // The opener reads gomusic's ring of step ends while the game thread writes it (gomUpdate, one entry per audio update,
 // with no lock or sequence count of its own). Read entry by entry, a scan can see an entry from before two updates
-// and the rest from after them, and the entry that proved a step between the two plays is gone (R434f-1). So the ring
+// and the rest from after them, and the entry that proved a step between the two plays is gone. So the ring
 // is read twice, with a barrier between, and the first read counts only if the second matches it word for word. An
 // entry only rises (each write is the voice serial counter, which only rises), so an entry read the same twice held
 // that value all the time between, and every entry's two reads span the barrier: the first read is the ring as it was
@@ -10415,94 +11047,83 @@ LCPAIR_CODE static bool loadclassRingSteps(uint32_t later) {
     for (int t = 0; 3 > t; t++) {
         bool before = false, same = true;
         for (int i = 0; GOM_STEPS > i; i++) {
-            uint32_t end = *(const volatile uint32_t*) &loadclassGom.steps[i].serialEnd;
+            uint32_t end = __atomic_load_n(&loadclassGom.steps[i].serialEnd, __ATOMIC_RELAXED);
             if (end == later) return false; // a step ended between them
             before |= (int32_t) (end - later) < 0;
             seen[i] = end;
         }
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        for (int i = 0; GOM_STEPS > i; i++) same &= *(const volatile uint32_t*) &loadclassGom.steps[i].serialEnd == seen[i];
+        for (int i = 0; GOM_STEPS > i; i++) same &= __atomic_load_n(&loadclassGom.steps[i].serialEnd, __ATOMIC_RELAXED) == seen[i];
         if (same) return before;
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
     }
     return false;
 }
 
-LCPAIR_CODE static bool loadclassSameStep(const Voice* v, const Voice* w) {
-    uint32_t later = (int32_t) (v->serial - w->serial) > 0 ? v->serial : w->serial;
-    // The ring as one instant (loadclassRingSteps): it reaches back before both plays and no step in it ended between them.
-    if (!loadclassRingSteps(later)) return false;
-    const volatile double* a = &v->clockSeconds;
-    const volatile double* b = &w->clockSeconds;
-    for (int i = 0; 3 > i; i++) {
-        double x = *a, y = *b;
-        __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        if (x == *a && y == *b) return x == y;
-    }
-    return false;
+// The game thread's clock for a layer is also read by the opener. Take the same lock as the seek and open.
+LCPAIR_CODE static void loadclassAdvanceClock(StreamContext* s, Voice* v, double advance) {
+    LightLock_Lock(&s->lock);
+    v->clockSeconds += advance;
+    LightLock_Unlock(&s->lock);
 }
 
-// A noted stream still plays for the voice it was noted for.
+// Under the context lock. Stop/finish publish before the game detaches and reuses the voice, so never read its owner
+// or serial after either. A new request and gomRequested's reset of its layer record publish under this same lock.
 LCPAIR_CODE static bool loadclassAlive(const CtrAudioSystem* ca, int k) {
     const StreamContext* s = &ca->streams[k];
-    int owner = s->owner;
-    StreamState state = s->state;
-    return owner >= 0 && VOICE_COUNT > owner && ca->voices[owner].serial == loadclassGom.c[k].batch0 && !s->stopRequested &&
-           state != CTX_FREE && state != CTX_DONE;
+    if (s->stopRequested || (s->state != CTX_PLAYING && s->state != CTX_DRAINING)) return false;
+    return ca->voices[s->owner].serial == loadclassGom.c[k].batch0;
 }
 
-// The pause link before gomusic's hold (any thread). A layer song's first pause write on the opener thread is its open's
-// (openStream, under its lock, its rate set): next to a leader that plays, it is held and planned; otherwise it leads.
-// (Other threads write its channel while it opens too: the load mix's repairs, before its decoder has a rate.)
-LCPAIR_CODE void loadclassPhysPaused(int p, bool paused) {
-    CtrAudioSystem* ca = gShutdownTarget;
-    bool opener = ca != NULL && ca->opener != NULL && threadGetCurrent() == ca->opener;
-    for (int k = 0; opener && UTA_CHANNELS > p && p >= 0 && STREAM_CONTEXTS > k; k++) {
-        StreamContext* s = &ca->streams[k];
-        GomCtx* g = &loadclassGom.c[k];
-        if (s->state != CTX_OPENING || s->opened || g->group != 0 || g->copy != 0 || loadclassGomPhys(s) != p) continue;
-        int owner = s->owner;
-        if (owner < 0 || owner >= VOICE_COUNT || s->sampleRate == 0 || !loadclassLayer(s->name)) break;
-        const Voice* v = &ca->voices[owner];
-        int lead = -1;
+// Called by openStream with the opening context locked, before its first physical pause write. Only the opener can
+// wait on a second stream lock; the game/decode threads lock one at a time and the DSP only tries a second lock.
+LCPAIR_CODE static void loadclassOpening(CtrAudioSystem* ca, StreamContext* s) {
+    loadclassGomOpening(ca, s);
+    if (ca->opener == NULL || !__atomic_load_n(&s->pairLayer, __ATOMIC_RELAXED)) return;
+    int k = (int) (s - ca->streams);
+    GomCtx* g = &loadclassGom.c[k];
+    const Voice* v = &ca->voices[s->owner];
+    uint32_t now = __atomic_load_n(&loadclassGom.frame, __ATOMIC_RELAXED);
+    int leader = -1;
+    if (!s->seekPending && s->seekSeconds == 0.0 && !s->paused && !s->spatial) {
         for (int j = 0; STREAM_CONTEXTS > j; j++) {
-            const StreamContext* t = &ca->streams[j];
+            StreamContext* t = &ca->streams[j];
+            if (j == k || !__atomic_load_n(&t->pairLayer, __ATOMIC_RELAXED)) continue;
             const GomCtx* h = &loadclassGom.c[j];
+            LightLock_Lock(&t->lock);
             uint32_t apart = v->serial - h->batch0;
-            if (j == k || h->copy != LOADCLASS_LEADS || !t->opened || !loadclassAlive(ca, j) || (apart != 1u && apart != ~0u) ||
-                loadclassGom.frame - h->joinFrame > LOADCLASS_LEAD_FRAMES)
-                continue;
-            const Voice* w = &ca->voices[t->owner];
-            if (loadclassPair(t->name, s->name) && !t->seekPending && !s->seekPending && s->seekSeconds == 0.0 && !v->paused &&
-                !w->paused && !v->spatial && !w->spatial && v->pitch == w->pitch && t->sampleRate == s->decoder.sampleRate &&
-                loadclassSameStep(v, w))
-                lead = j;
+            if (h->copy == LOADCLASS_LEADS && (apart == 1u || apart == ~0u) && now - h->joinFrame <= LOADCLASS_LEAD_FRAMES &&
+                loadclassAlive(ca, j) && !t->seekPending && !t->paused && !t->spatial && s->pitch == t->pitch &&
+                s->sampleRate == t->sampleRate && loadclassPair(t->name, s->name) &&
+                v->clockSeconds == ca->voices[t->owner].clockSeconds &&
+                loadclassRingSteps(apart == 1u ? v->serial : h->batch0)) {
+                leader = j;
+                break;
+            }
+            LightLock_Unlock(&t->lock);
         }
-        g->batch0 = v->serial;
-        g->tries = g->logged = 0;
-        g->heardTick = 0;
-        if (lead < 0) {
-            g->snapStep = 0.0f; // no snapshot until the callback takes one
-            g->joinFrame = loadclassGom.frame;
-            g->copy = LOADCLASS_LEADS;
-            break;
-        }
-        g->sound = lead;
-        g->batch1 = loadclassGom.c[lead].batch0; // the leader's voice: a new song in its context is not it
-        g->target = 0;
-        g->residual = 0;
-        g->offset[0] = g->offset[1] = GOM_UNSET;
-        g->cueTick = loadclassGom.c[lead].heardTick ? loadclassGom.c[lead].heardTick : svcGetSystemTick();
-        g->phys = (int8_t) (p + 1);
-        g->phase = GOM_HELD;
-        g->joinFrame = loadclassGom.frame;
-        g->copy = LOADCLASS_JOINS;
-        loadclassGomPlan(ca, k, lead, GOM_MARGIN); // the seek before the decode thread fills a buffer; else the callback plans
-        __atomic_fetch_or(&loadclassGom.held, 1u << p, __ATOMIC_ACQ_REL);
-        paused = true;
-        break;
     }
-    loadclassGomPaused(p, paused);
+    g->batch0 = v->serial;
+    g->tries = g->logged = 0;
+    g->heardTick = 0;
+    g->joinFrame = now;
+    if (leader < 0) {
+        g->snapStep = 0.0f; // no snapshot until the callback takes one
+        g->copy = LOADCLASS_LEADS;
+        return;
+    }
+    const GomCtx* h = &loadclassGom.c[leader];
+    g->sound = leader;
+    g->batch1 = h->batch0;
+    g->target = 0;
+    g->residual = 0;
+    g->offset[0] = g->offset[1] = GOM_UNSET;
+    g->cueTick = h->heardTick ? h->heardTick : svcGetSystemTick();
+    g->phase = GOM_HELD;
+    g->copy = LOADCLASS_JOINS;
+    loadclassGomPlan(ca, k, leader, GOM_MARGIN, true); // plan before the decoder fills its first buffer
+    loadclassGomHold(g, loadclassGomPhys(s));
+    LightLock_Unlock(&ca->streams[leader].lock);
 }
 
 // A layer lets go: its channel gets the engine's pause state, where it is.
@@ -10510,7 +11131,7 @@ LCPAIR_CODE static void loadclassLetGo(CtrAudioSystem* ca, GomCtx* g, const char
     g->said = said;
     g->heardTick = svcGetSystemTick();
     loadclassGomUnhold(ca, g);
-    __atomic_store_n(&g->phase, (uint8_t) GOM_DONE, __ATOMIC_RELEASE);
+    g->phase = GOM_DONE;
 }
 
 // A layer that can't join leaves, as gomLeave has a copy leave: a plan of this code's, taken or not, gives way to a seek
@@ -10530,65 +11151,73 @@ LCPAIR_CODE static void loadclassLeave(CtrAudioSystem* ca, int k, uint32_t now) 
     LightEvent_Signal(&ca->event);
 }
 
-// A layer's step in the frame callback, under its lock.
+// A layer's step in the frame callback, under its lock. A busy leader isn't gone; the join and measurement deadlines
+// still advance. Keep a validated leader locked through the decision, including reading its current sample.
 LCPAIR_CODE static void loadclassFollow(CtrAudioSystem* ca, int k, uint32_t now) {
     GomCtx* g = &loadclassGom.c[k];
     StreamContext* s = &ca->streams[k];
-    int lead = g->sound;
-    if (g->phase == GOM_LEAVING) { // its first sample queued (or its wait over): plays from there
-        if (loadclassGomReady(s) || (int32_t) (now - g->joinFrame) > GOM_HOLD_FRAMES) loadclassLetGo(ca, g, loadclassRanAlone);
+    uint32_t since = now - g->joinFrame;
+    if (g->phase == GOM_LEAVING) {
+        if (loadclassGomReady(s) || GOM_LEAVE_EXPIRED(s, since)) loadclassLetGo(ca, g, loadclassRanAlone);
         return;
     }
-    if (lead < 0 || lead >= STREAM_CONTEXTS) {
-        loadclassLetGo(ca, g, loadclassRanAlone);
-        return;
-    }
-    StreamContext* t = &ca->streams[lead];
-    int p = loadclassGomPhys(s);
-    uint32_t lpos = 0;
-    bool have = false;
-    if (LightLock_TryLock(&t->lock) == 0) {
-        have = loadclassGomPos(t, loadclassGomPhys(t), &lpos);
-        LightLock_Unlock(&t->lock);
-    }
-    bool leads = loadclassGom.c[lead].copy == LOADCLASS_LEADS && loadclassGom.c[lead].batch0 == g->batch1 && loadclassAlive(ca, lead) &&
-                 !t->seekPending && !ca->voices[t->owner].paused && !ca->voices[s->owner].paused &&
-                 ca->voices[t->owner].pitch == ca->voices[s->owner].pitch;
     if (g->phase == GOM_JOINED) {
-        uint32_t since = now - g->joinFrame;
-        if (g->offset[0] == GOM_UNSET && since >= GOM_LEAD + 3) loadclassGomOffset(ca, lead, s, p, &g->offset[0]);
-        else if (g->offset[0] != GOM_UNSET && g->offset[1] == GOM_UNSET && since >= GOM_MEASURE)
-            loadclassGomOffset(ca, lead, s, p, &g->offset[1]);
-        if (!leads || since > GOM_MEASURE + 20 || g->offset[1] != GOM_UNSET) __atomic_store_n(&g->phase, (uint8_t) GOM_DONE, __ATOMIC_RELEASE);
+        if (since > GOM_MEASURE + 20) {
+            g->phase = GOM_DONE;
+            return;
+        }
+    } else if (loadclassGomSeekedAway(s, g)) {
+        loadclassLetGo(ca, g, loadclassRanAlone); // the game's seek: where the game put it
+        return;
+    } else if ((int32_t) since > GOM_HOLD_FRAMES || s->paused) {
+        loadclassLeave(ca, k, now);
         return;
     }
-    if (loadclassGomSeekedAway(s, g)) {
-        loadclassLetGo(ca, g, loadclassRanAlone); // the game's seek: where the game put it
-    } else if (!leads || (int32_t) (now - g->joinFrame) > GOM_HOLD_FRAMES) {
+
+    int leader = g->sound;
+    StreamContext* t = &ca->streams[leader];
+    if (LightLock_TryLock(&t->lock) != 0) return;
+    const GomCtx* h = &loadclassGom.c[leader];
+    bool leads = h->copy == LOADCLASS_LEADS && h->batch0 == g->batch1 && loadclassAlive(ca, leader) &&
+                 !t->seekPending && !t->paused && !s->paused && t->pitch == s->pitch;
+    if (g->phase == GOM_JOINED) {
+        if (leads) {
+            int32_t* out = g->offset[0] == GOM_UNSET && since >= GOM_LEAD + 3 ? &g->offset[0] :
+                           g->offset[0] != GOM_UNSET && since >= GOM_MEASURE ? &g->offset[1] : NULL;
+            uint32_t lpos, fpos;
+            if (out != NULL && loadclassGomPos(t, loadclassGomPhys(t), &lpos) && loadclassGomPos(s, loadclassGomPhys(s), &fpos))
+                *out = (int32_t) (lpos - fpos);
+        }
+        if (!leads || g->offset[1] != GOM_UNSET) g->phase = GOM_DONE;
+    } else if (!leads) {
         loadclassLeave(ca, k, now);
     } else if (g->phase == GOM_HELD) {
-        if (loadclassGomPlan(ca, k, lead, GOM_MARGIN)) LightEvent_Signal(&ca->event);
-    } else if (have && (int32_t) (now - g->joinFrame) >= 0) {
-        float step = loadclassGom.c[lead].snapStep;
-        int32_t half = (int32_t) (step * 0.5f);
-        int32_t residual = (int32_t) (g->target - (lpos + (uint32_t) ((float) GOM_LEAD * step + 0.5f)));
-        bool ready = loadclassGomReady(s) && s->bufs[0].startFrame == g->target;
-        g->residual = residual;
-        if (ready && residual <= half && residual >= -half) {
-            g->said = loadclassJoined;
-            g->phase = GOM_JOINED;
-            g->joinFrame = now;
-            g->heardTick = svcGetSystemTick();
-            loadclassGomUnhold(ca, g);
-        } else if (ready && residual > half) {
-            // the leader is behind its plan (held by a room load, say): wait for it
-        } else if (GOM_TRIES > g->tries) {
-            loadclassGomPlan(ca, k, lead, GOM_MARGIN << g->tries);
-            LightEvent_Signal(&ca->event);
-        } else {
-            loadclassLeave(ca, k, now);
+        if (loadclassGomPlan(ca, k, leader, GOM_MARGIN, true)) LightEvent_Signal(&ca->event);
+    } else if ((int32_t) since >= 0) {
+        uint32_t lpos;
+        if (loadclassGomPos(t, loadclassGomPhys(t), &lpos)) {
+            float step = h->snapStep;
+            int32_t half = (int32_t) (step * 0.5f);
+            int32_t residual = (int32_t) (g->target - (lpos + (uint32_t) ((float) GOM_LEAD * step + 0.5f)));
+            bool ready = loadclassGomReady(s) && s->bufs[0].startFrame == g->target;
+            g->residual = residual;
+            if (ready && residual <= half && residual >= -half) {
+                g->said = loadclassJoined;
+                g->phase = GOM_JOINED;
+                g->joinFrame = now;
+                g->heardTick = svcGetSystemTick();
+                loadclassGomUnhold(ca, g);
+            } else if (!ready || residual <= half) { // otherwise the ready layer waits for a leader behind the plan
+                if (GOM_TRIES > g->tries) {
+                    loadclassGomPlan(ca, k, leader, GOM_MARGIN << g->tries, true);
+                    LightEvent_Signal(&ca->event);
+                } else {
+                    loadclassLeave(ca, k, now);
+                }
+            }
         }
     }
+    LightLock_Unlock(&t->lock);
 }
 
 // The DSP frame link before gomusic's (registered in its place by lmRegister): gomusic's chain first, then each leader's
@@ -10597,46 +11226,46 @@ LCPAIR_CODE static void loadclassDspCallback(void* data) {
     loadclassGomDsp(data); // gomusic's chain first
     CtrAudioSystem* ca = (CtrAudioSystem*) data;
     bool frozen = ca->suspended || loadclassMenuHeld != 0;
-    uint32_t now = loadclassGom.frame;
+    uint32_t now = __atomic_load_n(&loadclassGom.frame, __ATOMIC_RELAXED);
     for (int k = 0; STREAM_CONTEXTS > k; k++) {
+        StreamContext* s = &ca->streams[k];
+        if (!__atomic_load_n(&s->pairLayer, __ATOMIC_RELAXED) || LightLock_TryLock(&s->lock) != 0) continue;
         GomCtx* g = &loadclassGom.c[k];
         uint8_t copy = g->copy;
-        if ((copy != LOADCLASS_LEADS && copy != LOADCLASS_JOINS) || g->group != 0) continue;
-        StreamContext* s = &ca->streams[k];
-        if (!loadclassAlive(ca, k)) {
-            if (copy == LOADCLASS_JOINS) loadclassGomUnhold(ca, g); // stopped or gone: its channel is the engine's again
-            g->copy = 0;
-            continue;
-        }
-        if (frozen || (copy == LOADCLASS_JOINS && __atomic_load_n(&g->phase, __ATOMIC_ACQUIRE) == GOM_DONE)) continue;
-        if (LightLock_TryLock(&s->lock) != 0) continue;
-        if (copy == LOADCLASS_JOINS) {
-            loadclassFollow(ca, k, now);
-        } else {
-            int p = loadclassGomPhys(s);
-            uint32_t pos;
-            if (loadclassGomPos(s, p, &pos)) {
-                if (!g->heardTick && pos > 0) g->heardTick = svcGetSystemTick();
-                loadclassGom.seq++;
-                __atomic_thread_fence(__ATOMIC_RELEASE);
-                g->snapPos = pos;
-                g->snapFrame = now;
-                g->snapStep = 160.0f * CtrLoadmix_legacy.channels[p].rate / (float) NDSP_SAMPLE_RATE;
-                __atomic_thread_fence(__ATOMIC_RELEASE);
-                loadclassGom.seq++;
+        if (copy == LOADCLASS_LEADS || copy == LOADCLASS_JOINS) {
+            if (!loadclassAlive(ca, k)) {
+                if (copy == LOADCLASS_JOINS) loadclassGomUnhold(ca, g);
+                g->copy = 0;
+            } else if (!frozen) {
+                if (copy == LOADCLASS_JOINS) {
+                    if (g->phase != GOM_DONE) loadclassFollow(ca, k, now);
+                } else {
+                    int p = loadclassGomPhys(s);
+                    uint32_t pos;
+                    if (loadclassGomPos(s, p, &pos)) {
+                        if (!g->heardTick && pos > 0) g->heardTick = svcGetSystemTick();
+                        g->snapPos = pos;
+                        g->snapFrame = now;
+                        g->snapStep = 160.0f * CtrLoadmix_legacy.channels[p].rate / (float) NDSP_SAMPLE_RATE;
+                    }
+                    if (now - g->joinFrame > LOADCLASS_LEAD_FRAMES) {
+                        bool waited = false;
+                        for (int j = 0; STREAM_CONTEXTS > j && !waited; j++) {
+                            StreamContext* t = &ca->streams[j];
+                            if (j == k || !__atomic_load_n(&t->pairLayer, __ATOMIC_RELAXED)) continue;
+                            if (LightLock_TryLock(&t->lock) != 0) { waited = true; break; }
+                            const GomCtx* h = &loadclassGom.c[j];
+                            waited = h->copy == LOADCLASS_JOINS && h->sound == k && h->batch1 == g->batch0;
+                            LightLock_Unlock(&t->lock);
+                        }
+                        if (!waited) g->copy = 0;
+                    }
+                }
             }
-            bool waited = false; // a layer still on its way keeps the leader noted
-            for (int j = 0; STREAM_CONTEXTS > j; j++) {
-                if (loadclassGom.c[j].copy == LOADCLASS_JOINS && loadclassGom.c[j].sound == k) waited = true;
-            }
-            if (!waited && now - g->joinFrame > LOADCLASS_LEAD_FRAMES) g->copy = 0;
         }
         LightLock_Unlock(&s->lock);
     }
-    for (int k = 0; STREAM_CONTEXTS > k; k++) {
-        int p = loadclassGom.c[k].phys - 1;
-        if (loadclassGom.c[k].copy == LOADCLASS_JOINS && p >= 0) UTA_PHYS_PAUSED(p, true); // after every other writer
-    }
+    loadclassGomReassert(); // after every other pause writer, even when a context lock was busy
 }
 
 // lmRegister's registration: this link in gomusic's place (gomusic's is the one it calls first).
@@ -10647,11 +11276,15 @@ void loadclassMissCallback(void* data); LCPAIR_CODE void loadclassSetCallback(nd
 // The opener's note: one log line per layer done (its slot then goes back to gomusic's untouched state).
 LCPAIR_CODE static void loadclassPairLog(CtrAudioSystem* ca) {
     for (int k = 0; STREAM_CONTEXTS > k; k++) {
+        StreamContext* s = &ca->streams[k];
+        if (!__atomic_load_n(&s->pairLayer, __ATOMIC_RELAXED) || LightLock_TryLock(&s->lock) != 0) continue;
         GomCtx* g = &loadclassGom.c[k];
-        if (g->copy != LOADCLASS_JOINS || __atomic_load_n(&g->phase, __ATOMIC_ACQUIRE) != GOM_DONE) continue;
-        MSGLOCK_POST(ca, loadclassJoinFormat, ca->streams[k].name, 2u, g->said, g->heardTick > g->cueTick ? TICKS_TO_MS(g->heardTick - g->cueTick) : 0.0,
-                    (unsigned long) g->target, (long) g->residual, (long) g->offset[0], (long) g->offset[1], (unsigned) g->tries);
-        g->copy = 0;
+        if (g->copy == LOADCLASS_JOINS && g->phase == GOM_DONE) {
+            MSGLOCK_POST(ca, loadclassJoinFormat, s->name, 2u, g->said, g->heardTick > g->cueTick ? TICKS_TO_MS(g->heardTick - g->cueTick) : 0.0,
+                        (unsigned long) g->target, (long) g->residual, (long) g->offset[0], (long) g->offset[1], (unsigned) g->tries);
+            g->copy = 0;
+        }
+        LightLock_Unlock(&s->lock);
     }
 }
 
@@ -10664,8 +11297,8 @@ void CtrAudioSystem_chainNoteLater(const char* state); LCPAIR_CODE void CtrAudio
 #endif
 
 // ===[ loadclass 8: one log line when the DSP reports frames the ndsp thread missed (a diagnostic: log only) ]===
-// (Respun after the S8b noon line: reviewed as loadclass 8 and R434g, in section .text_lclater with its template
-// in .rodata.lclater_in_text, both after loadclass 4c's; called from loadclassMissCallback, which 4c's
+// (In section .text_lclater, with its template in .rodata.lclater_in_text, both after
+// loadclass 4c's; called from loadclassMissCallback, which 4c's
 // registration names: this line first, then 4c's callback, as before.)
 //
 // libctru's ndspSync adds the second u16 of the DSP's status block (ndspVars[5]) to ndspGetDroppedFrames: DSP frames
@@ -10745,16 +11378,16 @@ LCLATER_CODE void loadclassMissCallback(void* data) {
 }
 #endif
 
-// ===[ loadclass 9: a sound a scene plays later, opened ahead when its scene starts (change loadclass, UNDERTALE) ]===
-// A song the game loads is only an index (no file is read) until its play opens it, and on maintainer's card an open
+// ===[ loadclass 9: a sound a scene plays later, opened ahead when its scene starts (UNDERTALE) ]===
+// A song the game loads is only an index (no file is read) until its play opens it, and on a console's card an open
 // takes 150-560 ms. The opener opens one stream at a time, and a tile read of the game thread waits behind it on the
-// card (kit-1108b: Mettaton EX's burst opened in 478 ms and that frame drew in 488 ms). Five scenes play such a sound
+// card (measured: Mettaton EX's burst opened in 478 ms and that frame drew in 488 ms). Five scenes play such a sound
 // long after a sound of their own has started, and that sound names it:
-// - Endogeny's battle song -> the song of its fourth pet (maintainer, 11-08: "huge lag ... when it switches song").
+// - Endogeny's battle song -> the song of its fourth pet (opened at its play, it lags the game as the song switches).
 // - Mettaton EX's and NEO's battle songs -> the burst of his hearts and his end (one play: later ones are cached).
 // - The punch of the fake SAVE that breaks after Asgore (played three times first) -> the same burst, its explosion
-//   (maintainer, 11-08: the sounds "when your save is breaking ... feel delayed"; 440 ms on his card).
-// - The song of Asgore's last scene -> the cymbal Flowey's face appears with (540 ms on his card; the laugh played on
+//   (opened at its play, it is heard late: the open took 440 ms).
+// - The song of Asgore's last scene -> the cymbal Flowey's face appears with (540 ms to open; the laugh played on
 //   the same frame then waited behind it, about 1 s in all; it still opens at its play, after the cymbal, one spare).
 // PC plays each on the frame the game asks for it. The burst is a sound inside data.win: it opens as a section of it
 // (CtrDecoder_sectionPath, a WAV), as its play does; the others are files of their own (Ogg Vorbis).
@@ -10762,12 +11395,12 @@ LCLATER_CODE void loadclassMissCallback(void* data) {
 // the spare at once (logged "opened '...' ahead"), in the scene's first frames; its play takes it (flowendSongTake).
 // Asked once per play of the first sound, opened or not. An untaken spare goes once no table sound plays and the room
 // has changed since one last played (Mettaton EX frees every sound before his end's burst, in the same room). The
-// room change count is flowhitch rev 4's; it rises after the new room's Create events, so it is retaken at each wait
+// room change count is flowhitch's; it rises after the new room's Create events, so it is retaken at each wait
 // a table sound plays. A spare holding a section is only ever this link's (the others ask for files of their own).
-// Both words sit after the path's NUL, before 4b's. Census: loadclass 9b. Hashes as 4a's.
-// (Respun after the S8b noon line: reviewed as loadclass 9 and LC9-1, in section .text_lclater. 4a/4b's note link
-// is frozen there, so its copy below (CtrAudioSystem_chainNoteLater, which 4c's link calls) carries 9's two calls
-// and LC9-1's rule (loadclassAskShort); the frozen one stays where it was, no longer called.)
+// Both words sit after the path's NUL, before 4b's. Hashes as 4a's.
+// (This code is in section .text_lclater. 4a/4b's note link stays unchanged where it was but is no longer called:
+// its copy below (CtrAudioSystem_chainNoteLater, which 4c's link calls) carries 9's two calls and the rule in
+// loadclassAskShort.)
 #if defined(ENABLE_WAD16) && defined(CTRPORT_HAVE_TREMOR)
 #define LOADCLASS_DOGFIGHT 0x9F85B175u // Endogeny's battle song
 #define LOADCLASS_DOGSONG 0x8EC6202Cu // the song its fourth pet plays
@@ -10831,7 +11464,7 @@ LCLATER_CODE static bool loadclassAskAny(CtrAudioSystem* ca, uint32_t want) {
 
 // Opener thread: opens the asked-for path at once, as loadclassOpen does, but a WAV is kept too (a section of
 // data.win). See loadclassRewind for flowhitch's decode ahead.
-LCLATER_CODE static void loadclassOpenAny(CtrAudioSystem* ca) {
+LCLATER_CODE __attribute__((used)) static void loadclassOpenAny(CtrAudioSystem* ca) {
     u64 t0 = svcGetSystemTick();
     bool ok = __real_CtrDecoder_openFile(&flowendSong, flowendSongPath);
     if (ok && flowendSong.kind != CTR_DECODER_VORBIS && flowendSong.kind != CTR_DECODER_WAV) {
@@ -10845,7 +11478,7 @@ LCLATER_CODE static void loadclassOpenAny(CtrAudioSystem* ca) {
 
 // Opener thread, at a wait with no play waiting (CtrAudioSystem_chainNoteLoadclass): true when it opened a sound. The
 // game thread owns the voices: each field is read once, and a stale read only delays a request or a drop.
-LCLATER_CODE static bool loadclassAhead(CtrAudioSystem* ca) {
+LCLATER_CODE __attribute__((used)) static bool loadclassAhead(CtrAudioSystem* ca) {
     uint32_t seq = __atomic_load_n(&flowhitchRoomSeq, __ATOMIC_ACQUIRE);
     uint32_t room = 0, asked = 0, want = 0, head;
     // The words sit after a path short of them only (LC9-1): a longer one (another spare's, held or taken) keeps every
@@ -10894,6 +11527,10 @@ LCLATER_CODE static void loadclassRewind(void) {
 }
 
 // 4a/4b's note link (CtrAudioSystem_chainNoteLoadclass, above) with 9's two calls and LC9-1's ask; 4c's link calls it.
+#ifdef CTR_SANS_MUSIC_HOOKS
+bool CtrSansMusic_ahead(CtrAudioSystem* ca);
+#define loadclassAhead CtrSansMusic_ahead
+#endif
 LCLATER_CODE void CtrAudioSystem_chainNoteLater(const char* state) {
     CtrAudioSystem* ca = gShutdownTarget;
     bool mine = ca != NULL && ca->opener != NULL && threadGetCurrent() == ca->opener && strcmp(state, flowendWaiting) == 0;
@@ -10907,7 +11544,12 @@ LCLATER_CODE void CtrAudioSystem_chainNoteLater(const char* state) {
             (held == LOADCLASS_BATTLE && (last != stash || __atomic_load_n(&flowhitchRoomIs, __ATOMIC_RELAXED))))
             loadclassDrop();
     }
-    CtrAudioSystem_chainNoteFlowhitch(state); if (mine) loadclassRewind(); // (9) a WAV spare it read ahead, back to its start
+#ifdef CTRPORT_MUSAHEAD
+    CtrMusicAhead_note(state);
+#else
+    CtrAudioSystem_chainNoteFlowhitch(state);
+#endif
+    if (mine) loadclassRewind(); // (9) a WAV spare it read ahead, back to its start
     if (!mine || flowendAheadOwner != ca || ca->openerQuit) return;
     for (int i = 0; STREAM_CONTEXTS > i; i++) {
         if (ca->streams[i].state == CTX_OPEN_REQUESTED) return; // a play waits: never ahead of it
@@ -10926,7 +11568,11 @@ LCLATER_CODE void CtrAudioSystem_chainNoteLater(const char* state) {
     }
     uint32_t last = loadclassHash(flowendLastPath); if (loadclassAhead(ca)) return; // (9) a later song, below
     // (3) The battle song: asked for once per pause (the path stays its request until the paused song resumes or goes).
+#ifdef CTRPORT_MUSAHEAD
+    int battle = CtrMusicAhead_battle(ca);
+#else
     int battle = loadclassBattle(ca);
+#endif
     bool asked = flowendSongPath[0] != 0 && loadclassHash(flowendSongPath) == LOADCLASS_BATTLE;
     if (asked && battle == 0) {
         loadclassDrop();
@@ -10942,9 +11588,233 @@ LCLATER_CODE void CtrAudioSystem_chainNoteLater(const char* state) {
         }
         return;
     }
+#ifdef CTRPORT_FIGHTGAL
+    last = loadclassHash(flowendLastPath); // galcue: the encounter's link above may have taken an entry's fresh spare
+#endif
     uint32_t want = last == LOADCLASS_STORY ? LOADCLASS_NOISE : last == LOADCLASS_LEAVE ? LOADCLASS_CAST1 : 0;
     if (want == 0 || (flowendSongPath[0] != 0 && loadclassHash(flowendSongPath) == want)) return; // asked once
     loadclassAskShort(ca, want);
+}
+#undef loadclassAhead
+#endif
+// ===[ undmusic: Undyne's transformation songs opened ahead (UNDERTALE Old with Tremor) ]===
+#ifdef CTR_UNDYNE_MUSIC
+#include "ctr_undyne_music.inc"
+#endif
+
+// ===[ musahead: the encounter's selected opening stream ]===
+#ifdef CTRPORT_MUSAHEAD
+#define MUSIC_AHEAD_CODE __attribute__((noinline, noipa, optimize("Os"), section(".text_musahead")))
+bool CtrMusicAhead_enter(uint32_t instance, bool bound);
+void CtrMusicAhead_publish(uint32_t instance, int32_t rule);
+uint32_t CtrMusicAhead_rule(uint32_t rule, uint32_t* group);
+
+#define MUSIC_PARKED UINT32_C(0x80000000)
+#define MUSIC_AHEAD_DATA __attribute__((section(".rodata_musahead")))
+static const char musicDecline[] MUSIC_AHEAD_DATA = "Battle music: group %lu fallback UNEXPECTED: %s\n";
+static const char musicSpareBusy[] MUSIC_AHEAD_DATA = "spare held by another feature";
+static const char musicSpareExpired[] MUSIC_AHEAD_DATA = "unused spare dropped after 4 s";
+static const char musicOpenLate[] MUSIC_AHEAD_DATA = "request reached the battle before an open";
+static const char musicBadSound[] MUSIC_AHEAD_DATA = "sound ID out of range";
+static const char musicBadPath[] MUSIC_AHEAD_DATA = "stream path unavailable or too long";
+static const char musicOpenFailed[] MUSIC_AHEAD_DATA = "stream open failed";
+
+typedef struct MusicAheadState {
+    uint32_t instance; // game thread, once per encounter
+    uint32_t request;  // atomic handoff: parked bit, instance token, rule index + 1
+    uint32_t tried;    // opener thread
+    uint32_t held;     // opener thread, basename hash of its spare
+    uint32_t heldRule; // opener thread, rule index of its spare
+    uint32_t busy;     // opener thread, request that saw another feature's spare
+    uint32_t chainRequest; // opener thread, request waiting on an exact chain spare
+    char* chainPath;       // owned resolved path, not an alias of the replaceable spare's path
+} MusicAheadState;
+
+// Only a successful take can serve the request; a shed or replacement cannot.
+MUSIC_AHEAD_CODE static void musicAheadChainTaken(CtrAudioSystem* ca, const char* path) {
+    MusicAheadState* state = __atomic_load_n(&ca->musicAhead, __ATOMIC_ACQUIRE);
+    if (state == NULL || state->chainPath == NULL) return;
+    uint32_t request = __atomic_load_n(&state->request, __ATOMIC_ACQUIRE) & ~MUSIC_PARKED;
+    if (request == state->chainRequest && strcmp(path, state->chainPath) == 0) state->tried = request;
+}
+
+_Static_assert(offsetof(CtrAudioSystem, frameTicks) ==
+                   (offsetof(CtrAudioSystem, loaderQuit) + sizeof(bool) + _Alignof(u64) - 1) / _Alignof(u64) * _Alignof(u64),
+               "the encounter state pointer must fit the padding before frameTicks");
+
+// The opener has joined. Leave the allocator behind soundLengths to audhandle.
+MUSIC_AHEAD_CODE void CtrMusicAhead_shutdown(void) {
+    CtrAudioSystem* ca = gShutdownTarget;
+    if (ca != NULL && ca->opener == NULL) {
+        if (ca->musicAhead != NULL) free(ca->musicAhead->chainPath);
+        free(ca->musicAhead);
+        ca->musicAhead = NULL;
+    }
+    CtrReadAhead_shutdown();
+}
+
+MUSIC_AHEAD_CODE bool CtrMusicAhead_enter(uint32_t instance, bool bound) {
+    CtrAudioSystem* ca = gShutdownTarget;
+    if (ca == NULL || ca->opener == NULL) return false;
+    MusicAheadState* state = ca->musicAhead;
+    if (state == NULL) {
+        if (!bound || instance == 0 || instance == UINT32_MAX) return false;
+        state = calloc(1, sizeof(*state));
+        if (state == NULL) return false;
+        __atomic_store_n(&ca->musicAhead, state, __ATOMIC_RELEASE);
+    }
+    if (bound && instance == UINT32_MAX) {
+        uint32_t request = __atomic_load_n(&state->request, __ATOMIC_RELAXED);
+        if (request != 0 && (request & MUSIC_PARKED) == 0)
+            __atomic_store_n(&state->request, request | MUSIC_PARKED, __ATOMIC_RELEASE);
+        return false;
+    }
+    if (!bound || instance == 0) {
+        if (state->instance != 0) {
+            __atomic_store_n(&state->request, 0, __ATOMIC_RELEASE);
+            state->instance = 0;
+        }
+        return false;
+    }
+    if (state->instance == instance) return false;
+    state->instance = instance;
+    return true;
+}
+
+MUSIC_AHEAD_CODE void CtrMusicAhead_publish(uint32_t instance, int32_t rule) {
+    CtrAudioSystem* ca = gShutdownTarget;
+    MusicAheadState* state = ca->musicAhead;
+    uint32_t request = rule >= 0 ? ((instance << 16) & ~MUSIC_PARKED) | ((uint32_t) rule + 1u) : 0;
+    __atomic_store_n(&state->request, request, __ATOMIC_RELEASE);
+    if (request != 0) LightEvent_Signal(&ca->openEvent);
+}
+
+// The note link has already checked for real plays waiting on this opener.
+// When a plan names the song, keep the legacy signal from asking for the
+// generic spare. The actual play still checks the decoder's complete path.
+MUSIC_AHEAD_CODE static int CtrMusicAhead_battle(CtrAudioSystem* ca) {
+    MusicAheadState* state = __atomic_load_n(&ca->musicAhead, __ATOMIC_ACQUIRE);
+    if (state == NULL) return loadclassBattle(ca);
+    uint32_t published = __atomic_load_n(&state->request, __ATOMIC_ACQUIRE);
+    uint32_t request = published & ~MUSIC_PARKED;
+    bool arming = request != 0 && request == published;
+#if defined(CTRPORT_FIGHTGAL) && defined(CTRPORT_HAVE_TREMOR)
+    // galcue: a gallery entry seen with this new request was asked for before it, so it goes first, not at the next
+    // wait after this open (which would close the open and leave the request tried).
+    if (arming && request != state->tried) galcueFresh(NULL);
+#endif
+    if (state->held != 0) {
+        if (flowendSongState != 2 || loadclassHash(flowendSongPath) != state->held) {
+            state->held = 0;
+        } else if (arming && request != state->tried) {
+            loadclassDrop();
+            state->held = 0;
+        } else if (!arming && TICKS_TO_MS(svcGetSystemTick() - flowendLastOpen) > 4000.0) {
+            uint32_t group;
+            CtrMusicAhead_rule(state->heldRule, &group);
+            MSGLOCK_POST(ca, musicDecline, (unsigned long) group, musicSpareExpired);
+            loadclassDrop();
+            state->held = 0;
+        }
+    }
+    if (state->chainPath != NULL) {
+        if (arming && request == state->chainRequest && request != state->tried && flowendSongState == 2 &&
+            strcmp(flowendSongPath, state->chainPath) == 0) return 1;
+        free(state->chainPath);
+        state->chainPath = NULL;
+    }
+    if (request == 0) {
+        state->tried = 0;
+        state->busy = 0;
+        return loadclassBattle(ca);
+    }
+    if (request == state->tried) return 1;
+    uint32_t rule = (request & 65535u) - 1u;
+    uint32_t group;
+    uint32_t soundId = CtrMusicAhead_rule(rule, &group);
+    if (!arming) {
+        state->tried = request;
+        MSGLOCK_POST(ca, musicDecline, (unsigned long) group, state->busy == request ? musicSpareBusy : musicOpenLate);
+        return 1;
+    }
+    // A pre-existing generic request was started by the legacy signal before
+    // the battler was visible to the collector. A live encounter also ends
+    // the boot intro's claim on its unused spare. Other features keep theirs.
+    uint32_t spare = flowendSongState != 0 ? loadclassHash(flowendSongPath) : 0;
+    bool bootIntro = flowendLastPath[0] == 0 && spare == LOADCLASS_STORY;
+    bool occupied = flowendSongState != 0 && spare != LOADCLASS_BATTLE && !bootIntro;
+    if (__atomic_load_n(&flowhitchRoomIs, __ATOMIC_RELAXED)) {
+        state->busy = request;
+        return 1;
+    }
+    const DataWin* dw = ca->base.audioGroups[0];
+    if (soundId >= dw->sond.count) {
+        state->tried = request;
+        MSGLOCK_POST(ca, musicDecline, (unsigned long) group, musicBadSound);
+        return 1;
+    }
+    const Sound* sound = &dw->sond.sounds[soundId];
+    if (occupied && (flowendSongState != 2 || sound->file == NULL || loadclassHash(sound->file) != spare)) {
+        state->busy = request;
+        return 1;
+    }
+    char* path = resolveExternalPath(ca, sound);
+    if (__atomic_load_n(&state->request, __ATOMIC_ACQUIRE) != published) {
+        free(path);
+        return 1;
+    }
+    if (occupied) {
+        if (path != NULL && strcmp(flowendSongPath, path) == 0) {
+            state->chainRequest = request;
+            state->chainPath = path;
+            state->busy = 0;
+            return 1;
+        }
+        state->busy = request;
+    } else if (path != NULL && strlen(path) < LOADCLASS_ASKED) {
+        bool waiting = false;
+        for (int i = 0; STREAM_CONTEXTS > i; i++) waiting |= ca->streams[i].state == CTX_OPEN_REQUESTED;
+        if (!waiting) {
+            state->tried = request;
+            if (flowendSongState != 2 || strcmp(flowendSongPath, path) != 0) {
+                loadclassDrop();
+                strcpy(flowendSongPath, path);
+                memset(flowendSongPath + LOADCLASS_ASKED, 0, LOADCLASS_STASH - LOADCLASS_ASKED);
+                uint32_t last = loadclassHash(flowendLastPath);
+                memcpy(flowendSongPath + LOADCLASS_STASH, &last, sizeof(last));
+                flowendSongState = 1;
+                loadclassOpen(ca);
+                if (flowendSongState == 2) {
+                    state->held = loadclassHash(flowendSongPath);
+                    state->heldRule = rule;
+                } else {
+                    MSGLOCK_POST(ca, musicDecline, (unsigned long) group, musicOpenFailed);
+                }
+            }
+        }
+    } else {
+        state->tried = request;
+        MSGLOCK_POST(ca, musicDecline, (unsigned long) group, musicBadPath);
+    }
+    free(path);
+    return 1;
+}
+
+// The legacy link needs a previously played stream to make its guesses. An
+// exact encounter does not. Run the existing chain first so its ownership
+// and decoder housekeeping also apply to the first played stream.
+MUSIC_AHEAD_CODE static void CtrMusicAhead_note(const char* note) {
+    CtrAudioSystem_chainNoteFlowhitch(note);
+    CtrAudioSystem* ca = gShutdownTarget;
+    if (ca == NULL || ca->opener == NULL || threadGetCurrent() != ca->opener ||
+        flowendAheadOwner != ca || ca->openerQuit || flowendLastPath[0] != 0 ||
+        strcmp(note, flowendWaiting) != 0) return;
+    MusicAheadState* state = __atomic_load_n(&ca->musicAhead, __ATOMIC_ACQUIRE);
+    if (state == NULL || __atomic_load_n(&state->request, __ATOMIC_ACQUIRE) == 0) return;
+    for (int i = 0; STREAM_CONTEXTS > i; i++) {
+        if (ca->streams[i].state == CTX_OPEN_REQUESTED) return;
+    }
+    CtrMusicAhead_battle(ca);
 }
 #endif
 
@@ -10955,14 +11825,14 @@ LCLATER_CODE void CtrAudioSystem_chainNoteLater(const char* state) {
 // the room's start, and the Amalgamate dog event's in room 260, mid-room, beside the room's song. A stream is decoded
 // from Ogg Vorbis at the file's rate, so pitch 3 decodes 3 s of sound a second: about 80% of the Old models' share of
 // core 1 for the loop alone and ~107% beside the song, and the streams ran dry 2.1-2.6 s after they started, at or
-// after the first seam (ethanlog5 row 8, change musicloop's report). Now a looping stream played at pitch 2 or more whose
+// after the first seam. So a looping stream played at pitch 2 or more whose
 // decoded samples fit HPL_MAX_BYTES is decoded once more, whole, by a thread on the app core (core 0) at the lowest
 // priority, below the game thread's, so it runs only while the game thread waits (for the vblank, mostly). Its memory
 // comes from the heap, only while the heap keeps the tile reader's reserve beside it. Once the copy is whole, the
 // stream's decoder reads come from it, from the decoder's own position, and core 1 only queues buffers. Exact: the
 // copy is the same decoder's output for the same file from frame 0 (a Vorbis decoder's output doesn't depend on how
 // its reads are cut), so frame n of the copy is frame n of the stream; utaDecRead's seam, the loop seek and the
-// queueing are unchanged, as with audofix's drone feed (this read goes first, then audofix's: flowhitch's read link's
+// queueing are unchanged, as with the drone feed (this read goes first, then the drone feed's: the read link's
 // last call). Until the copy is whole, and when the heap had no room, no thread could start or the open failed, the
 // stream decodes as before. The update looks at the voices after each step (the game thread): a looping stream voice
 // at pitch 2 or more whose sound has no copy asks for one; once no stream voice plays that sound (caster_free's stop at
@@ -10971,7 +11841,7 @@ LCLATER_CODE void CtrAudioSystem_chainNoteLater(const char* state) {
 // caster_load returns a sound's index.) A decoder the copy fed stands where the feed began;
 // when the feed stops in the middle (the copy freed), it is sought to the stream's position first, so the stream goes
 // on exactly.
-// Reach (change musicloop's census of UNDERTALE 1.08's pitch calls): the looping streams set to pitch 2 or more are
+// Reach (from a census of UNDERTALE 1.08's pitch calls): the looping streams set to pitch 2 or more are
 // that loop (rooms 258 and 260) and a 1.26 s loop at 2.5 (Papyrus's tile puzzle). Nothing else starts the
 // thread.
 #include <malloc.h>
@@ -10998,7 +11868,7 @@ typedef struct {
     bool told; // reader: the outcome is in the log
 } HplJob;
 // The state, on the heap: allocated once, zeroed, by the registration (hplRegister, at boot), never freed. Its pointer
-// sits in usw's alignment hole (before workTicks), so hplcopy keeps no late data (RULES 11-08); usw outlives the audio
+// sits in usw's alignment hole (before workTicks), so hplcopy keeps no late data; usw outlives the audio
 // system, as the exit's hplAptExit needs. No state (no heap room at boot): hplcopy is off, every stream as before.
 struct HplState {
     HplJob* volatile jobs[HPL_JOBS]; // the game thread's; a reader marks the one it looks at in feeding
@@ -11024,7 +11894,7 @@ static const char hplWhy[][16] HPL_RO = {"no file", "too long", "no heap room", 
 // loader address): at the registration a loader's return address is faked (hplFakeLoader, which notes that it was
 // called and with how many workers alive, then returns: libctru's svcExitProcess follows), and a copy's worker sleeps
 // 20 s before its third read, so hplStop's wait runs out with it alive. 1: hplAptExit as built. 2: the control arm,
-// hplAptExit returns after the real aptExit (the exit before c26rev3's re-check). Notes: usstop's (Azahar's log).
+// hplAptExit returns after the real aptExit. Notes: usstop's (Azahar's log).
 static int hplTest;
 static const char hplTestFile[] USSTOP_TRO = "sdmc:/3ds/undertale-3ds/hplprovoke.txt";
 static const char hplTestOn[] USSTOP_TRO = "hplprovoke: mode %d, loader address faked\n";
@@ -11330,7 +12200,7 @@ HPL_CODE void hplRegister(ndspCallback callback, void* data) {
 // the heap only when the loader gave no return address. With one, libctru's __libctru_exit unmaps the linear heap and
 // the heap (a worker's stack, decoder and copy), then returns into the loader, or ends the process when aptExit
 // cleared the address (hb:ldr's chainload). A worker not joined by now (its read outlasted hplStop's wait) must not
-// have that happen under it (c26rev3's re-check). So on the exit's owner the exit keeps the heap as usstop's own keep
+// have that happen under it. So on the exit's owner the exit keeps the heap as usstop's own keep
 // does (usVeto: no more heap frees) and ends the process at svcExitProcess; the kernel frees its memory with it. The
 // loader's own address is dropped, so nothing returns into it; an address aptExit set itself (aptExitProcess, on a
 // close the system ordered) goes aside for svcExitProcess's wrap, as in usstop's keep. Every worker joined (the
@@ -11355,9 +12225,9 @@ HPL_CODE void hplAptExit(void) {
 }
 #endif
 
-// ===[ seamlocal (change musicloop, row 23; UNDERTALE): a loop seam is measured against the steps around it ]===
+// ===[ seamlocal (UNDERTALE): a loop seam is measured against the steps around it ]===
 // PC loops a file whole, end straight into start, so a file whose end doesn't meet its start clicks there on PC too.
-// utaudio smooths a seam whose step is at least 4x the file's largest step anywhere (and musicloop's F2 then smooths
+// utaudio smooths a seam whose step is at least 4x the file's largest step anywhere (and musicloop then smooths
 // both channels). A quiet seam in a file with one loud moment elsewhere was kept, clicks and all. The rule here: a
 // seam is smoothed when its step is at least 4x the largest step within 441 frames (10 ms at 44.1 kHz) either side of
 // it, and at least 512 (-36 dBFS), so a quiet seam stays exactly as PC has it. Over UNDERTALE 1.08's 212 music files
@@ -11366,15 +12236,15 @@ HPL_CODE void hplAptExit(void) {
 // - Streams: utaDecRead's decoder read (UTA_PHYS_READ) goes through slRead, which during the measured first pass (from
 //   frame 0, not seeked) keeps the largest of the first 441 steps and, in a ring on the heap, the last 441. At the
 //   pass's end it gives utaDecRead's seam test max(local, 128) as the file's largest step: 4x that is "4x the local
-//   steps and at least 512", and the splice's test, its log line and F2 are unchanged. No ring (no heap room, or a
-//   read out of order): 32767, so the seam is kept as on PC.
+//   steps and at least 512", and the splice's test, its log line and musicloop's smoothing are unchanged. No ring
+//   (no heap room, or a read out of order): 32767, so the seam is kept as on PC.
 // - Its state (SlState: the rings' pointers and the channels' marks) is on the heap, allocated once by the registration
-//   at boot; its pointer is in the audio system's alignment hole after shutDown, so seamlocal keeps no late data (RULES
-//   11-08). No state (no heap room at boot): seamlocal is off, and every seam follows the file-wide rule as before.
+//   at boot; its pointer is in the audio system's alignment hole after shutDown, so seamlocal keeps no late data.
+//   No state (no heap room at boot): seamlocal is off, and every seam follows the file-wide rule as before.
 // - Cached loops: right after a play (playSound) and after each update (where pending voices start), a looping PCM16
 //   channel whose seam piece isn't built yet gets its triggers from the same rule on its copy (the first and last 441
-//   steps, outside utaLock), both channels once either qualifies, as F2 does for streams. The ADPCM pack's sounds keep
-//   the pack's own rule (none of them is looped by the game with a different verdict).
+//   steps, outside utaLock), both channels once either qualifies, as musicloop does for streams. The ADPCM pack's
+//   sounds keep the pack's own rule (none of them is looped by the game with a different verdict).
 // utaSetCallback's registration (ML_REGISTER, one changed external call target) goes through slRegister, which points
 // the vtable's update and play entries at slUpdate and slPlaySound and then runs the rest of the chain.
 #if defined(ENABLE_WAD16)
@@ -11403,7 +12273,7 @@ struct SlState {
     SlRing* volatile ring[STREAM_CONTEXTS]; // a stream context's measured pass (decode thread)
     // The segment (seq) each channel's triggers were last set for (game thread). It counts only while the channel's
     // slSet is 1: a reset (utaChnReset's memset) clears slSet and restarts the channel's seq at 1, so the play after it
-    // is measured again even if no update saw the channel idle in between (c26rev3's re-check).
+    // is measured again even if no update saw the channel idle in between.
     uint16_t fixed[UTA_CHANNELS];
 };
 typedef struct SlState SlState;
@@ -11606,28 +12476,28 @@ SL_CODE void slRegister(ndspCallback callback, void* data) {
 #endif
 
 #if defined(ENABLE_WAD16)
-// lcstop (change loadclass, 11-09; UNDERTALE): PC UNDERTALE keeps a stopped sound in its asset's membership for a short
+// lcstop (UNDERTALE): PC UNDERTALE keeps a stopped sound in its asset's membership for a short
 // while. After a stop (by asset, by instance or of everything), asking whether the ASSET plays still answers true in
 // the step of the stop and the next step; the stopped INSTANCE answers false at once, a second stop inside the window
-// does not lengthen it, and a sound played again at once is a new live instance (pcref loadclass-sem-2/3 and
-// loadclass-semb-1). The port retired the asset at once, so a music controller that checks its song in the step that
-// stopped everything (a room change from an object's destruction) started the song again where PC stays silent
-// (aheadtp r75). Instance queries and every sound's physical stop are unchanged: the window only adds an answer when
+// does not lengthen it, and a sound played again at once is a new live instance.
+// The port retired the asset at once, so a music controller that checks its song in the step that
+// stopped everything (a room change from an object's destruction) started the song again where PC stays silent.
+// Instance queries and every sound's physical stop are unchanged: the window only adds an answer when
 // the live-voice query (audparIsPlaying) says no.
-// The window is the stop's step and the next one for every sound (c26rev2 LCSEM-2). PC answers that way in every run,
-// for stops the bench issued and for the chase room's natural stop (aheadtp r75) alike. A sound streamed from its own
+// The window is the stop's step and the next one for every sound. PC answers that way in every run,
+// for stops the bench issued and for the chase room's natural stop alike. A sound streamed from its own
 // file answered one step more for the bench's stops (issued at a step's start), but not for the chase room's natural
-// one (nat-real-2: PC's window is wall time); there the port keeps its old answer, false, rather than guess.
+// one (PC's window is wall time); there the port keeps its old answer, false, rather than guess.
 // The window's END counts game steps (the runner's frame count, which Runner_step advances once per step on the game
 // thread, and which stands still while the options menu holds the game). Whether a stop OPENS a window does depend on
-// the sound's backend state at the stop, as the live-voice query already does (c26rev2 LCSEM-3): a sound whose last
+// the sound's backend state at the stop, as the live-voice query already does: a sound whose last
 // buffer the DSP has finished, or whose stream is done, is no longer live, so stopping it notes nothing.
-// One note per asset (its last step; 0 = none), so no stop is ever dropped however many assets stop at once
-// (c26rev2 LCSEM-1). The notes come from the heap at the first stop that needs one (4 B per asset, kept for the audio
-// system's life), so lcstop keeps no late data (RULES 11-08); their pointer sits in the audio system's alignment hole
+// One note per asset (its last step; 0 = none), so no stop is ever dropped however many assets stop at once.
+// The notes come from the heap at the first stop that needs one (4 B per asset, kept for the audio
+// system's life), so lcstop keeps no late data; their pointer sits in the audio system's alignment hole
 // before streams. With no heap room the window is off and the old answers stay. When the notes are allocated, the
 // audio system's own vtable (the one the engine calls through) gets lcstopDestroy as its destroy, which frees them with
-// the audio system (c26rev2 LCSEM-4). The static vtable keeps naming ctrDestroy, so nothing before this block moves.
+// the audio system. The static vtable keeps naming ctrDestroy, so nothing before this block moves.
 // A note's step is the stop's step + 1, which is never 0 while the frame count stays in its (signed) range.
 #define LCSTOP_CODE __attribute__((noinline, optimize("Os"), section(".text_lcstop")))
 _Static_assert(__builtin_offsetof(CtrAudioSystem, streams) ==
@@ -11720,11 +12590,11 @@ LCSTOP_CODE bool lcstopIsPlaying(AudioSystem* audio, int32_t soundOrInstance) {
 }
 #endif
 
-// ===[ msglock (change audiomain, 11-14 21:2x; UNDERTALE): the game thread never waits on the audio log queue ]===
+// ===[ msglock (UNDERTALE): the game thread never waits on the audio log queue ]===
 // drainMessages took msgLock with a blocking LightLock_Lock at every update. LightLock has no priority inheritance, and
 // the threads that post run on core 1, where one can be paused inside its short section (a higher-priority wake, the
-// application time limit): the game thread then waits for it (52.8 ms measured on the o2ds before the boost;
-// audiomain.md, "msgLock inversion"). Now the frame's drain only tries the lock. Taken, it does what drainMessages did:
+// application time limit): the game thread then waits for it (52.8 ms measured on the Old 2DS before the boost).
+// Now the frame's drain only tries the lock. Taken, it does what drainMessages did:
 // the queued lines in order, then, under the same hold, the missing files and the drop count. Busy, it returns at once
 // and the next update goes on from there: nothing is lost and the order stays. A post made on the game thread (the late
 // posters' calls, utaPost, the sound pack's records) tries the lock too. When it is busy, the line goes to the game
@@ -11897,16 +12767,622 @@ MSGLOCK_CODE bool CtrMsglock_postLines(void* vp, uint32_t count, void (*fill)(vo
 #endif
 
 #include "sfxlate_boost_contract.inc"
-#line 10879
-// bootahead (first update, changes bootmask and bootahead2): the menu song named to the spare, at the end so nothing above
+// bootahead: the menu song named to the spare, at the end so nothing above
 // moves; its note link starts flowend's chain (FLOWHITCH_NOTE_NEXT).
 // Compile this unit separately: original audio bodies keep their optimizer inputs and slots.
 #ifdef CTRPORT_SFXLATE_UNIT
 #include "ctr_sfxlate_cooler.inc"
 #endif
-#line 11682
+#include "ctr_audhandle.inc"
+// audioid: the backend's silent voice refusals and stopped streams logged around audhandle.
+#include "ctr_audioid.inc"
+// audiolock: the game thread's blocked audio lock takes, published after audioid's lines (UNDERTALE Old).
+#include "ctr_audiolock.inc"
+#if defined(ENABLE_WAD16)
+// Count PCM already allocated by the loader's jobs, and all ordinary plan copies still owed to the worker.
+// For linear space, only queued/busy worker copies can allocate further; count their full plan size even if a
+// busy copy already has its buffer, so a concurrent worker allocation cannot spend this decode's floor.
+static __attribute__((noinline, optimize("Os"), section(".text_papvoice"))) bool plannedDecodeFits(
+    CtrAudioSystem* ca, uint32_t bytes, uint32_t floorBytes) {
+    uint64_t used = (uint64_t) ca->cacheBytes + bytes, workerBytes = 0;
+    LightLock_Lock(&ca->loadLock);
+    for (int i = 0; i < PREP_SLOTS; i++) used += (uint64_t) ca->preps[i].reservedKiB * 1024u;
+    LightLock_Unlock(&ca->loadLock);
+    if (usw.started) {
+        LightLock_Lock(&usw.lock);
+        for (int i = 0; i < UTSFX_JOBS; i++) {
+            const UtSfxJob* j = &usw.jobs[i];
+            if (j->state == UTSFX_JOB_DONE) used += j->bytes;
+            else if (j->state == UTSFX_JOB_QUEUED || j->state == UTSFX_JOB_BUSY) workerBytes += (uint64_t) j->kib * 1024u;
+        }
+        LightLock_Unlock(&usw.lock);
+    }
+    return used + workerBytes <= CTR_SFX_CACHE_BYTES &&
+        (floorBytes == 0 || (uint64_t) linearSpaceFree() >= (uint64_t) bytes + floorBytes + workerBytes);
+}
+
+static __attribute__((noinline, optimize("Os"), section(".text_papvoice"))) uint8_t* plannedDecodeAlloc(
+    CtrAudioSystem* ca, uint32_t bytes, uint32_t floorBytes) {
+    if (!plannedDecodeFits(ca, bytes, floorBytes)) return NULL;
+    bool relief = CtrMemory_allowRelief(false);
+    uint8_t* pcm = (uint8_t*) linearAlloc(bytes);
+    CtrMemory_allowRelief(relief);
+    if (pcm != NULL && linearSpaceFree() < floorBytes) {
+        linearFree(pcm);
+        return NULL;
+    }
+    return pcm;
+}
+
+// asrogg: to keep Asriel's sound effects on time, a battle scene plans its short Ogg files
+// (build_sfxplan.py's file sounds). Without that, a file sound's first play opened a stream (on an Old 3DS
+// Asriel's grab started 290 ms late, the open alone 277 ms) and asked for its decode then. Here, at the
+// room change (usPreload's worker entries, and fightload's encounter route), the decode into the cache is asked for
+// at once, on the loader thread, as a first play asks for it: within the cache cap and the worker's linear floor, so
+// the plays find the copy. fightload's entry waits for it within its ceiling (CtrFightload_audioPending's bit 2,
+// CtrFightload_sfxStep). 1 asked, 0 cached or on its way, -1 not now, -3 not a file sound (the plan's other entries).
+__attribute__((noinline, optimize("Os"), section(".text_papvoice"))) int plannedDecode(int32_t soundIndex, uint32_t kib,
+                                                                                        uint32_t floorBytes) {
+    CtrAudioSystem* ca = gShutdownTarget;
+    if (ca == NULL || ca->base.audioGroups == NULL || soundIndex < 0 || (uint32_t) soundIndex >= ca->soundCount) return -3;
+    const Sound* sound = &ca->base.audioGroups[0]->sond.sounds[soundIndex];
+    if (soundIsInAudo(sound)) return -3;
+    if (!ca->ndspReady || ca->shutDown || ca->loader == NULL || ca->soundForms[soundIndex] == FORM_STREAMED) return -1;
+    if (ca->sfxCache[soundIndex].pcm != NULL) return 0;
+#ifdef CTRPORT_FIGHTLOAD
+    // The next room's own plan can take over a retired decode that the loader has not returned yet.
+    if (childRetiredPreps != 0) {
+        LightLock_Lock(&ca->loadLock);
+        for (int i = 0; i < PREP_SLOTS; i++) {
+            if ((childRetiredPreps & (1u << i)) && ca->preps[i].soundIndex == soundIndex)
+                childRetiredPreps &= ~(1u << i);
+        }
+        LightLock_Unlock(&ca->loadLock);
+    }
+#endif
+    if (prepInFlight(ca, soundIndex)) return 0;
+    uint64_t bytes = (uint64_t) kib * 1024u;
+    if ((uint64_t) ca->cacheBytes + bytes > CTR_SFX_CACHE_BYTES || (uint64_t) linearSpaceFree() < bytes + floorBytes) return -1;
+    char* path = resolveExternalPath(ca, sound);
+    if (path == NULL) return -1;
+    if (pathIsMp3(path) || !requestPrepare(ca, soundIndex, path, NULL, floorBytes)) {
+        free(path);
+        return -1;
+    }
+    return 1;
+}
+#endif
+#if defined(CTRPORT_FIGHTLOAD) && defined(ENABLE_WAD16)
+// fightload (UNDERTALE Old; ctr_fightload.h, z_fightload.c): what a fight's entry waits for, read from this file's
+// statics, and the fight's sound set kept. Game thread only. Outside the declared tail.
+#include "ctr_fightload.h"
+static uint32_t plannedPrepMask(CtrAudioSystem* ca);
+
+// Bit 0: a stream still asks for its open or is opening; bit 1: the encounter's song is being opened ahead (musahead's
+// request tried and the open not finished; a parked request nothing opened is declined, not waited for); bit 2: the
+// sound worker still has planned copies queued or in progress, or a decode into the cache is on its way (asrogg).
+uint32_t CtrFightload_audioPending(void) {
+    CtrAudioSystem* ca = gShutdownTarget;
+    if (ca == NULL) return 0;
+    uint32_t bits = 0;
+    for (int i = 0; STREAM_CONTEXTS > i; i++) {
+        StreamState s = ca->streams[i].state;
+        if (s == CTX_OPEN_REQUESTED || s == CTX_OPENING) bits |= 1u;
+    }
+#ifdef CTRPORT_MUSAHEAD
+    MusicAheadState* st = __atomic_load_n(&ca->musicAhead, __ATOMIC_ACQUIRE);
+    if (st != NULL && __atomic_load_n(&flowendSongState, __ATOMIC_ACQUIRE) == 1) {
+        uint32_t request = __atomic_load_n(&st->request, __ATOMIC_ACQUIRE) & ~MUSIC_PARKED;
+        if (request != 0 && __atomic_load_n(&st->tried, __ATOMIC_ACQUIRE) == request) bits |= 2u;
+    }
+#endif
+    if (usw.started) {
+        LightLock_Lock(&usw.lock);
+        for (int i = 0; UTSFX_JOBS > i; i++) {
+            uint8_t s = usw.jobs[i].state;
+            if (s == UTSFX_JOB_QUEUED || s == UTSFX_JOB_BUSY) bits |= 4u;
+        }
+        LightLock_Unlock(&usw.lock);
+    }
+    if (plannedPrepMask(ca) != 0) bits |= 4u;
+    return bits;
+}
+
+// asrogg: while the entry waits, the decodes' game-thread steps (collectPreps: a probed sound's PCM buffer allocated,
+// a finished decode installed) run here, as the frame's audio update would run them.
+void CtrFightload_sfxStep(void) {
+    CtrAudioSystem* ca = gShutdownTarget;
+    if (ca != NULL && ca->ndspReady && ca->loader != NULL) {
+        uint32_t mask = plannedPrepMask(ca);
+        if (mask != 0) collectPrepsMasked(ca, mask);
+    }
+}
+
+// The worker holds the room change's copies until the next frame's audio update (after the room's texture prefetch,
+// usUpdate); the entry's end is past the prefetch, so it starts now.
+void CtrFightload_sfxRelease(void) {
+    if (!usw.started || !usw.held) return;
+    LightLock_Lock(&usw.lock);
+    usw.held = false;
+    LightLock_Unlock(&usw.lock);
+    LightEvent_Signal(&usw.event);
+}
+
+void CtrFightload_sfxInstall(void) {
+    if (usw.started) usInstall();
+    CtrFightload_raiseKeep(); // the copies just installed start at lastUse 0
+}
+
+// Use the same unkept queue route as a text voice: an encounter must not add its effects
+// to the flowend keep list of the room it may never leave. Fightload owns this temporary set.
+int CtrFightload_queueEncounter(int32_t soundIndex, uint32_t kib, uint32_t floorBytes) {
+    return CtrAudioSystem_queuePlanned(soundIndex, kib | PAPVOICE_KIB, floorBytes);
+}
+
+// The cut's pending bits intentionally exclude ordinary loads and other rooms' preps. Lookahead, unlike the cut,
+// must wait for those too. Already playing voices (including music) keep their existing priority.
+bool CtrFightload_childSfxIdle(const Runner* runner) {
+    CtrAudioSystem* ca = gShutdownTarget;
+    if (ca == NULL || !ca->ndspReady || ca->shutDown || ca->loader == NULL || runner->audioSystem != &ca->base ||
+        ca->base.audioGroups[0] != runner->dataWin || CtrFightload_audioPending() != 0) return false;
+    for (int i = 0; i < VOICE_COUNT; i++) {
+        if (ca->voices[i].kind == VOICE_PENDING) return false;
+    }
+    bool idle = true;
+    LightLock_Lock(&ca->loadLock);
+    for (int i = 0; i < LOAD_SLOTS; i++) idle &= ca->loads[i].state == LOAD_FREE;
+    for (int i = 0; i < PREP_SLOTS; i++) idle &= ca->preps[i].state == PREP_FREE;
+    LightLock_Unlock(&ca->loadLock);
+    return idle;
+}
+
+// Only jobs this batch actually created belong to it. WAV/pack submissions are contiguous in the existing
+// sequence (one game-thread batch); a later submission into a freed slot has a different sequence.
+static uint32_t childWavFirst, childWavCount;
+
+int CtrFightload_queueChildSfx(int32_t soundIndex, uint32_t kib, uint32_t floorBytes) {
+    uint32_t seq = usw.seq;
+    int got = CtrFightload_queueEncounter(soundIndex, kib, floorBytes);
+    if (got <= 0) return got;
+    if (usw.seq != seq) {
+        if (childWavCount++ == 0) childWavFirst = usw.seq;
+    } else {
+        CtrAudioSystem* ca = gShutdownTarget;
+        LightLock_Lock(&ca->loadLock);
+        for (int i = 0; i < PREP_SLOTS; i++) {
+            if (ca->preps[i].state == PREP_FREE || ca->preps[i].soundIndex != soundIndex) continue;
+            childPreps |= 1u << i;
+            break;
+        }
+        LightLock_Unlock(&ca->loadLock);
+    }
+    return got;
+}
+
+void CtrFightload_endChildSfx(bool handoff) {
+    // beginSfxPlan has the matching cut's usual install/drop order. On other exits remove only our unstarted
+    // WAV/pack jobs; the worker owns its current copy until it returns it to the ordinary cache installer.
+    if (!handoff && childWavCount != 0) {
+        LightLock_Lock(&usw.lock);
+        for (int i = 0; i < UTSFX_JOBS; i++) {
+            UtSfxJob* job = &usw.jobs[i];
+            if (job->state == UTSFX_JOB_QUEUED && job->seq - childWavFirst < childWavCount)
+                job->state = UTSFX_JOB_FREE;
+        }
+        LightLock_Unlock(&usw.lock);
+    }
+    childWavCount = 0;
+
+    CtrAudioSystem* ca = gShutdownTarget;
+    uint32_t owned = childPreps;
+    childPreps = 0;
+    if (handoff || owned == 0) return;
+    for (int i = 0; i < PREP_SLOTS; i++) {
+        uint32_t bit = 1u << i;
+        if (!(owned & bit)) continue;
+        PrepJob* job = &ca->preps[i];
+        if (childPrepClaimed(ca, job->soundIndex)) continue;
+        LightLock_Lock(&ca->loadLock);
+        if (job->state == PREP_BUSY) {
+            childRetiredPreps |= bit; // collector retires it after the loader stops writing it
+            LightLock_Unlock(&ca->loadLock);
+            continue;
+        }
+        char* path = job->path;
+        uint8_t* pcm = job->pcm;
+        job->path = NULL;
+        job->pcm = NULL;
+        job->reservedKiB = 0;
+        job->state = PREP_FREE;
+        LightLock_Unlock(&ca->loadLock);
+        free(path);
+        if (pcm != NULL) linearFree(pcm);
+    }
+}
+
+static bool flaInScene(const uint8_t* entries, uint32_t count, uint32_t sound) {
+    for (uint32_t i = 0; count > i; i++) {
+        uint16_t s;
+        memcpy(&s, entries + (size_t) i * 4, 2);
+        if (s == sound) return true;
+    }
+    return false;
+}
+
+// The fight's planned set, voices included, kept for the whole fight as flowend keeps its first FLOWEND_KEEP sounds:
+// lastUse at the top at each audio update (flowendRaiseKept), and counted as just played during a shed. A copy the plan
+// installs starts at lastUse 0, the first any later miss evicts, and is shed SFX_SHED_RECENT_MS after it went in, so
+// without this a turn-time sound or text voice copied at the entry could be gone before its first play (codeahead's
+// o3ds B row, G255 f27964: a declared text voice read on the game thread, a 237 ms Step). A scene lists at most
+// FLA_KEEP_MAX sounds kept; the rest are planned and copied as before, just not kept.
+#define FLA_KEEP_MAX 128u
+static uint16_t flaKeep[FLA_KEEP_MAX];
+static u64 flaPlayed[FLA_KEEP_MAX];
+static uint32_t flaKeepCount;
+
+// Only wait for this fight's planned file sounds. An ordinary first-play decode, or a prior room's
+// still-running plan job, belongs to the normal audio update and cannot extend this entry.
+static uint32_t plannedPrepMask(CtrAudioSystem* ca) {
+    uint32_t mask = 0;
+    LightLock_Lock(&ca->loadLock);
+    for (int i = 0; i < PREP_SLOTS; i++) {
+        const PrepJob* job = &ca->preps[i];
+        if (job->state == PREP_FREE || (childRetiredPreps & (1u << i)) || job->path == NULL || job->planFloorBytes == 0) continue;
+        for (uint32_t k = 0; k < flaKeepCount; k++) {
+            if (flaKeep[k] == job->soundIndex) {
+                mask |= 1u << i;
+                break;
+            }
+        }
+    }
+    LightLock_Unlock(&ca->loadLock);
+    return mask;
+}
+
+void CtrFightload_raiseKeep(void) {
+    CtrAudioSystem* ca = gShutdownTarget;
+    if (ca == NULL || ca->sfxCache == NULL) return;
+    for (uint32_t i = 0; flaKeepCount > i; i++) {
+        CachedSfx* c = &ca->sfxCache[flaKeep[i]];
+        if (c->pcm != NULL) c->lastUse = FLOWEND_KEPT_USE;
+    }
+}
+
+// Around the texture cache's shed of sounds (__wrap_CtrAudioSystem_shedSfx): begin marks the set as just played, the
+// end puts back the play times it had.
+void CtrFightload_shedKeep(bool begin, uint64_t now) {
+    CtrAudioSystem* ca = gShutdownTarget;
+    if (ca == NULL || ca->sfxCache == NULL) return;
+    if (begin) {
+        for (uint32_t i = 0; flaKeepCount > i; i++) {
+            CachedSfx* c = &ca->sfxCache[flaKeep[i]];
+            flaPlayed[i] = c->lastPlayTick;
+            c->lastPlayTick = now;
+        }
+    } else {
+        for (uint32_t i = flaKeepCount; i-- > 0;) ca->sfxCache[flaKeep[i]].lastPlayTick = flaPlayed[i];
+    }
+}
+
+// The set for this fight (entries NULL: none); the last set's raised sounds go back to the bottom, as flowend's do.
+void CtrFightload_keepScene(const uint8_t* entries, uint32_t count) {
+    CtrAudioSystem* ca = gShutdownTarget;
+    if (ca == NULL || ca->sfxCache == NULL) return;
+    if (flaKeepCount == 0 && count == 0) return;
+    for (uint32_t i = 0; flaKeepCount > i; i++) {
+        CachedSfx* c = &ca->sfxCache[flaKeep[i]];
+        if (c->pcm != NULL && c->lastUse == FLOWEND_KEPT_USE) c->lastUse = 0;
+    }
+    flaKeepCount = 0;
+    for (uint32_t i = 0; entries != NULL && count > i && FLA_KEEP_MAX > flaKeepCount; i++) {
+        uint16_t s;
+        memcpy(&s, entries + (size_t) i * 4, 2);
+        if (ca->soundCount > s) flaKeep[flaKeepCount++] = s;
+    }
+    flowendRaiseKept(false); // flowend's own kept sounds too: the loop above may have lowered one both lists hold
+}
+
+uint32_t CtrFightload_sfxResident(const uint8_t* entries, uint32_t count) {
+    CtrAudioSystem* ca = gShutdownTarget;
+    if (ca == NULL || ca->sfxCache == NULL) return 0;
+    uint32_t resident = 0;
+    for (uint32_t i = 0; count > i; i++) {
+        uint16_t s;
+        memcpy(&s, entries + (size_t) i * 4, 2);
+        if (ca->soundCount > s && ca->sfxCache[s].pcm != NULL) resident++;
+    }
+    return resident;
+}
+
+// Before the plan asks for the scene's sounds: the least recently used cached sounds outside the scene that no voice
+// plays go until the scene's missing copies (and the worker's copies still in flight) fit under the cap, as evictSfx
+// does for a first play. queueSfx refuses ("not now") a copy that doesn't fit, and nothing else makes room for the
+// plan. Returns the sounds evicted.
+uint32_t CtrFightload_sfxEvict(const uint8_t* entries, uint32_t count, uint32_t* missingKb, uint32_t* freedKb) {
+    CtrAudioSystem* ca = gShutdownTarget;
+    *missingKb = *freedKb = 0;
+    if (ca == NULL || ca->sfxCache == NULL) return 0;
+    uint64_t inFlight = 0;
+    int32_t reserved[UTSFX_JOBS];
+    uint32_t reservedCount = 0;
+    if (usw.started) {
+        LightLock_Lock(&usw.lock);
+        for (int i = 0; UTSFX_JOBS > i; i++) {
+            const UtSfxJob* j = &usw.jobs[i];
+            if (j->state == UTSFX_JOB_DONE) inFlight += j->bytes;
+            else if (j->state == UTSFX_JOB_QUEUED || j->state == UTSFX_JOB_BUSY) inFlight += (uint64_t) j->kib * 1024u;
+            else continue;
+            reserved[reservedCount++] = j->soundIndex;
+        }
+        LightLock_Unlock(&usw.lock);
+    }
+    uint64_t need = 0;
+    for (uint32_t i = 0; count > i; i++) {
+        uint16_t s, kib;
+        memcpy(&s, entries + (size_t) i * 4, 2);
+        memcpy(&kib, entries + (size_t) i * 4 + 2, 2);
+        if (ca->soundCount <= s || ca->sfxCache[s].pcm != NULL) continue;
+        kib &= ~PAPVOICE_KIB;
+        *missingKb += kib;
+        uint32_t j = 0;
+        while (reservedCount > j && reserved[j] != s) j++;
+        if (j == reservedCount) need += (uint64_t) kib * 1024u;
+    }
+    uint32_t evicted = 0;
+    uint64_t freed = 0;
+    while ((uint64_t) ca->cacheBytes + inFlight + need > CTR_SFX_CACHE_BYTES) {
+        CachedSfx* victim = NULL;
+        for (uint32_t i = 0; ca->soundCount > i; i++) {
+            CachedSfx* c = &ca->sfxCache[i];
+            if (c->pcm == NULL || sfxInUse(ca, c) || flaInScene(entries, count, i)) continue;
+            if (victim == NULL || victim->lastUse > c->lastUse) victim = c;
+        }
+        if (victim == NULL) break;
+        freed += victim->bytes;
+        freeSfx(ca, victim);
+        evicted++;
+    }
+    *freedKb = (uint32_t) (freed / 1024u);
+    return evicted;
+}
+
+// omegasfxcap F1 s2, at Omega Flowey's entry (z_fightload.c), before the ordinary cache eviction: the copy of an own-file
+// sound of FLOWHITCH_MIN_BYTES or more outside the fight's plan that no voice plays is freed and marked streamed for
+// the room, as flowhitch marks one the linear floor shed (a later play streams from its file at once, as its first
+// play did; the room change gives its form back). The Old fight kept 1172 KB of such copies from the rooms before it
+// (o2ds bb-omegasfx-f1-coverage-o2ds), which the floor otherwise shed mid-fight. Returns the copies freed.
+uint32_t CtrFightload_entryStreams(const uint8_t* entries, uint32_t count, uint32_t* freedKb) {
+    CtrAudioSystem* ca = gShutdownTarget;
+    uint64_t freed = 0;
+    uint32_t n = 0;
+    for (uint32_t i = 0; ca != NULL && ca->sfxCache != NULL && ca->soundCount > i && FLOWHITCH_MAX > flowhitchCount; i++) {
+        CachedSfx* c = &ca->sfxCache[i];
+        if (c->pcm == NULL || c->reload != SFX_RELOAD_FILE || FLOWHITCH_MIN_BYTES > c->bytes || sfxInUse(ca, c) || flaInScene(entries, count, i))
+            continue;
+        freed += c->bytes;
+        freeSfx(ca, c);
+        flowhitchSound[flowhitchCount] = (int16_t) i;
+        flowhitchForm[flowhitchCount++] = ca->soundForms[i];
+        ca->soundForms[i] = FORM_STREAMED;
+        n++;
+    }
+    *freedKb = (uint32_t) (freed / 1024u);
+    return n;
+}
+
+#if FLOWHITCH_MEMSPARE
+// omegasfxcap (fightload port; flowhitch rev 3's block declares the spare): a streamed embedded Ogg cue of a room with a
+// stream scene (Omega Flowey's buzzing, 44,831 compressed bytes) set Vorbis up again from its blob at every play (Tremor's
+// headers: 20.6-52.7 ms on the o2ds with the decode thread busy), and the decode thread then decoded its first buffer
+// before any sound: Azahar Old measured 39.4-47.6 ms from each later play to its first buffer at the DSP.
+// The opener owns the copy and its prepared decoder. A take rebases the decoder onto the request's pinned AUDO blob
+// and moves the prepared PCM to that context. No decode-thread fields need to be inspected to retire the spare.
+typedef struct {
+    uint32_t room;
+    int32_t sound; // SOND index + 1, or 0 if not eligible
+} MemspareRequest;
+typedef struct {
+    int16_t* pcm;
+    uint32_t frames;
+    ogg_int64_t end;
+} MemsparePcm;
+static uint32_t memspareRoomWord; // game thread publishes generation | active bit
+static MemspareRequest memspareRequests[STREAM_CONTEXTS]; // published with OPEN_REQUESTED under context lock
+static MemsparePcm memspareTaken[STREAM_CONTEXTS]; // follows the decoder's single-owner lifetime
+static MemspareRequest memspareKey; // opener only
+static MemsparePcm memsparePre;
+static uint8_t* memspareBytes;
+static uint32_t memspareSize, memspareTakes, memspareMisses, memspareSetups, memspareAllocRoom;
+static double memspareLongestMs;
+static const char memspareLog[] = "Audio: memory spare of '%s' released: %lu takes, %lu misses, set up %lu times (longest %.1f ms)\n";
+
+// Admission once per room, on the game thread (streamPlan, as the room's sound plan begins): a stream room's spares
+// start only with 1 MiB above the 2 MiB heap floor. mallinfo walks every free chunk under the allocator's lock; on the
+// opener (core 1, preempted by the decode thread mid-walk) each walk could stall the game's next malloc for a frame:
+// a walk at every opener wait held 55 o2ds frames of Omega Flowey, one at each spare open and decode ahead 2-3.
+// The margin is sized for, not proven against, the spares' heap: one
+// memory spare (a copy of at most MEMSPARE_MAX_BYTES, one CtrDecoder, one first buffer) and FLOWHITCH_SLOTS file
+// spares, Tremor state in the audio arena first (the heap when it is full, a variable amount), taken first buffers
+// until read. Old sweeps prove the heap and linear minima; an allocation that fails (relief off) declines.
+#define MEMSPARE_ROOM_HEADROOM (1024u * 1024u)
+#define MEMSPARE_MAX_BYTES (256u * 1024u)
+static const char memspareRoomDeclined[] = "Audio: EXPECTED stream room spares declined: heap within 1 MiB of its floor\n";
+static void memspareRoom(bool active) {
+    uint32_t room = __atomic_load_n(&memspareRoomWord, __ATOMIC_RELAXED);
+    active = active && CtrFightload_mode != FIGHTLOAD_OFF;
+    if (active && (uint64_t) __ctru_heap_size < (uint64_t) (uint32_t) mallinfo().uordblks + 2u * 1024u * 1024u + MEMSPARE_ROOM_HEADROOM) {
+        logInfo(memspareRoomDeclined);
+        active = false;
+    }
+    __atomic_store_n(&memspareRoomWord, ((room & ~1u) + 2u) | active, __ATOMIC_RELEASE);
+}
+
+static bool memspareRoomActive(void) {
+    return (__atomic_load_n(&memspareRoomWord, __ATOMIC_ACQUIRE) & 1u) != 0;
+}
+
+static void memspareStamp(CtrAudioSystem* ca, int ctx, int32_t sound) {
+    uint32_t room = __atomic_load_n(&memspareRoomWord, __ATOMIC_ACQUIRE);
+    memspareRequests[ctx] = (MemspareRequest) {room,
+        (room & 1u) && ca->streams[ctx].memData != NULL && sound >= 0 && (uint32_t) sound < ca->soundCount &&
+        ca->soundForms[sound] == FORM_STREAMED ? sound + 1 : 0};
+}
+
+static void memspareAllocNotice(CtrAudioSystem* ca) {
+    uint32_t room = __atomic_load_n(&memspareRoomWord, __ATOMIC_ACQUIRE);
+    if (memspareAllocRoom == room) return;
+    memspareAllocRoom = room;
+    utaPost(ca, "Audio: EXPECTED optional spare declined: allocation failed (relief off)\n");
+}
+
+static void memspareDrop(CtrAudioSystem* ca) {
+    if (memspareDec != NULL) CtrDecoder_close(memspareDec);
+    free(memspareDec);
+    free(memsparePre.pcm);
+    free(memspareBytes);
+    if (ca != NULL && memspareKey.sound != 0)
+        utaPost(ca, memspareLog, ca->base.audioGroups[0]->sond.sounds[memspareKey.sound - 1].name, (unsigned long) memspareTakes,
+                (unsigned long) memspareMisses, (unsigned long) memspareSetups, memspareLongestMs);
+    memspareDec = NULL;
+    memsparePre.pcm = NULL;
+    memspareBytes = NULL;
+    memspareKey = (MemspareRequest) {0};
+    memspareSize = memspareTakes = memspareMisses = memspareSetups = 0;
+    memspareLongestMs = 0.0;
+}
+
+// The opener never consults the voice slot (the game thread can stop and reuse it mid-open).
+bool CtrAudioSystem_chainOpenMemspare(CtrDecoder* dec, const uint8_t* data, uint32_t size) {
+    CtrAudioSystem* ca = gShutdownTarget;
+    int ctx = gunContext(ca, dec);
+    if (ctx < 0 || ca->opener == NULL || threadGetCurrent() != ca->opener) return (CtrDecoder_openMemory)(dec, data, size);
+    MemspareRequest req = memspareRequests[ctx];
+    if (req.sound == 0 || req.room != __atomic_load_n(&memspareRoomWord, __ATOMIC_ACQUIRE) ||
+        CtrDecoder_sniff(data, size) != CTR_DECODER_VORBIS)
+        return (CtrDecoder_openMemory)(dec, data, size);
+    if (memspareKey.room != req.room || memspareKey.sound != req.sound || memspareSize != size) {
+        memspareDrop(ca);
+        memspareKey = req;
+        memspareSize = size;
+    }
+    if (memspareDec != NULL) {
+        memcpy(dec, memspareDec, sizeof(*dec));
+        dec->mem = data; // same immutable SOND asset; srcRead copies bytes, never retains a pointer into the input
+        dec->vf.datasource = dec;
+        if (dec->vf.ready_state >= FLOWEND_INITSET) dec->vf.vb.vd = &dec->vf.vd;
+        memspareTaken[ctx] = memsparePre;
+        memsparePre.pcm = NULL;
+        free(memspareDec);
+        memspareDec = NULL;
+        memspareTakes++;
+        return true;
+    }
+    memspareMisses++;
+    bool ok = (CtrDecoder_openMemory)(dec, data, size);
+    if (memspareBytes == NULL && size > MEMSPARE_MAX_BYTES) {
+        if (memspareMisses == 1) // once per key: a key change resets the counts
+            utaPost(ca, "Audio: EXPECTED memory spare declined for '%s': %lu bytes, over its %u KiB cap\n",
+                    ca->base.audioGroups[0]->sond.sounds[req.sound - 1].name, (unsigned long) size, MEMSPARE_MAX_BYTES / 1024u);
+    } else if (ok && memspareBytes == NULL) { // the bytes now, while this stream holds the blob
+        bool relief = CtrMemory_allowRelief(false);
+        memspareBytes = malloc(size);
+        CtrMemory_allowRelief(relief);
+        if (memspareBytes != NULL) memcpy(memspareBytes, data, size);
+        else memspareAllocNotice(ca);
+    }
+    return ok;
+}
+
+// The single decoder owner consumes or discards the transferred buffer. A seek changes the offset; a close
+// frees any unread frames before the context can be reused. No address or position scan by the opener.
+static int32_t memspareRead(CtrDecoder* dec, int16_t* out, uint32_t maxFrames) {
+    int ctx = gunContext(gShutdownTarget, dec);
+    if (ctx < 0) return -1;
+    MemsparePcm* pre = &memspareTaken[ctx];
+    if (pre->pcm == NULL) return -1;
+    int32_t result = -1;
+    if (dec->kind == CTR_DECODER_VORBIS && dec->vf.pcm_offset == pre->end && dec->positionFrames < pre->frames) {
+        uint32_t at = (uint32_t) dec->positionFrames;
+        uint32_t n = pre->frames - at;
+        if (n > maxFrames) n = maxFrames;
+        memcpy(out, pre->pcm + at * dec->channels, n * dec->channels * sizeof(int16_t));
+        dec->positionFrames += n;
+        if (dec->positionFrames < pre->frames) return (int32_t) n;
+        result = (int32_t) n;
+    }
+    free(pre->pcm);
+    pre->pcm = NULL;
+    return result;
+}
+
+static void memspareClose(CtrDecoder* dec) {
+    int ctx = gunContext(gShutdownTarget, dec);
+    if (ctx < 0) return;
+    free(memspareTaken[ctx].pcm);
+    memspareTaken[ctx].pcm = NULL;
+}
+
+// One setup or one decode ahead per opener wait, under the room's admission (memspareRoom): no heap walk here.
+// Optional work cannot borrow linear memory (relief off), so a failed allocation declines instead.
+static bool memspareStep(CtrAudioSystem* ca) {
+    if (memspareKey.sound != 0 && memspareKey.room != __atomic_load_n(&memspareRoomWord, __ATOMIC_ACQUIRE)) memspareDrop(ca);
+    if (memspareBytes == NULL) return false;
+    if (memspareDec != NULL && memsparePre.pcm != NULL) return false; // armed: its size is fixed until the next take
+    bool relief = CtrMemory_allowRelief(false);
+    bool ok;
+    if (memspareDec == NULL) {
+        u64 t0 = svcGetSystemTick();
+        CtrDecoder* d = malloc(sizeof(CtrDecoder));
+        ok = d != NULL && (CtrDecoder_openMemory)(d, memspareBytes, memspareSize);
+        if (ok) {
+            memspareDec = d;
+            double ms = TICKS_TO_MS(svcGetSystemTick() - t0);
+            if (ms > memspareLongestMs) memspareLongestMs = ms;
+            memspareSetups++;
+        } else free(d);
+    } else {
+        CtrDecoder* d = memspareDec;
+        uint32_t ch = d->channels, got = 0;
+        int16_t* pcm = malloc(FLOWHITCH_PRE_FRAMES * ch * sizeof(int16_t));
+        int32_t r = 1;
+        while (pcm != NULL && got < FLOWHITCH_PRE_FRAMES && r > 0) {
+            r = __real_CtrDecoder_read(d, pcm + got * ch, FLOWHITCH_PRE_FRAMES - got);
+            if (r > 0) got += (uint32_t) r;
+        }
+        ok = pcm != NULL && got > 0 && r >= 0;
+        memsparePre = (MemsparePcm) {pcm, got, d->vf.pcm_offset};
+        d->positionFrames = 0;
+    }
+    CtrMemory_allowRelief(relief);
+    if (!ok) {
+        utaPost(ca, "Audio: EXPECTED memory spare setup/decode declined (open, PCM allocation or read)\n");
+        memspareDrop(ca); // no partially advanced decoder may be taken
+    }
+    return true;
+}
+
+static void memspareStop(void) {
+    memspareDrop(gShutdownTarget);
+    for (int i = 0; i < STREAM_CONTEXTS; i++) {
+        free(memspareTaken[i].pcm);
+        memspareTaken[i].pcm = NULL;
+    }
+    memspareRoom(false);
+    memspareAllocRoom = 0;
+}
+#endif
+#endif
 #include "ctr_bootahead.inc"
-// soulahead (change audiomain, 11-15): the first SOUL fight's cold opens, its own link after bootahead's.
+// soulahead: the first SOUL fight's cold opens, its own link after bootahead's.
 #include "ctr_soulahead.inc"
-// samestart (change audiomain, 11-15): two plays of one sound in one step start on one DSP frame.
+// samestart: two plays of one sound in one step start on one DSP frame.
 #include "ctr_samestart.inc"
+// castnext: the cast roll's next song opened ahead, and a free read-ahead ring for a stream
+// that started without one.
+#include "ctr_castnext.inc"
+#ifdef CTR_SANS_MUSIC_STATE
+#include "ctr_sans_music.inc"
+#endif
+#include "ctr_sfxdup.inc"
+// musguess: a bench scene or gallery entry starts with a fresh boot's song spare; the first link of the note chain.
+#include "ctr_musguess.inc"

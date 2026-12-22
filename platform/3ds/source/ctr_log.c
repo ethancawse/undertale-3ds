@@ -1,6 +1,7 @@
 #include "ctr_log_fatalflush_layout.inc"
 #include "ctr_log.h"
 #include "ctr_exit.h"
+#include "ctr_exit_files.h"
 
 #include <3ds.h>
 #include <arpa/inet.h>
@@ -9,6 +10,7 @@
 #include <malloc.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,10 +22,9 @@
 #include "ctr_memory.h"
 #include "ctr_startup_clock.h"
 #include "log.h"
+#include "ctr_exit_log_state.h"
 
-#define LOG_BUFFER_SIZE 1024
-
-static FILE* logFile = nullptr;
+static _Atomic(FILE*) logFile = nullptr;
 static bool consoleEnabled = true;
 // The file, written by the writer thread (or by whoever logs while it isn't running).
 static LightLock logLock;
@@ -33,12 +34,6 @@ static char lastWarning[128]; // the main thread's last warning
 
 // ===[ Byte rings ]===
 // head and tail count the bytes ever put in and taken out; head - tail are waiting.
-typedef struct {
-    char* data;
-    u32 size;
-    u32 head, tail;
-} ByteRing;
-
 static u32 ringUsed(const ByteRing* ring) {
     return ring->head - ring->tail;
 }
@@ -79,7 +74,7 @@ static void ringTake(ByteRing* ring, void* dst, u32 length) {
 // is how the PC (tools/remote/linkserver.py, tour3ds.py) tells a finished run from a dropped connection. The first
 // connection starts with LINK_HELLO_LINE, so the PC waits for a reconnect only from an app that makes one: apps from
 // before this (and the lab host) just close, and the PC takes that close as the end of the run, as it always did.
-#define LINK_RING_SIZE (32 * 1024)
+#define LINK_RING_SIZE (256 * 1024) // pacesweep: o2ds bursts outran 32 KiB by up to 99 KB (lab link only; a power of two)
 // The SOC service's working memory; one TCP socket needs little of it.
 #define LINK_SOC_BUFFER_SIZE 0x40000
 #define LINK_STACK_SIZE (8 * 1024)
@@ -133,13 +128,50 @@ static size_t linkTake(char* out, size_t size) {
 }
 
 static void linkSleep(u32 ms) {
-    for (u32 slept = 0; ms > slept && !linkStop; slept += 50) svcSleepThread(50 * 1000000LL);
+    for (u32 slept = 0; ms > slept && !linkStop; slept += 50) {
+        if (CtrExitFiles_stopsConnecting()) return;
+        svcSleepThread(50 * 1000000LL);
+    }
+}
+
+// An unavailable hotspot can leave a blocking connect in SOC after the game
+// has finished. Only an already connected socket serves the exit log/files.
+static __attribute__((noipa, section(".text_exitstuck"))) bool linkConnectSocket(int sock, const struct sockaddr_in* to) {
+    int flags = fcntl(sock, F_GETFL, 0);
+    if (flags < 0 || fcntl(sock, F_SETFL, flags | O_NONBLOCK) < 0 || CtrExitFiles_stopsConnecting()) return false;
+    if (connect(sock, (const struct sockaddr*) to, sizeof(*to)) == 0) return !CtrExitFiles_stopsConnecting();
+    int error = errno;
+    if (error != EINPROGRESS && error != -EINPROGRESS && error != EAGAIN && error != EWOULDBLOCK &&
+        error != -EAGAIN && error != -EWOULDBLOCK)
+        return false;
+
+    u64 started = osGetTime();
+    while (!linkStop && !CtrExitFiles_stopsConnecting() && osGetTime() - started < 2000) {
+        struct pollfd ready = {.fd = sock, .events = POLLOUT};
+        int rc = poll(&ready, 1, 100);
+        if (rc < 0 && errno != EINTR) return false;
+        if (rc > 0) return (ready.revents & POLLOUT) && !(ready.revents & (POLLERR | POLLHUP)) &&
+                           !CtrExitFiles_stopsConnecting();
+    }
+    return false;
+}
+
+// Cancellation stops both a stalled send and one still making progress.
+// ECANCELED isn't a retry error. An ordinary exit still delivers the tail.
+static __attribute__((noipa, section(".text_exitsend"))) ssize_t linkSendCancellable(int sock, const void* data,
+                                                                                      size_t n, int flags) {
+    if (CtrExitFiles_cancelled()) {
+        errno = ECANCELED;
+        return -1;
+    }
+    return send(sock, data, n, flags);
 }
 
 // The connection libctru's link3dsConnectToHost makes (without handing it stdout: that is the bottom-screen
 // console), non-blocking so that a stalled send can be noticed. attempts 0: until the app stops.
 static int linkConnect(int attempts, u32 waitMs) {
     for (int attempt = 0; (attempts == 0 || attempts > attempt) && !linkStop; attempt++) {
+        if (CtrExitFiles_stopsConnecting()) break;
         int sock = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
         if (sock >= 0) {
             struct sockaddr_in to;
@@ -147,12 +179,13 @@ static int linkConnect(int attempts, u32 waitMs) {
             to.sin_family = AF_INET;
             to.sin_port = htons(LINK_PORT);
             to.sin_addr = __3dslink_host;
-            if (connect(sock, (struct sockaddr*) &to, sizeof(to)) == 0) {
-                CtrExitFiles_connected(sock, F_SETFL, fcntl(sock, F_GETFL, 0) | O_NONBLOCK);
+            if (linkConnectSocket(sock, &to)) {
+                CtrExitFiles_noteConnected();
                 return sock;
             }
             close(sock);
         }
+        if (CtrExitFiles_stopsConnecting()) break;
         linkSleep(waitMs);
     }
     return -1;
@@ -174,7 +207,7 @@ static void linkClose(int sock) {
 static bool linkSend(int sock, const char* data, size_t n, size_t* sent) {
     u64 lastMoved = osGetTime();
     while (n > *sent) {
-        ssize_t r = send(sock, data + *sent, n - *sent, 0);
+        ssize_t r = linkSendCancellable(sock, data + *sent, n - *sent, 0);
         if (r > 0) {
             *sent += (size_t) r;
             lastMoved = osGetTime();
@@ -269,14 +302,12 @@ __attribute__((noinline, section(".fatalflush"))) bool CtrLog_startLink(void) {
     if (__3dslink_host.s_addr == 0 || linkThread != nullptr) return false;
     linkSocBuffer = memalign(0x1000, LINK_SOC_BUFFER_SIZE);
     linkRing.data = malloc(LINK_RING_SIZE);
-    if (linkSocBuffer == nullptr || linkRing.data == nullptr || R_FAILED(socInit(linkSocBuffer, LINK_SOC_BUFFER_SIZE))) {
-        free(linkSocBuffer);
-        free(linkRing.data);
-        linkSocBuffer = nullptr;
-        linkRing.data = nullptr;
-        return false;
+    if (linkSocBuffer == nullptr || linkRing.data == nullptr || !CtrExitFiles_beginLink()) goto discard;
+    if (R_FAILED(socInit(linkSocBuffer, LINK_SOC_BUFFER_SIZE))) {
+        CtrExitFiles_endLinkStart();
+        goto discard;
     }
-    linkSocUp = true;
+    __atomic_store_n(&linkSocUp, true, __ATOMIC_RELEASE);
     LightLock_Init(&linkLock);
     linkRing.size = LINK_RING_SIZE;
     linkRing.head = linkRing.tail = 0;
@@ -284,11 +315,17 @@ __attribute__((noinline, section(".fatalflush"))) bool CtrLog_startLink(void) {
     linkStop = false;
     linkOpen = true;
     linkThread = threadCreate(linkMain, nullptr, CtrLinkFiles_enabled() ? LINK_FILES_STACK_SIZE : LINK_STACK_SIZE, LINK_PRIORITY, -2, false);
-    if (linkThread == nullptr) {
-        CtrLog_stopLink();
-        return false;
-    }
-    return true;
+    CtrExitFiles_endLinkStart();
+    if (linkThread != nullptr) return true;
+    CtrLog_stopLink();
+    return false;
+
+discard:
+    free(linkSocBuffer);
+    free(linkRing.data);
+    linkSocBuffer = nullptr;
+    linkRing.data = nullptr;
+    return false;
 }
 
 const char* CtrLog_linkHost(void) {
@@ -302,8 +339,8 @@ bool CtrLog_linkOpen(void) {
 __attribute__((noinline, section(".fatalflush"))) void CtrLog_stopLink(void) {
     if (linkThread != nullptr) {
         linkStop = true;
-        // The thread sends what is left, then closes. Shutting the service down breaks a send stuck on a PC that
-        // stopped reading, so the second wait ends.
+        // The thread sends what is left, then closes. If it cannot finish,
+        // recovery cancels it without shutting down SOC under the sender.
         bool joined = joinWithin(linkThread, 5000000000ULL);
         // The run's files (ctr_link_files.h) take as long as they take, while bytes keep moving.
         u32 moved = CtrLinkFiles_progress();
@@ -320,24 +357,20 @@ __attribute__((noinline, section(".fatalflush"))) void CtrLog_stopLink(void) {
         }
         // The files are through (or stuck): the end line gets the same time the log's last lines had.
         if (!joined && waitedForFiles) joined = joinWithin(linkThread, 5000000000ULL);
-        if (!joined && linkSocUp) {
-            socExit();
-            linkSocUp = false;
-            joined = joinWithin(linkThread, 2000000000ULL);
-        }
-        if (!joined) return; // leave its memory alone; the process is ending anyway
+        if (!joined) CtrExitFiles_closeFailed();
+    }
+    linkOpen = false;
+    if (!CtrExitFiles_closeSoc()) CtrExitFiles_closeFailed();
+    if (linkThread != nullptr) {
         threadFree(linkThread);
         linkThread = nullptr;
     }
-    linkOpen = false;
-    if (linkSocUp) socExit();
-    linkSocUp = false;
     free(linkSocBuffer);
     free(linkRing.data);
     linkSocBuffer = nullptr;
     linkRing.data = nullptr;
 }
-
+#include "z_memreclaim.h" // MEMRECLAIM_SMALL_STACKS (UNDERTALE Old: the writer's stack below)
 // ===[ Writer ]===
 // Log lines are formatted, written to log.txt, sent to the 3dslink PC and printed on the bottom-screen console by a
 // low-priority thread, so a thread that logs neither waits for the SD card (a New 3DS took 20-50 ms for the
@@ -346,35 +379,15 @@ __attribute__((noinline, section(".fatalflush"))) void CtrLog_stopLink(void) {
 // finds the ring full waits during boot. During play, ordinary lines leave a reserve for warnings/errors and may
 // be dropped; warnings/errors always wait or take the synchronous fallback.
 #define WRITER_RING_SIZE (64 * 1024)
-#define WRITER_WARNING_RESERVE (8 * 1024)
-#define WRITER_STACK_SIZE (32 * 1024)
+#define WRITER_STACK_SIZE (MEMRECLAIM_SMALL_STACKS ? 16 * 1024 : 32 * 1024)
 // Below the game thread (0x30) and the audio decoder (0x2F), above the texture packing (0x3F).
 #define WRITER_PRIORITY 0x3E
 // A record's payload at most. Lines are cut at LOG_BUFFER_SIZE anyway; it stays small for threads with small stacks.
 #define RECORD_MAX 2048
-// How long a thread waits for the writer before giving up (a flush, or room in the ring).
-#define WRITER_WAIT_NS 3000000000LL
-#define WRITER_POLL_NS 1000000LL
-
-enum { RECORD_LINE, RECORD_LINK, RECORD_FLUSH, RECORD_TEXT };
 // A line's flags: print it on the console; leave its console selected afterwards.
 #define LINE_CONSOLE 1u
 #define LINE_SELECT 2u
 #define LINE_NO_LINK 4u // emergency text already went directly to the TCP ring
-
-typedef struct {
-    u16 kind;
-    u16 size; // of the payload that follows
-} RecordHeader;
-
-// RECORD_LINE's payload: this, the format (NUL-terminated), then the arguments.
-typedef struct {
-    u8 type; // logType
-    u8 flags;
-    u16 formatSize;
-    PrintConsole* target; // nullptr: a log line, for the console selected, the file and the PC
-    uint64_t elapsedUs; // captured by the producer, before queue waits or deferred formatting
-} LineHeader;
 
 static ByteRing writerRing;
 static LightLock writerLock;
@@ -390,10 +403,17 @@ static volatile u32 consoleQueued; // lines in the ring for the console
 // Held while the writer prints, and by the main thread between CtrLog_beginConsole and CtrLog_endConsole.
 static RecursiveLock consoleLock;
 static int32_t consoleHeld; // by the main thread
-// The framebuffer the writer last printed on, until it flushes it from the data cache.
-static u16* printedFramebuffer;
-// The bottom screen's, 240x320 RGB565.
-#define CONSOLE_FRAMEBUFFER_BYTES (240 * 320 * 2)
+// The framebuffer the writer is printing on, until it has written its lines back from the data cache. Read without the
+// lock by z_battletouch.c and z_bottompaint.c (CtrBottomPaint_logState), so every store is made.
+static u16* volatile printedFramebuffer __attribute__((used));
+// Byte count for a packed 40-column console page.
+#define CONSOLE_PACKED_BYTES (240 * 320 * 2)
+#ifdef ENABLE_WAD16
+#include "ctr_bottomrgb8.h"
+#define FLUSH_PRINTED CtrRgb8_flushPrinted
+#else
+#define FLUSH_PRINTED GSPGPU_FlushDataCache
+#endif
 
 static const char* textPrefixOf(logType type) {
     switch (type) {
@@ -619,10 +639,33 @@ static void formatArguments(char* out, size_t size, const char* format, Unpacker
 // --- The ring ---
 // Only ordinary/debug lines may be dropped, after boot. Counts are under writerLock.
 static u32 droppedInfo, droppedDebug;
+#ifdef CTRPORT_M0B
+// Since the writer started: the lines dropped, and the bursts they came in (a burst ends at its record below).
+static u32 droppedLines, droppedBursts;
+#endif
 
-// The record that says how many lines were dropped: a warning line, its format, then the count as its argument.
-#define DROPPED_FORMAT "%u log lines dropped (the log writer fell behind): %u info, %u debug, 0 warnings, 0 errors\n"
-#define DROPPED_RECORD_SIZE (sizeof(RecordHeader) + sizeof(LineHeader) + sizeof(DROPPED_FORMAT) + 3 * sizeof(u32))
+// The record that says how many lines were dropped: a warning line, its format, then the counts as its arguments.
+// Warnings and errors only ever come from APT callbacks, which never wait (ctr_exit_log.c, CtrExit_callbackDropped).
+#define DROPPED_FORMAT "%u log lines dropped (the log writer fell behind): %u info, %u debug, %u warnings, %u errors\n"
+#define DROPPED_RECORD_SIZE (sizeof(RecordHeader) + sizeof(LineHeader) + sizeof(DROPPED_FORMAT) + 5 * sizeof(u32))
+
+static u32 takeCallbackDropped(logType type) {
+    return __atomic_exchange_n(&CtrExit_callbackDropped[type], 0, __ATOMIC_ACQ_REL);
+}
+
+// Under writerLock, as a flush goes in the ring: its number (++flushAsked), so the writer meets the flushes in their
+// numbers' order and no number is owed that the ring never took. The payload is the caller's own u32.
+static void numberFlush(const void* payload) {
+    u32 number = ++flushAsked;
+    memcpy((void*) payload, &number, sizeof(number));
+}
+
+// Under writerLock: a drop notice is owed.
+static bool dropsPending(void) {
+    u32 any = droppedInfo | droppedDebug;
+    for (u32 type = 0; type < 4; type++) any |= __atomic_load_n(&CtrExit_callbackDropped[type], __ATOMIC_RELAXED);
+    return any != 0;
+}
 
 // Under writerLock, with enough room. Also called by the writer before it goes idle/stops, so the final count
 // does not depend on a later producer having room for both a line and this notice.
@@ -637,64 +680,78 @@ static void putDroppedRecord(void) {
     at += sizeof(line);
     memcpy(at, DROPPED_FORMAT, sizeof(DROPPED_FORMAT));
     at += sizeof(DROPPED_FORMAT);
-    u32 counts[] = { droppedInfo + droppedDebug, droppedInfo, droppedDebug };
+    u32 info = droppedInfo + takeCallbackDropped(LOG_TYPE_NORMAL), debug = droppedDebug + takeCallbackDropped(LOG_TYPE_DEBUG);
+    u32 warnings = takeCallbackDropped(LOG_TYPE_WARNING), errors = takeCallbackDropped(LOG_TYPE_ERROR);
+    u32 counts[] = { info + debug + warnings + errors, info, debug, warnings, errors };
     memcpy(at, counts, sizeof(counts));
     ringPut(&writerRing, record, sizeof(record));
     droppedInfo = droppedDebug = 0;
 }
 
+#ifdef ENABLE_WAD16
+#define POST_LOG_RECORD(...) (CtrPerf_postRecord(__VA_ARGS__) != LOG_POST_SYNC)
+#define LOG_RING_SLEEP CtrPerf_logRingSleep
+#define SYNC_LOG_LINE CtrPerf_logSyncLine
+#define EXIT_LOG_POST "CtrPerf_postRecord"
+#else
+#define POST_LOG_RECORD(...) (postRecord(__VA_ARGS__) != LOG_POST_SYNC)
+#define LOG_RING_SLEEP svcSleepThread
+#define SYNC_LOG_LINE writeLine
+#define EXIT_LOG_POST "postRecord"
+#endif
 // Boot/control/warning/error records wait for room; a timed-out caller writes synchronously instead. In play,
 // ordinary records may use only the space outside the warning reserve. No change to the frame loop is needed.
-static bool postRecord(u16 kind, const void* payload, u32 size, bool forConsole, bool droppable) {
+static LogPostResult postRecord(u16 kind, const void* payload, u32 size, bool forConsole, bool droppable) {
     RecordHeader header = { kind, (u16) size };
     u32 total = (u32) sizeof(header) + size;
     s64 waited = 0;
     for (;;) {
-        if (!writerRunning) return false;
+        if (!writerRunning) return LOG_POST_SYNC;
         LightLock_Lock(&writerLock);
         if (!writerRunning) {
             LightLock_Unlock(&writerLock);
-            return false;
+            return LOG_POST_SYNC;
         }
         bool mayDrop = droppable && writerFrameTimed;
         u32 reserve = mayDrop ? WRITER_WARNING_RESERVE : 0;
         u32 room = writerRing.size - ringUsed(&writerRing);
-        if ((droppedInfo > 0 || droppedDebug > 0) && room >= total + reserve + (u32) DROPPED_RECORD_SIZE) {
+        if (dropsPending() && room >= total + reserve + (u32) DROPPED_RECORD_SIZE) {
             putDroppedRecord();
             room -= (u32) DROPPED_RECORD_SIZE;
         }
         // A pending drop notice must not prevent a warning from using its reserve.
         if (room >= total + reserve) {
+            if (kind == RECORD_FLUSH) numberFlush(payload);
             ringPut(&writerRing, &header, sizeof(header));
             ringPut(&writerRing, payload, size);
             if (forConsole) __atomic_add_fetch(&consoleQueued, 1, __ATOMIC_SEQ_CST);
             LightLock_Unlock(&writerLock);
             LightEvent_Signal(&writerEvent);
-            return true;
+            return LOG_POST_QUEUED;
         }
         if (mayDrop) {
             LineHeader line;
             memcpy(&line, payload, sizeof(line));
+#ifdef CTRPORT_M0B
+            if (droppedInfo == 0 && droppedDebug == 0) droppedBursts++;
+            droppedLines++;
+#endif
             if (line.type == LOG_TYPE_DEBUG) droppedDebug++;
             else droppedInfo++;
             LightLock_Unlock(&writerLock);
-            return true;
+            return LOG_POST_DROPPED;
         }
         LightLock_Unlock(&writerLock);
-        if (currentThreadId() == writerThreadId || waited >= WRITER_WAIT_NS) return false;
-        svcSleepThread(WRITER_POLL_NS);
+        if (currentThreadId() == writerThreadId || waited >= WRITER_WAIT_NS) return LOG_POST_SYNC;
+        LOG_RING_SLEEP(WRITER_POLL_NS);
         waited += WRITER_POLL_NS;
     }
 }
 
-// Asks the writer to flush the file once it has written everything before; returns that flush's number.
+// Asks the writer to flush the file once it has written everything before; *number is that flush's (numberFlush).
 static bool postFlush(u32* number) {
     if (!writerRunning) return false;
-    LightLock_Lock(&writerLock);
-    u32 n = ++flushAsked;
-    LightLock_Unlock(&writerLock);
-    *number = n;
-    return postRecord(RECORD_FLUSH, &n, sizeof(n), false, false);
+    return POST_LOG_RECORD(RECORD_FLUSH, number, sizeof(*number), false, false);
 }
 
 static void waitFor(volatile u32* counter, bool (*done)(u32 value, u32 target), u32 target) {
@@ -749,35 +806,207 @@ size_t CtrLog_tail(char* out, size_t size) {
     return used;
 }
 
-// --- The thread ---
-static __attribute__((noinline, section(".fatalflush"))) void writeLine(logType type, u8 flags, PrintConsole* target, const char* text) {
-    if (flags & LINE_CONSOLE) {
-        RecursiveLock_Lock(&consoleLock);
-        PrintConsole* previous = consoleSelect(target);
-        if (target == nullptr) consoleSelect(previous); // the current one
-        PrintConsole* printedOn = target != nullptr ? target : previous;
-        if (target != nullptr) {
-            fputs(text, stdout);
-            if (!(flags & LINE_SELECT)) consoleSelect(previous);
-        } else {
-            const char* colour = colourPrefixOf(type);
-            printf("%s%s%s", colour, text, *colour ? ANSI_COLOUR_CODE_RESET : "");
-        }
-        if (printedOn != nullptr) printedFramebuffer = printedOn->frameBuffer;
-        RecursiveLock_Unlock(&consoleLock);
+#ifdef ENABLE_WAD16
+// Settings can be read before the game log is opened. Keep their already-formatted
+// records (and other early boot messages) for the SD copy only. Console/debug output
+// still happens at the original time. The boot thread owns this until startWriter.
+static struct {
+    char bytes[1024];
+    size_t used;
+    unsigned dropped;
+    bool sealed;
+} earlyLog;
+
+static void earlyLogKeep(const char* text) {
+    if (earlyLog.sealed) return;
+    size_t n = strlen(text);
+    if (n > sizeof(earlyLog.bytes) - earlyLog.used) {
+        ++earlyLog.dropped;
+        return;
     }
-    if (target != nullptr) return;
+    memcpy(earlyLog.bytes + earlyLog.used, text, n);
+    earlyLog.used += n;
+}
+
+static void earlyLogFlush(FILE* file) {
+    if (earlyLog.sealed) return;
+    earlyLog.sealed = true;
+    if (file == nullptr) return;
+    if (earlyLog.used) fwrite(earlyLog.bytes, 1, earlyLog.used, file);
+    if (earlyLog.dropped) fprintf(file, "Boot: %u early log lines dropped (buffer full)\n", earlyLog.dropped);
+    if (earlyLog.used || earlyLog.dropped) fflush(file);
+}
+#endif
+
+static PrintConsole* printConsoleLine(logType type, u8 flags, PrintConsole* target, const char* text) {
+    PrintConsole* previous = consoleSelect(target);
+    if (target == nullptr) consoleSelect(previous); // the current one
+    if (target != nullptr) {
+        fputs(text, stdout);
+        if (!(flags & LINE_SELECT)) consoleSelect(previous);
+    } else {
+        const char* colour = colourPrefixOf(type);
+        printf("%s%s%s", colour, text, *colour ? ANSI_COLOUR_CODE_RESET : "");
+    }
+    return target != nullptr ? target : previous;
+}
+
+// The consoles' panel is the game's: a frame's end sent the game's picture to it (CtrLog_claimPanel), and main has not
+// handed it back (CtrLog_returnPanel). Changed under consoleLock, so a line is either written back before a claim or
+// not printed at all. Log console lines refused meanwhile are kept (whole lines, the newest; more than the console's
+// window holds) and print, in order, before the first line after the hand-back.
+static bool panelTaken;
+// The consoles' page is main's for good (CtrLog_sealConsole: the quit, fatal and out-of-memory pages). Set and read
+// under consoleLock: from then on console lines and kept lines go to the file and link alone, never to the page.
+static bool consoleSealed;
+#define BACKLOG_SIZE 2048
+static char backlog[BACKLOG_SIZE];
+static u32 backlogUsed;
+
+// A claim waits for consoleLock: the writer stops painting its batch, and lines meanwhile are kept for later.
+static volatile bool claimAsked;
+
+// Under consoleLock: the page painted since the lock was taken goes back to memory, from the core that painted it
+// (cache maintenance stays on the core that asks for it), before the lock is let go. So the page is never dirty
+// unlocked: a claim waits for one batch's paint and one clean, never for storage. Each new line scrolls the whole
+// window, so the clean is the page.
+static void writeBackPrinted(void) {
+    if (printedFramebuffer == nullptr) return;
+    FLUSH_PRINTED(printedFramebuffer, CONSOLE_PACKED_BYTES);
+    printedFramebuffer = nullptr;
+}
+
+// Under consoleLock: a page now holds lines not yet in memory (written back before the unlock).
+static void markPrinted(PrintConsole* printedOn) {
+    if (printedOn == nullptr || printedOn->frameBuffer == nullptr) return;
+    if (printedFramebuffer != printedOn->frameBuffer) writeBackPrinted();
+    printedFramebuffer = printedOn->frameBuffer;
+}
+
+// Under consoleLock, the panel taken: a log line for later, the oldest whole lines making room.
+static void backlogKeep(const char* text) {
+    u32 n = (u32) strlen(text);
+    if (n > BACKLOG_SIZE) {
+        text += n - BACKLOG_SIZE;
+        n = BACKLOG_SIZE;
+    }
+    while (backlogUsed + n > BACKLOG_SIZE) {
+        const char* end = memchr(backlog, '\n', backlogUsed);
+        u32 drop = end != nullptr ? (u32) (end + 1 - backlog) : backlogUsed;
+        memmove(backlog, backlog + drop, backlogUsed - drop);
+        backlogUsed -= drop;
+    }
+    memcpy(backlog + backlogUsed, text, n);
+    backlogUsed += n;
+}
+
+// Under consoleLock, the panel the consoles' and shown (not Off, not lent to the menu): the kept lines on the log
+// console, the selected one (main's hand-back selects it before CtrLog_returnPanel).
+static void printBacklog(void) {
+    if (consoleSealed) backlogUsed = 0;
+    if (backlogUsed == 0 || panelTaken || claimAsked || !consoleEnabled) return;
+    PrintConsole* current = consoleSelect(nullptr);
+    consoleSelect(current);
+    fwrite(backlog, 1, backlogUsed, stdout);
+    backlogUsed = 0;
+    markPrinted(current);
+}
+
+// The writer, idle: lines kept while the game had the panel, once main has handed it back (CtrLog_returnPanel wakes it).
+static void printKeptLines(void) {
+    if (backlogUsed == 0) return;
+    RecursiveLock_Lock(&consoleLock);
+    printBacklog();
+    writeBackPrinted();
+    RecursiveLock_Unlock(&consoleLock);
+}
+
+// The writer's batch holds the panel; what it painted is written back before it lets go.
+static void panelHold(void) {
+    RecursiveLock_Lock(&consoleLock);
+}
+static void panelRelease(void) {
+    writeBackPrinted();
+    RecursiveLock_Unlock(&consoleLock);
+}
+
+// Under consoleLock: a console line painted, or kept for after the hand-back (its file/link output comes later).
+static void consoleLine(logType type, u8 flags, PrintConsole* target, const char* text) {
+    if (consoleSealed) return;
+    if (!panelTaken && !claimAsked) {
+        printBacklog();
+        markPrinted(printConsoleLine(type, flags, target, text));
+    } else if (target != nullptr) {
+        // A dedicated console's text (the stats) is the owner's to print again; its selection still holds.
+        if (flags & LINE_SELECT) consoleSelect(target);
+    } else {
+        const char* colour = colourPrefixOf(type);
+        backlogKeep(colour);
+        backlogKeep(text);
+        if (*colour) backlogKeep(ANSI_COLOUR_CODE_RESET);
+    }
+}
+
+// --- The thread ---
+// A line's storage and link output; never under consoleLock, so the page is never dirty while a write blocks.
+static __attribute__((noinline, section(".fatalflush"))) void fileLine(logType type, u8 flags, const char* text) {
     tailPut(text);
+    // Before open, logLock isn't initialized. Afterwards the stream can be detached while we wait.
     if (logFile != nullptr) {
         LightLock_Lock(&logLock);
-        fputs(text, logFile);
-        // Errors usually come right before a crash, so don't leave them in the buffer.
-        if (type == LOG_TYPE_ERROR) fflush(logFile);
+        FILE* file = logFile;
+        if (file != nullptr) {
+            fputs(text, file);
+            // Errors usually come right before a crash, so don't leave them in the buffer.
+            if (type == LOG_TYPE_ERROR) fflush(file);
+        }
         LightLock_Unlock(&logLock);
     }
+#ifdef ENABLE_WAD16
+    else earlyLogKeep(text);
+#endif
     if (!(flags & LINE_NO_LINK)) linkWrite(text);
     // Visible in Luma3DS's GDB stub and in emulator logs.
     svcOutputDebugString(text, (s32) strlen(text));
+}
+
+// One line, any thread: painted and written back from this core before the unlock, then stored. Also reached through
+// CtrPerf_logSources (z_perfsignals.c), so it stays emitted with no direct caller left in this file.
+static __attribute__((used)) __attribute__((noinline, section(".fatalflush"))) void writeLine(logType type, u8 flags, PrintConsole* target, const char* text) {
+    if (flags & LINE_CONSOLE) {
+        RecursiveLock_Lock(&consoleLock);
+        consoleLine(type, flags, target, text);
+        writeBackPrinted();
+        RecursiveLock_Unlock(&consoleLock);
+    }
+    if (target == nullptr) fileLine(type, flags, text);
+}
+
+// The writer's batch: the lines it painted under one hold of consoleLock, stored after the page is written back.
+// Each entry is its type, its flags and its text with the terminator; a batch ends with room for one more short.
+#define BATCH_SIZE 4096
+static char batchLines[BATCH_SIZE];
+static u32 batchPut(u32 used, u8 type, u8 flags, const char* text) {
+    u32 n = (u32) strlen(text) + 1;
+    batchLines[used] = (char) type;
+    batchLines[used + 1] = (char) flags;
+    memcpy(batchLines + used + 2, text, n);
+    return used + 2 + n;
+}
+static void batchStore(u32 used) {
+    for (u32 at = 0; at < used;) {
+        const char* text = batchLines + at + 2;
+        fileLine((logType) (u8) batchLines[at], (u8) batchLines[at + 1], text);
+        at += 2 + (u32) strlen(text) + 1;
+    }
+}
+
+static void formatLineRecord(char text[LOG_BUFFER_SIZE], const LineHeader* line, const char* payload, u32 size) {
+    Unpacker u = { payload, size, (u32) sizeof(*line) + line->formatSize };
+    int written = snprintf(text, LOG_BUFFER_SIZE, "%s", textPrefixOf((logType) line->type));
+    if (0 > written || written >= (int) LOG_BUFFER_SIZE) written = 0;
+    formatArguments(text + written, LOG_BUFFER_SIZE - (size_t) written, payload + sizeof(*line), &u);
+    if (line->target == nullptr) CtrStartup_stamp(text, LOG_BUFFER_SIZE, line->elapsedUs);
 }
 
 static __attribute__((noinline, section(".fatalflush"))) void writerMain(void* arg) {
@@ -788,7 +1017,7 @@ static __attribute__((noinline, section(".fatalflush"))) void writerMain(void* a
     for (;;) {
         RecordHeader header;
         LightLock_Lock(&writerLock);
-        if (ringUsed(&writerRing) == 0 && (droppedInfo > 0 || droppedDebug > 0)) putDroppedRecord();
+        if (ringUsed(&writerRing) == 0 && dropsPending()) putDroppedRecord();
         bool got = ringUsed(&writerRing) >= sizeof(header);
         if (got) {
             ringTake(&writerRing, &header, sizeof(header));
@@ -800,27 +1029,49 @@ static __attribute__((noinline, section(".fatalflush"))) void writerMain(void* a
         LightLock_Unlock(&writerLock);
         if (stopping) break;
         if (!got) {
-            // The main thread flushes the bottom screen each frame, but cache maintenance stays on the core that
-            // asks for it, and this may run on another: flush what it printed from here.
-            if (printedFramebuffer != nullptr) {
-                GSPGPU_FlushDataCache(printedFramebuffer, CONSOLE_FRAMEBUFFER_BYTES);
-                printedFramebuffer = nullptr;
-            }
+            printKeptLines();
             LightEvent_WaitTimeout(&writerEvent, 100000000LL);
             continue;
         }
         if (header.kind == RECORD_LINE) {
-            LineHeader line;
-            memcpy(&line, payload, sizeof(line));
-            const char* format = payload + sizeof(line);
-            Unpacker u = { payload, header.size, (u32) sizeof(line) + line.formatSize };
-            int written = snprintf(text, sizeof(text), "%s", textPrefixOf((logType) line.type));
-            if (0 > written || written >= (int) sizeof(text)) written = 0;
-            formatArguments(text + written, sizeof(text) - (size_t) written, format, &u);
-            if (line.target == nullptr) CtrStartup_stamp(text, sizeof(text), line.elapsedUs);
-            writeLine((logType) line.type, line.flags, line.target, text);
-            if (line.flags & LINE_CONSOLE) __atomic_sub_fetch(&consoleQueued, 1, __ATOMIC_SEQ_CST);
-        } else if (header.kind == RECORD_LINK) {
+            // A batch: (a) paint every queued line under one hold of consoleLock, (b) write the page back once,
+            // (c) let the lock go, (d) store the batch's lines. A claim asking meanwhile ends the painting.
+            u32 used = 0;
+            bool next = false;
+            panelHold();
+            for (;;) {
+                LineHeader line;
+                memcpy(&line, payload, sizeof(line));
+#ifdef ENABLE_WAD16
+                bool skip = line.target != nullptr && !(line.flags & LINE_CONSOLE);
+#else
+                bool skip = false;
+#endif
+                if (!skip) {
+                    formatLineRecord(text, &line, payload, header.size);
+                    if (line.flags & LINE_CONSOLE) consoleLine((logType) line.type, line.flags, line.target, text);
+                    if (line.target == nullptr) used = batchPut(used, line.type, line.flags, text);
+                    if (line.flags & LINE_CONSOLE) __atomic_sub_fetch(&consoleQueued, 1, __ATOMIC_SEQ_CST);
+                }
+                if (claimAsked || BATCH_SIZE - used < LOG_BUFFER_SIZE + 2) break;
+                LightLock_Lock(&writerLock);
+                bool more = ringUsed(&writerRing) >= sizeof(header);
+                if (more) {
+                    ringTake(&writerRing, &header, sizeof(header));
+                    ringTake(&writerRing, payload, header.size);
+                }
+                LightLock_Unlock(&writerLock);
+                if (!more) break;
+                if (header.kind != RECORD_LINE) {
+                    next = true; // after this batch, in order
+                    break;
+                }
+            }
+            panelRelease();
+            batchStore(used);
+            if (!next) continue;
+        }
+        if (header.kind == RECORD_LINK) {
             payload[header.size > 0 ? header.size - 1 : 0] = '\0';
             linkWrite(payload);
         } else if (header.kind == RECORD_TEXT) {
@@ -831,7 +1082,8 @@ static __attribute__((noinline, section(".fatalflush"))) void writerMain(void* a
             memcpy(&number, payload, sizeof(number));
             if (logFile != nullptr) {
                 LightLock_Lock(&logLock);
-                fflush(logFile);
+                FILE* file = logFile;
+                if (file != nullptr) fflush(file);
                 LightLock_Unlock(&logLock);
             }
             // Fatal callers may hold the heap lock. A flush must never free
@@ -841,6 +1093,12 @@ static __attribute__((noinline, section(".fatalflush"))) void writerMain(void* a
     }
 }
 
+#ifdef ENABLE_WAD16
+Thread CtrPerf_startWriter(ThreadFunc entry, void* arg, size_t stack, int priority, int core, bool detached);
+#else
+#define CtrPerf_startWriter threadCreate
+#endif
+
 static void startWriter(void) {
     writerRing.data = malloc(WRITER_RING_SIZE);
     if (writerRing.data == nullptr) return;
@@ -848,7 +1106,6 @@ static void startWriter(void) {
     writerRing.head = writerRing.tail = 0;
     LightLock_Init(&writerLock);
     LightEvent_Init(&writerEvent, RESET_ONESHOT);
-    RecursiveLock_Init(&consoleLock);
     writerStop = false;
     writerFrameTimed = false;
     droppedInfo = droppedDebug = 0;
@@ -857,8 +1114,8 @@ static void startWriter(void) {
     // Only asked for there: an Old 3DS has no core 2, and Azahar's Old 3DS mode closes on the request.
     bool isNew3ds = false;
     APT_CheckNew3DS(&isNew3ds);
-    if (isNew3ds) writerThread = threadCreate(writerMain, nullptr, WRITER_STACK_SIZE, WRITER_PRIORITY, 2, false);
-    if (writerThread == nullptr) writerThread = threadCreate(writerMain, nullptr, WRITER_STACK_SIZE, WRITER_PRIORITY, -2, false);
+    if (isNew3ds) writerThread = CtrPerf_startWriter(writerMain, nullptr, WRITER_STACK_SIZE, WRITER_PRIORITY, 2, false);
+    if (writerThread == nullptr) writerThread = CtrPerf_startWriter(writerMain, nullptr, WRITER_STACK_SIZE, WRITER_PRIORITY, -2, false);
     if (writerThread == nullptr) {
         writerRunning = false;
         free(writerRing.data);
@@ -882,11 +1139,32 @@ static void stopWriter(void) {
 
 // ===[ Log file and console ]===
 
+#ifdef ENABLE_WAD16
+static bool bootConsoleOnMain;
+void* CtrBootlog_prepareConsole(void);
+void CtrLog_releaseBootConsole(void);
+
+void CtrLog_releaseBootConsole(void) {
+    bootConsoleOnMain = false;
+}
+#endif
+
 __attribute__((noinline, section(".fatalflush"))) void CtrLog_openFile(const char* path) {
     LightLock_Init(&logLock);
     mainThreadId = currentThreadId();
-    logFile = fopen(path, "w");
-    if (logFile != nullptr) setvbuf(logFile, nullptr, _IOFBF, 16 * 1024);
+    FILE* file = fopen(path, "w");
+    if (file != nullptr) setvbuf(file, nullptr, _IOFBF, 16 * 1024);
+#ifdef ENABLE_WAD16
+    earlyLogFlush(file);
+#endif
+    logFile = file;
+#ifdef ENABLE_WAD16
+    void* hidden = file != nullptr ? CtrBootlog_prepareConsole() : nullptr;
+    bootConsoleOnMain = hidden != nullptr;
+#endif
+    // Before the writer is tried: with or without it, every console hold (a terminal page's seal, ctr_rosalina.c's
+    // bottom clear) takes consoleLock.
+    RecursiveLock_Init(&consoleLock);
     startWriter();
 }
 
@@ -900,6 +1178,31 @@ void CtrLog_setExitProgress(void (*hook)(void)) {
     exitProgress = hook;
 }
 
+// Joining the writer doesn't join a producer that fell back to synchronous I/O before exit.
+// Drain its use under the same lock. No queue lock here, and no lock across fclose.
+bool CtrLog_finishFile(void) {
+    if (logFile == nullptr) return true;
+    if (LightLock_TryLock(&logLock) != 0) {
+        u64 start = svcGetSystemTick();
+        do {
+            svcSleepThread(WRITER_POLL_NS);
+            if (svcGetSystemTick() - start >= 100 * CPU_TICKS_PER_MSEC) {
+                static const char busy[] = "Exit: log stream still busy, not closed\n";
+                svcOutputDebugString(busy, sizeof(busy) - 1);
+                return false;
+            }
+        } while (LightLock_TryLock(&logLock) != 0);
+    }
+    FILE* file = logFile;
+    logFile = nullptr;
+    LightLock_Unlock(&logLock);
+    if (file != nullptr && fclose(file) != 0) {
+        static const char failed[] = "Exit: log file close failed\n";
+        svcOutputDebugString(failed, sizeof(failed) - 1);
+    }
+    return true;
+}
+
 __attribute__((noinline, section(".fatalflush"))) void CtrLog_closeFile(void) {
     // The run's files go to the PC after the last log line (ctr_link_files.h): what stays behind is logged first.
     if (CtrLinkFiles_enabled()) {
@@ -909,25 +1212,40 @@ __attribute__((noinline, section(".fatalflush"))) void CtrLog_closeFile(void) {
     }
     stopWriter();
     CtrLog_stopLink();
-    if (logFile == nullptr) return;
-    fclose(logFile);
-    logFile = nullptr;
+    // No recovery worker is guaranteed on this path. Leave a busy stream to its owner.
+    CtrLog_finishFile();
 }
 
 void CtrLog_flush(void) {
-    u32 number;
+    u32 number = 0;
+    if (CtrExit_callbackFlush()) return; // in an APT callback: never waits on the SD card
     if (currentThreadId() != writerThreadId && postFlush(&number)) {
         waitFor(&flushDone, reached, number);
         return;
     }
     if (logFile == nullptr) return;
     LightLock_Lock(&logLock);
-    fflush(logFile);
+    FILE* file = logFile;
+    if (file != nullptr) fflush(file);
     LightLock_Unlock(&logLock);
 }
 
+#ifdef CTRPORT_M0B
+// A build with the composer (test builds): the ordinary lines the writer dropped since the app started, and the
+// bursts they came in (each burst is one "log lines dropped" warning in the log). For a diagnostic arm's last line.
+// Declared here and by its one caller (platform/3ds/diag/ctr_m0b_probes.inc), not in ctr_log.h: that header is one
+// of the texture tool's pinned sources, and a test build's accessor is no reason to build the tool again.
+void CtrLog_droppedTotals(uint32_t* lines, uint32_t* bursts);
+void CtrLog_droppedTotals(uint32_t* lines, uint32_t* bursts) {
+    LightLock_Lock(&writerLock);
+    *lines = droppedLines;
+    *bursts = droppedBursts;
+    LightLock_Unlock(&writerLock);
+}
+#endif
+
 void CtrLog_flushSoon(void) {
-    u32 number;
+    u32 number = 0;
     if (!postFlush(&number)) CtrLog_flush();
 }
 
@@ -947,10 +1265,33 @@ bool CtrLog_consoleEnabled(void) {
 }
 
 __attribute__((noinline, section(".fatalflush"))) void CtrLog_beginConsole(void) {
-    if (!writerRunning) return;
     waitFor(&consoleQueued, isZero, 0);
     RecursiveLock_Lock(&consoleLock);
     consoleHeld++;
+}
+
+// The hand-back's hold of the consoles (main.c reclaimBottomForConsoles, CtrGpu_presentpubConsoleReturn): the lock
+// alone, without CtrLog_beginConsole's wait for queued lines. The writer never holds the lock across storage, so this
+// waits for one batch's paint and page clean at most, never for an SD write. Paired with CtrLog_endConsole.
+void CtrLog_holdConsole(void) {
+    RecursiveLock_Lock(&consoleLock);
+    consoleHeld++;
+}
+
+// The terminal pages' hold: the lines queued for the console print first, as at CtrLog_beginConsole, then the writer and
+// every other thread's lines stop painting for good. Nobody keeps consoleLock: the exit's lines, flushes and writer join
+// go on (a lock held until the process ends stopped the writer's first console batch at quit).
+__attribute__((noinline, section(".fatalflush"))) void CtrLog_sealConsole(void) {
+    waitFor(&consoleQueued, isZero, 0);
+    RecursiveLock_Lock(&consoleLock);
+    writeBackPrinted();
+    consoleSealed = true;
+    RecursiveLock_Unlock(&consoleLock);
+}
+
+// Under CtrLog_beginConsole: a thread that paints a screen itself (ctr_rosalina.c) leaves it alone once sealed.
+bool CtrLog_consoleSealed(void) {
+    return consoleSealed;
 }
 
 __attribute__((noinline, section(".fatalflush"))) void CtrLog_endConsole(void) {
@@ -959,9 +1300,44 @@ __attribute__((noinline, section(".fatalflush"))) void CtrLog_endConsole(void) {
     RecursiveLock_Unlock(&consoleLock);
 }
 
-extern bool CtrExit_postRecord(u16 kind, const void* payload, u32 size, bool forConsole, bool droppable);
+void CtrLog_claimPanel(void) {
+    if (panelTaken) return;
+    if (!writerRunning) {
+        panelTaken = true;
+        return;
+    }
+    claimAsked = true;                // the writer ends its batch: one line and one clean at most
+    RecursiveLock_Lock(&consoleLock); // its page is written back before it lets go
+    panelTaken = true;
+    claimAsked = false;
+    RecursiveLock_Unlock(&consoleLock);
+}
 
-static bool postLine(logType type, u8 flags, PrintConsole* target, uint64_t elapsedUs, const char* format, va_list va) {
+void CtrLog_returnPanel(void) {
+    if (!writerRunning) {
+        panelTaken = false;
+        return;
+    }
+    RecursiveLock_Lock(&consoleLock);
+    panelTaken = false;
+    RecursiveLock_Unlock(&consoleLock);
+    LightEvent_Signal(&writerEvent);
+}
+
+bool CtrLog_panelTaken(void) {
+    return panelTaken;
+}
+
+#ifdef ENABLE_WAD16
+static __attribute__((noinline)) void printBootRecord(const LineHeader* line, const char* payload, u32 size) {
+    char text[LOG_BUFFER_SIZE];
+    formatLineRecord(text, line, payload, size);
+    printConsoleLine((logType) line->type, line->flags, line->target, text);
+}
+#endif
+
+static bool postLine(logType type, u8 flags, PrintConsole* target, uint64_t elapsedUs, const char* format, va_list va,
+                     bool bootMain) {
     char payload[RECORD_MAX];
     LineHeader line = { (u8) type, flags, 0, target, elapsedUs };
     u32 formatLength = (u32) strnlen(format, LOG_BUFFER_SIZE - 1);
@@ -975,15 +1351,40 @@ static bool postLine(logType type, u8 flags, PrintConsole* target, uint64_t elap
     // Warnings/errors and dedicated consoles are never dropped. Ordinary lines can drop only after boot;
     // postRecord protects the warning reserve and accounts for their severity.
     bool droppable = target == nullptr && (type == LOG_TYPE_NORMAL || type == LOG_TYPE_DEBUG);
-    return CtrExit_postRecord(RECORD_LINE, payload, p.used, (flags & LINE_CONSOLE) != 0, droppable);
+    bool forConsole = (flags & LINE_CONSOLE) != 0;
+#ifdef ENABLE_WAD16
+    if (bootMain) {
+        // Keep the queue's acceptance/fallback decision, even for dedicated
+        // tickets. The writer cannot draw/select or save a framebuffer here.
+        payload[offsetof(LineHeader, flags)] = (char) (flags & ~(LINE_CONSOLE | LINE_SELECT));
+        forConsole = false;
+    }
+#else
+    (void) bootMain;
+#endif
+    LogPostResult result = CtrExit_postRecord(RECORD_LINE, payload, p.used, forConsole, droppable);
+#ifdef ENABLE_WAD16
+    // Reuse our packed arguments, never the writer's now-published ring copy.
+    if (bootMain && result == LOG_POST_QUEUED) printBootRecord(&line, payload, p.used);
+#endif
+    return result != LOG_POST_SYNC;
+}
+
+static bool ownsBootConsole(void) {
+#ifdef ENABLE_WAD16
+    // The dedicated stats/select calls are made by the game thread.
+    return bootConsoleOnMain;
+#else
+    return false;
+#endif
 }
 
 void CtrLog_printTo(PrintConsole* console, const char* format, ...) {
     va_list va;
     va_start(va, format);
-    bool queued = postLine(LOG_TYPE_NORMAL, LINE_CONSOLE, console, 0, format, va);
+    bool queued = postLine(LOG_TYPE_NORMAL, LINE_CONSOLE, console, 0, format, va, ownsBootConsole());
     va_end(va);
-    if (queued) return;
+    if (queued || panelTaken) return;
     PrintConsole* previous = consoleSelect(console);
     va_start(va, format);
     vprintf(format, va);
@@ -994,7 +1395,7 @@ void CtrLog_printTo(PrintConsole* console, const char* format, ...) {
 static bool postSelect(PrintConsole* console, ...) {
     va_list va;
     va_start(va, console);
-    bool queued = postLine(LOG_TYPE_NORMAL, LINE_CONSOLE | LINE_SELECT, console, 0, "", va);
+    bool queued = postLine(LOG_TYPE_NORMAL, LINE_CONSOLE | LINE_SELECT, console, 0, "", va, ownsBootConsole());
     va_end(va);
     return queued;
 }
@@ -1006,7 +1407,7 @@ void CtrLog_selectConsole(PrintConsole* console) {
 void CtrLog_linkWrite(const char* text) {
     // Behind the lines before it, like everything else the PC gets.
     u32 length = (u32) strlen(text);
-    if (RECORD_MAX > length && postRecord(RECORD_LINK, text, length + 1, false, false)) return;
+    if (RECORD_MAX > length && POST_LOG_RECORD(RECORD_LINK, text, length + 1, false, false)) return;
     linkWrite(text);
 }
 
@@ -1025,6 +1426,7 @@ static bool postRecordBefore(u16 kind, const void* payload, u32 size, u64 deadli
         if (LightLock_TryLock(&writerLock) == 0) {
             bool room = writerRunning && writerRing.size - ringUsed(&writerRing) >= total;
             if (room) {
+                if (kind == RECORD_FLUSH) numberFlush(payload);
                 ringPut(&writerRing, &header, sizeof(header));
                 ringPut(&writerRing, payload, size);
             }
@@ -1089,13 +1491,9 @@ void emergencyReport(const char* text, int waitMs, bool closeLink) {
             if (!postRecordBefore(RECORD_TEXT, piece, (u32) n + 1, deadline)) break;
             rest += n;
         }
-        u32 number = 0;
-        if (*rest == '\0' && LightLock_TryLock(&writerLock) == 0) {
-            number = ++flushAsked;
-            LightLock_Unlock(&writerLock);
-            if (postRecordBefore(RECORD_FLUSH, &number, sizeof(number), deadline)) {
-                while (writerRunning && !reached(flushDone, number) && deadline > msNow()) svcSleepThread(WRITER_POLL_NS);
-            }
+        u32 number = 0; // numbered as it goes in the ring (numberFlush): none owed if the ring takes none by the deadline
+        if (*rest == '\0' && postRecordBefore(RECORD_FLUSH, &number, sizeof(number), deadline)) {
+            while (writerRunning && !reached(flushDone, number) && deadline > msNow()) svcSleepThread(WRITER_POLL_NS);
         }
     }
     // Fatal screens keep the connection for the heap walk and exit progress.
@@ -1124,7 +1522,12 @@ void CtrLog_emergencyKeepLink(const char* text, int waitMs) {
 __attribute__((noinline, section(".fatalflush"))) void platformLog(const logType type, const char* format, va_list va) {
     uint64_t elapsedUs = CtrStartup_elapsedUs();
     u32 threadId = currentThreadId();
+#ifdef CTRPORT_FALLSCAN
+    // Keep the warning in the log without counting the registry's observation as a tour warning.
+    if (type == LOG_TYPE_ERROR || (type == LOG_TYPE_WARNING && strncmp(format, "FALLBACK ", 9) != 0)) {
+#else
     if (type == LOG_TYPE_WARNING || type == LOG_TYPE_ERROR) {
+#endif
         __atomic_add_fetch(&warningCount, 1, __ATOMIC_RELAXED);
         if (threadId == mainThreadId) {
             va_list copy;
@@ -1135,10 +1538,14 @@ __attribute__((noinline, section(".fatalflush"))) void platformLog(const logType
     }
     // The console belongs to the thread that opened the log, and not while it draws something else there.
     bool console = consoleEnabled && (logFile == nullptr || threadId == mainThreadId) && consoleHeld == 0;
+    bool bootMain = false;
+#ifdef ENABLE_WAD16
+    bootMain = console && threadId == mainThreadId && bootConsoleOnMain;
+#endif
     if (threadId != writerThreadId) {
         va_list copy;
         va_copy(copy, va);
-        bool queued = postLine(type, console ? LINE_CONSOLE : 0, nullptr, elapsedUs, format, copy);
+        bool queued = postLine(type, console ? LINE_CONSOLE : 0, nullptr, elapsedUs, format, copy, bootMain);
         va_end(copy);
         if (queued) {
             // Errors usually come right before a crash: wait until it is on the card.
@@ -1154,7 +1561,33 @@ __attribute__((noinline, section(".fatalflush"))) void platformLog(const logType
     }
     buffer[sizeof(buffer) - 1] = '\0';
     CtrStartup_stamp(buffer, sizeof(buffer), elapsedUs);
-    writeLine(type, console ? LINE_CONSOLE : 0, nullptr, buffer);
+#ifdef ENABLE_WAD16
+    if (bootMain) {
+        printConsoleLine(type, LINE_CONSOLE, nullptr, buffer);
+        console = false;
+    }
+#endif
+    SYNC_LOG_LINE(type, console ? LINE_CONSOLE : 0, nullptr, buffer);
+}
+
+__attribute__((noinline, noipa, section(".text.late.screens"))) void CtrLog_infoFile(const char* format, ...) {
+    uint64_t elapsedUs = CtrStartup_elapsedUs();
+    va_list va;
+    va_start(va, format);
+    bool queued = false;
+    if (currentThreadId() != writerThreadId) {
+        va_list copy;
+        va_copy(copy, va);
+        queued = postLine(LOG_TYPE_NORMAL, 0, nullptr, elapsedUs, format, copy, false);
+        va_end(copy);
+    }
+    if (!queued) {
+        char buffer[LOG_BUFFER_SIZE];
+        vsnprintf(buffer, sizeof(buffer), format, va);
+        CtrStartup_stamp(buffer, sizeof(buffer), elapsedUs);
+        SYNC_LOG_LINE(LOG_TYPE_NORMAL, 0, nullptr, buffer);
+    }
+    va_end(va);
 }
 
 uint32_t CtrLog_warningCount(void) {
@@ -1177,13 +1610,13 @@ __attribute__((section(".rodata.late.heapfrag"))) void (*const CtrLog_writerEntr
 // Keep the general body: assembly references alone are invisible to GCC's
 // constant propagation once postLine delegates to the exit-aware producer.
 __attribute__((used, section(".rodata.late.exithang")))
-static bool (*const exitKeepPostRecord)(u16, const void*, u32, bool, bool) = postRecord;
+static LogPostResult (*const exitKeepPostRecord)(u16, const void*, u32, bool, bool) = postRecord;
 __asm__(
     ".pushsection .rodata.late.exithang,\"a\",%progbits\n.balign 4\n"
     ".global CtrExit_logState\n.type CtrExit_logState,%object\n"
     "CtrExit_logState:\n"
     ".word writerRing,writerLock,writerEvent,writerThread,writerStop,writerRunning\n"
-    ".word flushAsked,flushDone,consoleQueued,linkStop,logFile,postRecord,postRecordBefore\n"
+    ".word flushAsked,flushDone,consoleQueued,linkStop,logFile," EXIT_LOG_POST ",postRecordBefore\n"
     ".size CtrExit_logState,.-CtrExit_logState\n.popsection\n"
 );
 
@@ -1203,4 +1636,12 @@ __asm__(
     "CtrBottomPaint_logState:\n.word consoleEnabled,consoleQueued,consoleLock,consoleHeld,printedFramebuffer\n"
     ".size CtrBottomPaint_logState,.-CtrBottomPaint_logState\n.popsection\n"
 );
+
+__asm__(
+    ".pushsection .rodata_perfsignals_in_text,\"a\",%progbits\n.balign 4\n"
+    ".global CtrPerf_logSources\n.type CtrPerf_logSources,%object\n"
+    "CtrPerf_logSources:\n.word linkLock,mainThreadId,writerFrameTimed,postRecord,writeLine\n"
+    ".size CtrPerf_logSources,.-CtrPerf_logSources\n.popsection\n"
+);
+
 #endif

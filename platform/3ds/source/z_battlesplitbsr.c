@@ -1,7 +1,7 @@
-// battlesplit-rework (change battlesplit, 11-10; UNDERTALE only): the bottom backlight through a split frame's
-// screen set-up (item 3), and in development builds a log line for a renderer LCD open that fails (4(i)).
+// battlesplit (UNDERTALE only): the bottom backlight through a split frame's
+// screen set-up, and in development builds a log line for a renderer LCD open that fails.
 //
-// Zero-shift (c26rev5 F1; 11-10, battlesplit-rework): no function that existed moves or changes size, and
+// Zero-shift: no function that existed moves or changes size, and
 // battlesplit's AAC tenant (.aacout.text.battlesplit14) keeps its start, end and size. This file's code is in its own
 // late text section, appended last (.text_bsr, with ctr_renderer.c's CtrRenderer_bsLitBsr; late_reserve.ld), its
 // 1 B of state in its own late .bss section, appended last (.bss.bsr_late); what only development builds carry (the
@@ -14,19 +14,19 @@
 //                                                       gsfShow's is DELTARUNE only).
 // tools/analysis/check_bsr_swaps.py checks every one of them in the linked ELF.
 //
-// Item 3. On a frame that is to be split with the bottom lit, a screen set-up clears dlg.shown, which powers the
-// bottom backlight off, and CtrRenderer_bsBegun powers it on again in the same frame: a blink (maintainer's 11-09 log,
-// lines 1759-1762, each options-menu close). The set-up can run in CtrRenderer_bsPrepare (a pending display change) or
-// in the real beginFrame (a screenshot notice that ends there, c26rev5 F2). From prepareBsr to begunBsr the renderer's
+// The backlight. On a frame that is to be split with the bottom lit, a screen set-up clears dlg.shown, which powers
+// the bottom backlight off, and CtrRenderer_bsBegun powers it on again in the same frame: a blink
+// at each options-menu close. The set-up can run in CtrRenderer_bsPrepare (a pending display change) or
+// in the real beginFrame (a screenshot notice that ends there). From prepareBsr to begunBsr the renderer's
 // cached flag says off, so neither set-up makes a call; begunBsr puts it back (lit) before bsBegun13 asks for the
 // light, which is then already as asked. A frame that turns out not to be split gets the backlight its display asks
 // for.
 //
-// Item 4(ii), a failed renderer LCD open tried again after each beginFrame, was removed on 11-10 (lead). It answered a
-// misread report: in maintainer's room 308 run it was the TOP screen that went dark, by the Other screen Off setting with
-// the game moved below, not the bottom, and no failed open has been seen.
+// A failed renderer LCD open is not tried again after each beginFrame: no failed open has been seen. In room 308
+// it is the TOP screen that goes dark, by the Other screen Off setting with the game moved below, not the bottom.
 // Development builds keep the open's log (CTRPORT_BSR_LOG, no release source URL): one line for each renderer LCD
-// open that fails (z_dimlight.c's CtrDimlight_openFailedBsr), so a failure would show in a tester's log.
+// open that fails (z_dimlight.c's CtrDimlight_openFailedBsr), so a failure would show in the log.
+//
 #if defined(ENABLE_WAD16) && defined(__3DS__)
 #include <3ds.h>
 #include <stdbool.h>
@@ -46,11 +46,11 @@ bool CtrRenderer_bsBegun13(Renderer* renderer);
 int32_t CtrBattlesplit_prepareBsr(Renderer* renderer, bool on);
 bool CtrBattlesplit_begunBsr(Renderer* renderer);
 
-// The release state: 1 B (lead 11-10).
+// The release state: 1 B.
 static struct {
     uint8_t held; // prepareBsr set the cached flag off for this frame's set-up (until begunBsr)
 } bsr BS_STATEBSR;
-_Static_assert(sizeof(bsr) == 1, "battlesplit-rework's release state is 1 B (lead 11-10)");
+_Static_assert(sizeof(bsr) == 1, "battlesplit-rework's release state is 1 B");
 
 // In place of the chain's CtrRenderer_bsPrepare (called only for a frame that is to be split).
 BS_CODEBSR int32_t CtrBattlesplit_prepareBsr(Renderer* renderer, bool on) {

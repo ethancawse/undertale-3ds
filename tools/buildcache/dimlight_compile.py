@@ -1,8 +1,6 @@
 """Retarget cold LCD calls after GCC preserves the base's local call graph.
 
-Changing these calls in C changes GCC's global emission order, constant pool
-and optimized helper signatures. Keep the source calls; replace only named
-branch operands in the emitted assembly. Full linked layout remains mandatory.
+Keep the source calls; replace only named branch operands in the emitted assembly.
 """
 from pathlib import Path
 import hashlib
@@ -19,39 +17,6 @@ ROUTES = {
     }),
     'ctr_rosalina.c': ('rosaBacklight', 'CtrDimlight_watcherPower', {'rosaMain': 3}),
 }
-BACKLIGHT_ORDER = ('backlightsOn', 'backlightAptEvent', '__wrap_GSPLCD_PowerOnBacklight',
-                   '__wrap_GSPLCD_PowerOffBacklight', '__wrap_gfxExit',
-                   '__wrap_CtrRenderer_requestPlayerScreenshot')
-
-
-def order_backlights(text):
-    """Restore complete compiler chunks in the existing menupause input slot."""
-    sizes = list(re.finditer(r'(?m)^\s*\.size\s+([\w.]+),\s*\.\-\1\s*$', text))
-    first = re.search(r'(?m)^\s*\.section\s+[^\n]*\n', text)
-    assert sizes and first and first.start() < sizes[0].start(), 'missing function sections'
-    prefix, suffix = text[:first.start()], text[sizes[-1].end():]
-    chunks, position, section = [], first.start(), None
-    for match in sizes:
-        part = text[position:match.end()]
-        names = re.findall(r'(?m)^\s*\.section\s+([^,\s]+)[^\n]*', part)
-        if names:
-            section = names[-1]
-        chunks.append(dict(name=match[1], section=section, text=part))
-        position = match.end()
-    indices = [i for i, chunk in enumerate(chunks) if chunk['section'] == '.text.late.menupause']
-    chosen = [chunks[i] for i in indices]
-    assert sorted(c['name'] for c in chosen) == sorted(BACKLIGHT_ORDER), 'menupause inventory'
-    selected = {chunk['name']: chunk for chunk in chosen}
-    assert all(len(re.findall(r'(?m)^'+re.escape(c['name'])+r':$', c['text'])) == 1
-               for c in chosen), 'missing/ambiguous menupause label'
-    for index, name in zip(indices, BACKLIGHT_ORDER):
-        # A moved chunk may have inherited its input section. Reassert it;
-        # every instruction, local label, literal pool and size remains intact.
-        chunks[index] = dict(selected[name], text='\n\t.section .text.late.menupause,"ax",%progbits\n'
-                            + selected[name]['text'])
-    return prefix + ''.join(c['text'] for c in chunks) + suffix, dict(
-        source='ctr_screens.c', original_order=[c['name'] for c in chosen],
-        restored_order=list(BACKLIGHT_ORDER), complete_chunks=True)
 
 
 def route(text, source):
@@ -88,7 +53,7 @@ def route(text, source):
 
 
 def run(command):
-    return subprocess.run(command, stdin=subprocess.DEVNULL, timeout=1800).returncode
+    return subprocess.run(command, stdin=subprocess.DEVNULL, timeout=14400).returncode
 
 
 def main(args):
@@ -97,11 +62,8 @@ def main(args):
     # The renderer already has an assembly-emitting utwindow/vine adapter.
     # It calls route() itself after its existing edits. Passing -S to that
     # adapter would bypass its required -c entry and lose those edits.
-    sources = [a for a in command if Path(a.replace('\\', '/')).name in ('ctr_rosalina.c', 'ctr_screens.c')]
+    sources = [a for a in command if Path(a.replace('\\', '/')).name == 'ctr_rosalina.c']
     if not sources or '-DENABLE_WAD16' not in command or '-c' not in command:
-        return run(delegate + command)
-    if Path(sources[0].replace('\\', '/')).name == 'ctr_screens.c' and (
-            '-DNDEBUG' not in command or '-DCTRPORT_PLAYER_SHOTS' in command):
         return run(delegate + command)
     assert len(sources) == 1 and command.count('-o') == 1
     source = sources[0]
@@ -114,9 +76,7 @@ def main(args):
     status = run(delegate + emit)
     if status:
         return status
-    name = Path(source.replace('\\', '/')).name
-    text = original.read_text(encoding='utf-8')
-    text, receipt = order_backlights(text) if name == 'ctr_screens.c' else route(text, name)
+    text, receipt = route(original.read_text(encoding='utf-8'), 'ctr_rosalina.c')
     # Path.write_text(newline=) needs Python 3.10; release builders support 3.9.
     with patched.open('w', encoding='utf-8', newline='\n') as stream:
         stream.write(text)

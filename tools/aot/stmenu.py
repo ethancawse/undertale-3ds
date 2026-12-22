@@ -10,13 +10,13 @@ and never committed (stpack.build writes it beside the glyph pack):
     left-right mirror image has ink too: the pick's one lone pixel beside the notch goes, and the shape is symmetric.
     The coloured and turned souls have the same outline as spr_heart (checked: identical alpha, or the
     same turned by a quarter, a half or mirrored), so each gets the same 8x8 turned the same way, in its own colour;
-  - the sprites the Bones and Numbers parts keep sharp (group 1 and 2);
+  - the legacy bone sprites for Magic and the sharp sprites for Numbers (groups 1 and 2);
   - the previews: each part Smooth and Crisp, RGB565 at native size, as the battle draws it: Smooth is the 2x2 average
     of the texels over black (Smart smoothing at an even place; checked against Azahar captures of the soul, mean error
     0.04 of 255), Crisp the texels at even rows and columns, the Crisp soul, or the pack's text glyphs placed as
     z_smalltext.c places them (nominal x, carry, row shift). Text is black on a white bubble, as in battle;
-  - the Crisp cards (round 18, maintainer 10-25: Mettaton EX's "HAPPY BREAKTIME" card "looked broken"): each frame of a
-    lettered card sprite at half size, drawn with the Text part Crisp instead of Smart's averaged card (r16). The
+  - the Crisp cards (Smart's averaging makes Mettaton EX's break-time card look broken): each frame of a
+    lettered card sprite at half size, drawn with the Text part Crisp instead of Smart's averaged card. The
     letters are derived from the player's data.win as glyphs (crisp_card; no hand-drawn pixel): the card's words are
     its row bands with ink and their letters the column runs with ink; each word gets one even 2:1 row split for all its
     letters and each letter an even 2:1 column split, both at the phase stglyphs picks (uniform_cuts, as fnt_papyrus),
@@ -28,9 +28,12 @@ usage: py -3 -I tools/aot/stmenu.py <data.win> --out <file.dtsm>     (stpack.bui
 File (little-endian): b"DTSM", u32 version 1, u32 data.win size, u32 GEN8 game ID, u64 GEN8 timestamp (the pack's
 key), u16 soul count, u16 sharp sprite count, u16 preview count, u16 0; then per soul sprite: char name[24], u8 frames
 (at most 4), u8 0 x 3, u32 colour of each of 4 frames (0x00BBGGRR, the draw colour's order), u8 8 row masks (bit x =
-column x); then per sharp sprite: char name[24], u8 group (1 Bones, 2 Numbers), u8 0 x 3; then per preview: u8 part (0
-Text, 1 Bones, 2 Numbers, 3 Soul), u8 Crisp (0 or 1), u16 width, u16 height, u16 0, then width * height u16 RGB565
-pixels row by row, padded to 4 bytes. The header's last u16 (0 in the first files, which z_smalltext.c reads as no
+column x); then per sharp sprite: char name[24], u8 group (1 Magic's legacy bone sprites, 2 Numbers), u8 0 x 3; then
+per preview: u8 part (0 Text, 1 Magic, 2 Numbers, 3 Soul), u8 Crisp (0 or 1), u16 width, u16 height, u16 correction offset,
+then width * height u16 RGB565
+pixels row by row, padded to 4 bytes. The preview's last header word is zero for RGB565 alone, or a byte offset from
+the start of the file to its RGB8 corrections after the cards. Each table starts with a u16 count, followed by
+that many (u16 row-major pixel index, u8 blue, u8 green, u8 red) entries. The header's last u16 (0 in the first files, which z_smalltext.c reads as no
 cards) is the card count; then per card frame (the card is half the sprite's size, opaque: its pixels without a letter
 are drawn black): char sprite name[24], u8 frame, u8 4 (entries), u8 height, u8 0, then 4 entries of z_smalltext.c's
 atlas, 16 columns each from the left (the last one narrower): u8 0, u8 0, u8 width, u8 0 x 3, then per row a u16 ink
@@ -44,7 +47,7 @@ first run of white pixels (alpha and red at least 128) that isn't white, at most
 edge, so the tail never counts as room); 0 for a row without white. A sprite whose body edge is left of its middle
 is an outline, not a white body (the spiky bubble of Mettaton EX's callers: its first white run is
 the 1 px left outline), and is left out: its rows' edges would put every line past the bubble, and bubbleclip took
-the callers' word gaps down to 3 px ("knowwhat", crispread 11-08). Then u32 font count and per font 112 bytes: its
+the callers' word gaps down to 3 px (two words read as one). Then u32 font count and per font 112 bytes: its
 name (16 bytes, NUL padded), then int8 px for chars 32..127: obj_base_writer's kerning, the px its Draw adds to a
 letter's advance in that font (read from the writer's own code, writer_kerning; English text).
 
@@ -66,12 +69,17 @@ SOUL_SPRITES = ('spr_heart', 'spr_heart_battle_pl', 'spr_ourheart', 'spr_confuse
                 'spr_heartblue', 'spr_heartblue_r', 'spr_heartblue_l', 'spr_heartblue_u', 'spr_heartgreen',
                 'spr_heartaqua', 'spr_heartorange', 'spr_heartyellow', 'spr_heartyellow_center', 'spr_heartyellow_flip',
                 'spr_yellowheart_pl', 'spr_heartpurple', 'spr_heartpurple_center')
-# Bones (group 1): Sans's bones (every sprite named with this prefix) and Papyrus's bone ends. Numbers (group 2): the
-# damage numbers, MISS, and the big 9s of the last hit. The soul list above is the player's soul only (the rule for
-# the Crisp soul): the six human souls and the monster souls (same outline) keep their sprites.
+# Magic's legacy group 1 keeps Sans's bones and Papyrus's bone ends. The full attack selectors live in the DTMA pack.
+# Numbers (group 2) covers damage numbers, MISS, and the big 9s of the last hit. The six human souls and the monster
+# souls keep their sprites.
 BONE_PREFIX = 'spr_s_bone'
 BONE_SPRITES = ('spr_bonetop', 'spr_bonebottom')
 NUMBER_SPRITES = ('spr_dmgnum_o', 'spr_dmgnum', 'spr_dmgmiss_o', 'spr_num9')
+# Unit scale and zero rotation: Sans's bone wall, Asgore's fire, Undyne's shield-phase spear, Napstablook's tear,
+# and Asriel's star. The shield-phase spear draws subimage 1. See tools/layout/undertale-magic.json for coverage.
+MAGIC_PREVIEW_FRAMES = (('spr_s_bonewall', 0), ('spr_firebullet_center_generous', 0), ('spr_bullet_test_r', 1),
+                        ('spr_teardrop', 0), ('spr_regstar', 0))
+SHIELD_ARROWS = ('spr_bullet_test_l', 'spr_bullet_test_r', 'spr_bullet_test_u', 'spr_bullet_test_d')
 # Lettered cards with a Crisp remake (white letters on an opaque black card): Mettaton EX's break card.
 CARD_SPRITES = ('spr_happybreaktime',)
 CARD_PARTS = 4  # z_smalltext.c draws a card as four 16-pixel atlas entries, so 64 pixels wide at most
@@ -275,6 +283,24 @@ def smooth(a):
 def crisp(a):
     """Crisp (no smoothing) at an even place: the texels at even rows and columns, over black."""
     return [[px[:3] if px[3] > 127 else (0, 0, 0) for px in row[0::2]] for row in a[0::2]]
+
+
+def crisp_arrow(frame, horizontal):
+    """Remove the white highlight and fill gaps that it cuts into the colored shaft."""
+    rows = frame if horizontal else list(zip(*frame))
+    clean = []
+    for row in rows:
+        shaft = [x for x, (r, g, b, a) in enumerate(row) if a and max(r, g, b) != min(r, g, b)]
+        out = list(row)
+        for x, (r, g, b, a) in enumerate(row):
+            if a and r == g == b == 255:
+                if shaft and shaft[0] < x < shaft[-1]:
+                    color = row[min(shaft, key=lambda pos: abs(pos - x))][:3]
+                    out[x] = (*color, a)
+                else:
+                    out[x] = (0, 0, 0, 0)
+        clean.append(out)
+    return clean if horizontal else [list(row) for row in zip(*clean)]
 
 
 def hcat(imgs, gap):
@@ -485,15 +511,16 @@ def previews(dw, names, design, packed):
     if lines:
         for mode in (0, 1):
             out[(0, mode)] = vcat([text_bubble(dw, n, s, mode, packed[n]) for n, s in lines], 6)
-    bones = []
-    for n, crop in (('spr_s_bonestab_h', None), ('spr_s_bonewall', None)):
-        if n in names:
-            _, _, fr = sprite_frames(dw, names[n])
-            if fr:
-                bones.append(fr[0])
-    if bones:
-        for mode in (0, 1):
-            out[(1, mode)] = hcat([(crisp if mode else smooth)(a) for a in bones], 8)
+    attacks = {0: [], 1: []}
+    for name, subimage in MAGIC_PREVIEW_FRAMES:
+        frames = sprite_frames(dw, names[name])[2] if name in names else []
+        if subimage >= len(frames):
+            raise ValueError(f'Magic preview needs bitmap frame {subimage} from {name}')
+        frame = frames[subimage]
+        attacks[0].append(smooth(frame))
+        attacks[1].append(crisp(crisp_arrow(frame, horizontal=True) if name in SHIELD_ARROWS[:2] else frame))
+    for mode, strip in attacks.items():
+        out[(1, mode)] = hcat(strip, 4)
     if 'spr_dmgnum_o' in names:
         _, _, fr = sprite_frames(dw, names['spr_dmgnum_o'])
         if len(fr) >= 8:
@@ -545,13 +572,24 @@ def menu_file(path, packed, quiet=False):
         out += bytes(sum(1 << x for x, v in enumerate(row) if v) for row in mask)
     for name, group in sharp:
         out += name.encode('ascii')[:23].ljust(24, b'\0') + struct.pack('<B3x', group)
+    corrections = []
     for (part, mode), img in sorted(prev.items()):
-        img = trim(img) if part != 0 else img
+        # Magic keeps both strips on the same sprite grid, including the transparent canvas at their edges.
+        img = trim(img) if part in (2, 3) else img
         h, wd = len(img), len(img[0])
+        offset_field = len(out) + 6
         out += struct.pack('<BBHHH', part, mode, wd, h, 0)
-        for row in img:
-            for px in row:
-                out += struct.pack('<H', rgb565(px))
+        entries = bytearray()
+        for y, row in enumerate(img):
+            for x, px in enumerate(row):
+                word = rgb565(px)
+                out += struct.pack('<H', word)
+                r, g, b = word >> 11, (word >> 5) & 63, word & 31
+                rgb = tuple(min(255, max(0, int(v + 0.5))) for v in px)
+                if rgb != (r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2):
+                    entries += struct.pack('<HBBB', y * wd + x, *reversed(rgb))
+        if entries:
+            corrections.append((offset_field, entries))
         if (wd * h) & 1:
             out += b'\0\0'
     for name, frame, rows in card_list:
@@ -562,6 +600,11 @@ def menu_file(path, packed, quiet=False):
             out += struct.pack('<BBBBBB', 0, 0, pw, 0, 0, 0)
             out += b''.join(struct.pack('<H', sum(1 << x for x in range(pw) if row[x0 + x])) for row in rows)
         out += bytes(-len(out) % 4)
+    for field, entries in corrections:
+        struct.pack_into('<H', out, field, len(out))
+        out += struct.pack('<H', len(entries) // 5) + entries
+    if len(out) > 65536:  # z_smalltext.c's ST_MENU_MAX
+        raise ValueError(f'Smoothing menu exceeds 65536 bytes ({len(out)})')
     if not quiet:
         print(f'smoothmenu: {len(soul_list)} soul sprites, {len(sharp)} sharp sprites, {len(prev)} previews, '
               f'{len(card_list)} card frames')

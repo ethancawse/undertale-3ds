@@ -16,8 +16,10 @@
 //   restart                 game_restart(); continues in the restarted game's first frame
 //   wait <frames>
 //   waitroom <room>         until the room is running (fails after 60 s, like every wait)
-//   waitobj <object>        until an instance of the object exists
-//   waitvar <ref> <value>   until the variable holds the value
+//   waitobj <object> [limit]        until an instance of the object exists
+//   waitvar <ref> <value> [limit]   until the variable holds the value
+//                           UNDERTALE: optional positive limit in frames (default 1800);
+//                           DELTARUNE retains the fixed 1800-frame limit
 //   goto <room>             room_goto(), then waits for the room
 //   set <ref> <value>
 //   call <function> [args]  a script (with or without its gml_Script_ prefix) or a
@@ -31,11 +33,44 @@
 //                           tap it every period frames, KEY/period:hold to hold each
 //                           tap for hold frames; "keys" alone releases everything.
 //                           KEY is Z, X, C, ENTER, SHIFT, CTRL, ESC, UP, DOWN, LEFT or RIGHT.
+//                           UNDERTALE lab builds also take the console's SELECT, L and R, its
+//                           face buttons and D-pad (PAD_A, PAD_B, PAD_X, PAD_Y, PAD_UP, PAD_DOWN,
+//                           PAD_LEFT, PAD_RIGHT; not START, the player's way out) and the
+//                           stylus, TOUCH@x,y (a bottom screen pixel: x 0-319, y 0-239; one
+//                           point a line). They are no game keys: they reach the console's own
+//                           input reads, as the buttons and the pen do, from the next frame's
+//                           scan, so they drive what reads the buttons itself (Options and its
+//                           pages; PAD_A is the physical A, whatever Confirm is mapped to).
+//                           When the scene's first such press holds TOUCH, these keys show one
+//                           scan later for the rest of the scene (each tap's length and point
+//                           kept), so the stylus users see the pen up first, as a player's tap.
+//                           "keys SELECT/90:2" opens the Options menu, closes it 90 frames
+//                           later and so on; "keys TOUCH@160,200/30:3" taps there every 30 frames;
+//                           "keys R/20:2" fires the yellow SOUL under the Trackpad; "keys L SELECT"
+//                           opens no menu (SELECT with L never does). From the scan after the
+//                           scene's first such press to its end the player's SELECT, L, R and
+//                           stylus are ignored (their face buttons and D-pad still show, with
+//                           the script's: a button is held while either holds it); holding
+//                           START gives the player every button back (START cancels the test,
+//                           SELECT+START quits). While the script owns the input the game's
+//                           own input is the script's alone, its buttons through the Controls
+//                           mapping. The script ticks while the menu is up, so waits count
+//                           those frames: a scene with the menu open is no timing window.
+//                           Options the script opened and still
+//                           up 1800 frames later fails the scene; a scene that ends, fails or is
+//                           cancelled with it up closes it with one more SELECT. A release, then
+//                           a press in one frame is no release (one scan sees both): put "keys"
+//                           and "wait 1" between them. A game key held by a KEY and by a button
+//                           mapped to it stays down until both let go. Other builds refuse these
+//                           words as bad keys.
 //   keep <operation>        runs the operation again every frame from now on
 //   measure                 the scene is ready: measuring starts here. Operations after
 //                           it run during the measurement (later phases, say).
 //   log <text>
 //   shot                    a screenshot of this frame (where the platform takes them)
+//   fps on|off              UNDERTALE lab builds: the FPS counter shows (on) or hides again (off) during the
+//                           scene, as the player's settings place it; every scene starts and ends without it.
+//                           Other builds refuse the word as an unknown operation.
 
 #include "common.h"
 #include "runner.h"

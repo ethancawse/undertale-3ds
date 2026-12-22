@@ -1,6 +1,6 @@
 // battletouch's pure logic: the stylus state machine for UNDERTALE battles and the merge of its keys with the
 // buttons'. No libctru, engine or game reads here: z_battletouch.c reads
-// the game into a TouchMenu each frame and applies a TouchOut; a host test
+// the game into a TouchMenu each frame and applies a TouchOut; the host test (test_battletouch.py)
 // compiles this file as it is.
 //
 // Key bits are CtrGameKey bits (ctr_input_map.h): 1 << GAME_KEY_Z and so on. Room coordinates are whole room pixels.
@@ -103,7 +103,7 @@ enum { TOUCH_SOUL_NONE, TOUCH_SOUL_RED, TOUCH_SOUL_BLUE, TOUCH_SOUL_GREEN, TOUCH
 #define TOUCH_GREEN_DEAD (16 * 16)
 #define TOUCH_GREEN_BAND (4 * 16)
 
-// Yellow (11-08): a pen-down within this distance of the SOUL's centre fires one shot (a Z press); a
+// Yellow: a pen-down within this distance of the SOUL's centre fires one shot (a Z press); a
 // pen-down farther away only steers. Nothing else fires: not a drag, not a held pen, not a mode change under the pen.
 // Shots hit bombs and Mettaton's hearts, so steering must never shoot.
 #define TOUCH_YELLOW_FIRE (24 * 16)
@@ -142,7 +142,7 @@ typedef struct {
     bool pLit;
     uint32_t id;      // the menu the pen went down in (TOUCH_CASCADE: the menu the last cancel was sent from)
     uint8_t soul;     // TOUCH_FOLLOW: the SOUL kind followed last frame
-    uint8_t locked;   // TOUCH_FOLLOW: axes the buttons took until the lift (1: left/right, 2: up/down)
+    uint8_t locked;   // TOUCH_FOLLOW: axes a button holds (1: left/right, 2: up/down), as the last take left them
     uint8_t face;     // TOUCH_FOLLOW, green: the axis held last frame (0 none, 1 left/right, 2 up/down)
     bool lineKey;     // TOUCH_FOLLOW, purple: a line key was held last frame (the next must be a fresh press); in
                       // the padding, so TouchState keeps its size (20 B) and z_battletouch.c's first slot its code
@@ -150,7 +150,7 @@ typedef struct {
 
 _Static_assert(sizeof(TouchState) == 20 && __builtin_offsetof(TouchState, id) == 12, "TouchState's layout");
 
-// The lift (11-08). A resistive panel can report a drifted last sample as the stylus's pressure drops,
+// The lift. A resistive panel can report a drifted last sample as the stylus's pressure drops,
 // so the pen is read through its last three samples (bottom-screen px, one per game frame):
 // - a release uses the newest STILL sample: the newest, unless it moved more than TOUCH_STILL px (on either axis) from
 //   a still one before it (or from the pen-down), which is used instead; a sample still waiting (below) is never used;
@@ -224,7 +224,7 @@ static inline TOUCH_INLINE void Touch_reset(TouchState* s) {
 static inline TOUCH_INLINE void Touch_menuDown(TouchState* s, const TouchMenu* m, int32_t x, int32_t y, TouchOut* out) {
     int32_t k = Touch_hit(m->item, m->count, m->valid, x, y);
     if (k >= 0) {
-        // maintainer: "when we hold, the icon turns yellow": the game's cursor on the item, as the arrows would leave it.
+        // While the pen is held, the icon turns yellow: the game's cursor on the item, as the arrows would leave it.
         s->mode = TOUCH_PRESS;
         s->item = (int8_t) k;
         s->saved = m->cursor;
@@ -245,7 +245,7 @@ static inline TOUCH_INLINE void Touch_menuDown(TouchState* s, const TouchMenu* m
             return;
         }
     }
-    // maintainer 11-08: off the items, the press still follows the pen: dragged onto one, it lights.
+    // Off the items, the press still follows the pen: dragged onto one, it lights.
     s->mode = TOUCH_PRESS;
     s->item = -1;
     s->saved = m->cursor;
@@ -259,13 +259,24 @@ static inline TOUCH_INLINE uint32_t Touch_axis(int32_t target, int32_t centre, i
     return d > half ? more : -half > d ? less : 0u;
 }
 
+// The nearest strand, with a midpoint going to the lower one. Callers have a readable web.
+static inline TOUCH_INLINE int32_t Touch_webLine(const TouchMenu* m, int32_t y) {
+    int32_t d = y * 16 - m->line0;
+    int32_t want = 0 > d ? 1 : (d + m->lineSpace / 2) / m->lineSpace + 1;
+    return want > m->lines ? m->lines : want;
+}
+
 // FOLLOW, each frame the pen is down in a defence: the arrows the SOUL needs to move toward the pen (x, y, room px),
 // held as a D-pad player would hold them. The game moves it: its Keyboard events, its speed, its border.
 static inline TOUCH_INLINE void Touch_follow(TouchState* s, int32_t x, int32_t y, const TouchMenu* m, uint32_t eHeld,
                                              TouchOut* out) {
-    // A button on an axis takes that axis until the lift (the player's own arrow wins); X and Z pass through.
-    if ((eHeld & (TOUCH_KEY_LEFT | TOUCH_KEY_RIGHT)) != 0) s->locked |= 1u;
-    if ((eHeld & (TOUCH_KEY_UP | TOUCH_KEY_DOWN)) != 0) s->locked |= 2u;
+    // A button on an axis takes that axis while it holds it (the player's own arrow wins); X and Z pass through. Its
+    // last hold let go, the axis is this stroke's again (so a Circle Pad bump doesn't take the stylus's axis until
+    // the lift); the Trackpad puts its target on that axis back on the SOUL first (btDrView). Purple's line axis stays
+    // the button's until the line move under way ends, so the line it went to is the one handed back.
+    uint8_t busy = m->soul == TOUCH_SOUL_PURPLE && m->lineBusy ? s->locked & 2u : 0u;
+    s->locked = (uint8_t) (((eHeld & (TOUCH_KEY_LEFT | TOUCH_KEY_RIGHT)) != 0 ? 1u : 0u)
+                           | ((eHeld & (TOUCH_KEY_UP | TOUCH_KEY_DOWN)) != 0 ? 2u : 0u) | busy);
     if (m->soul != s->soul) {
         // The SOUL's mode changed under the pen: let go this frame; the new mode's law reads the pen from the next.
         s->soul = m->soul;
@@ -274,15 +285,13 @@ static inline TOUCH_INLINE void Touch_follow(TouchState* s, int32_t x, int32_t y
         return;
     }
     if (m->soul == TOUCH_SOUL_PURPLE) {
-        // maintainer: Muffet "splits each line into a row hitbox (the stylus row picks the line, x tracks)". x as red at the
+        // Muffet: each line is a row hitbox (the stylus row picks the line, x tracks). x as red at the
         // web's own 4 px (X doesn't slow it). y: the line nearest the pen. The game takes a line key only as a fresh
         // press while the SOUL isn't already moving, so the key is held for one frame and let go the next.
         if ((s->locked & 1u) == 0) out->hold |= Touch_axis(x * 16, m->soulX, m->soulStep / 2, TOUCH_KEY_LEFT, TOUCH_KEY_RIGHT);
         bool key = false;
         if ((s->locked & 2u) == 0 && m->lineSpace > 0 && m->lines > 0) {
-            int32_t d = y * 16 - m->line0;
-            int32_t want = 0 > d ? 1 : (d + m->lineSpace / 2) / m->lineSpace + 1;
-            if (want > m->lines) want = m->lines;
+            int32_t want = Touch_webLine(m, y);
             if (!m->lineBusy && !s->lineKey && want != m->line) {
                 out->hold |= want < m->line ? TOUCH_KEY_UP : TOUCH_KEY_DOWN;
                 key = true;
@@ -293,9 +302,9 @@ static inline TOUCH_INLINE void Touch_follow(TouchState* s, int32_t x, int32_t y
         return;
     }
     if (m->soul == TOUCH_SOUL_GREEN) {
-        // maintainer: "click and drag by quadrant (the quadrant held sets the facing)". The arrow toward the pen's side of
+        // Click and drag by quadrant (the quadrant held sets the facing). The arrow toward the pen's side of
         // the SOUL is held; the shield turns to the arrow held and keeps its facing when none is. A button arrow
-        // takes the facing until the lift.
+        // takes the facing while it is held.
         int32_t dx = x * 16 - m->soulX, dy = y * 16 - m->soulY;
         int32_t ax = 0 > dx ? -dx : dx, ay = 0 > dy ? -dy : dy;
         uint8_t axis = 0;
@@ -319,9 +328,9 @@ static inline TOUCH_INLINE void Touch_follow(TouchState* s, int32_t x, int32_t y
             if (m->soul != TOUCH_SOUL_BLUE) {
                 out->hold |= Touch_axis(y * 16, m->soulY, step / 2, TOUCH_KEY_UP, TOUCH_KEY_DOWN);
             } else if (m->soulY - y * 16 > TOUCH_BLUE_ABOVE) {
-                // maintainer: "press above the heart and it jumps (tries to jump) toward the stylus". Up held: the game
+                // A press above the heart makes it jump (or try to jump) toward the stylus. Up held: the game
                 // starts a jump only from the ground and cuts it when Up is let go, so the SOUL rises toward the
-                // pen. Never Down. One jump per stroke, none on landing (law v2): btBlue, z_battletouch.c.
+                // pen. Never Down. One jump per stroke, none on landing: btBlue, z_battletouch.c.
                 out->hold |= TOUCH_KEY_UP;
             }
         }
@@ -381,13 +390,13 @@ static inline TOUCH_INLINE void Touch_stepAt(TouchState* s, bool pen, int32_t x,
         if (m->ctx == TOUCH_CTX_MENU && !abandon) {
             Touch_menuDown(s, m, x, y, out);
         } else if (m->ctx == TOUCH_CTX_TAP && !abandon) {
-            // maintainer: "if you tap anywhere on the screen while its up, it should trigger a press": the FIGHT bar, and
+            // A tap anywhere on the screen while one of these is up triggers a press: the FIGHT bar, and
             // text that waits for Z. One press, on this frame.
             out->pulse = TOUCH_KEY_Z;
             out->used = true;
             s->mode = TOUCH_DEAD;
         } else if (m->ctx == TOUCH_CTX_DEFENCE) {
-            // maintainer: "the heart should follow the stylus centered in the middle": grabbed on the pen-down, from this
+            // The heart follows the stylus, centered on it: grabbed on the pen-down, from this
             // frame. A SOUL the stylus doesn't move (NONE) is held anyway, so a mode change to one it does starts.
             s->mode = TOUCH_FOLLOW;
             s->soul = m->soul;
@@ -418,8 +427,8 @@ static inline TOUCH_INLINE void Touch_stepAt(TouchState* s, bool pen, int32_t x,
     }
 
     if (s->mode == TOUCH_PRESS) {
-        // maintainer 11-08 (playtest1): the cursor follows the pen over the items, live (the item under the pen, its edge
-        // grown while lit); a release on one confirms it ("when we release it opens the submenu": the game's own
+        // The cursor follows the pen over the items, live (the item under the pen, its edge
+        // grown while lit); a release on one confirms it and opens the submenu (the game's own
         // Confirm reads the cursor this frame); a release anywhere else confirms nothing, and the cursor stays on the
         // last item the pen was over.
         if (up && back) {

@@ -237,8 +237,13 @@ BTN_LATE void CtrBtnprompt_setDisplay(Renderer* renderer, const CtrDisplaySettin
 }
 
 // main.c, where the options menu's edits are saved as it closes: then the prompts name the buttons of the new map.
+bool CtrGamedir_beginSettings(const char* path);
+void CtrGamedir_endSettings(const char* path);
 BTN_LATE void CtrBtnprompt_saveEdits(const CtrDisplaySettings* before, const CtrDisplaySettings* after, const char* path, CtrDisplayCaps caps) {
-    CtrArgui_saveEdits(before, after, path, caps);  // argui's settings, then the display's
+    if (CtrGamedir_beginSettings(path)) {
+        CtrArgui_saveEdits(before, after, path, caps);
+        CtrGamedir_endSettings(path);
+    }
 #if defined(ENABLE_WAD16)
     btnLabels(&after->controls);
 #endif
@@ -248,4 +253,5 @@ BTN_LATE void CtrBtnprompt_saveEdits(const CtrDisplaySettings* before, const Ctr
 // unavailable buttons removed; all original bodies and calls stay in place.
 #if defined(ENABLE_WAD16)
 __asm__(".global Errtext_title\n.set Errtext_title, btnTitle\n");
+__asm__(".global CtrBtnprompt_rowNames\n.set CtrBtnprompt_rowNames, btnRowNames\n");
 #endif

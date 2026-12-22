@@ -22,9 +22,7 @@
 // call of Colflip14_alarmValue: a plain call would add a call graph edge from VMBuiltins_setVariable to new code, which
 // reorders GCC's function output (collision.h's Colflip_callScan). The RValue goes in r0-r3 and the value comes back
 // in r0, as the AAPCS passes them, and moves to r2, where the inline conversion left it; the call clobbers what the
-// ABI lets it; and the nops pad the case to its old span, so that the rest of the function keeps its addresses
-// (VMBuiltins_setVariable keeps its size). Other targets call it plainly: their layout is not tracked.
-#define COLFLIP_ALARM_PAD "5"
+// ABI lets it. Other targets call it plainly: their layout is not tracked.
 #if defined(__arm__) && !defined(__thumb__) && defined(__3DS__)
 #define COLFLIP_ALARM_VALUE(v)                                                                                         \
     __extension__({                                                                                                    \
@@ -37,7 +35,7 @@
         register uint32_t colflipAlarmR1_ __asm__("r1") = colflipAlarmV_.w[1];                                         \
         register uint32_t colflipAlarmR2_ __asm__("r2") = colflipAlarmV_.w[2];                                         \
         register uint32_t colflipAlarmR3_ __asm__("r3") = colflipAlarmV_.w[3];                                         \
-        __asm__("bl Colflip14_alarmValue\n\tmov r2, r0\n\t.rept " COLFLIP_ALARM_PAD "\n\tnop\n\t.endr"                 \
+        __asm__("bl Colflip14_alarmValue\n\tmov r2, r0"                                                                \
                 : "+r"(colflipAlarmR0_), "+r"(colflipAlarmR1_), "+r"(colflipAlarmR2_), "+r"(colflipAlarmR3_)           \
                 :                                                                                                      \
                 : "ip", "lr", "cc", "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7");                                    \

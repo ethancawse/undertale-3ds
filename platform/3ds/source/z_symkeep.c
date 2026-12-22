@@ -1,4 +1,4 @@
-// symkeep (change auditfixe, SCOURT5-003, R193, UNDERTALE): symmetric halving's copies never move while a batch draws
+// symkeep (UNDERTALE): symmetric halving's copies never move while a batch draws
 // them.
 //
 // ctr_renderer.c keeps symmetric halving's half-width copies in one growing array (CtrRenderer.symTex, stb_ds), and

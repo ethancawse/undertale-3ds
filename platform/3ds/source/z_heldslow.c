@@ -1,4 +1,4 @@
-// heldslow (change scanout, logaudit G1 and G2, 2026-11-08; UNDERTALE only): prints the held-image and slow-frame
+// heldslow (UNDERTALE only): prints the held-image and slow-frame
 // records, every [perf] window (main.c's call of CtrPacer_logStats is pointed here by name, CMakeLists.txt), after the
 // [pace] line.
 //
@@ -26,7 +26,11 @@ void CtrHeldslow_logStats(void);
 
 static const char fmtHeld[] HS_RO =
     "[held] frame %lu stayed up %u vblanks (planned %u) from vblank %lu, %lu ms in, room %d; replaced by frame %lu, "
-    "%lu frames later, room %d%s\n";
+    "%lu frames later, room %d%s"
+#ifdef CTRPORT_PLAY_TEST_BOOT
+    " [replacement timings unavailable]"
+#endif
+    "\n";
 static const char fmtHeldMore[] HS_RO = "[held] %lu more this window, not kept\n";
 static const char strRoomChange[] HS_RO = " (room change)";
 static const char strEmpty[] HS_RO = "";
@@ -39,6 +43,29 @@ static const char fmtBottom[] HS_RO = "[pace] %lu bottom transfers let through o
 static const char strYes[] HS_RO = "yes";
 static const char strNo[] HS_RO = "no";
 
+#ifdef CTRPORT_PLAY_TEST_BOOT
+static const char fmtHeldTiming[] __attribute__((section(".rodata_held_timing"))) =
+    "[held] frame %lu stayed up %u vblanks (planned %u) from vblank %lu, %lu ms in, room %d; replaced by frame %lu, "
+    "%lu frames later, room %d%s [replacement step %u.%u ms, draw %u.%u ms, GPU %u.%u ms, present wait %u.%u ms, "
+    "bottom waited %s]\n";
+static const char strNoBottom[] __attribute__((section(".rodata_held_timing"))) = "n/a";
+
+static __attribute__((noinline, noipa, optimize("Os"), section(".text_held_timing"))) bool
+logHeldTiming(const CtrHeldRecord* r) {
+    CtrHeldTiming timing;
+    if (!CtrGpu_heldTiming(r->replacementSeq, &timing)) return false;
+    const char* bottom = timing.bottom == CTR_HELD_BOTTOM_NONE ? strNoBottom :
+                         timing.bottom == CTR_HELD_BOTTOM_WAITED ? strYes : strNo;
+    logInfo(fmtHeldTiming, (unsigned long) r->shownFrame, (unsigned) r->vblanks, (unsigned) r->planned,
+            (unsigned long) r->fromVblank, (unsigned long) r->ms, (int) r->shownRoom, (unsigned long) r->frame,
+            (unsigned long) (r->frame - r->shownFrame), (int) r->room,
+            r->room != r->shownRoom ? strRoomChange : strEmpty, timing.step / 10u, timing.step % 10u,
+            timing.draw / 10u, timing.draw % 10u, timing.gpu / 10u, timing.gpu % 10u,
+            timing.presentWait / 10u, timing.presentWait % 10u, bottom);
+    return true;
+}
+#endif
+
 HS_CODE void CtrHeldslow_logStats(void) {
     CtrPacer_logStats();
     CtrHeldRecord records[CTR_HELD_RECORDS];
@@ -46,6 +73,9 @@ HS_CODE void CtrHeldslow_logStats(void) {
     uint32_t count = CtrHeldslow_takeHeld(records, &more);
     for (uint32_t i = 0; count > i; i++) {
         const CtrHeldRecord* r = &records[i];
+#ifdef CTRPORT_PLAY_TEST_BOOT
+        if (logHeldTiming(r)) continue;
+#endif
         logInfo(fmtHeld, (unsigned long) r->shownFrame, (unsigned) r->vblanks, (unsigned) r->planned,
                 (unsigned long) r->fromVblank, (unsigned long) r->ms, (int) r->shownRoom, (unsigned long) r->frame,
                 (unsigned long) (r->frame - r->shownFrame), (int) r->room,

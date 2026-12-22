@@ -135,7 +135,7 @@ def run_cases(source=SOURCE):
         (task/'driver.c').write_text(DRIVER)
         for optimization in ('-O0', '-O2'):
             commands = [
-                [CC, optimization, '-Wall', '-Wextra', '-Werror', '-I', task, '-c', source/'platform/3ds/source/ctr_krsharp.c', '-DKrsharp_verdicts=Menulag_verdicts', '-o', task/'native.o'],
+                [CC, optimization, '-Wall', '-Wextra', '-Werror', '-I', task, '-c', source/'platform/3ds/source/ctr_krsharp.c', '-o', task/'native.o'],
                 [CC, optimization, '-Wall', '-Wextra', '-Werror', '-I', task, '-c', source/'platform/3ds/source/z_menulag.c', '-Dmalloc=MlTest_malloc', '-o', task/'helper.o'],
                 [CC, optimization, '-Wall', '-Wextra', '-Werror', '-I', task, task/'driver.c', task/'native.o', task/'helper.o', '-o', task/'test.exe'],
             ]

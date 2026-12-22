@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "decision": "Original port assets, lead 2026-10-22",
+  "decision": "Original port assets",
   "generator": "platform/3ds/assets/make_art.py",
   "generator_sha256": "e7b4a280b228cc7839a4e69b1cce87b0dbb3954448db4012c747dd1273606d17",
   "entries": [
@@ -55,10 +55,7 @@
       "sha256": "08868fcc0baeb4a31c2962ca041039f767e04aa239e7a2e6725b07436893bec8",
       "bytes": 9328,
       "glyph_rows_sha256": "18b5b8bfb01ce5c56672c567a1bbb8ba8f833dd92b32faab1706ff6275ca07e7",
-      "approved_by": "Ethan",
-      "approval_date": "2026-10-22",
-      "approval_quote": "tbh the PRESS glyph is proibably fine to include in the repo, its literally just one word, i dont think ill get into trouble.",
-      "justification": "Hand-drawn original port label, approved by Ethan on 2026-10-22 via the lead; no private font derivation. Identifiers require their separate policy.",
+      "justification": "Hand-drawn original port label; no private font derivation. Identifiers require their separate policy.",
       "evidence_sha256": [
         "c242d5c2ef6f6b4bc64d96d8fdb049e074ce3bacab522c6b2ddf85c3b344cb9b"
       ]
@@ -67,7 +64,7 @@
       "member": "platform/3ds/assets/banner-deltarune-n3ds.png",
       "sha256": "f1e4fb5a8a66fc1ac5032c2976a0674a0fedbc2954cb59e75eadfd7d3628e387",
       "bytes": 2949,
-      "justification": "Original port geometry and hand-made font from the reviewed generator; no game pixels. Unchanged since the original placeholder-art commit b2b4fda31.",
+      "justification": "Original port geometry and hand-made font from the reviewed generator; no game pixels.",
       "evidence_sha256": [
         "2f484a3839af3695b5e407bb205ef0d1dd10c06d801f0535ef995d3015b47f06"
       ]
@@ -76,7 +73,7 @@
       "member": "platform/3ds/assets/banner-deltarune-o3ds.png",
       "sha256": "660c14d8d69781bfc0626fa8608121dd7206c98d09117dc6d65e0524c232fdb9",
       "bytes": 2979,
-      "justification": "Original port geometry and hand-made font from the reviewed generator; no game pixels. Unchanged since the original placeholder-art commit b2b4fda31.",
+      "justification": "Original port geometry and hand-made font from the reviewed generator; no game pixels.",
       "evidence_sha256": [
         "2f484a3839af3695b5e407bb205ef0d1dd10c06d801f0535ef995d3015b47f06"
       ]
@@ -85,7 +82,7 @@
       "member": "platform/3ds/assets/icon-deltarune-n3ds.png",
       "sha256": "51ac353fccd42ff79806b47ab513f3de5c3f3871ddebdfd6c3e496aed3335125",
       "bytes": 723,
-      "justification": "Original port geometry and hand-made font from the reviewed generator; no game pixels. Unchanged since the original placeholder-art commit b2b4fda31.",
+      "justification": "Original port geometry and hand-made font from the reviewed generator; no game pixels.",
       "evidence_sha256": [
         "2f484a3839af3695b5e407bb205ef0d1dd10c06d801f0535ef995d3015b47f06"
       ]
@@ -94,7 +91,7 @@
       "member": "platform/3ds/assets/icon-deltarune-o3ds.png",
       "sha256": "43216eadeb46b1a13f23916abaf13766e23874b72468604290361df055e095e6",
       "bytes": 711,
-      "justification": "Original port geometry and hand-made font from the reviewed generator; no game pixels. Unchanged since the original placeholder-art commit b2b4fda31.",
+      "justification": "Original port geometry and hand-made font from the reviewed generator; no game pixels.",
       "evidence_sha256": [
         "2f484a3839af3695b5e407bb205ef0d1dd10c06d801f0535ef995d3015b47f06"
       ]

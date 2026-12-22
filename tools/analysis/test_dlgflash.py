@@ -71,6 +71,7 @@ static struct { CtrRenderer* owner; bool battle, drawing; } dlgtopLease;
 static bool dlgtopWants(const CtrRenderer* r) { return CtrScreens_onBottom && !r->bottomYielded; }
 static C3D_RenderTarget* dlgtopBorrowed(CtrRenderer* r) { return dlgtopWants(r) ? r : NULL; }
 static void dlgtopTake(CtrRenderer* r) { (void)r; }
+static bool CtrDlgtop_popupOnly(const Renderer* r, bool dialogue) { (void)r; assert(dialogue); return false; }
 static int dlgtopHolder(void) { return DLGTOP_FREE; }
 void CtrDlgtop_yield(Renderer* r, bool yield) { (void)r; (void)yield; }
 // HELPERS

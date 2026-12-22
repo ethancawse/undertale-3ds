@@ -1,0 +1,107 @@
+{
+ "format": 2,
+ "game": "undertale",
+ "scenes": [
+  {
+   "room": "*",
+   "compose": {
+    "bottom_edge": {
+     "rows": "as_is",
+     "ruling": "Declared change eeb6916e9f2b61fb"
+    },
+    "balloons": {
+     "objects": [
+      "obj_blconsm",
+      "obj_blconwdflowey",
+      "obj_blconwideslave",
+      "obj_battleblcon",
+      "obj_tblcon",
+      "obj_cosmeticblcon",
+      "obj_musblcon"
+     ],
+     "text": [
+      "obj_base_writer"
+     ],
+     "ruling": "Declared change c2c08c25b1365c0b"
+    },
+    "resolvers": [
+     {
+      "id": "UT.all.flee",
+      "objects": [
+       "obj_heart"
+      ],
+      "call": "sprite",
+      "sprite": "spr_heartgtfo",
+      "kind": "call_bounds",
+      "at": "seam",
+      "then": "next",
+      "else": "next",
+      "unknown": "arena"
+     },
+     {
+      "id": "UT.all.hud",
+      "event": "any",
+      "objects": [
+       "obj_battlecontroller",
+       "obj_hpname",
+       "obj_heart",
+       "obj_purpleheart",
+       "obj_heart_pl",
+       "obj_btparent"
+      ],
+      "kind": "call_bounds",
+      "at": "seam",
+      "then": "hud",
+      "else": "next",
+      "unknown": "hud"
+     },
+     {
+      "id": "UT.all.fader-fill",
+      "objects": [
+       "obj_battlefader"
+      ],
+      "sprite": "spr_pixblk",
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": "next"
+     },
+     {
+      "id": "UT.all.unfader-fill",
+      "objects": [
+       "obj_unfader"
+      ],
+      "sprite": "spr_pixblk",
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": "next"
+     },
+     {
+      "id": "UT.all.flasher-fill",
+      "objects": [
+       "obj_flasher"
+      ],
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": "next"
+     },
+     {
+      "id": "UT.all.writer-row",
+      "objects": [
+       "obj_base_writer"
+      ],
+      "call": "text",
+      "yield": "entry",
+      "kind": "call_bounds",
+      "at": "line",
+      "then": "arena",
+      "else": "band",
+      "unknown": "band"
+     }
+    ]
+   }
+  }
+ ]
+}

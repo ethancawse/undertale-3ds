@@ -1,4 +1,4 @@
-"""Synthetic assembly and compiler-delegation fixtures for retained RNG slots."""
+"""Synthetic assembly and compiler-delegation fixtures for the RNG entries."""
 from pathlib import Path
 import re
 import sys
@@ -19,15 +19,43 @@ def body(name):
         '.LFE_' + name + ':\n\t.cfi_endproc\n\t.size ' + symbol + ', .-' + symbol + '\n')
 
 
-ASSEMBLY = '\t.text\nunchanged_before:\n\tbx lr\n' + ''.join(body(n) for n in adapter.SLOTS) + 'unchanged_after:\n\tbx lr\n'
+ACTION_MOVE = (
+    '\t.arm\n\t.type\tbuiltin_action_move, %function\n'
+    'builtin_action_move:\n.LFB_test:\n\t.cfi_startproc\n'
+    '\t.loc 1 10 0 view -0\n\tpush\t{r4, r5, r6, r7, lr}\n'
+    '\t.cfi_def_cfa_offset 20\n\tldr\tr3, [r1, #36]\n'
+    '\t.cfi_endproc\n\t.size\tbuiltin_action_move, .-builtin_action_move\n'
+)
+PARTICLE_LOOP = (
+    '\tvldr.64\td3, .L88\n'
+    '\tvadd.f64\td7, d5, d3\n'
+    '\t.loc 1 18 4\n'
+    '\tvsub.f64\td6, d6, d5\n'
+    '\tvmla.f64\td7, d6, d4\n'
+    '\tvcvt.s32.f64\ts15, d7\n'
+    '\tvmov\tr3, s15\t@ int\n'
+    '\tusat\tr3, #8, r3\n'
+    '\torr\tr8, r8, r3, lsl r0\n'
+)
+PARTICLE_POOL = '.L88:\n\t.word\t0\n\t.word\t1071644672\n'
+ASSEMBLY = ('\t.text\nunchanged_before:\n\tbx lr\n'
+            + ''.join(body(n) for n in adapter.NUMERIC) + ACTION_MOVE
+            + ''.join(ACTION_MOVE.replace('builtin_action_move', symbol).replace('_test', '_' + symbol)
+                      for symbol in adapter.GM14_ENTRIES)
+            + ''.join(ACTION_MOVE.replace('builtin_action_move', symbol).replace('_test', '_' + symbol)
+                      .replace('\tldr\tr3, [r1, #36]', '\tbl\t' + callee)
+                      for symbol, (callee, _) in adapter.GM14_CALLS.items())
+            + ''.join(f'{symbol}:\n' + PARTICLE_LOOP * count + PARTICLE_POOL + f'\t.size {symbol}, .-{symbol}\n'
+                      for symbol, count in adapter.GM14_PARTICLE_LOOPS.items())
+            + 'unchanged_after:\n\tbx lr\n')
 
 
 class EntryTest(unittest.TestCase):
-    def test_branches_labels_words_views_and_sizes(self):
+    def test_branches_labels_and_views(self):
         text, receipt = adapter.rewrite(ASSEMBLY)
         self.assertTrue(text.startswith('\t.text\nunchanged_before:\n\tbx lr\n'))
         self.assertTrue(text.endswith('unchanged_after:\n\tbx lr\n'))
-        for name, size in adapter.SLOTS.items():
+        for name in adapter.NUMERIC:
             with self.subTest(name=name):
                 symbol = 'builtin_' + name
                 slot = text.split(symbol + ':\n', 1)[1].split('\t.size ' + symbol, 1)[0]
@@ -35,21 +63,59 @@ class EntryTest(unittest.TestCase):
                 self.assertEqual(re.findall(r'(?m)^\s*b\s+(\S+)', slot), ['RNGExact_' + name])
                 self.assertEqual(re.findall(r'(?m)^(\.L\w+):', slot), ['.LFB_' + name, '.Lpool_' + name, '.LFE_' + name])
                 self.assertIn('.set .LVU_' + name + ', 0\n', slot)
-                self.assertIn('\t.word .LC_' + name + '\n\t.word external_' + name + '\n', slot)
-                self.assertIn('\t.space %d-(.-%s), 0\n' % (size, symbol), slot)
+                self.assertNotRegex(slot, r'\.(?:word|space)\b')
                 self.assertNotIn('.cfi_', slot)
                 self.assertNotIn('mov r0', slot)
-                self.assertEqual(receipt[symbol]['bytes'], size)
-                self.assertEqual(receipt[symbol]['retained_words'], 2)
+                self.assertEqual(receipt[symbol]['bytes'], 4)
 
     def test_deterministic(self):
         self.assertEqual(adapter.rewrite(ASSEMBLY), adapter.rewrite(ASSEMBLY))
 
+    def test_round_call_redirect_is_scoped_and_requires_one_call(self):
+        for symbol, (callee, target) in adapter.GM14_CALLS.items():
+            with self.subTest(symbol=symbol):
+                original = ASSEMBLY + '\tbl\t' + callee + '\n'
+                patched, receipt = adapter.redirect_arm_call(original, symbol, callee, target)
+                self.assertEqual(patched, original.replace('\tbl\t' + callee + '\n',
+                                                           '\tbl\t' + target + '\n', 1))
+                self.assertEqual(receipt['bytes'], 4)
+                with self.assertRaisesRegex(AssertionError, 'expected one call'):
+                    adapter.redirect_arm_call(original.replace('\tbl\t' + callee + '\n', ''), symbol, callee, target)
+
+    def test_undertale_action_move_redirect_changes_one_instruction(self):
+        canonical, _ = adapter.rewrite(ASSEMBLY)
+        redirected, receipt = adapter.rewrite(ASSEMBLY, undertale=True)
+        self.assertEqual(redirected, canonical.replace(
+            '\tpush\t{r4, r5, r6, r7, lr}', '\tb RNGExact_action_move', 1))
+        self.assertEqual(receipt['builtin_action_move']['bytes'], 4)
+        for bad_entry in (ACTION_MOVE.replace('.arm', '.thumb'), ACTION_MOVE.replace('push', 'pop')):
+            with self.subTest(entry=bad_entry), self.assertRaisesRegex(AssertionError, 'one ARM push'):
+                adapter.rewrite(ASSEMBLY.replace(ACTION_MOVE, bad_entry), undertale=True)
+
+    def test_draw_healthbar_entry_accepts_macro_body_debug_file(self):
+        entry = ACTION_MOVE.replace('builtin_action_move', 'builtin_draw_healthbar').replace(
+            '\t.loc 1 10 0', '\t.file 19 "./engine/src/draw_healthbar_body.inc"\n\t.loc 19 1 83')
+        patched, receipt = adapter.redirect_arm_entry(entry, 'builtin_draw_healthbar', 'Gm14_drawHealthbar')
+        self.assertEqual(patched, entry.replace('\tpush\t{r4, r5, r6, r7, lr}', '\tb Gm14_drawHealthbar'))
+        self.assertEqual(receipt['bytes'], 4)
+        with self.assertRaisesRegex(AssertionError, 'one ARM push'):
+            adapter.redirect_arm_entry(entry.replace('\t.file', '\t.word'),
+                                       'builtin_draw_healthbar', 'Gm14_drawHealthbar')
+
     def test_missing_or_duplicate_symbol(self):
-        for name in adapter.SLOTS:
+        for name in adapter.NUMERIC:
             for text in (ASSEMBLY.replace(body(name), ''), ASSEMBLY + body(name)):
                 with self.subTest(name=name), self.assertRaisesRegex(AssertionError, 'missing/duplicate'):
                     adapter.rewrite(text)
+
+    def test_particle_rounding_changes_two_instructions_and_checks_the_loop(self):
+        source = 'particle:\n' + PARTICLE_LOOP + PARTICLE_POOL + '\t.size particle, .-particle\n'
+        expected = source.replace('vadd.f64\td7, d5, d3', 'vmov.f64\td7, d5').replace('vcvt.s32', 'vcvtr.s32')
+        self.assertEqual(adapter.round_particle_channels(source, 'particle', 1), (expected, {'loops': 1, 'bytes': 8}))
+        for changed in (source.replace('vmla.f64\td7', 'vmla.f64\td4'), source.replace('usat', 'ssat'),
+                        source.replace('1071644672', '1072693248')):
+            with self.subTest(changed=changed), self.assertRaises(AssertionError):
+                adapter.round_particle_channels(changed, 'particle', 1)
 
     def test_nested_section(self):
         for directive in ('.section .text.other', '.pushsection .rodata'):
@@ -92,12 +158,10 @@ class EntryTest(unittest.TestCase):
             return write_text(path, data, encoding=encoding, errors=errors)
         scratch = Path(__file__).resolve().parents[2] / 'scratch'
         scratch.mkdir(exist_ok=True)
-        # (game, delegate): UT with colexact; DR alone; DR with auditfixg's DR pool adapter (sonrev3 R227-1).
-        for game, delegate in (('16', ['/tools/colexact_compile.py']), ('17', ['cache']),
-                               ('17', ['cache', '/tools/colexact_compile.py'])):
+        delegate = ['cache']
+        for game in ('16', '17'):
             with self.subTest(game=game, delegate=delegate), tempfile.TemporaryDirectory(dir=scratch) as tmp:
                 obj = Path(tmp) / 'vm.o'
-                pool = any(a.endswith('/colexact_compile.py') for a in delegate)
                 command = ['gcc', '-c', '/engine/src/vm_builtins.c', '-o', str(obj),
                     '-DENABLE_WAD' + game, '-DCTRPORT_LAYERFIX_RELEASE_LAYOUT',
                     '-MMD', '-MP', '-MF', 'dep.d', '-MT', 'target', '-MQ', 'quoted']
@@ -105,15 +169,25 @@ class EntryTest(unittest.TestCase):
                 def run(args):
                     calls.append(args)
                     if len(calls) == 1:
-                        # The pool adapter asserts a -c compile; the plain DR path asks for -S.
-                        self.assertEqual(('-c' in args, '-S' in args), (pool, not pool))
+                        self.assertNotIn('-c', args)
+                        self.assertIn('-S', args)
                         self.assertEqual(args[:len(delegate)], delegate)
-                        name = 'colexact1.s' if pool else 'rng0.s'
-                        (obj.parent / name).write_text(ASSEMBLY, encoding='utf-8')
+                        (obj.parent / 'rng0.s').write_text(ASSEMBLY, encoding='utf-8')
                     return 0
                 with mock.patch.object(adapter, 'run', side_effect=run), mock.patch.object(Path, 'write_text', old_write_text):
                     self.assertEqual(adapter.main(delegate + [adapter.MARKER] + command), 0)
-                self.assertEqual((obj.parent / 'rng1.s').read_bytes(), adapter.rewrite(ASSEMBLY)[0].encode('utf-8'))
+                expected, _ = adapter.rewrite(ASSEMBLY, undertale=True) if game == '16' else (ASSEMBLY, {})
+                if game == '16':
+                    for symbol, target in adapter.GM14_ENTRIES.items():
+                        expected, receipt = adapter.redirect_arm_entry(expected, symbol, target)
+                        self.assertEqual(receipt['bytes'], 4)
+                    for symbol, (callee, target) in adapter.GM14_CALLS.items():
+                        expected, receipt = adapter.redirect_arm_call(expected, symbol, callee, target)
+                        self.assertEqual(receipt['bytes'], 4)
+                    for symbol, count in adapter.GM14_PARTICLE_LOOPS.items():
+                        expected, receipt = adapter.round_particle_channels(expected, symbol, count)
+                        self.assertEqual(receipt['bytes'], 8 * count)
+                self.assertEqual((obj.parent / 'rng1.s').read_bytes(), expected.encode('utf-8'))
                 self.assertEqual(len(calls), 2)
                 self.assertEqual(calls[-1][-6:], ['-x', 'assembler', '-c', str(obj.parent / 'rng1.s'), '-o', str(obj)])
                 for flag in ('-MMD', '-MP', '-MF', '-MT', '-MQ'):

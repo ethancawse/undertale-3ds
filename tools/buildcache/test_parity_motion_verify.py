@@ -37,9 +37,9 @@ class ReceiptTests(unittest.TestCase):
         return patch.object(gate, 'Elf', FakeElf)
 
     def test_current_receipt_and_identical_linked_body_pass(self):
-        with self.mock_elf(), patch.object(gate, 'prove_motion', return_value={'slot_bytes':248}) as proof:
+        with self.mock_elf(), patch.object(gate, 'prove_motion', return_value={'body_bytes':248}) as proof:
             result = gate.verify(self.elf, self.root)
-        self.assertEqual(result['slot_bytes'], 248)
+        self.assertEqual(result['body_bytes'], 248)
         proof.assert_called_once()
 
     def test_missing_receipt_fails(self):

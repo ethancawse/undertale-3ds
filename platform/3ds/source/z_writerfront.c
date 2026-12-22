@@ -1,13 +1,13 @@
-// writerfront (freebies, UNDERTALE Old 3DS only): the dialogue writer's Draw (the base writer object's Draw 0,
-// every text box's typed text) run as hand code for the strings it can run exactly, with the generated function as
-// the fallback for everything else. Late code and constants only (platform/3ds/late_reserve.ld): no table row, nothing
-// that existed moves.
+// HANDPORT: hand-written game logic
+// writerfront (UNDERTALE Old 3DS only): draws supported strings in the base writer's Draw event and falls back to the
+// generated function for other strings. Uses the existing dispatch table and reserves space for code and constants
+// in platform/3ds/late_reserve.ld.
 //
 // Why: the writer's Draw walks its string from the first character to stringpos every frame. Per character the
 // generated function calls string_char_at (a new string each time), compares it with some forty one-letter strings
 // (the escapes and the kerning tables) and looks up a dozen instance variables, about 2,900 ARM instructions a glyph
 // over 36 KiB of code lines: on the Old 3DS's 16 KiB instruction cache, 72-86% of a writer's time is fetch stalls
-// (freebies round 3: nx_lem's 12 writers 1.5-2.1 ms each, one Toriel box 6-8 ms).
+// (nx_lem's 12 writers 1.5-2.1 ms each, one dialogue box 6-8 ms).
 //
 // What: the bytecode's steps, in its order, for one character at a time. The writer starts at its first position and
 // walks the string up to the typed position. A caret before anything but 0 is skipped. A backslash escape sets the
@@ -92,6 +92,7 @@
 #include <citro3d.h>
 
 #include "ctr_wrap_chain.h"
+#include "ctr_perfsignals.h"
 #include "renderer.h"
 #define WF_CODE __attribute__((noinline, section(".text.writerfront_late")))
 // The once-per-data.win check, at late text's end (letterdraw), so this file's slot keeps its size (below)
@@ -171,12 +172,8 @@ static int32_t wfId[V_N + G_N + F_N] WF_BSS; // varIDs (self, then global), then
 static WfFn wfGen WF_BSS;         // the generated function: the fallback
 static bool wfLogged WF_BSS;
 // Whether draw_set_color, draw_set_font and draw_text_transformed in the call cache are the registered builtins
-// (wfEmit). In the UNDERTALE Old build it is defined at the end of the file, after this file's other bss.
-#if defined(__3DS__) && !defined(CTRPORT_WRITERFRONT_COUNT) && !defined(CTRPORT_WRITERFRONT_FALLBACK)
-extern bool wfDirect;
-#else
+// (wfEmit).
 static bool wfDirect WF_BSS;
-#endif
 #if defined(CTRPORT_WRITERFRONT_HARNESS)
 int wfHarnessForceGen; // desktop harness: 1 runs the generated function after the checks
 int wfHarnessTook;     // whether the last Draw's checks took the front
@@ -539,6 +536,10 @@ static WF_CODE void wfRunDraw(VMContext* ctx, RValue** sv, RValue** gv, const ch
     if (run.n > 0) wfEmit(ctx, sv, &run);
 }
 
+#if defined(__3DS__)
+RValue wfDeclineCall(VMContext* ctx, WfFn generated) __asm__("wfDecline");
+#endif
+
 static WF_CODE RValue wfDraw(VMContext* ctx) {
     Instance* self = (Instance*) ctx->currentInstance;
     Instance* glob = (Instance*) ctx->globalScopeInstance;
@@ -628,10 +629,66 @@ static WF_CODE RValue wfDraw(VMContext* ctx) {
         }
     }
 #endif
+#if defined(__3DS__)
+    if (!ok) return wfDeclineCall(ctx, wfGen);
+#else
     if (!ok) return wfGen(ctx);
+#endif
     wfRunDraw(ctx, sv, gv, s, len, &vw);
     return aotx_scriptFallthroughReturnValue(ctx);
 }
+
+#if defined(__3DS__)
+// Replay only the setup checks on the decline path. The text walk leaves ctx and its variables unchanged.
+extern const int32_t wfDeclineIds[] __asm__("wfId");
+extern const int32_t wfDeclineCode __asm__("wfCode");
+static __attribute__((section(".text_perfsignals"), noinline, flatten))
+CtrWriterDecline wfDeclineReason(VMContext* ctx) {
+#if defined(CTRPORT_WRITERFRONT_FALLBACK)
+    (void) ctx;
+    return CtrWriterForced;
+#else
+    Instance* self = (Instance*) ctx->currentInstance;
+    Instance* glob = (Instance*) ctx->globalScopeInstance;
+    Runner* runner = ctx->runner;
+    if (self == nullptr || glob == nullptr || runner == nullptr) return CtrWriterContext;
+    RValue* slots[V_N + G_N];
+    for (int k = 0; V_N + G_N > k; k++) {
+        RValue* v = IntRValueHashMap_findSlot(k >= V_N ? &glob->selfVars : &self->selfVars, wfDeclineIds[k]);
+        if (v == nullptr) {
+            if (k < V_N + G_FACEEMOTION) return CtrWriterVariable;
+        } else if ((k != V_ORIG && k != V_HALT && (k < V_N || k == V_N + G_TYPER) && !vmIsPlainNumber(v->type))
+                   || (k != V_ORIG && k != V_N + G_LANGUAGE && v->ownsReference)) {
+            return CtrWriterVariable;
+        }
+        slots[k] = v;
+    }
+    const RValue* original = slots[V_ORIG];
+    if (original->type != RVALUE_STRING || original->string == nullptr) return CtrWriterString;
+    const RValue* vtext = slots[V_VTEXT];
+    if (vtext->type == RVALUE_INT32 ? vtext->int32 > 0 : vtext->real > (GMLReal) 0.5) return CtrWriterVtext;
+    const RValue* language = slots[V_N + G_LANGUAGE];
+    if (language->type != RVALUE_STRING || language->string == nullptr || strcmp(language->string, "en") != 0) {
+        return CtrWriterLanguage;
+    }
+    if (Runner_getCameraForView(runner, runner->viewCurrent) == nullptr) return CtrWriterCamera;
+    for (int32_t len = 0; original->string[len] != '\0'; ++len) {
+        if ((uint8_t) original->string[len] >= 128u) return CtrWriterNonAscii;
+        if (len >= (1 << 20)) return CtrWriterLength;
+    }
+    return CtrWriterText;
+#endif
+}
+
+static __attribute__((used, section(".text_perfsignals"), noinline))
+RValue wfDecline(VMContext* ctx, WfFn generated) {
+    CtrPerfWindowCount* reason = &CtrPerf_writerDeclines.reason[wfDeclineReason(ctx)];
+    if (reason->count == reason->reported) reason->firstFrame = ctx->runner ? ctx->runner->frameCount : -1;
+    ++reason->count;
+    CtrPerf_writerDeclines.code = wfDeclineCode;
+    return generated(ctx);
+}
+#endif
 
 // The lookups, once per data.win: 0 when all match, else the step that didn't (for the log).
 static WF_COLD int32_t wfCheck(DataWin* dw) {
@@ -758,40 +815,98 @@ WF_CODE void CTR_PREFETCHROOM_WRITERFRONT(Renderer* renderer) {
     CTR_PREFETCHROOM_AFTER_WRITERFRONT(renderer);
 }
 
-#if !defined(CTRPORT_WRITERFRONT_COUNT) && !defined(CTRPORT_WRITERFRONT_FALLBACK)
-// The slot filler (letterdraw): with wfCheck and wfSetDir at late text's end, this file's code above is WF_SLOT_FILL + WF_SLOT_FILL_D4
-// bytes shorter than writerfront's slot was before the record-then-draw change (0x1898 B, UNDERTALE Old); the filler keeps
-// the slot at that size, so VM_aotSwapFront and every later late input keep their addresses (check_layout.py). Never
-// run. The constants get 4 B the same way (GCC now places wfK first, which saves 4 B of alignment padding). Both
-// fillers and wfDirect go in subsection 1 of their section, which the assembler puts after all of GCC's output
-// (subsection 0; top-level asm is emitted first): the text filler ends the slot, so the code starts where it did, and
-// wfDirect takes the alignment padding after wfLogged, where a C definition would be placed first and move the rest.
-// The writerfront-count and writerfront-fallback test builds compile other code and define wfDirect in C.
-// D4 (wfSetDir at late text's end) made the code above 8 B shorter again: wfSlotFill keeps its 148 B and size (an
-// object's size never changes, check_layout.py), and wfSlotFillD4 after it takes the 8 B, so the slot ends where it did.
-#define WF_SLOT_FILL 148
-#define WF_SLOT_FILL_D4 8
-static const uint8_t wfRoFill[4] __attribute__((used, aligned(4), section(".rodata.writerfront_in_text"))) = {0};
-#define WF_STR2(x) #x
-#define WF_STR(x) WF_STR2(x)
-__asm__(".pushsection .text.writerfront_late,1,\"ax\",%progbits\n"
-        "\t.balign 4\n"
-        "wfSlotFill:\n"
-        "\t.space " WF_STR(WF_SLOT_FILL) "\n"
-        "\t.type wfSlotFill, %object\n"
-        "\t.size wfSlotFill, " WF_STR(WF_SLOT_FILL) "\n"
-        "wfSlotFillD4:\n"
-        "\t.space " WF_STR(WF_SLOT_FILL_D4) "\n"
-        "\t.type wfSlotFillD4, %object\n"
-        "\t.size wfSlotFillD4, " WF_STR(WF_SLOT_FILL_D4) "\n"
-        "\t.popsection\n"
-        ".pushsection .bss.writerfront_late,1,\"aw\",%nobits\n"
-        "wfDirect:\n"
-        "\t.space 1\n"
-        "\t.type wfDirect, %object\n"
-        "\t.size wfDirect, 1\n"
-        "\t.popsection\n");
 #endif
+
+#ifdef CTRPORT_TEXTSHIP
+#include "ctr_smooth_writer.h"
+
+static __attribute__((noinline, section(".text_textship"))) bool wfSmooth(Renderer* renderer, const WfRun* run) {
+    CtrSmoothWriterLetter letters[CTR_SMOOTH_WRITER_LIMIT];
+    _Static_assert(WF_RECS <= CTR_SMOOTH_WRITER_LIMIT);
+    const WfRec* first = &run->rec[0];
+    for (int32_t i = 0; run->n > i; i++) {
+        const WfRec* rec = &run->rec[i];
+        if (rec->letter == '#' || rec->font != first->font || rec->colour != first->colour ||
+            rec->at[2] != first->at[2] || rec->at[3] != first->at[3]) return CtrSmoothWriter_declineMixedRun(renderer);
+        letters[i] = (CtrSmoothWriterLetter) {rec->at[0], rec->at[1], (uint8_t) rec->letter};
+    }
+    if (!CtrSmoothWriter_draw(renderer, first->font, first->colour, first->at[2], first->at[3], letters, run->n))
+        return false;
+    renderer->drawFont = first->font;
+    renderer->drawColor = first->colour;
+    return true;
+}
+
+// The Old writer compiler retargets the two existing wfEmit calls to this entry.
+__attribute__((noinline, section(".text_textship")))
+void CtrSmoothWriter_emit(VMContext* ctx, RValue** sv, WfRun* run) {
+    extern __typeof__(wfEmit) originalEmit __asm__("wfEmit");
+    if (wfDirect && wfSmooth(ctx->runner->renderer, run)) run->n = 0;
+    else originalEmit(ctx, sv, run);
+}
+
+// Native-M's checked escape dispatch also handles a single terminal choice. The
+// binder and adapter call these two entries from the retained writer listing.
+static __attribute__((noinline)) bool wcPin(DataWin* dw, uint32_t index, uint32_t length, uint32_t expected) {
+    if (index >= dw->code.count) return false;
+    CodeEntry* code = &dw->code.entries[index];
+    if (code->offset != 0 || code->length != length) return false;
+    const uint8_t* bytes = DataWin_codeBytes(dw, code);
+    if (bytes == nullptr) return false;
+    uint32_t hash = 0x811c9dc5u;
+    for (uint32_t i = 0; i < length; i++) hash = (hash ^ bytes[i]) * 0x01000193u;
+    return hash == expected;
+}
+
+static __attribute__((used, noipa)) int32_t Mexdlg_choiceCheck(DataWin* dw) {
+    int32_t status = wfCheck(dw);
+    if (status != 0) return status;
+    // Like the other bind pins, a mismatch disables the front for this data.win.
+    return wcPin(dw, 3182, 228, 0x9edc0eddu) && wcPin(dw, 3195, 132, 0x184e5f94u)
+           && wcPin(dw, 3186, 376, 0x7f27f2d3u) ? 0 : 13;
+}
+
+static __attribute__((noinline)) int32_t wcEvent(Runner* r, int32_t object, int32_t type, int32_t subtype) {
+    int32_t slot = EventSlotMap_lookup(&r->eventSlotMap, type, subtype);
+    return ResolvedEventTable_lookup(&r->eventTable, object, slot, nullptr);
+}
+
+static __attribute__((used, noipa)) bool Mexdlg_choice(VMContext* ctx, RValue** sv, WfRun* run,
+                                                      int32_t n, const char** text, int32_t* length) {
+    // n is the one-based C position. A trailing space is a real glyph: the
+    // walk still advances and processes it under the original reveal bound.
+    int32_t len = *length;
+    if (n != len && !(n + 1 == len && (*text)[n] == ' ')) return false;
+    Runner* r = ctx->runner;
+    DataWin* dw = ctx->dataWin;
+    Instance* self = ctx->currentInstance;
+    // Only 787 has the audited battle override. It writes a subset of 3182's
+    // slots and creates the same object. Do not generalize to its descendants.
+    int32_t user = self->objectIndex == 787 ? 3195 : 3182;
+    if (wcEvent(r, self->objectIndex, EVENT_OTHER, OTHER_USER0 + 1) != user ||
+        wcEvent(r, 785, EVENT_CREATE, 0) != 3186 || wcEvent(r, 785, EVENT_PRECREATE, 0) != -1) return false;
+    // The pinned Draw calls event_user at 0x033c. wfCheck verifies its FUNC binding.
+    if (20 >= ctx->funcCallCacheCount || 20 >= dw->func.functionCount) return false;
+    BuiltinFunc event = (BuiltinFunc)ctx->funcCallCache[20].builtin;
+    if (event == nullptr || event != VM_findBuiltin(ctx, dw->func.functions[20].name)) return false;
+    if (run != nullptr) {
+        if (run->n != 0) CtrSmoothWriter_emit(ctx, sv, run);
+        run->n = 0;
+        run->memo = false;
+        RValue arg = {.int32 = 1, .type = RVALUE_INT32, .gmlStackType = GML_TYPE_VARIABLE};
+        (void)event(ctx, &arg, 1);
+        // User 1 writes halt and may grow the instance map. Neither pinned
+        // callback deletes the writer or rewrites its string. Reacquire both
+        // the slots and the string before the next iteration nonetheless.
+        for (int k = 0; k < V_N + G_N; k++) {
+            Instance* scope = k < V_N ? ctx->currentInstance : ctx->globalScopeInstance;
+            sv[k] = IntRValueHashMap_findSlot(&scope->selfVars, wfId[k]);
+        }
+        *text = sv[V_ORIG]->string;
+        *length = (int32_t)strlen(*text);
+    }
+    return true;
+}
 #endif
 
 #endif

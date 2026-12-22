@@ -1,8 +1,10 @@
-"""Route only final port-menu memcpy relocations; no allocated object bytes change.
+"""Route qualified port-menu and save-barrier branches in the compiled objects.
 
 Keep all normal compiler/layout launchers, then append an undefined helper symbol
 and retarget the qualified function's one branch relocation. Other memcpy callers,
 including preview composition and diagnostic captures, keep their original edges.
+The save route instead uses three defined helpers and retains the source call graph
+that GCC uses to order the filesystem's sections.
 """
 import hashlib
 import json
@@ -16,6 +18,22 @@ TARGET = 'CtrPortmenu_copy'
 # Dev's Options path paints its thicker border before the final memcpy. Route
 # that final copy, preserving both optCopyShown and the complete border painter.
 CALLERS = {'z_menuborder.c': 'CtrMenuborder_copy', 'z_scanout.c': 'CtrScanout_noticeScan'}
+SAVE_SOURCE = 'ctr_file_system.c'
+SAVE_CALL = 'CtrFileSystem_flush'
+SAVE_ROUTES = {
+    # Keep deletion and alias resolution on the original drain. They are
+    # not open, rename or directory samples. queueSave can tail-call it.
+    'ctrDeleteFile': None,
+    'queueSave': None,
+    'readQueued': None,
+    'ctrFileExists': None,
+    'ctrBinaryOpen': 'CtrPerf_flushSaveOpen',
+    'ctrRenameFile': 'CtrPerf_flushSaveRename',
+    'ctrDirectoryExists': 'CtrPerf_flushSaveDir',
+    'ctrCreateDirectory': 'CtrPerf_flushSaveDir',
+    'ctrDeleteDirectory': 'CtrPerf_flushSaveDir',
+    'ctrListDirectory': 'CtrPerf_flushSaveDir',
+}
 
 
 def inventory(data):
@@ -89,18 +107,61 @@ def rewrite(data, caller):
                             after_sha256=hashlib.sha256(out).hexdigest())
 
 
+def route_save_barriers(data):
+    _, sections, _, _, syms, pool, allocated, edges = inventory(data)
+    names = [pool[s[0]:].split(b'\0', 1)[0].decode() for s in syms]
+    targets = {}
+    for name in set(SAVE_ROUTES.values()) - {None}:
+        indices = [i for i, symbol_name in enumerate(names) if symbol_name == name]
+        assert len(indices) == 1, ('save barrier helper inventory', name, indices)
+        index, = indices
+        symbol = syms[index]
+        assert symbol[3] == 0x12 and symbol[5] and symbol[1] % 4 == 0, ('save barrier helper ABI', name, symbol)
+        targets[name] = index
+
+    out = bytearray(data)
+    expected = list(edges)
+    counts = {caller: 0 for caller, target in SAVE_ROUTES.items() if target is not None}
+    for i, edge in enumerate(edges):
+        if edge[4] != SAVE_CALL:
+            continue
+        assert len(edge[6]) == 1, ('ambiguous save barrier caller', edge)
+        caller, = edge[6]
+        assert caller in SAVE_ROUTES, ('unexpected save barrier caller', edge)
+        target = SAVE_ROUTES[caller]
+        if target is None:
+            continue
+        instruction, = struct.unpack_from('<I', data, sections[edge[1]][4] + edge[2])
+        assert edge[3] == 28 and edge[5] and instruction == 0xebfffffe, ('invalid save barrier branch', edge)
+        index = targets[target]
+        struct.pack_into('<I', out, edge[0] + 4, (index << 8) | edge[3])
+        expected[i] = (*edge[:4], target, syms[index][5], edge[6])
+        counts[caller] += 1
+
+    assert all(counts.values()), ('missing save barrier call', counts)
+    final = inventory(out)
+    assert final[6] == allocated and final[4] == syms, 'save barrier changed allocated bytes or symbols'
+    assert final[7] == expected, 'save barrier changed an unrelated relocation'
+    return bytes(out), counts
+
+
 def main(args):
     split = args.index(MARKER)
     delegate, command = [a for a in args[:split] if a], args[split+1:]
-    status = subprocess.run(delegate+command, stdin=subprocess.DEVNULL, timeout=1800).returncode
+    status = subprocess.run(delegate+command, stdin=subprocess.DEVNULL, timeout=14400).returncode
     if status or '-c' not in command or '-DENABLE_WAD16' not in command or '-DENABLE_WAD17' in command:
         return status
-    sources = [a for a in command if a.replace('\\', '/').rsplit('/', 1)[-1] in CALLERS]
+    sources = [a for a in command if a.replace('\\', '/').rsplit('/', 1)[-1] in (*CALLERS, SAVE_SOURCE)]
     if not sources:
         return status
     assert len(sources) == 1 and command.count('-o') == 1
     output = Path(command[command.index('-o')+1])
     source = sources[0].replace('\\', '/').rsplit('/', 1)[-1]
+    if source == SAVE_SOURCE:
+        patched, counts = route_save_barriers(output.read_bytes())
+        output.write_bytes(patched)
+        print('Save barrier branches: ' + json.dumps(counts), flush=True)
+        return 0
     patched, receipt = rewrite(output.read_bytes(), CALLERS[source])
     output.write_bytes(patched)
     output.with_suffix('.portmenu.json').write_text(json.dumps(receipt, indent=2)+'\n', encoding='utf-8')

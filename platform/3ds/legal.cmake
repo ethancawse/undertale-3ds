@@ -1,7 +1,7 @@
 # Full source texts plus prewrapped pages stay in RomFS, outside the ELF.
 set(CTRPORT_PYTHON_EXECUTABLE "" CACHE FILEPATH "Host Python selected by build.sh/the builder")
 if(NOT CTRPORT_PYTHON_EXECUTABLE)
-    find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+    find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
     set(CTRPORT_PYTHON_EXECUTABLE "${Python3_EXECUTABLE}")
 endif()
 set(CTRPORT_ROMFS_DIR "${CMAKE_CURRENT_BINARY_DIR}/romfs")

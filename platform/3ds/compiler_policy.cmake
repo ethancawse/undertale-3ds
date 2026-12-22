@@ -5,9 +5,16 @@ function(release_compiler_policy contract_file)
     foreach(key id version target)
         string(JSON tested_${key} GET "${contract}" tested_compiler "${key}")
     endforeach()
+    # A loaded build machine can take minutes to start a process; a probe that ran out of time says nothing about the
+    # compiler, so it refuses instead of silently turning the layout pins off (other build steps can time out
+    # under the same load).
     execute_process(COMMAND "${CMAKE_C_COMPILER}" -dumpmachine
                     RESULT_VARIABLE target_result OUTPUT_VARIABLE actual_target
-                    OUTPUT_STRIP_TRAILING_WHITESPACE TIMEOUT 10 ERROR_QUIET)
+                    OUTPUT_STRIP_TRAILING_WHITESPACE TIMEOUT 600 ERROR_QUIET)
+    if(target_result MATCHES "[Tt]ime")
+        message(FATAL_ERROR "Could not check the compiler: '${CMAKE_C_COMPILER} -dumpmachine' did not answer in 600 s "
+                            "(${target_result}). Build again when the machine is less busy.")
+    endif()
     set(enabled OFF)
     if(CMAKE_C_COMPILER_ID STREQUAL tested_id AND CMAKE_C_COMPILER_VERSION VERSION_EQUAL tested_version
        AND target_result EQUAL 0 AND actual_target STREQUAL tested_target)

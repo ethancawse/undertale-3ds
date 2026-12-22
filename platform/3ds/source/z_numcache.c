@@ -1,8 +1,8 @@
-// numcache (change loadclass, 11-08; both games): a thread's number-cache walk takes newlib's real list count, and on
+// numcache (both games): a thread's number-cache walk takes newlib's real list count, and on
 // UNDERTALE Old 3DS the audio arena's calloc zeroes its whole block. Late code only, in a file of its own so that the
 // two files that call it (ctr_memory.c, ctr_audio_system.c) change only their calls' targets.
 //
-// The fault (the loadclass proof rows on the o2ds, 11-08: a data abort on the audio loader as the app exited). newlib's
+// The fault (on the Old 2DS: a data abort on the audio loader as the app exited). newlib's
 // number-conversion lists are _Kmax + 1 pointers (sys/reent.h; its Balloc callocs exactly that many), but
 // CtrMemory_releaseNumberCaches, which every thread runs as it ends, walked as many lists as the block's usable size
 // holds. The audio arena hands out a whole free block when the rest is too small to split, so an audio thread's lists

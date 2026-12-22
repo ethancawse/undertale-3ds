@@ -44,6 +44,7 @@ void CtrLab_runThread(void (*entry)(void*), void* arg);
 // What a normal exit after this means, for the lab host's screen and its next app ("exit" unless set: "error" after
 // an error screen, ...). A string literal.
 void CtrLab_setExitNote(const char* note);
+void CtrLab_holdErrorScreen(void);
 // The app has started its own exit: hang detection stops, and if the process is still there this long afterwards
 // it leaves as for a hang.
 void CtrLab_exiting(int seconds);

@@ -1,11 +1,11 @@
-// gofps (change hiscase, 11-15; UNDERTALE only): the FPS counter stays on its own screen when the game moves back up.
+// gofps (UNDERTALE only): the FPS counter stays on its own screen when the game moves back up.
 //
-// maintainer's o3DS, Split, counter on Top: after a game over the counter flashed on the bottom screen for a moment and went
+// Old 3DS, Split, counter on Top: after a game over the counter flashed on the bottom screen for a moment and went
 // back. With the game below, the stats and log consoles and the menu's page are the top screen's single RGB565 buffer
 // (main.c's CtrScreens_moveConsoles(true)), and the counter paints its digits into that same buffer
 // (ctr_argui.c's flush wrapper, arguiPaintScreen). The move back up copies the menu's page to the bottom screen
 // (moveConsoles(false), through CtrLayout_restoreMenu18), the counter's digits with it, so the bottom showed them until
-// something drew over that cell (Azahar gofps-split-o3ds/n3ds: frame 925, the frame after the move).
+// something drew over that cell (seen in Azahar on the frame after the move).
 //
 // After that copy, the counter's own rectangle on the top page (fps75Rect[GFX_TOP], ctr_optmenu.c; empty unless its
 // last paint there was the RGB565 one) is cleared in the copy to black, what the page holds there with the counter off:
@@ -15,10 +15,10 @@
 // top's buffer on screen, the one the counter's RGB565 paint writes (gfxGetFramebuffer with the top single buffered;
 // neither move swaps the top before this copy). With Options open on top the source is the menu's composed spare
 // (ctr_optmenu.c's optPlace: the top's other buffer, 40 columns in), which the counter never paints and whose every
-// pixel is copied as it is (c26rev6 GOFPS-1). CtrPacer_shownFramebuffer leaves the top double buffered, as the move
+// pixel is copied as it is. CtrPacer_shownFramebuffer leaves the top double buffered, as the move
 // makes it next anyway (scanoutMove's own call already has; screensMoveGame's screensShowCarried right after).
-// The game's carried frame (ctr_renderer.c's screensCarry) is untouched: parked until a capture shows stale digits
-// after a carry (lead 11-15).
+// The game's carried frame (ctr_renderer.c's screensCarry) is untouched: any stale digits after a carry are
+// not handled here.
 // Code last in late text (late_reserve.ld).
 #if defined(ENABLE_WAD16) || defined(GOFPS_HOST)
 #ifndef GOFPS_HOST

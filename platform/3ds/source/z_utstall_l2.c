@@ -1,13 +1,13 @@
-// freewins L2 (round 4, UNDERTALE): z_utstall.c's usWholeMakeRoom eviction, late code last in merge order.
+// z_utstall_l2 (UNDERTALE): z_utstall.c's usWholeMakeRoom eviction, late code placed last.
 // Tiles not drawn in the old room's last frame go, least recently used first, until the room's missing tiles fit below
 // the texture budget less the headroom AND in linear memory above its floor with 512 KB to spare. The budget assumes
 // the other linear users' share; where they hold more (Flowey's room: the sound-effect cache and the music's buffers),
 // the room load's passes stopped at the linear floor with stale tiles still resident, and the rest of the set loaded
-// in play (freewins, round 4).
+// in play.
 // A file of its own so that usWholeMakeRoom's call is external, as its call to CtrTextures_evictLeastRecentIdle was:
 // a call into its own file changed the order GCC emits z_utstall.c's functions in, and moved every later symbol.
 // Textures only: which tiles stay resident, never their texels, the game's state or its timing.
-// Also freewins L1 (UNDERTALE Old, below): the overflow allocator's linear piece, made by evicting idle tiles.
+// Also below (UNDERTALE Old): the overflow allocator's linear piece, made by evicting idle tiles.
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -29,9 +29,9 @@ __attribute__((noinline, section(".text.freewins_r4_late"))) void usWholeEvict(C
 }
 
 #if defined(CTRPORT_PKLIN)
-// freewins L1 (round 4c, UNDERTALE Old only): an allocation that neither the heap nor the heap reliever could satisfy
+// freewins L1 (UNDERTALE Old only): an allocation that neither the heap nor the heap reliever could satisfy
 // goes to linear memory (ctr_memory.c's overflowAlloc). Linear can hold MBs free with no piece the size asked: at a
-// VM reset after a full session (18/40 MB, round 4) the text maps' 768 KB realloc found 7.08 MB free and no piece
+// VM reset after a full session (18/40 MB) the text maps' 768 KB realloc found 7.08 MB free and no piece
 // over 0.64 MB, and the game stopped. On the game thread, tiles not drawn in the last two frames go, least recently
 // used first, until the piece fits; they load again when drawn. Other threads, and a call made while this one runs
 // (its log line), get linearAlloc alone, as before.

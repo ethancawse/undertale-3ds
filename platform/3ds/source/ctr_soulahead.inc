@@ -1,4 +1,4 @@
-// soulahead (change audiomain, 11-15, from maintainer's Old 3DS report of a long music delay in the first SOUL fight; included
+// soulahead (against a long music delay in the first SOUL fight on an Old 3DS; included
 // at ctr_audio_system.c's end, UNDERTALE only): Photoshop Flowey's first SOUL fight starts its music late.
 //
 // Its SOUL warning and its SOUL song open from the card at their first play (Old 3DS 127-190 ms, Old 2DS 176-208 ms,
@@ -24,29 +24,29 @@
 //
 // The spare holds a file this link named for at most SOULAHEAD_KEEP_MS (flowend's keep) of the game's time: unused that
 // long, it is closed. Time the game does not run does not count: the spare's open tick moves on by each wait's time
-// while the options menu holds the game (and its audio), as the game's own clock stops (maintainer's N8.1 session, 11-14:
+// while the options menu holds the game (and its audio), as the game's own clock stops (measured in one session:
 // the menu held 102.4 s between the first phase song and the warning and 180.1 s between the warning and the first SOUL
 // song, 25 s and 7 s of play; a wall-clock keep would have closed both spares before their plays), while a HOME stay
 // suspends the audio, and by a wait gap's time past its DSP frames (sleep, Rosalina's menu).
 // A held jingle hands over to the next SOUL song, which starts its own keep. A room change (a reset, the fight left)
 // closes it and forgets the fight's progress. A loss in the fight is not one: the fight's own reload goes on in the
-// room (r3, from the #77 hardware rows), so a loss keeps the progress and names the lost SOUL's song again. A spare
+// room, so a loss keeps the progress and names the lost SOUL's song again. A spare
 // only ever reaches a play that opens its exact path (flowend's take), so a wrong name costs one open and plays nothing.
 //
-// r2 (review c26rev7): two observations are made where they happen, not at the next wait.
+// Two observations are made where they happen, not at the next wait.
 //  - A play's take of this link's file is recorded in flowhitch's latest cues at the take itself (the open's
 //    read-ahead start, right after it in openStream), from its own stream's voice, as flowhitch's open link records a
 //    cold open: another open before the next wait (another stream context) no longer hides it, and the order is the
-//    cold opens' order. Only the warning's take is recorded (r4, below).
+//    cold opens' order. Only the warning's take is recorded (below).
 //
-// r4 (N13, from the #77 hardware rows fhd77): the takes of the SOUL songs and the jingle are not recorded in flowhitch's
+// The takes of the SOUL songs and the jingle are not recorded in flowhitch's
 // latest cues. A take opens in no time, so the sound's form is still unknown then (the probe has not called it too long
 // to cache), and the record's test (a streamed sound is recorded only once the guard shed it) let them in; their cold
 // opens without this link took long enough for the probe to call them streamed, and were never recorded. Four of them
 // between the third SOUL and the guard's shed of the first repeat cue pushed that cue out of flowhitch's four latest, so
 // its next play opened cold (Old 2DS 182.1 ms at +356 s, 0.2 ms from flowhitch's spare without this link). The warning
 // is a cue (5.1 s): its later plays come from flowhitch's spares, as without this link, so its take is still recorded.
-// r5 (lead 11-15, N13 compose): the test is an appended input's (.aacout.text.soulahead2, soulaheadRecentWarn), so
+// The test is an appended input's (.aacout.text.soulahead2, soulaheadRecentWarn), so
 // soulaheadOpened keeps its bytes but for its call's target and no later tail tenant moves.
 //  - The room: the game thread notes each room change in the runner (Physics_initRoom, before the new room's
 //    instances run) with the voices' serial count then. An open whose voice was asked for before the latest room

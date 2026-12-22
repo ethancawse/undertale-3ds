@@ -1,10 +1,10 @@
-// utorder (change credfix, review decision 2026-10-27; UNDERTALE only): GameMaker 1.4's draw order between instances of the
+// utorder (UNDERTALE only): GameMaker 1.4's draw order between instances of the
 // same depth.
 //
 // Why: GameMaker 1.4 keeps one list per depth and draws it front to back. An instance goes in at the front when it is
 // made, and again when its depth changes to another value (a write of the depth it already has leaves it where it
-// is). So at equal depth the newest instance draws first and the oldest ends on top. pcref showed it (change credfix's
-// results, section 10: runs credfix-order6, order9 and order11). The engine drew equal depths by ascending instance
+// is). So at equal depth the newest instance draws first and the oldest ends on top.
+// The engine drew equal depths by ascending instance
 // id, the reverse, and never moved an instance whose depth changed. In UNDERTALE that drew Undyne's battle buttons
 // dim (her fight's darkened copies on top of them), stacked Mettaton's smoke the other way, and changed the order of
 // the credits dodge's touched names (its hit list is filled in Draw).
@@ -26,6 +26,13 @@
 #include "stb_ds.h"
 
 #define UTORDER_LATE __attribute__((noinline, section(".text.utorder_late")))
+// tapc1: a Split stylus confirm's frame shows the writers its Step retired again right after Draw (z_battletouch.c).
+#if defined(ENABLE_WAD16) && defined(__3DS__) // z_battletouch.c's guard
+#include "ctr_battletouch.h"
+#define UTORDER_TAP_END(runner) CtrBattletouch_tapDrawEnd(runner)
+#else
+#define UTORDER_TAP_END(runner) ((void) (runner))
+#endif
 
 #if defined(UTORDER_ON)
 int32_t Utorder_counter __attribute__((section(".bss.utorder_late")));
@@ -89,4 +96,5 @@ void __wrap_Runner_drawGUI(Runner* runner, int32_t windowW, int32_t windowH, int
 void __wrap_Runner_drawGUI(Runner* runner, int32_t windowW, int32_t windowH, int32_t targetW, int32_t targetH) {
     UTORDER_DRAW_KEEP(runner);
     __real_Runner_drawGUI(runner, windowW, windowH, targetW, targetH);
+    UTORDER_TAP_END(runner);
 }

@@ -66,7 +66,7 @@ def test_assembly_request_is_delegated_unchanged(tmp_path, cc):
 LAUNCHER_SET = r'set_property\(TARGET ctrport PROPERTY C_COMPILER_LAUNCHER\s+"([^"]+)"\)'
 LAUNCHER_GET = r'get_target_property\(\w+ ctrport C_COMPILER_LAUNCHER\)'
 DISPATCH = (r'set_property\(TARGET ctrport PROPERTY RULE_LAUNCH_COMPILE\s+"\\"\$\{CTRPORT_PYTHON_EXECUTABLE\}\\" -X utf8 -I -S '
-            r'\\"\$\{CMAKE_CURRENT_SOURCE_DIR\}/\.\./\.\./tools/buildcache/launch_dispatch\.py\\""\)')
+            r'\\"\$\{CMAKE_CURRENT_SOURCE_DIR\}/\.\./\.\./tools/buildcache/launch_dispatch\.py\\"( --processes)?"\)')
 INCLUDE = r'include\("\$\{CMAKE_CURRENT_SOURCE_DIR\}/([\w./-]+\.cmake)"\)'
 
 
@@ -97,14 +97,15 @@ def expanded_code(text, read, seen=()):
 
 
 def launcher_inventory(code):
-    """Every token that can set ctrport's compile launcher must sit in one of the reviewed spellings: the single-target
+    """Every token that can set ctrport's compile launcher must sit in one of the accepted spellings: the single-target
     C_COMPILER_LAUNCHER set, a delegate read, or the one launcher dispatcher. Any other write (APPEND, set_target_properties,
-    several targets, another language, CMAKE_*_COMPILER_LAUNCHER, a variable-named target) fails closed (c26rev8 LPIN-1)."""
+    several targets, another language, CMAKE_*_COMPILER_LAUNCHER, a variable-named target) fails closed."""
     allowed = [m.span() for pattern in (LAUNCHER_SET, LAUNCHER_GET, DISPATCH) for m in re.finditer(pattern, code)]
     for token in re.finditer(r'COMPILER_LAUNCHER|RULE_LAUNCH_COMPILE', code):
         assert any(a <= token.start() and token.end() <= b for a, b in allowed), (
             'Unreviewed launcher write form', code[max(0, token.start() - 80):token.end() + 40])
-    assert len(re.findall(DISPATCH, code)) <= 1, 'More than one launcher dispatcher'
+    found = re.findall(DISPATCH, code)  # in one process, or around the processes (if / else)
+    assert len(found) == len(set(found)), 'More than one launcher dispatcher'
 
 
 def read_platform(name):
@@ -121,11 +122,12 @@ def assert_reviewed_main_adapter_order(cmake, read=read_platform):
     assert re.search(r'set_property\(SOURCE "\$\{CMAKE_CURRENT_SOURCE_DIR\}/source/main.c" '
                      r'APPEND PROPERTY OBJECT_DEPENDS\s+'
                      r'"\$\{CMAKE_CURRENT_SOURCE_DIR\}/../../tools/buildcache/public_benchfile_compile.py"\)', block)
-    # P5-1 runs inside five explicitly reviewed launchers. dlgflash, mexdlg_native
+    # The launcher under test runs inside six known launchers. dlgflash, mexdlg_native
     # (mexdlg_native_m.cmake, included after dlgflash; it rewrites z_writerfront.c and
-    # z_mexdlg_native.c only), fpsghost_return and parity_motion (C' parity #2; it
+    # z_mexdlg_native.c only), fpsghost_return and parity_motion (it
     # rewrites instance.c only) pass main.c through; sfxlate changes one ARM call
-    # relocation after them. Unknown launchers, changed delegates and reordering fail
+    # relocation after them. shopmove only redirects a relocation in z_layout.c.
+    # Unknown launchers, changed delegates and reordering fail
     # closed. Every launcher write in CMakeLists.txt and the platform .cmake files it
     # includes is inventoried first, comments removed, so no other spelling slips past.
     start = cmake.index(block)
@@ -134,9 +136,10 @@ def assert_reviewed_main_adapter_order(cmake, read=read_platform):
     launcher_inventory(prefix + block_code + suffix)
     assert len(re.findall(LAUNCHER_SET, block_code)) == 1, 'P5-1 block sets one launcher'
     later = list(re.finditer(LAUNCHER_SET, suffix))
-    names = ('dlgflash', 'mexdlg_native', 'fpsghost_return', 'parity_motion', 'sfxlate')
-    markers = ('dlgflash', 'mexdlg-native', 'fpsghost-return', 'parity-motion', 'sfxlate')
-    assert len(later) == len(names)
+    names = ('dlgflash', 'mexdlg_native', 'fpsghost_return', 'parity_motion', 'sfxlate', 'shopmove')
+    markers = ('dlgflash', 'mexdlg-native', 'fpsghost-return', 'parity-motion', 'sfxlate', 'shopmove')
+    # Outermost, after them all: the compile cache around the whole chain (compile_cache.py, "Launcher results").
+    assert len(later) == len(names) + 1
     previous = 0
     for entry, name, marker in zip(later, names, markers):
         expected = ('${CTRPORT_PYTHON_EXECUTABLE};-X;utf8;-I;${CMAKE_CURRENT_SOURCE_DIR}'
@@ -145,6 +148,11 @@ def assert_reviewed_main_adapter_order(cmake, read=read_platform):
         assert re.search(r'get_target_property\(' + name + r'_delegate ctrport C_COMPILER_LAUNCHER\)\s*$',
                          suffix[previous:entry.start()])
         previous = entry.end()
+    cache = later[-1]
+    assert cache[1] == '${CTRPORT_COMPILE_CACHE_LAUNCHER};--launcher;${cachewrap_delegate};--launcher-compiler', (
+        'Unreviewed outer launcher or order', cache[1])
+    assert re.search(r'get_target_property\(cachewrap_delegate ctrport C_COMPILER_LAUNCHER\)\s*$',
+                     suffix[previous:cache.start()])
 
 
 def test_reviewed_main_adapter_order_in_the_cmake_launcher_chain(monkeypatch):
@@ -222,7 +230,7 @@ def test_compiler_discovery_missing_required_and_relocated(tmp_path, monkeypatch
     monkeypatch.delenv('DEVKITARM', raising=False)
     monkeypatch.delenv('DEVKITPRO', raising=False)
     monkeypatch.delenv(REQUIRE, raising=False)
-    monkeypatch.setattr(devkit_tools.toolchain, 'candidate_roots', lambda: [])
+    monkeypatch.setattr(devkit_tools, 'candidate_roots', lambda: [])
     monkeypatch.setattr(devkit_tools.shutil, 'which', lambda p: None)
     with pytest.raises(unittest.SkipTest):
         arm_tools('gcc')
@@ -273,7 +281,7 @@ def test_unknown_and_reordered_outer_launchers_are_rejected():
 
 
 def test_every_other_launcher_write_form_is_rejected():
-    """c26rev8 LPIN-1: launcher writes outside the reviewed spelling fail closed, before or after the P5-1 block and in
+    """Launcher writes outside the accepted spelling fail closed, before or after the launcher block and in
     included platform .cmake files; comments never count."""
     cmake = (ROOT / 'platform/3ds/CMakeLists.txt').read_text()
     assert_reviewed_main_adapter_order(cmake)
@@ -325,8 +333,8 @@ def test_p51_then_cooler_changes_only_the_two_reviewed_main_edges(tmp_path, cc):
     command = [cc, '-O0', '-marm', '-DENABLE_WAD16', '-DCTRPORT_PUBLIC_BENCH_FILE',
                '-DCTRPORT_TARGET_O3DS', '-DCTRPORT_HAVE_TREMOR', '-c', str(source), '-o']
     subprocess.run([*command, str(before)], check=True, stdin=subprocess.DEVNULL, timeout=30)
-    # The same nesting as CMake: cooler -> parity_motion -> fpsghost_return -> mexdlg_native -> dlgflash -> P5-1 ->
-    # compiler. The command carries the UT o3ds flags that turn mexdlg_native on.
+    # The same nesting as CMake: cooler -> parity_motion -> fpsghost_return -> mexdlg_native -> dlgflash ->
+    # launcher under test -> compiler. The command carries the UT o3ds flags that turn mexdlg_native on.
     delegate = [sys.executable, '-I', str(Path(__file__).with_name('parity_motion_compile.py')),
                 sys.executable, '-I', str(Path(__file__).with_name('fpsghost_return_compile.py')),
                 sys.executable, '-I', str(Path(__file__).with_name('mexdlg_native_compile.py')),
@@ -357,7 +365,7 @@ def test_cooler_delegates_assembly_and_errors_without_edits():
         with patch.object(cooler.subprocess, 'run', return_value=SimpleNamespace(returncode=status)) as run:
             with patch.object(cooler, 'route_main', side_effect=AssertionError('must not edit')):
                 assert cooler.main([*delegate, cooler.MARKER, *command]) == status
-                run.assert_called_once_with(delegate + command, stdin=subprocess.DEVNULL, timeout=1800)
+                run.assert_called_once_with(delegate + command, stdin=subprocess.DEVNULL, timeout=14400)
 
 
 def test_cooler_target_contract_rejects_other_game_and_target():

@@ -1,0 +1,398 @@
+{
+ "format": 2,
+ "game": "undertale",
+ "scenes": [
+  {
+   "room": "room_castle_barrier",
+   "group": 100,
+   "split": true,
+   "band": 240,
+   "lift": 0,
+   "compose": {
+    "probes": [
+     "soul_drop"
+    ],
+    "default": "pc",
+    "planes": {
+     "soul_top": {
+      "panel": "top",
+      "dy": {
+       "probe": "soul_drop"
+      }
+     },
+     "soul_bottom": {
+      "panel": "bottom",
+      "dy": {
+       "probe": "soul_drop",
+       "plus": -240
+      }
+     }
+    },
+    "resolvers": [
+     {
+      "id": "UT.entry.G100.soul",
+      "objects": [
+       "obj_transheart"
+      ],
+      "call": "sprite",
+      "kind": "fixed",
+      "place": [
+       "soul_top",
+       "soul_bottom"
+      ],
+      "case": "UT.entry.soul Declared placement 298c4e2db700fc2f"
+     }
+    ],
+    "classes": [
+     {
+      "objects": [
+       "obj_controlspear"
+      ],
+      "class": "effect",
+      "case": "UT.entry.controlspear Declared placement c7525f1e87e47d53"
+     }
+    ],
+    "reads": {
+     "witness": "Reviewed declaration f6bdd512499aff50"
+    }
+   }
+  },
+  {
+   "room": "room_castle_throneroom",
+   "group": 100,
+   "split": true,
+   "band": 240,
+   "lift": 0,
+   "compose": {
+    "probes": [
+     "soul_drop"
+    ],
+    "default": "pc",
+    "planes": {
+     "soul_top": {
+      "panel": "top",
+      "dy": {
+       "probe": "soul_drop"
+      }
+     },
+     "soul_bottom": {
+      "panel": "bottom",
+      "dy": {
+       "probe": "soul_drop",
+       "plus": -240
+      }
+     }
+    },
+    "resolvers": [
+     {
+      "id": "UT.entry.G100.soul",
+      "objects": [
+       "obj_transheart"
+      ],
+      "call": "sprite",
+      "kind": "fixed",
+      "place": [
+       "soul_top",
+       "soul_bottom"
+      ],
+      "case": "UT.entry.soul Declared placement 38b7d30df464f186"
+     }
+    ],
+    "classes": [
+     {
+      "objects": [
+       "obj_controlspear"
+      ],
+      "class": "effect",
+      "case": "UT.entry.controlspear Declared placement c7525f1e87e47d53"
+     }
+    ],
+    "reads": {
+     "witness": "Reviewed declaration f6bdd512499aff50"
+    }
+   }
+  },
+  {
+   "room": "room_water_trashzone2",
+   "group": 45,
+   "split": true,
+   "band": 240,
+   "lift": 0,
+   "compose": {
+    "probes": [
+     "soul_drop"
+    ],
+    "default": "pc",
+    "planes": {
+     "soul_top": {
+      "panel": "top",
+      "dy": {
+       "probe": "soul_drop"
+      }
+     },
+     "soul_bottom": {
+      "panel": "bottom",
+      "dy": {
+       "probe": "soul_drop",
+       "plus": -240
+      }
+     }
+    },
+    "resolvers": [
+     {
+      "id": "UT.entry.G45.soul",
+      "objects": [
+       "obj_transheart"
+      ],
+      "call": "sprite",
+      "kind": "fixed",
+      "place": [
+       "soul_top",
+       "soul_bottom"
+      ],
+      "case": "UT.entry.soul Declared placement 2f13905ff1d9aa55"
+     }
+    ],
+    "classes": [
+     {
+      "objects": [
+       "obj_controlspear"
+      ],
+      "class": "effect",
+      "case": "UT.entry.controlspear Declared placement c7525f1e87e47d53"
+     }
+    ],
+    "reads": {
+     "witness": "Reviewed declaration f6bdd512499aff50"
+    }
+   }
+  },
+  {
+   "room": "room_fire_sorry",
+   "group": 140,
+   "split": true,
+   "band": 240,
+   "lift": 0,
+   "compose": {
+    "probes": [
+     "soul_drop"
+    ],
+    "default": "pc",
+    "planes": {
+     "soul_top": {
+      "panel": "top",
+      "dy": {
+       "probe": "soul_drop"
+      }
+     },
+     "soul_bottom": {
+      "panel": "bottom",
+      "dy": {
+       "probe": "soul_drop",
+       "plus": -240
+      }
+     }
+    },
+    "resolvers": [
+     {
+      "id": "UT.entry.G140.soul",
+      "objects": [
+       "obj_transheart"
+      ],
+      "call": "sprite",
+      "kind": "fixed",
+      "place": [
+       "soul_top",
+       "soul_bottom"
+      ],
+      "case": "UT.entry.soul Declared placement 8d66d168f10dfb8c"
+     }
+    ],
+    "classes": [
+     {
+      "objects": [
+       "obj_controlspear"
+      ],
+      "class": "effect",
+      "case": "UT.entry.controlspear Declared placement c7525f1e87e47d53"
+     }
+    ],
+    "reads": {
+     "witness": "Reviewed declaration f6bdd512499aff50"
+    }
+   }
+  },
+  {
+   "room": "room_ruins12",
+   "group": 20,
+   "split": true,
+   "band": 240,
+   "lift": 0,
+   "compose": {
+    "probes": [
+     "soul_drop"
+    ],
+    "default": "pc",
+    "planes": {
+     "soul_top": {
+      "panel": "top",
+      "dy": {
+       "probe": "soul_drop"
+      }
+     },
+     "soul_bottom": {
+      "panel": "bottom",
+      "dy": {
+       "probe": "soul_drop",
+       "plus": -240
+      }
+     }
+    },
+    "resolvers": [
+     {
+      "id": "UT.entry.G20.soul",
+      "objects": [
+       "obj_transheart"
+      ],
+      "call": "sprite",
+      "kind": "fixed",
+      "place": [
+       "soul_top",
+       "soul_bottom"
+      ],
+      "case": "UT.entry.soul Declared placement ca03c2d224b555ce"
+     }
+    ],
+    "classes": [
+     {
+      "objects": [
+       "obj_controlspear"
+      ],
+      "class": "effect",
+      "case": "UT.entry.controlspear Declared placement c7525f1e87e47d53"
+     }
+    ],
+    "reads": {
+     "witness": "Reviewed declaration f6bdd512499aff50"
+    }
+   }
+  },
+  {
+   "room": "room_fire_lab1",
+   "group": 48,
+   "split": true,
+   "band": 240,
+   "lift": 0,
+   "compose": {
+    "probes": [
+     "soul_drop"
+    ],
+    "default": "pc",
+    "planes": {
+     "soul_top": {
+      "panel": "top",
+      "dy": {
+       "probe": "soul_drop"
+      }
+     },
+     "soul_bottom": {
+      "panel": "bottom",
+      "dy": {
+       "probe": "soul_drop",
+       "plus": -240
+      }
+     }
+    },
+    "resolvers": [
+     {
+      "id": "UT.entry.G48.soul",
+      "objects": [
+       "obj_transheart"
+      ],
+      "call": "sprite",
+      "kind": "fixed",
+      "place": [
+       "soul_top",
+       "soul_bottom"
+      ],
+      "case": "UT.entry.soul Declared placement 46e7e8ac891eab48"
+     }
+    ],
+    "classes": [
+     {
+      "objects": [
+       "obj_controlspear"
+      ],
+      "class": "effect",
+      "case": "UT.entry.controlspear Declared placement c7525f1e87e47d53"
+     }
+    ],
+    "reads": {
+     "covered": [
+      {
+       "reader": "obj_labcamera",
+       "cover": "obj_tempblack",
+       "case": "UT.entry.G48.lab-unseen Declared placement d1d043579699c4b4",
+       "findings": [
+        "gml_Object_obj_mainchara_KeyPress_36 sets battlegroup to a value the builder cannot read",
+        "gml_Object_obj_time_Draw_75 calls instance_deactivate_all"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "room": "*",
+   "group": "entry",
+   "split": true,
+   "band": 240,
+   "lift": 0,
+   "compose": {
+    "probes": [
+     "soul_drop"
+    ],
+    "default": "pc",
+    "planes": {
+     "soul_top": {
+      "panel": "top",
+      "dy": {
+       "probe": "soul_drop"
+      }
+     },
+     "soul_bottom": {
+      "panel": "bottom",
+      "dy": {
+       "probe": "soul_drop",
+       "plus": -240
+      }
+     }
+    },
+    "resolvers": [
+     {
+      "id": "UT.entry.soul",
+      "objects": [
+       "obj_transheart"
+      ],
+      "call": "sprite",
+      "kind": "fixed",
+      "place": [
+       "soul_top",
+       "soul_bottom"
+      ],
+      "case": "UT.entry.soul Declared placement 9032e26b99d30a34"
+     }
+    ],
+    "classes": [
+     {
+      "objects": [
+       "obj_controlspear"
+      ],
+      "class": "effect",
+      "case": "UT.entry.controlspear Declared placement c7525f1e87e47d53"
+     }
+    ]
+   }
+  }
+ ]
+}

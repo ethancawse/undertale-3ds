@@ -26,7 +26,7 @@
 #include <string.h>
 #include <stdlib.h>
 #ifdef CTRPORT_OFFDRAW
-// change offdraw's diagnostic (platform/3ds/diag/ctr_offdraw.c): offdraw.txt's hashskip=<object> leaves that object's
+// The offdraw diagnostic (platform/3ds/diag/ctr_offdraw.c): offdraw.txt's hashskip=<object> leaves that object's
 // instances out of the state hash and its sprite's drawSprite records out of the draw hash (hashskip=kill: only the
 // kill objects' instances past their kill line).
 bool CtrOffdraw_hashSkip(void* inst);
@@ -43,11 +43,13 @@ static int32_t OFFDRAW_HASHED(Runner* runner, int32_t n) {
 #define OFFDRAW_SKIP_DRAW(tpag, x, y, xs, ys) false
 #define OFFDRAW_HASHED(runner, n) (n)
 #endif
-#line 28
 
 static FILE* g_out = nullptr;
 static uint64_t g_drawHash = 0;
 static uint64_t g_drawCalls = 0;
+#ifdef ENABLE_M0REC
+static uint64_t g_lastStateHash = 0, g_lastDrawHash = 0;
+#endif
 static RendererVtable g_wrappedVtable;
 static const RendererVtable* g_originalVtable = nullptr;
 
@@ -87,8 +89,7 @@ void StateHash_traceBegin(const char* path, Renderer* renderer) {
     renderer->vtable = &g_traceVtable;
 }
 
-static inline uint64_t mix64(uint64_t h, uint64_t v) {
-    if (g_traceMix) fprintf(g_trace, "M %llx\n", (unsigned long long) v);
+static inline __attribute__((always_inline)) uint64_t mixWord(uint64_t h, uint64_t v) {
     h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
     h ^= h >> 31;
     h *= 0xBF58476D1CE4E5B9ull;
@@ -96,12 +97,20 @@ static inline uint64_t mix64(uint64_t h, uint64_t v) {
     return h;
 }
 
+#define HASH_BYTE_OFFSET 0xCBF29CE484222325ull
+#define HASH_BYTE_PRIME 0x100000001B3ull
+
+static inline uint64_t mix64(uint64_t h, uint64_t v) {
+    if (g_traceMix) fprintf(g_trace, "M %llx\n", (unsigned long long) v);
+    return mixWord(h, v);
+}
+
 static inline uint64_t hashBytes(uint64_t h, const void* data, size_t len) {
     const uint8_t* p = (const uint8_t*) data;
-    uint64_t f = 0xCBF29CE484222325ull;
+    uint64_t f = HASH_BYTE_OFFSET;
     for (size_t i = 0; len > i; i++) {
         f ^= p[i];
-        f *= 0x100000001B3ull;
+        f *= HASH_BYTE_PRIME;
     }
     return mix64(h, f ^ len);
 }
@@ -233,8 +242,16 @@ static uint64_t hashRunner(Runner* runner) {
     int32_t n = (int32_t) arrlen(runner->instances);
     h = mix64(h, (uint32_t) OFFDRAW_HASHED(runner, n));
     for (int32_t i = 0; n > i; i++) {
-        if (OFFDRAW_SKIP(runner->instances[i])) continue; h = hashInstance(h, runner->instances[i]);
+        if (OFFDRAW_SKIP(runner->instances[i])) continue;
+        h = hashInstance(h, runner->instances[i]);
         if (g_dump != nullptr) fprintf(g_dump, "inst %d obj %d -> %016llx\n", runner->instances[i]->instanceId, runner->instances[i]->objectIndex, (unsigned long long) h);
+#if !defined(PLATFORM_3DS)
+        if (g_dump != nullptr) { // its alarms, as hashInstance mixes them (tools/analysis/test_gm14_rules_host.py)
+            fputs("  alarm", g_dump);
+            for (int a = 0; GML_ALARM_COUNT > a; a++) fprintf(g_dump, " %d", (int) runner->instances[i]->alarm[a]);
+            fputc('\n', g_dump);
+        }
+#endif
     }
 
     if (runner->vmContext->globalScopeInstance != nullptr) {
@@ -534,9 +551,11 @@ static void w_drawSurfaceTiled(Renderer* r, int32_t id, float x, float y, float 
     DH_CALL(g_originalVtable->drawSurfaceTiled(r, id, x, y, xs, ys, rw, rh, c, al));
 }
 
-static void w_surfaceResize(Renderer* r, int32_t id, int32_t width, int32_t height) {
+static bool w_surfaceResize(Renderer* r, int32_t id, int32_t width, int32_t height) {
+    bool ret;
     DS_BEGIN(37); DH_I(id); DH_I(width); DH_I(height); DH_END();
-    DH_CALL(g_originalVtable->surfaceResize(r, id, width, height));
+    DH_CALL(ret = g_originalVtable->surfaceResize(r, id, width, height));
+    return ret;
 }
 
 static void w_surfaceFree(Renderer* r, int32_t id) {
@@ -673,7 +692,65 @@ static void w_endGUI(Renderer* r) {
 
 #define WRAP(name) if (g_wrappedVtable.name != nullptr) g_wrappedVtable.name = w_##name
 
+#if defined(CTRPORT_LABGUARD) && !defined(BS_REACH_GATE)
+// runnerhash: the runner's state alone, for proving game-state identity with the
+// renderer's levers active. Lab builds only: CMakeLists.txt gives this file CTRPORT_LABGUARD in the labguard builds
+// (UNDERTALE without a release source URL); reach-gate builds keep their own hash and words. When the game folder's
+// statehash.txt is exactly "runnerhash", "runnerhash\n" or "runnerhash\r\n" (az.py run --runner-hash writes the second;
+// any other content, an empty file included, is the ordinary state hash), StateHash_begin writes runner_hash.log in
+// place of state_hash.log and never reads or changes the renderer's table. Nothing records draws (StateHash_hashing
+// and the writer and menu hooks stay off), so every path a wrapped table turns off (the cameras' strips, Neon-X's
+// direct path, the writer's batches, plain runs) runs as it ships. z_signoffhash.c's link wrap of StateHash_begin
+// still runs around this call: it reads the table before and writes the same pointer back only when signoff.txt is
+// there, which is refused below. The file:
+//   RUNNER_HASH 1
+//   <frame> <room> <state hash>   one line a frame: state_hash.log's first three columns (the same hashRunner, frame
+//                                 number and virtual clock), flushed every 64 frames as state_hash.log is
+// or "RUNNER_HASH REFUSED <why>" and no frame lines when another wrapper is already on the table (the literal trace,
+// state_hash.log.trace-enable) or the sign-off recording is asked for too (signoff.txt).
+#define CTRPORT_RUNNER_HASH_ONLY
+static uint8_t g_runnerHash; // 0: state_hash.log; 1: runner_hash.log's frame lines; 2: refused, no frame lines
+
+static bool runnerHashBegin(void) {
+    g_runnerHash = 0;
+    FILE* on = fopen(CTRPORT_GAME_DIR "/statehash.txt", "rb");
+    if (on == nullptr) return false; // --statehash without the file: the ordinary state hash
+    char word[16]; // longer than any accepted form, so a longer file never matches
+    size_t n = fread(word, 1, sizeof(word), on);
+    fclose(on);
+    if (!(n == 10 || (n == 11 && word[10] == '\n') || (n == 12 && word[10] == '\r' && word[11] == '\n')) ||
+        memcmp(word, "runnerhash", 10) != 0)
+        return false;
+    g_out = fopen(CTRPORT_GAME_DIR "/runner_hash.log", "wb");
+    if (g_out == nullptr) {
+        logError("Could not open runner hash file '%s'\n", CTRPORT_GAME_DIR "/runner_hash.log");
+        exit(1);
+    }
+    setvbuf(g_out, nullptr, _IOFBF, 16384);
+    FILE* signoffFile = fopen(CTRPORT_GAME_DIR "/signoff.txt", "rb");
+    bool signoff = signoffFile != nullptr;
+    if (signoff) fclose(signoffFile);
+    const char* refused = g_trace != nullptr ? "the literal trace has wrapped the renderer's table"
+                          : signoff          ? "signoff.txt asks for the sign-off recording"
+                                             : nullptr;
+    g_runnerHash = refused != nullptr ? 2 : 1;
+    if (refused != nullptr) {
+        fprintf(g_out, "RUNNER_HASH REFUSED %s\n", refused);
+        logError("Runner hash: refused (UNEXPECTED): %s; runner_hash.log has no frame lines\n", refused);
+    } else {
+        fputs("RUNNER_HASH 1\n", g_out);
+        logInfo("Runner hash: the runner state only, into runner_hash.log (the renderer's table untouched, no draw "
+                "columns); state_hash.log is not written\n");
+    }
+    fflush(g_out);
+    return true;
+}
+#endif
+
 void StateHash_begin(const char* path, Renderer* renderer) {
+#ifdef CTRPORT_RUNNER_HASH_ONLY
+    if (runnerHashBegin()) return;
+#endif
     g_out = fopen(path, "wb");
     if (g_out == nullptr) {
         logError("Could not open state hash file '%s'\n", path);
@@ -725,6 +802,12 @@ void StateHash_endFrame(Runner* runner) {
     if (g_trace != nullptr) fprintf(g_trace, "H %016llx %016llx %llu\n", (unsigned long long) stateHash,
                                    (unsigned long long) g_drawHash, (unsigned long long) g_drawCalls);
     if (g_dump != nullptr) { fclose(g_dump); g_dump = nullptr; }
+#ifdef CTRPORT_RUNNER_HASH_ONLY
+    if (g_runnerHash != 0) {
+        if (g_runnerHash == 1)
+            fprintf(g_out, "%d %d %016llx\n", runner->frameCount, runner->currentRoomIndex, (unsigned long long) stateHash);
+    } else
+#endif
     fprintf(g_out, "%d %d %016llx %016llx %llu\n", runner->frameCount, runner->currentRoomIndex,
             (unsigned long long) stateHash, (unsigned long long) g_drawHash, (unsigned long long) g_drawCalls);
 #ifdef BS_REACH_GATE
@@ -738,12 +821,23 @@ void StateHash_endFrame(Runner* runner) {
         fflush(g_out);
         if (g_trace != nullptr) fflush(g_trace);
     }
+#ifdef ENABLE_M0REC
+    g_lastStateHash = stateHash;
+    g_lastDrawHash = g_drawHash;
+#endif
     g_drawHash = 0;
     g_drawCalls = 0;
 
     GMLReal speed = Runner_getEffectiveGameSpeed(runner);
     GetTime_advanceVirtualClock(speed > 0.0 ? (uint64_t) (1000000000.0 / speed) : 33333333ull);
 }
+
+#ifdef ENABLE_M0REC
+void StateHash_lastHashes(uint64_t* stateHash, uint64_t* drawHash) {
+    *stateHash = g_lastStateHash;
+    *drawHash = g_lastDrawHash;
+}
+#endif
 
 void StateHash_end(void) {
 #ifdef BS_REACH_GATE
@@ -769,9 +863,9 @@ __attribute__((noinline, section(".text.late.utkill"))) bool StateHash_wrapping(
 __attribute__((noinline, section(".text.late.utkill"))) bool StateHash_hashing(void) {
     return g_originalVtable != nullptr;
 }
-
-#if defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS)
-// freebytes round 4 (UNDERTALE Old only, where late code is scarce): the same record, the same mix64 calls in the
+#endif
+#if defined(CTRPORT_TEXTSHIP) || (defined(UTK_PLAIN_RUNS) && defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS))
+// freebytes (UNDERTALE Old only, where late code is scarce): the same record, the same mix64 calls in the
 // same order (the tag, then each argument, a float's bits as hashFloat takes them), one copy in a loop instead of
 // eleven inlined copies (2,548 B at -O2). Only a hashed run gets here: every caller checks StateHash_hashing first. No
 // helper function: one would change the order GCC gives the file's statics (main .bss).
@@ -781,7 +875,7 @@ static inline uint32_t shRunBits(float f) {
     return bits;
 }
 #endif
-
+#if defined(UTK_PLAIN_RUNS)
 __attribute__((noinline, section(".text.late.utkill"))) void StateHash_runDraw(int32_t tpag, float x, float y, float ox, float oy, float xs,
                                                                              float ys, float a, uint32_t c, float al) {
     if (g_originalVtable == nullptr) return;
@@ -811,5 +905,50 @@ RendererVtable* StateHash_menuTable(Renderer* renderer) {
     if (outer->beginView == w_beginView && g_originalVtable != nullptr)
         return (RendererVtable*) g_originalVtable;
     return outer;
+}
+#endif
+
+#if defined(CTRPORT_M0B) && defined(UTK_PLAIN_RUNS)
+// A composed run's fallback is a backend draw. The runner records the logical
+// sprite once, in order, even if placement draws it under more than one piece.
+__attribute__((noinline, section(".text_m0b_lean")))
+void StateHash_runFallback(Renderer* r, const RendererVtable* table, int32_t tpag, float x, float y, float ox, float oy,
+                           float xs, float ys, float a, uint32_t c, float al) {
+    DH_CALL(table->drawSprite(r, tpag, x, y, ox, oy, xs, ys, a, c, al));
+}
+#endif
+
+#ifdef CTRPORT_TEXTSHIP
+#include "ctr_smooth_writer.h"
+
+__attribute__((noinline, noipa, section(".text_textship")))
+bool StateHash_writerEntry(const RendererVtable* table, const void* plain) {
+    // Keep the address lookup out of the pinned hash wrappers' compiler call graph.
+    extern __typeof__(w_drawText) writerDrawText __asm__("w_drawText");
+    extern __typeof__(g_originalVtable) writerOriginalTable __asm__("g_originalVtable");
+    return table->drawText == writerDrawText && writerOriginalTable != nullptr &&
+           (const void*) writerOriginalTable->drawText == plain;
+}
+
+// A batch represents the same sequence of one-character draw_text_transformed calls ("" for a '\0' past the end).
+// As in StateHash_runDraw, these are draw records. The literal mix trace runs during hashRunner.
+__attribute__((noinline, noipa, section(".text_textship")))
+void StateHash_writerText(const Renderer* renderer, int32_t font, uint32_t colour, float xs, float ys,
+                          const CtrSmoothWriterLetter* letters, int32_t count) {
+    extern __typeof__(g_dhDepth) writerDepth __asm__("g_dhDepth");
+    extern __typeof__(g_drawHash) writerHash __asm__("g_drawHash");
+    extern __typeof__(g_drawCalls) writerCalls __asm__("g_drawCalls");
+    if (writerDepth != 0) return;
+    uint64_t h = writerHash;
+    for (int32_t i = 0; count > i; i++) {
+        const CtrSmoothWriterLetter* p = &letters[i];
+        uint64_t text = p->ascii == 0 ? HASH_BYTE_OFFSET : ((HASH_BYTE_OFFSET ^ p->ascii) * HASH_BYTE_PRIME) ^ 1u;
+        const uint64_t words[] = {10, text, shRunBits(p->x), shRunBits(p->y), shRunBits(xs), shRunBits(ys),
+                                  shRunBits(0.0f), shRunBits(-1.0f), colour, shRunBits(renderer->drawAlpha),
+                                  (uint32_t) font, (uint32_t) renderer->drawHalign, (uint32_t) renderer->drawValign};
+        for (size_t j = 0; sizeof words / sizeof *words > j; j++) h = mixWord(h, words[j]);
+    }
+    writerHash = h;
+    writerCalls += (uint64_t) count;
 }
 #endif

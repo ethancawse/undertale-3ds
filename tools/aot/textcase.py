@@ -6,7 +6,7 @@ argument, then compares it with each case's constant in turn (Dup.v 0, PushI.e K
 them, and ends the chain with B (no case: past the switch). The interpreter walks that chain from the top on every
 call, about 2,000 instructions before it reaches a late case. This file lists the cases sorted by constant, so the
 runtime finds the case with a binary search and starts the interpreter there with the switch value on the stack,
-exactly where the chain's Bt would have sent it (codeclose's results, "CAUSE", lever 1).
+exactly where the chain's Bt would have sent it.
 
 The script is found by the first 16 hex digits of the SHA-256 of its code entry's name (as offkill.py names objects),
 so this file names no game identifiers, then checked to have exactly that shape: PushBltn.v self.argument0 (8 bytes),

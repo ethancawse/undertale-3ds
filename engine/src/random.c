@@ -68,7 +68,3 @@ uint32_t Random_nextUInt32(Random* m) {
 
     return m->state[m->index];
 }
-
-#if defined(PLATFORM_3DS) && defined(ENABLE_WAD16) && defined(__GNUC__)
-__asm__(".pushsection .text.Random_setSeed,\"ax\",%progbits\n.subsection 1\n.org 48, 0\n.popsection\n");
-#endif

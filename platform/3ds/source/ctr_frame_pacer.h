@@ -19,6 +19,9 @@
 #include <3ds.h>
 
 void CtrPacer_init(void);
+void CtrPacer_attachAptHook(void);
+void CtrPacer_bootAndTrackFiles(void);
+void CtrPacer_rendererInit(void);
 
 // The game's frame rate. Each frame then gets 60 / fps vblanks (never fewer than one).
 void CtrPacer_setFrameRate(float fps);
@@ -62,6 +65,22 @@ typedef struct {
 } CtrFlipStats;
 // The flips since CtrPacer_init.
 void CtrPacer_getFlipTotals(CtrFlipStats* out);
+
+// Bench observation only. The snapshot is taken at CPU frame start, before a Step can request a room change.
+// Indexed by counted flip serial; a record with a different serial has aged out and supplies no exemption.
+#define CTR_BENCH_FLIPS 8u
+typedef struct {
+    uint32_t serial, vblanks, loadFrame;
+    uint32_t edge; // the vblank the replacing picture went up on (adopted on Old, predicted elsewhere)
+    bool arrival; // this endpoint first showed the new room, not another outgoing/cover flip
+} CtrBenchFlip;
+typedef struct {
+    CtrFlipStats totals;
+    CtrBenchFlip recent[CTR_BENCH_FLIPS];
+} CtrBenchFlipRead;
+void CtrPacer_benchFrameStart(bool active);
+void CtrPacer_benchRoomChange(uint32_t frame);
+void CtrPacer_readBenchFlips(CtrBenchFlipRead* out);
 
 // Auto's levels (frame_skip 1, 3 and 4; docs/perf/deepskip.md, phase 3). Level 0 shows every step, 1 two of three
 // (20 fps at 30 steps a second), 2 one of two (15), 3 one of three (10). Logic slots keep to a schedule that never
@@ -129,6 +148,42 @@ void CtrPacer_describeStall(char* out, size_t size);
 // (ctr_frame_pacer.c's end says what each report holds).
 bool CtrBench_paceCutDue(void);
 void CtrBench_paceCutLog(void);
+#endif
+
+#ifdef CTRPORT_BENCH_ADOPT
+// Arm before the first room benchmark's opening flip snapshot; dump at exit, outside every measured window.
+void CtrBenchAdopt_arm(void);
+void CtrBenchAdopt_dump(void);
+#endif
+
+#ifdef CTRPORT_PRESENTPUB
+// presentpub (ctr_presentpub.h): the composed route's spare page taken or given back under the flip lock, as
+// pickland's sampler changes the mode (CtrRgb8_peekShown), so no swap runs between the drain check and the change.
+// The caller holds the GX gate (lock order: the gate, then pace.lock) and says whether the bottom has a GX write on its
+// way (gxDrained false). Swaps stay the stock per-LCD ones. The outcome is ctrPpApply's (CTR_PP_KEPT ...).
+#include "ctr_presentpub.h"
+int CtrPacer_presentpubSet(CtrPpOwner* owner, bool want, bool gxDrained);
+void CtrPacer_presentpubFlips(bool lock); // the flip lock around the hint drop's two steps (gate held first)
+// The one owner of the bottom's page choice while it holds the spare: the stylus hint page
+// (z_fpsghost_hintpage.c) writes through it and leaves the buffering as presentpub set it. Read under pace.lock.
+// CTR_PP_LEND: the menu's placement (CtrTap_optionsShown) lends the bottom before it chooses a page: true once the
+// spare is given back (ctr_gpu_queue.c's CtrGpu_presentpubLend), the borrower published under the gate lock. With no
+// composed generation live, only the borrower byte is set (no reader then but the main thread's next frame end).
+// CTR_PP_DEST: the queue's final destination lookup (CtrTap_destination's stock page). When the composed gate asked
+// the bottom's swap with the top's (CtrGpu_ppPublish, set only inside CtrGpu_presentpubBottomReady), the bottom's page
+// is taken here and its swap asked at once, as its transfer is let through (ctr_gpu_queue.c CtrGpu_presentpubPublish).
+extern volatile uint8_t CtrGpu_ppLive, CtrGpu_ppLent, CtrGpu_ppPublish;
+bool CtrGpu_presentpubOwns(void);
+bool CtrGpu_presentpubLend(void);
+u8* CtrGpu_presentpubPublish(gfx3dSide_t side);
+#define CTR_PP_OWNS() (CtrGpu_ppLive != 0 && CtrGpu_presentpubOwns())
+#define CTR_PP_LEND() (CtrGpu_ppLive != 0 ? CtrGpu_presentpubLend() : (CtrGpu_ppLent = 1, true))
+#define CTR_PP_DEST(screen, side) \
+    ((screen) == GFX_BOTTOM && CtrGpu_ppPublish != 0 ? CtrGpu_presentpubPublish(side) : CtrPacer_backFramebuffer(screen, side))
+#else
+#define CTR_PP_OWNS() false
+#define CTR_PP_LEND() true
+#define CTR_PP_DEST(screen, side) CtrPacer_backFramebuffer(screen, side)
 #endif
 
 #endif

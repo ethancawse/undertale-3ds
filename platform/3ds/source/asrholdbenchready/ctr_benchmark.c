@@ -22,6 +22,10 @@ BR_CODE PrintConsole* CtrBench_readySkipSelect(PrintConsole* console) {
 BR_CODE void CtrBench_readySkipClear(void) {
 }
 
+// ctr_benchmark.c's end (omegahold): the same picture as consoleClear for the bench's default console, without its
+// 1,200 consoleDrawChar calls (about 11 ms on the Old 3DS, in the ready frame). Only its call target differs here.
+void CtrBench_omegaholdClear(void);
+
 BR_CODE BenchScriptState CtrBench_readyScriptTick(BenchScript* script, Runner* runner) {
     BenchScriptState state = BenchScript_tick(script, runner);
     bool ready = brBench.phase == PHASE_SETUP && script == brBench.script &&
@@ -33,7 +37,7 @@ BR_CODE BenchScriptState CtrBench_readyScriptTick(BenchScript* script, Runner* r
         // window open, not at this earlier ready transition.
         CtrLog_beginConsole();
         consoleSelect(brBench.console);
-        consoleClear();
+        CtrBench_omegaholdClear();
         CtrLog_endConsole();
     }
     if (ready || brBench.phase == PHASE_WARMUP) CtrBench_readySuppressStatus();

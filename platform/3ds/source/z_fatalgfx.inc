@@ -1,12 +1,18 @@
-// Shared UNDERTALE fatal-exit fix. Included after z_argcrash.c's old code so
-// the existing private readiness flag and every old address stay unchanged.
-// No save-folder classification, scan policy, or additional state lives here.
+// Keep UNDERTALE's established slot and append the shared guard in DELTARUNE.
+#ifdef ENABLE_WAD16
+#define FATALGFX_TEXT ".text_fatalgfx"
+#else
+#define FATALGFX_TEXT ".text.late.exitcrash"
+#endif
+
 void __real_gfxExit(void);
 void CtrFatalGfx_exit(void);
-__attribute__((noinline, noipa, section(".text_fatalgfx")))
+__attribute__((noinline, noipa, section(FATALGFX_TEXT)))
 void CtrFatalGfx_exit(void) {
-    // exitStep("done") logs after gfxExit and may request another fatal paint.
-    // Invalidate the painter before the GSP mapping and framebuffers disappear.
-    argcrashGfxReady = false;
+    // Last drawable checkpoint. Once SDK teardown starts, a posted worker fatal only tries the open log.
+    CtrExit_pollWorkerFatal();
+    argcrashGfxReady = ARGCRASH_GFX_CLOSING;
     __real_gfxExit();
 }
+
+#undef FATALGFX_TEXT

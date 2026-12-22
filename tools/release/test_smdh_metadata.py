@@ -1,11 +1,11 @@
 """SMDH identities are packaging metadata; incremental builds must refresh them.
 
-HOME Menu text (maintainer, 2026-11-04): the long description is the game's name, and the publisher line carries the rest:
+HOME Menu text: the long description is the game's name, and the publisher line carries the rest:
 "3lit3hax - Unofficial port" for UNDERTALE releases; DELTARUNE releases keep
 "Unofficial port - v<version> - <model>". "Unofficial port - <label> <commit> - <model>"
 from a Git checkout (label: a stage/candidate tag, else "source build"). Release text only when release packaging asks
 for it (CTRPORT_SMDH_RELEASE=1, a kit's builder); an archive built by hand says "source build".
-Homebrew Launcher text (the 3dsx only, maintainer, 2026-11-06): the description is "<build> (o3ds/o2ds)" or "<build> (n3ds/n2ds)",
+Homebrew Launcher text (the 3dsx only): the description is "<build> (o3ds/o2ds)" or "<build> (n3ds/n2ds)",
 where <build> is the same "v<version>" or "<label> <commit>" the publisher line uses.
 """
 from pathlib import Path
@@ -16,12 +16,13 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
-# Hang guards, not measures: nothing here times these calls, so a loaded host only makes them slower (toolfix 11-11:
-# on the shared PC 30 s limits on git show and CMake steps expired during process-start stalls). META_S is for small
+# Hang guards, not measures: nothing here times these calls, so a loaded host only makes them slower (on a loaded
+# PC 30 s limits on git show and CMake steps expired during process-start stalls). META_S is for small
 # metadata calls, 100+ times their normal time (at normal load: git show of one file max 0.05 s; test_release_ndebug's
 # tiny CMake configure max 0.81 s, its build max 0.12 s).
 # (here: git, and CMake -P runs of smdh.cmake and build_id.cmake).
@@ -62,7 +63,7 @@ class SmdhMetadata(unittest.TestCase):
         self.git('-c', 'core.autocrlf=false', 'add', '.')
         self.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
                  '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Invented metadata fixture')
-        return self.git('rev-parse', '--short=7', 'HEAD')
+        return self.git('rev-parse', '--verify', 'HEAD')[:7]  # a fixed 7, not --short=7 (smdh.cmake)
 
     GAMES_AND_CONSOLES = tuple((game, model, consoles) for game in ('undertale', 'deltarune')
                                for model, consoles in (('o3ds', '(o3ds/o2ds)'), ('n3ds', '(n3ds/n2ds)')))
@@ -75,7 +76,7 @@ class SmdhMetadata(unittest.TestCase):
                 self.assertEqual(self.query(game, model, root, mode='cia')[0], game.upper())
 
     def test_an_archive_built_by_hand_is_a_source_build(self):
-        # c26rev3 F3: a changed zip must not read as a release in a bug report. Only the exact opt-in counts.
+        # A changed zip must not read as a release in a bug report. Only the exact opt-in counts.
         version = (self.root / 'VERSION').read_text().strip()
         for value in (None, '', '0', 'yes', 'ON', '11'):
             if value is None:
@@ -105,10 +106,46 @@ class SmdhMetadata(unittest.TestCase):
         self.assert_launcher_build('source build')
         self.assertNotIn(version, self.query()[1])
 
-    def test_the_builder_asks_for_what_this_script_reads(self):
-        # The two ends of the opt-in, so renaming one can't quietly turn every player's row into "source build".
-        self.assertIn('env["CTRPORT_SMDH_RELEASE"] = "1"', (ROOT / 'tools/release/builder/pipeline.py').read_text(encoding='utf-8'))
-        self.assertIn('"$ENV{CTRPORT_SMDH_RELEASE}" STREQUAL "1"', SCRIPT.read_text(encoding='utf-8'))
+    def test_publish_shows_the_release_label_in_a_checkout(self):
+        # build.sh publish (and its twin) asks explicitly, so a Git checkout, even a tagged or changed one, shows
+        # the release text, not "source build <commit>".
+        version = (self.root / 'VERSION').read_text().strip()
+        self.commit()
+        self.git('tag', 'stage42')
+        (self.root / 'changed.txt').write_text('x\n')
+        self.git('add', 'changed.txt')
+        args = ('-DRELEASE_LABEL=ON',)
+        self.assertEqual(self.query('undertale', 'o3ds', mode='3dsx', extra=args),
+                         ('v' + version + ' (o3ds/o2ds)', '3lit3hax - Unofficial port'))
+        self.assertEqual(self.query('undertale', 'n3ds', mode='3dsx', extra=args),
+                         ('v' + version + ' (n3ds/n2ds)', '3lit3hax - Unofficial port'))
+        self.assertEqual(self.query('undertale', 'o3ds', mode='cia', extra=args),
+                         ('UNDERTALE', '3lit3hax - Unofficial port'))
+        self.assertEqual(self.query('deltarune', 'n3ds', mode='3dsx', extra=args),
+                         ('v' + version + ' (n3ds/n2ds)', 'Unofficial port - v' + version + ' - New 3DS'))
+        # Without it the same checkout keeps its source label.
+        self.assertTrue(self.query('undertale', 'o3ds', mode='3dsx')[0].startswith('stage42 '))
+        self.assertNotIn(version, ''.join(self.query('undertale', 'o3ds', mode='3dsx',
+                                                     extra=('-DRELEASE_LABEL=OFF',))))
+
+    def test_publish_rebuild_requires_the_recorded_release_label(self):
+        version = (self.root / 'VERSION').read_text().strip()
+        identity = self.root / 'rebuild.json'
+        identity.write_text('{"commit":"012345678","smdh_build":"v%s"}' % version, encoding='ascii')
+        args = ('-DREBUILD_IDENTITY=' + identity.as_posix(), '-DRELEASE_LABEL=ON')
+        self.assertEqual(self.query(mode='3dsx', extra=args), ('v' + version + ' (o3ds/o2ds)',
+                                                               '3lit3hax - Unofficial port'))
+        self.assertEqual(self.query(mode='cia', extra=args)[0], 'UNDERTALE')
+        result = self.query(mode='3dsx', extra=args[:1], check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('requires the release label', result.stderr)
+        for label, error in (('v9.9.9', 'records HOME label'), ('stage42 0123456', 'Invalid publish rebuild HOME'),
+                             ('source build 0123456', 'Invalid publish rebuild HOME')):
+            with self.subTest(label=label):
+                identity.write_text('{"commit":"012345678","smdh_build":"%s"}' % label, encoding='ascii')
+                result = self.query(mode='3dsx', extra=args, check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
 
     def test_3dsx_description_shows_the_version_in_a_release_tree(self):
         self.env['CTRPORT_SMDH_RELEASE'] = '1'
@@ -116,14 +153,14 @@ class SmdhMetadata(unittest.TestCase):
         self.assert_launcher_build('v' + version)
         self.assertEqual(self.query('undertale', 'o3ds', mode='3dsx')[0], 'v' + version + ' (o3ds/o2ds)')
         self.assertEqual(self.query('undertale', 'n3ds', mode='3dsx')[0], 'v' + version + ' (n3ds/n2ds)')
-        # The publisher is the line maintainer sees bottom right, and the version moving up doesn't change it.
+        # The publisher is the line shown bottom right, and the version moving up doesn't change it.
         for game, model, _ in self.GAMES_AND_CONSOLES:
             for mode in ('3dsx', 'cia'):
                 with self.subTest(game=game, model=model, mode=mode):
                     self.assertEqual(self.query(game, model, mode=mode)[1], self.query(game, model)[1])
 
     def test_3dsx_description_never_shows_the_version_in_a_source_build(self):
-        """R204, as for the publisher: only a release tree may claim the release version."""
+        """As for the publisher: only a release tree may claim the release version."""
         version = (self.root / 'VERSION').read_text().strip()
         self.env['CTRPORT_SMDH_SOURCE'] = 'abcdef012345-dirty'
         self.assert_launcher_build('source build abcdef012345-dirty')
@@ -176,8 +213,8 @@ class SmdhMetadata(unittest.TestCase):
         return (output.read_text(), publisher.read_text()) if result.returncode == 0 else result
 
     def test_the_status_query_never_writes_the_index(self):
-        # integrate21 11-13: `git status` killed at its 10 s limit under build load left a 0-byte .git/index.lock that
-        # broke the next checkout. Status refreshes a stat-dirty index (and takes index.lock to write it) unless
+        # `git status` killed at its 10 s limit under build load leaves a 0-byte .git/index.lock that
+        # breaks the next checkout. Status refreshes a stat-dirty index (and takes index.lock to write it) unless
         # optional locks are off; here the index must stay byte- and time-identical, and the build still clean.
         commit = self.commit()
         index = self.root / '.git/index'
@@ -189,13 +226,50 @@ class SmdhMetadata(unittest.TestCase):
         self.assertIn('GIT_OPTIONAL_LOCKS} 0', SCRIPT.read_text(encoding='utf-8'))
         self.assertIn('--no-optional-locks status', SCRIPT.read_text(encoding='utf-8'))
 
+    def test_a_same_size_edit_is_dirty_under_the_minimal_stat_check(self):
+        # Status checks only size and whole-second times (core.checkStat=minimal), so an edit that
+        # keeps the size must still read as a change, whether it lands in the index's own second or later.
+        notes = self.root / 'notes.txt'
+        original = b'Invented fixture notes.\n'
+        notes.write_bytes(original)
+        commit = self.commit()
+        index_ns = (self.root / '.git/index').stat().st_mtime_ns
+        edited = b'invented fixture notes.\n'
+        for offset_s in (0, 5):
+            with self.subTest(offset_s=offset_s):
+                notes.write_bytes(edited)
+                os.utime(notes, ns=(index_ns + offset_s * 10**9,) * 2)
+                self.assertEqual(self.query()[1], 'Unofficial port - source build ' + commit + '-dirty - Old 3DS')
+                notes.write_bytes(original)
+
     def test_a_git_call_that_times_out_fails_the_build(self):
         # Never "source build" with no commit, never a clean status: the identity is unknown, and the build says so.
+        # The git ends at once and its child holds the output open past the limit, so CMake times out with no live
+        # process of its own to end. A live one is ended by kwsys's tree kill, which also ends any process whose
+        # recorded parent PID matches, reused PIDs included: a real git under a 0.001 s limit was one (see
+        # test_build_id's test_the_slow_git_has_ended_before_cmake_times_out).
         self.commit()
         self.env['CTRPORT_SMDH_RELEASE'] = '1'
-        failed = self.query(check=False, extra=['-DGIT_TIMEOUT=0.001'])
+        temp = Path(self.temp.name)
+        done = temp / 'held'
+        script = temp / 'slowgit.py'
+        script.write_text("import subprocess, sys\nsubprocess.Popen([sys.executable, '-I', '-c', 'import pathlib, "
+                          "sys, time; time.sleep(15); pathlib.Path(sys.argv[1]).touch()', sys.argv[1]], "
+                          "stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=sys.stderr)\n", encoding='utf-8')
+        if os.name == 'nt':
+            git = temp / 'slowgit.cmd'
+            git.write_text('@"%s" -I "%s" "%s"\n' % (sys.executable, script, done))
+        else:
+            git = temp / 'slowgit'
+            git.write_text('#!/bin/sh\nexec "%s" -I "%s" "%s"\n' % (sys.executable, script, done))
+            git.chmod(0o755)
+        failed = self.query(check=False, extra=['-DGIT_EXECUTABLE=' + str(git), '-DGIT_TIMEOUT=10'])
+        deadline = time.monotonic() + 60  # the holder ends on its own; none outlives the test
+        while not done.exists() and time.monotonic() < deadline:
+            time.sleep(0.2)
+        self.assertTrue(done.exists(), "the slow git's holder never ended")
         self.assertNotEqual(failed.returncode, 0)
-        self.assertIn('did not end in 0.001 s', failed.stdout + failed.stderr)
+        self.assertIn('did not end in 10 s', failed.stdout + failed.stderr)
         self.assertIn('the source identity is', failed.stdout + failed.stderr)
 
     def test_a_status_git_cannot_run_fails_the_build_with_gits_error(self):
@@ -224,7 +298,7 @@ class SmdhMetadata(unittest.TestCase):
                                       else 'Unofficial port - v' + version + ' - ' + label))
 
     def test_builder_source_identity_names_the_commit_in_a_tree_without_git(self):
-        # R204 F1: the builder mirrors a checkout without .git and passes the commit it read as CTRPORT_SMDH_SOURCE.
+        # The builder mirrors a checkout without .git and passes the commit it read as CTRPORT_SMDH_SOURCE.
         for value, model, label in (('abc1234', 'o3ds', 'Old 3DS'), ('abc1234-dirty', 'n3ds', 'New 3DS'),
                                     ('0123456789ab-dirty', 'n3ds', 'New 3DS')):
             with self.subTest(value=value):
@@ -244,19 +318,45 @@ class SmdhMetadata(unittest.TestCase):
         self.assertEqual(self.query()[1], 'Unofficial port - source build ' + commit + ' - Old 3DS')
 
     def test_a_checkout_git_cannot_read_is_a_source_build_never_the_release(self):
-        # R204 F1: Git missing, or a .git marker git refuses, used to fall back to the release version.
+        # Git missing, or a .git marker git refuses, must not fall back to the release version.
         self.commit()
         output = Path(self.temp.name) / 'd.txt'
         publisher = Path(self.temp.name) / 'p.txt'
         for git in ('', str(Path(self.temp.name) / 'no such git.exe')):
             with self.subTest(git=git):
-                self.command(['cmake', '-DROOT=' + str(self.root), '-DGAME=undertale', '-DMODEL=n3ds',
-                              '-DGIT_EXECUTABLE=' + git, '-DDESCRIPTION_OUT=' + str(output),
-                              '-DPUBLISHER_OUT=' + str(publisher), '-P', SCRIPT])
+                done = self.command(['cmake', '-DROOT=' + str(self.root), '-DGAME=undertale', '-DMODEL=n3ds',
+                                     '-DGIT_EXECUTABLE=' + git, '-DDESCRIPTION_OUT=' + str(output),
+                                     '-DPUBLISHER_OUT=' + str(publisher), '-P', SCRIPT])
+                self.assertIn('SMDH: unexpected fallback', done.stdout + done.stderr)
                 self.assertEqual(publisher.read_text(), 'Unofficial port - source build - New 3DS')
         (self.root / '.git').rename(Path(self.temp.name) / 'moved git')
         (self.root / '.git').write_text('gitdir: ' + (Path(self.temp.name) / 'missing').as_posix() + '\n')
         self.assertEqual(self.query(), ('UNDERTALE', 'Unofficial port - source build - Old 3DS'))
+
+    def test_every_checkout_fallback_says_why_and_whether_it_is_expected(self):
+        def said(git=shutil.which('git')):
+            done = self.command(['cmake', '-DROOT=' + str(self.root), '-DGAME=undertale', '-DMODEL=n3ds',
+                                 '-DGIT_EXECUTABLE=' + git,
+                                 '-DDESCRIPTION_OUT=' + str(Path(self.temp.name) / 'd.txt'), '-P', SCRIPT])
+            return done.stdout + done.stderr
+        self.assertNotIn('fallback', said(''))  # an archive: not a fallback
+        (self.root / '.git').write_text('gitdir: gone\n')
+        self.assertIn('SMDH: expected fallback: git cannot read this checkout', said())
+        self.assertIn('SMDH: unexpected fallback: this checkout has no git', said(''))
+        (self.root / 'gone').mkdir()
+        self.assertIn('SMDH: unexpected fallback: git cannot read this checkout', said())
+        (self.root / 'gone').rmdir()
+        (self.root / '.git').unlink()
+        self.commit()
+        self.assertNotIn('fallback', said())
+
+    def test_both_helpers_give_git_the_same_time(self):
+        for name in ('build_id.cmake', 'smdh.cmake'):
+            text = (ROOT / 'platform/3ds' / name).read_text(encoding='utf-8')
+            self.assertEqual(text.count('release_git_budget()'), 1, name)
+            self.assertNotIn('set(GIT_TIMEOUT', text, name)
+        text = (ROOT / 'platform/3ds/release_contract.cmake').read_text(encoding='utf-8')
+        self.assertEqual(text.count('set(GIT_TIMEOUT 600)'), 1)
 
     def test_a_dangling_git_link_is_a_source_build_never_the_release(self):
         # A .git junction or symlink whose target is gone is still a checkout marker, though EXISTS says false: it
@@ -319,152 +419,6 @@ class SmdhMetadata(unittest.TestCase):
             with self.subTest(marker=marker):
                 self.assertEqual(self.query()[1], 'Unofficial port - stage73 ' + commit + ' - Old 3DS')
                 self.assertEqual(self.env['GIT_DIR'], str(foreign / '.git'))
-
-    def test_exported_builder_with_foreign_git_dir_keeps_player_description(self):
-        self.commit()
-        foreign = self.foreign_repository()
-        sys.path[:0] = [str(ROOT / 'tools/release'), str(ROOT / 'tools/release/builder')]
-        import package_builder
-        archive = self.root / 'nested exported builder'
-        for name, data in package_builder.inputs(ROOT, 'undertale').items():
-            path = archive / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
-        self.assertFalse((archive / '.git').exists())
-        # Run that copy's actual Build.prepare/mirror and production SMDH helper
-        # in a fresh interpreter. Only the public descriptor is an invented fixture.
-        child = r'''
-from pathlib import Path
-from types import SimpleNamespace
-import json,subprocess,sys
-archive,work=map(Path,sys.argv[1:3])
-sys.path.insert(0,str(archive/'tools/release/builder'))
-import pipeline,products
-pipeline.library_pins.select = lambda *a, **kw: {'packages': [], 'shims': None}
-assert Path(pipeline.__file__).resolve().is_relative_to(archive.resolve())
-contract=products.release_contract
-descriptor=contract.source_descriptor('undertale',pipeline.release_version(archive),
-    contract.payload_digest(pipeline.source_payload(archive,'undertale')))
-descriptor['public_commit']='a'*40
-(archive/contract.DESCRIPTOR).write_text(json.dumps(descriptor))
-job=pipeline.Build(products.PRODUCTS['undertale'],SimpleNamespace(root=None),str(work),'o3ds',str(work/'unused-game'),
-                   source_root=str(archive))
-job.prepare()
-source=work/'src'
-assert not (source/'.git').exists()
-for game in ('undertale','deltarune'):
-    for model in ('o3ds','n3ds'):
-        output=work/(game+'-'+model+'.txt')
-        publisher=work/(game+'-'+model+'-publisher.txt')
-        subprocess.run([sys.argv[3],'-DROOT='+str(source),'-DGAME='+game,'-DMODEL='+model,
-            '-DGIT_EXECUTABLE='+sys.argv[4],'-DDESCRIPTION_OUT='+str(output),'-DPUBLISHER_OUT='+str(publisher),'-P',
-            str(source/'platform/3ds/smdh.cmake')],check=True,stdin=subprocess.DEVNULL,timeout=120,env=job.environment())
-        print(output.read_text())
-        print(publisher.read_text())
-'''
-        self.env.update(GIT_DIR=str(foreign / '.git'), CTRPORT_SMDH_BUILD_TAG='cand28')
-        version = (archive / 'VERSION').read_text().strip()
-        for work_tree in (None, foreign):
-            if work_tree is None:
-                self.env.pop('GIT_WORK_TREE', None)
-            else:
-                self.env['GIT_WORK_TREE'] = str(work_tree)
-            with self.subTest(GIT_WORK_TREE=work_tree):
-                work = Path(self.temp.name) / ('work-' + str(work_tree is not None))
-                result = self.command([sys.executable, '-I', '-B', '-c', child, archive, work,
-                                       shutil.which('cmake'), shutil.which('git')])
-                self.assertEqual(result.stdout.splitlines(), [
-                    line
-                    for game in ('undertale', 'deltarune')
-                    for label in ('Old 3DS', 'New 3DS')
-                    for line in (game.upper(), '3lit3hax - Unofficial port' if game == 'undertale'
-                                 else 'Unofficial port - v' + version + ' - ' + label)])
-
-    def test_exported_builder_from_a_source_checkout_names_its_commit(self):
-        # R204 F1, end to end: the exported builder run from a Git checkout (no release descriptor) mirrors it
-        # without .git; the environment Build.run gives build.sh makes the production SMDH helper name the commit.
-        sys.path[:0] = [str(ROOT / 'tools/release'), str(ROOT / 'tools/release/builder')]
-        import package_builder
-        archive = Path(self.temp.name) / 'checkout of the public source'
-        for name, data in package_builder.inputs(ROOT, 'undertale').items():
-            path = archive / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
-        self.command(['git', 'init', '-q'], cwd=archive)
-        self.command(['git', '-c', 'core.autocrlf=false', 'add', '.'], cwd=archive)
-        self.command(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-                      '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Invented checkout'], cwd=archive)
-        commit = self.command(['git', 'rev-parse', 'HEAD'], cwd=archive).stdout.strip()
-        child = r'''
-from pathlib import Path
-from types import SimpleNamespace
-import subprocess,sys
-archive,work=map(Path,sys.argv[1:3])
-sys.path.insert(0,str(archive/'tools/release/builder'))
-import pipeline,products
-pipeline.library_pins.select = lambda *a, **kw: {'packages': [], 'shims': None}
-assert Path(pipeline.__file__).resolve().is_relative_to(archive.resolve())
-assert not (archive/products.release_contract.DESCRIPTOR).exists()
-job=pipeline.Build(products.PRODUCTS['undertale'],SimpleNamespace(root=None),str(work),'o3ds',str(work/'unused-game'),
-                   source_root=str(archive))
-job.prepare()
-assert job.release_source['kind']=='source'
-source=work/'src'
-assert not (source/'.git').exists()
-env=job.environment()
-for model in ('o3ds','n3ds'):
-    output=work/(model+'.txt'); publisher=work/(model+'-publisher.txt')
-    subprocess.run([sys.argv[3],'-DROOT='+str(source),'-DGAME=undertale','-DMODEL='+model,
-        '-DGIT_EXECUTABLE='+sys.argv[4],'-DDESCRIPTION_OUT='+str(output),'-DPUBLISHER_OUT='+str(publisher),'-P',
-        str(source/'platform/3ds/smdh.cmake')],check=True,stdin=subprocess.DEVNULL,timeout=120,env=env)
-    print(output.read_text())
-    print(publisher.read_text())
-'''
-        for dirty in (False, True):
-            if dirty:
-                (archive / 'untracked fixture.txt').write_text('An added file is a local change.\n')
-            with self.subTest(dirty=dirty):
-                work = Path(self.temp.name) / ('source-work-' + str(dirty))
-                result = self.command([sys.executable, '-I', '-B', '-c', child, archive, work,
-                                       shutil.which('cmake'), shutil.which('git')])
-                stamp = commit[:7] + ('-dirty' if dirty else '')
-                self.assertEqual(result.stdout.splitlines(), [
-                    'UNDERTALE', 'Unofficial port - source build ' + stamp + ' - Old 3DS',
-                    'UNDERTALE', 'Unofficial port - source build ' + stamp + ' - New 3DS'])
-
-    def test_foreign_build_id_stops_before_artifact_collection(self):
-        foreign = self.foreign_repository()
-        sys.path.insert(0, str(ROOT / 'tools/release'))
-        import test_builder as fixtures
-        fixture = fixtures.BuildTest(methodName='runTest')
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        self.addCleanup(fixture.tearDown)
-        build, _ = fixture.make(['[100%] fixture compile complete\n'])
-        original_popen = build.popen
-        source = Path(build.work) / 'src'
-        header = source / 'build/3ds-undertale-n3ds/generated/ctrport_build_id.h'
-        aot = Path(self.temp.name) / 'invented aot';aot.mkdir()
-        (aot / 'aot_table.c').write_text('const char aotBuildTag[] = "aot12";\n')
-        def contaminated_compile(argv, **kw):
-            process = original_popen(argv, **kw)
-            # Exercise the real existing build-ID helper with inherited foreign
-            # selection, then let Build.run's existing gate inspect that header.
-            result = subprocess.run(['cmake', '-DSOURCE_DIR=' + str(source / 'platform/3ds'),
-                '-DOUT=' + str(header), '-DGIT_EXECUTABLE=' + shutil.which('git'),
-                '-DAOT_DIR=' + str(aot), '-P', ROOT / 'platform/3ds/build_id.cmake'],
-                cwd=source, env=kw['env'], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=META_S)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            return process
-        build.popen = contaminated_compile
-        with mock.patch.dict(os.environ, {'GIT_DIR': str(foreign / '.git'), 'GIT_WORK_TREE': str(source)}), \
-                mock.patch.object(build, 'collect') as collect, \
-                self.assertRaisesRegex(fixtures.pipeline.BuildFailed, 'not archive-0.1.0'):
-            build.run()
-        collect.assert_not_called()
-        self.assertNotIn('archive-', header.read_text())
-        self.assertFalse((Path(build.work) / 'out/n3ds').exists())
-        self.assertFalse((Path(build.work) / 'out/build-undertale-n3ds.json').exists())
 
     def test_exact_tag_auto_detection_and_lab_fallback(self):
         commit = self.commit()
@@ -539,7 +493,16 @@ for model in ('o3ds','n3ds'):
                          'Native tools for both SMDH formats')
     def test_real_release_smdh_english_publisher_in_both_formats(self):
         self.env['CTRPORT_SMDH_RELEASE'] = '1'
-        for game in ('undertale', 'deltarune'):
+        # The products this tree releases, from its export manifests (not from the inputs under test): the monorepo
+        # has manifest-ut.txt and manifest-dr.txt, the public UNDERTALE source export manifest-ut.txt only. Each
+        # product's icons must then be there: a missing one fails, it never drops the product.
+        games = [g for g, m in (('undertale', 'ut'), ('deltarune', 'dr'))
+                 if (ROOT / ('tools/release/manifest-%s.txt' % m)).is_file()]
+        self.assertIn('undertale', games)
+        for game in games:
+            for model in ('o3ds', 'n3ds'):
+                icon = ROOT / ('platform/3ds/assets/icon-%s-%s.png' % (game, model))
+                self.assertTrue(icon.is_file(), 'release product %s has no %s icon %s' % (game, model, icon))
             for model, label in (('o3ds', 'Old 3DS'), ('n3ds', 'New 3DS')):
                 for mode, tool in (('3dsx', 'smdhtool'), ('cia', 'bannertool')):
                     with self.subTest(game=game, model=model, mode=mode):

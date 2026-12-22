@@ -1,7 +1,7 @@
-// R216 (change auditfixe2): the crash-screen and save-guard net (SCOURS4-005's loading-bar halt and paint gate, the
-// fatal claim's clock, the save guard, the Rosalina watcher's stop) is UNDERTALE only for 1.0 (a ruling,
-// 11-05). DELTARUNE Old's late text has 740 B left and the net needs about 2 KB there, so DELTARUNE builds keep the
-// code from before R216, byte for byte (parked for the DELTARUNE round).
+// R216_PICK and R216_UT: the crash-screen and save-guard net (the loading-bar halt and paint gate, the
+// fatal claim's clock, the save guard, the Rosalina watcher's stop) is UNDERTALE only.
+// DELTARUNE Old's late text has 740 B left and the net needs about 2 KB there, so DELTARUNE builds keep the
+// code without the net, byte for byte.
 // Each line the net changed inside an existing body names both forms: R216_PICK(undertale, deltarune) takes one of
 // two names, and R216_UT(...) keeps its text in UNDERTALE only. Either way the line stays one line, so no __LINE__
 // of the file moves. The net's own code (appended at each file's end) is under #ifdef ENABLE_WAD16.

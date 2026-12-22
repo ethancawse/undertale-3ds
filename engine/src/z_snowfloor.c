@@ -4,7 +4,7 @@
 // The event draws each ball with draw_circle and asks collision_circle whether the player touches it, then pushes it
 // when it was touched or is still moving. Most tiles have nothing to push on most frames, and then the event reads four
 // array cells a ball through the generated function's general array path, 400 balls a frame, on or off screen: some 7 ms
-// on an Old 3DS, a quarter of the frame, in a room where the circles take another 10 ms (poffroom, 11-06).
+// on an Old 3DS, a quarter of the frame, in a room where the circles take another 10 ms.
 //
 // This body takes only that case and writes nothing but what the event writes in it. Before anything happens it reads
 // every ball and goes to the generated function when any of these fails, so nothing has been drawn or written then:

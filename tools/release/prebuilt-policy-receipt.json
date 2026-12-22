@@ -1,0 +1,19 @@
+{
+  "inputs": {
+    "gog": {
+      "data_bytes": 62951906,
+      "data_sha256": "946c738c6d6182f683431320a0e32470bc3deb50f3e8887e61998df0c4e3abc8",
+      "ogg_files": 212,
+      "ogg_inventory_sha256": "b18f0530c7f92a0b8a1d0ad2ef0299ce36ce3cf84eafe574ee51c43a6aa18cc4"
+    },
+    "steam": {
+      "data_bytes": 62921978,
+      "data_sha256": "b718f8223a5bb31979ffeed10be6140c857b882fc0d0462b89d6287ae38c81c7",
+      "ogg_files": 212,
+      "ogg_inventory_sha256": "134d3fdaee299daea3980f06822e6dbc20fe52bc7c9224f9d957e9a46e4a2c53"
+    }
+  },
+  "policy_sha256": "fd44237d393d727d107c9157c3c8d11b9d31212157179578457eb7ac6b4612c9",
+  "repinned_by": "release lead",
+  "schema": 1
+}

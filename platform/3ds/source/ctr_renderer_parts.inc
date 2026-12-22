@@ -42,7 +42,7 @@ static void UTPART_LATE partEmit(CtrRenderer* r, CtrPage* page, float sx0, float
         return;
     }
     float gx[4], gy[4];
-    if (gridSnapQuad(r, px, py, sx1 - sx0, sy1 - sy0, gx, gy)) {
+    if (gridSnapQuad(r, px, py, sx0, sy0, sx1, sy1, gx, gy)) {
         px = gx;
         py = gy;
     }
@@ -92,8 +92,8 @@ static void UTPART_LATE partEmit(CtrRenderer* r, CtrPage* page, float sx0, float
 
 #endif
 
-// drawcut is UNDERTALE only (ENABLE_WAD16; review decision, 10-31): DELTARUNE keeps the stock cull and finite test below,
-// byte for byte, until its own placement and draw timings are measured (park-drawcut-dr).
+// drawcut is UNDERTALE only (ENABLE_WAD16): DELTARUNE keeps the stock cull and finite test below,
+// byte for byte, until its own placement and draw timings are measured.
 #if !defined(CTRPORT_RENDER_TIMING) && defined(ENABLE_WAD16)
 #define UTPART_DRAWCUT 1
 // quadOutsideView, for partOutside: partOutsideKeep calls it with s0-s11 saved around the call, so partDrawSprite keeps
@@ -103,11 +103,8 @@ static bool UTPART_LATE __attribute__((used, noclone)) partOutsideAsk(CtrRendere
     return quadOutsideView(r, px, py);
 }
 
-// Its 8 B tail is never run: a pad that makes .text.utpart_late grow by whole cache lines (128 B), so the late code
-// after it keeps its cache-line phase and every phase pad stays as it was. (An alignment would raise the section's own
-// alignment and move its start on UNDERTALE New.)
 static void __attribute__((naked, noinline, used, section(".text.utpart_late"))) partOutsideKeep(void) {
-    __asm__("push {r4, lr}\n\tvpush {d0-d5}\n\tbl partOutsideAsk\n\tvpop {d0-d5}\n\tpop {r4, pc}\n\t.space 8");
+    __asm__("push {r4, lr}\n\tvpush {d0-d5}\n\tbl partOutsideAsk\n\tvpop {d0-d5}\n\tpop {r4, pc}");
 }
 
 // quadOutsideView for partDrawSprite's rectangle (corners 0 and 3 share their x, 0 and 1 their y, by construction).
@@ -117,7 +114,7 @@ static void __attribute__((naked, noinline, used, section(".text.utpart_late")))
 // tile of a room and every draw_sprite_part comes here; the general test costs about four times this one.
 static inline __attribute__((always_inline)) bool partOutside(CtrRenderer* r, const float* px, const float* py) {
     if (!r->gameProjection) return false;
-    const C3D_Mtx* m = &r->projection;
+    const C3D_Mtx* m = CTR_CULL_VIEW(r);
     float w = m->r[3].w;
     float x0 = m->r[0].x * px[0] + m->r[0].w, x1 = m->r[0].x * px[1] + m->r[0].w;
     float y0 = m->r[1].y * py[0] + m->r[1].w, y1 = m->r[1].y * py[2] + m->r[1].w;

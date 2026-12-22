@@ -7,7 +7,7 @@
 #         -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake/3DS.cmake \
 #         -DCTRPORT_GAME=undertale -DCTRPORT_TARGET=n3ds
 #   cmake --build build/3ds-undertale-n3ds               # .elf + .3dsx
-#   cmake --build build/3ds-undertale-n3ds --target cia  # .cia (needs makerom + bannertool)
+#   cmake --build build/3ds-undertale-n3ds --target cia  # .elf + .3dsx + .cia (needs makerom + bannertool)
 #
 # or just run platform/3ds/build.sh.
 cmake_minimum_required(VERSION 3.19)
@@ -37,7 +37,39 @@ endif()
 
 set(CTRPORT_GAME "undertale" CACHE STRING "Game this build runs: undertale or deltarune")
 set_property(CACHE CTRPORT_GAME PROPERTY STRINGS undertale deltarune)
-option(CTRPORT_TEST_LATE_PAGE "Add a late-text page to UNDERTALE measurement builds only" OFF)
+# UNDERTALE links plain-S only (AGENTS.md); DELTARUNE keeps its late-reserve link (late_reserve.ld).
+# A fresh configure takes the game's link; an explicit value that doesn't match it is refused below.
+if(CTRPORT_GAME STREQUAL "undertale")
+    set(plain_s_default ON)
+else()
+    set(plain_s_default OFF)
+endif()
+option(CTRPORT_PLAIN_S "Use the UNDERTALE plain speed link, UNDERTALE's only link" ${plain_s_default})
+if(CTRPORT_GAME STREQUAL "undertale" AND NOT CTRPORT_PLAIN_S)
+    message(FATAL_ERROR "UNDERTALE links plain-S only: CTRPORT_PLAIN_S=ON (build.sh sets it)")
+endif()
+if(CTRPORT_PLAIN_S)
+    if(NOT CTRPORT_GAME STREQUAL "undertale" OR NOT CMAKE_BUILD_TYPE STREQUAL "Release")
+        message(FATAL_ERROR "plain-s requires an UNDERTALE Release configuration (including Release-type lab profiles)")
+    endif()
+    if(NOT CTRPORT_LAYOUT_PINS_ENABLED)
+        message(FATAL_ERROR "plain-s requires the tested devkitARM compiler in docs/release/build-contract.json")
+    endif()
+    # build.sh gives every UNDERTALE build CTRPORT_LEVER1, an Old word: refuse it on New here (this read also keeps
+    # New's configure warning-free).
+    if(CTRPORT_LEVER1 AND NOT CTRPORT_TARGET STREQUAL "o3ds")
+        message(FATAL_ERROR "plain-s: lever1 is an UNDERTALE Old word")
+    endif()
+    # The SDK's Release baseline is -O2 (also recorded in the H23 S ELF's C producer entries).
+    string(REGEX MATCHALL "(^|[ \t])-O[^ \t]*" plain_optimizations "${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_RELEASE}")
+    if(plain_optimizations)
+        list(GET plain_optimizations -1 plain_optimization)
+        string(STRIP "${plain_optimization}" plain_optimization)
+    endif()
+    if(NOT plain_optimization STREQUAL "-O2")
+        message(FATAL_ERROR "plain-s requires the devkitPro -O2 Release C optimization baseline")
+    endif()
+endif()
 
 set(ENGINE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../engine")
 get_filename_component(ENGINE_DIR "${ENGINE_DIR}" ABSOLUTE)
@@ -82,7 +114,7 @@ endif()
 if(NOT CTRPORT_O3DS_MEMORY MATCHES "^(80MB|72MB|64MB)$")
     message(FATAL_ERROR "CTRPORT_O3DS_MEMORY must be 80MB, 72MB or 64MB, not '${CTRPORT_O3DS_MEMORY}' (96MB crashes the HOME Menu)")
 endif()
-# UNDERTALE fits the Old 3DS's standard 64 MB, the same as its .3dsx (maintainer 10-25), so both its CIAs ignore the setting
+# UNDERTALE fits the Old 3DS's standard 64 MB, the same as its .3dsx, so both its CIAs ignore the setting
 # above (the n3ds CIA's Old 3DS mode, used only on an Old 3DS, matches), and a value cached in an old build directory
 # cannot bring 80 MB back.
 if(GAME_DIR_NAME STREQUAL "undertale")
@@ -114,7 +146,25 @@ file(MAKE_DIRECTORY "${CTRPORT_BUILD_ID_DIR}")
 release_package_names("${GAME_DIR_NAME}" "${CTRPORT_TARGET}")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/package-stem.txt"
     CONTENT "${RELEASE_PACKAGE_STEM}\n" @ONLY)
-set(CTRPORT_RELEASE_SOURCE_URL "" CACHE STRING "Owner-approved exact corresponding-source URL (empty: development repository)")
+set(CTRPORT_RELEASE_SOURCE_URL "" CACHE STRING "Exact corresponding-source URL (empty: development repository)")
+option(CTRPORT_M0B "Compile in the composer on the Split route (test builds)" OFF)
+set(CTRPORT_PUBLISH OFF CACHE BOOL "The published prebuilt download's build (build.sh publish)")
+set(CTRPORT_REBUILD_IDENTITY "" CACHE FILEPATH "Identity from a prebuilt source archive")
+if(CTRPORT_REBUILD_IDENTITY AND NOT CTRPORT_PUBLISH)
+    message(FATAL_ERROR "A publish rebuild identity requires build.sh publish")
+endif()
+# HOME and Homebrew Launcher text "v<VERSION>" and the release publisher (smdh.cmake RELEASE_LABEL), set by build.sh
+# for publish and its byte-identical lab twin publish-twin only.
+set(CTRPORT_SMDH_RELEASE_LABEL OFF CACHE BOOL "Release HOME label (build.sh publish and publish-twin)")
+if(CTRPORT_PUBLISH AND NOT CTRPORT_SMDH_RELEASE_LABEL)
+    message(FATAL_ERROR "build.sh publish requires the release HOME label (CTRPORT_SMDH_RELEASE_LABEL)")
+endif()
+set(CTRPORT_PUBLISH_SFX_PACK "" CACHE FILEPATH "Verified Old UNDERTALE SFX pack supplied by build.sh")
+option(CTRPORT_STOREPACK_BOOT "Old UNDERTALE lab-only isolated boot measurements" OFF)
+if(CTRPORT_STOREPACK_BOOT AND (CTRPORT_RELEASE_SOURCE_URL OR CTRPORT_PUBLISH OR "$ENV{CTRPORT_PLAYER_BUILD}" STREQUAL "1" OR
+   NOT CTRPORT_GAME STREQUAL "undertale" OR NOT CTRPORT_TARGET STREQUAL "o3ds" OR NOT CTRPORT_PUBLISH_SFX_PACK))
+    message(FATAL_ERROR "storepackboot needs a non-release Old UNDERTALE build and verified RomFS sound pack")
+endif()
 # The builder passes {repository}/tree/{public commit} (tools/release/release_contract.py validate_source); the build log
 # keeps that link. The Legal page has 3 lines of 40 columns for source and build (ctr_legal.c luiDrawHub), too few for
 # a 40-digit commit, so it shows the release tag, which release day binds to that commit
@@ -168,12 +218,26 @@ file(CONFIGURE OUTPUT "${CTRPORT_BUILD_ID_DIR}/ctr_release_contract.h"
     CONTENT "#define CTR_RELEASE_BUILD_ID_SIZE ${RELEASE_build_id_storage_bytes}\n#define CTR_RELEASE_O3DS_FILENAME \"${RELEASE_O3DS_FILENAME}\"\n#define CTR_RELEASE_LEGAL_COLUMNS ${RELEASE_legal_columns}\n#define CTR_RELEASE_LEGAL_LINES ${RELEASE_legal_lines}\n#define CTR_RELEASE_SOURCE_URL \"${RELEASE_SOURCE_URL}\"\n#define CTR_RELEASE_SOURCE_HEADING \"${RELEASE_SOURCE_HEADING}\"\n#define CTR_RELEASE_LABEL \"${RELEASE_VERSION}\"\n#define CTR_RELEASE_PORT_HOLDER \"${RELEASE_PORT_HOLDER}\"\n" @ONLY)
 add_custom_target(ctrport_build_id
     COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}" "-DOUT=${CTRPORT_BUILD_ID_HEADER}"
-            "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}" "-DAOT_DIR=${CTRPORT_AOT_DIR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/build_id.cmake"
+            "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}" "-DAOT_DIR=${CTRPORT_AOT_DIR}" "-DM0B=${CTRPORT_M0B}"
+            "-DREBUILD_IDENTITY=${CTRPORT_REBUILD_IDENTITY}" -P "${CMAKE_CURRENT_SOURCE_DIR}/build_id.cmake"
     BYPRODUCTS "${CTRPORT_BUILD_ID_HEADER}"
     VERBATIM)
 
 # ===[ Engine core ]===
 file(GLOB ENGINE_SOURCES "${ENGINE_DIR}/src/*.c")
+list(REMOVE_ITEM ENGINE_SOURCES "${ENGINE_DIR}/src/z_step_motion.c" "${ENGINE_DIR}/src/z_step_bbox.c"
+    "${ENGINE_DIR}/src/z_step_angle.c")
+list(REMOVE_ITEM ENGINE_SOURCES "${ENGINE_DIR}/src/z_ctr_waverbatch.c")
+if(CTRPORT_DRAWPATH)
+    list(APPEND ENGINE_SOURCES "${ENGINE_DIR}/src/z_ctr_waverbatch.c")
+    set_source_files_properties("${ENGINE_DIR}/src/z_ctr_waverbatch.c" PROPERTIES COMPILE_OPTIONS "-fno-merge-constants")
+endif()
+# Cursor coverage and performance have been qualified for UNDERTALE.
+list(REMOVE_ITEM ENGINE_SOURCES "${ENGINE_DIR}/src/z_substrcursor.c")
+if(CTRPORT_GAME STREQUAL "undertale")
+    list(APPEND ENGINE_SOURCES "${ENGINE_DIR}/src/z_substrcursor.c")
+    set_source_files_properties("${ENGINE_DIR}/src/z_substrcursor.c" PROPERTIES COMPILE_OPTIONS "-fno-merge-constants")
+endif()
 # RNG contract correction: append both new objects; their entire contents are late.
 list(REMOVE_ITEM ENGINE_SOURCES "${ENGINE_DIR}/src/z_rngexact.c" "${ENGINE_DIR}/src/z_rngexact_vm.c")
 if(CTRPORT_GAME STREQUAL "undertale")
@@ -184,6 +248,18 @@ else()
 endif()
 set_source_files_properties("${ENGINE_DIR}/src/z_rngexact.c" "${ENGINE_DIR}/src/z_rngexact_vm.c"
     PROPERTIES COMPILE_OPTIONS "-fno-merge-constants")
+list(REMOVE_ITEM ENGINE_SOURCES "${ENGINE_DIR}/src/z_action_move_exact.c")
+if(CTRPORT_GAME STREQUAL "undertale")
+    list(APPEND ENGINE_SOURCES "${ENGINE_DIR}/src/z_action_move_exact.c")
+    set_source_files_properties("${ENGINE_DIR}/src/z_action_move_exact.c"
+        PROPERTIES COMPILE_OPTIONS "-fno-merge-constants")
+endif()
+list(REMOVE_ITEM ENGINE_SOURCES "${ENGINE_DIR}/src/z_round_gm14.c")
+if(CTRPORT_GAME STREQUAL "undertale")
+    list(APPEND ENGINE_SOURCES "${ENGINE_DIR}/src/z_round_gm14.c")
+    set_source_files_properties("${ENGINE_DIR}/src/z_round_gm14.c"
+        PROPERTIES COMPILE_OPTIONS "-fno-merge-constants")
+endif()
 # drhitbox is appended explicitly, on the proved DR path only.
 list(REMOVE_ITEM ENGINE_SOURCES "${ENGINE_DIR}/src/z_drhitbox.c")
 list(REMOVE_ITEM ENGINE_SOURCES "${ENGINE_DIR}/src/z_colexact.c")
@@ -218,7 +294,7 @@ list(APPEND ENGINE_SOURCES "${ENGINE_DIR}/src/rvalue_numeric_string.c")
 list(REMOVE_ITEM ENGINE_SOURCES "${ENGINE_DIR}/src/collision_compat.c")
 list(APPEND ENGINE_SOURCES "${ENGINE_DIR}/src/collision_compat.c")
 # UNDERTALE's collision rules (colflip): late code only, after collision_compat.c. DELTARUNE (bytecode 17 only) never
-# registers them: it compiles collision_gm14_dr.c in their place (freebytes G3, dec-1031-drnew-page; late_reserve.ld's
+# registers them: it compiles collision_gm14_dr.c in their place (late_reserve.ld's
 # DELTARUNE lines below keep the later late code three pages lower and the late constants and statics in place).
 list(REMOVE_ITEM ENGINE_SOURCES "${ENGINE_DIR}/src/collision_gm14.c")
 if(CTRPORT_GAME STREQUAL "deltarune")
@@ -275,7 +351,7 @@ list(REMOVE_ITEM ENGINE_SOURCES "${ENGINE_DIR}/src/z_asgborder.c")
 list(APPEND ENGINE_SOURCES "${ENGINE_DIR}/src/z_asgborder.c")
 set_source_files_properties("${ENGINE_DIR}/src/z_asgborder.c" PROPERTIES COMPILE_OPTIONS "-fno-merge-constants")
 # The runner's event runs skipping events whose code starts with a false test of a global (z_evguard.c, vm.h's
-# VM_BEGIN_EVENT_RUN). Late code only (late_reserve.ld: after itemfront, merge order); empty for DELTARUNE. Its constants unmerged.
+# VM_BEGIN_EVENT_RUN). Late code only (late_reserve.ld: after itemfront); empty for DELTARUNE. Its constants unmerged.
 list(REMOVE_ITEM ENGINE_SOURCES "${ENGINE_DIR}/src/z_evguard.c")
 list(APPEND ENGINE_SOURCES "${ENGINE_DIR}/src/z_evguard.c")
 set_source_files_properties("${ENGINE_DIR}/src/z_evguard.c" PROPERTIES COMPILE_OPTIONS "-fno-merge-constants")
@@ -299,13 +375,13 @@ if(CTRPORT_GAME STREQUAL "undertale")
     list(APPEND ENGINE_SOURCES "${ENGINE_DIR}/src/z_utkill_waver.c")
 endif()
 set_source_files_properties("${ENGINE_DIR}/src/z_utkill_waver.c" PROPERTIES COMPILE_OPTIONS "-fno-merge-constants")
-# DELTARUNE Chapter 3's board grid rebuild (boardgrid, change simplefix), bound by gmlaot.py's BOARD_NATIVE: late code
-# only, last; DELTARUNE New only (gmlaot.py binds it only for --target n3ds).
+# boardgrid, bound by gmlaot.py's BOARD_NATIVE: late code
+# only, last; no part of an UNDERTALE build.
 list(REMOVE_ITEM ENGINE_SOURCES "${ENGINE_DIR}/src/z_boardgrid.c")
 if(CTRPORT_GAME STREQUAL "deltarune" AND CTRPORT_TARGET STREQUAL "n3ds")
     list(APPEND ENGINE_SOURCES "${ENGINE_DIR}/src/z_boardgrid.c")
 endif()
-# UNDERTALE's filled-rectangle script (utrect, change uthunt): a builtin of the script's name, registered by the wrap of
+# UNDERTALE's filled-rectangle script (utrect): a builtin of the script's name, registered by the wrap of
 # Utgap_registerAll (VM_create's last registration; only that call's target changes). Late code only, last;
 # UNDERTALE only. Its strings unmerged (-fno-merge-constants), so they stay with its code in the late text; -Os, as
 # the UNDERTALE 1.0 late reserve is tight.
@@ -314,7 +390,7 @@ if(CTRPORT_GAME STREQUAL "undertale")
     list(APPEND ENGINE_SOURCES "${ENGINE_DIR}/src/z_utrect.c")
 endif()
 set_source_files_properties("${ENGINE_DIR}/src/z_utrect.c" PROPERTIES COMPILE_OPTIONS "-Os;-fno-merge-constants")
-# Omega Flowey's vine burst (utburst, change flowend r37): the vine Create's native body and the master's held sound
+# Omega Flowey's vine burst (utburst): the vine Create's native body and the master's held sound
 # calls, bound by gmlaot.py's UTF_NATIVE. Late code only, last; UNDERTALE only. Its constants unmerged, so they stay
 # with its code in the late text; -Os, as the UNDERTALE late reserve is tight.
 list(REMOVE_ITEM ENGINE_SOURCES "${ENGINE_DIR}/src/z_utburst.c")
@@ -322,29 +398,48 @@ if(CTRPORT_GAME STREQUAL "undertale")
     list(APPEND ENGINE_SOURCES "${ENGINE_DIR}/src/z_utburst.c")
 endif()
 set_source_files_properties("${ENGINE_DIR}/src/z_utburst.c" PROPERTIES COMPILE_OPTIONS "-Os;-fno-merge-constants")
-# Omega Flowey's ring attack (utring, change flowend r39): the ring boss's Create's native body, bound by gmlaot.py's
+# Omega Flowey's ring attack (utring): the ring boss's Create's native body, bound by gmlaot.py's
 # UTF_NATIVE (for --target o3ds only). Late code only, last; UNDERTALE Old only (UT New's release late text has no
-# room for it, c26rev r94); its constants unmerged and -Os, as utburst.
+# room for it); its constants unmerged and -Os, as utburst.
 list(REMOVE_ITEM ENGINE_SOURCES "${ENGINE_DIR}/src/z_utring.c")
 if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
     list(APPEND ENGINE_SOURCES "${ENGINE_DIR}/src/z_utring.c")
 endif()
 set_source_files_properties("${ENGINE_DIR}/src/z_utring.c" PROPERTIES COMPILE_OPTIONS "-Os;-fno-merge-constants")
-# The first draw of a bone wall (sansspawn, 11-06): draw_self_border_true's first call on an instance, native too.
+# The first draw of a bone wall (sansspawn): draw_self_border_true's first call on an instance, native too.
 # Bound by gmlaot.py's UTF_NATIVE_FIRST (for --target o3ds only). Late code only, last; UNDERTALE Old only.
 list(REMOVE_ITEM ENGINE_SOURCES "${ENGINE_DIR}/src/z_sansspawn.c")
 if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
     list(APPEND ENGINE_SOURCES "${ENGINE_DIR}/src/z_sansspawn.c")
 endif()
 set_source_files_properties("${ENGINE_DIR}/src/z_sansspawn.c" PROPERTIES COMPILE_OPTIONS "-Os;-fno-merge-constants")
-# The snow floor's Draw at rest (poffroom, 11-06): native, bound by gmlaot.py's UTF_NATIVE (--target o3ds only). Late code
+# The border run (engine/src/z_borderrun.c says what it is and why it is exact): a run of
+# border-self walls (tools/aot/borderrun.py's build-time list) worked out and drawn at the first one's call, the later
+# walls' events passed by in runner.c's draw loop (CTRPORT_BORDERRUN: z_borderrun.h's hook).
+# z_borderrun.c's BorderRun_borderDraw stands in front of z_asgborder.c's native body,
+# which keeps its name, place and bytes: both of the script's callers (its AOT wrapper and SansSpawn_borderFirst) reach
+# the firebreak link wrap (--wrap=UtFlames_borderDraw below), whose real call ctr_renderer.c makes to
+# BorderRun_borderDraw here, and that calls the body as __real_UtFlames_borderDraw (the
+# body and every frozen tenant keep their places; the run's code is in its own appended late area). IEEE steps on
+# plain reals: no fast math, no contraction; constants unmerged. Late code only, last; UNDERTALE Old only.
+list(REMOVE_ITEM ENGINE_SOURCES "${ENGINE_DIR}/src/z_borderrun.c")
+if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
+    list(APPEND ENGINE_SOURCES "${ENGINE_DIR}/src/z_borderrun.c")
+    set_property(SOURCE "${ENGINE_DIR}/src/z_borderrun.c" "${ENGINE_DIR}/src/runner.c" APPEND PROPERTY
+                 COMPILE_DEFINITIONS CTRPORT_BORDERRUN)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY COMPILE_DEFINITIONS
+                 "__real_UtFlames_borderDraw=BorderRun_borderDraw")
+endif()
+set_source_files_properties("${ENGINE_DIR}/src/z_borderrun.c" PROPERTIES COMPILE_OPTIONS
+                            "-fno-fast-math;-ffp-contract=off;-fno-merge-constants")
+# The snow floor's Draw at rest: native, bound by gmlaot.py's UTF_NATIVE (--target o3ds only). Late code
 # only, last; UNDERTALE Old only.
 list(REMOVE_ITEM ENGINE_SOURCES "${ENGINE_DIR}/src/z_snowfloor.c")
 if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
     list(APPEND ENGINE_SOURCES "${ENGINE_DIR}/src/z_snowfloor.c")
 endif()
 set_source_files_properties("${ENGINE_DIR}/src/z_snowfloor.c" PROPERTIES COMPILE_OPTIONS "-Os;-fno-merge-constants")
-# The snow floor's Draw with kicked balls (snowkick, 11-08): native, bound by gmlaot.py's UTF_NATIVE_NEXT behind
+# The snow floor's Draw with kicked balls (snowkick): native, bound by gmlaot.py's UTF_NATIVE_NEXT behind
 # z_snowfloor.c's body (--target o3ds only). Late code only, last; UNDERTALE Old only.
 list(REMOVE_ITEM ENGINE_SOURCES "${ENGINE_DIR}/src/z_snowkick.c")
 if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
@@ -358,6 +453,43 @@ if(CTRPORT_GAME STREQUAL "deltarune")
     list(APPEND ENGINE_SOURCES "${ENGINE_DIR}/src/z_depthmove.c")
 endif()
 set_source_files_properties("${ENGINE_DIR}/src/z_depthmove.c" PROPERTIES COMPILE_OPTIONS "-fno-merge-constants")
+# Asgore's fire bullets' Step (asgstep): the helix, ember and generic fire events taken without their
+# set-up when nothing can differ, and the motion trig behind them (engine/src/z_asgstep.c; its wraps further down).
+# Late code, constants and statics only (late_reserve.ld: .text_asgstep, .rodata_asgstep, .bss_asgstep), last;
+# UNDERTALE only.
+# IEEE arithmetic in the bodies (no -ffast-math), constants unmerged so they stay in its sections, no tables.
+# build.sh's noasgstep / asgstep-fallback / asgstep-mutant (test builds) leave it out, send every bullet to the stock
+# event, or make the prefilter's deliberate error the state hash must catch. Development builds count and log.
+set(CTRPORT_ASGSTEP_MODE "ON" CACHE STRING "Asgore fire Step fast path: ON, OFF, FALLBACK or MUTANT (UNDERTALE)")
+# Without z_asgstep.c a tree builds with the fast path off,
+# no unit and no link wraps.
+if(NOT EXISTS "${ENGINE_DIR}/src/z_asgstep.c")
+    set(CTRPORT_ASGSTEP_MODE "OFF")
+endif()
+list(REMOVE_ITEM ENGINE_SOURCES "${ENGINE_DIR}/src/z_asgstep.c")
+if(CTRPORT_GAME STREQUAL "undertale" AND NOT CTRPORT_ASGSTEP_MODE STREQUAL "OFF")
+    list(APPEND ENGINE_SOURCES "${ENGINE_DIR}/src/z_asgstep.c")
+    set_source_files_properties("${ENGINE_DIR}/src/z_asgstep.c" PROPERTIES COMPILE_OPTIONS
+        "-fno-fast-math;-ffp-contract=off;-fno-merge-constants;-fno-tree-switch-conversion;-fno-jump-tables")
+    set_property(SOURCE "${ENGINE_DIR}/src/z_asgstep.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_ASGSTEP)
+    if(CTRPORT_ASGSTEP_MODE STREQUAL "FALLBACK")
+        set_property(SOURCE "${ENGINE_DIR}/src/z_asgstep.c" APPEND PROPERTY COMPILE_DEFINITIONS ASGSTEP_FALLBACK)
+    elseif(CTRPORT_ASGSTEP_MODE STREQUAL "MUTANT")
+        set_property(SOURCE "${ENGINE_DIR}/src/z_asgstep.c" APPEND PROPERTY COMPILE_DEFINITIONS ASGSTEP_MUTANT)
+    elseif(NOT CTRPORT_ASGSTEP_MODE STREQUAL "ON")
+        message(FATAL_ERROR "CTRPORT_ASGSTEP_MODE must be ON, OFF, FALLBACK or MUTANT, not '${CTRPORT_ASGSTEP_MODE}'")
+    endif()
+    if(NOT CTRPORT_RELEASE_SOURCE_URL)
+        set_property(SOURCE "${ENGINE_DIR}/src/z_asgstep.c" APPEND PROPERTY COMPILE_DEFINITIONS ASGSTEP_COUNT)
+    endif()
+endif()
+# Live responder lists (livelist): the event passes read only the responders that have instances
+# (engine/src/z_livelist.c; its hooks in runner.c are under LIVELIST_ON, z_livelist.h). Late code and statics only
+# (late_reserve.ld: the .late.text.livelist area, and .bss_livelist); UNDERTALE only, the unit is empty for DELTARUNE.
+list(REMOVE_ITEM ENGINE_SOURCES "${ENGINE_DIR}/src/z_livelist.c")
+if(CTRPORT_GAME STREQUAL "undertale")
+    list(APPEND ENGINE_SOURCES "${ENGINE_DIR}/src/z_livelist.c")
+endif()
 
 set(VENDOR_SOURCES
     "${ENGINE_DIR}/vendor/md5/md5.c"
@@ -387,11 +519,37 @@ endif()
 
 # ===[ 3DS platform layer ]===
 file(GLOB PLATFORM_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/source/*.c")
+# At the selected bundle's existing data-version check, refresh generated caches
+# once per release. The late adapter retains the original UT/DR dispatch.
+set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c" APPEND PROPERTY COMPILE_DEFINITIONS
+    CtrDataVersion_check=CtrCacheUpgrade_checkVersion)
+if(NOT CTRPORT_GAME STREQUAL "undertale")
+    list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_benchmark_status_flush.c")
+endif()
 list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_fpsghost_hintpage.c")
 list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_gofps.c") # gofps.cmake
 list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_audioboost.c") # Explicit Old-only unit below.
 list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_bootline_console.c") # Added explicitly for UT below.
 list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_stalecarry.c") # Only stalecarry builds add it below.
+list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_froghint.c") # froghint: UNDERTALE, added last below.
+list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_signoffhash.c") # signoff: non-public UT, below.
+list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_instpool.c") # instpool: UNDERTALE, added last below.
+list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_asgembertc.c") # asgember: camera play builds, below.
+list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_cdtopup.c") # cdtopup: UNDERTALE, added last below.
+list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_cdpool.c") # cdpool: UNDERTALE Old, added last below.
+list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_savewarn.c") # savewarn: UNDERTALE, added last below.
+list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_saveresult.c")
+list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_scissorwrap.c") # scissorwrap: added last below.
+list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_gameclock.c") # gameclock: both games, added last below.
+list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_listflush.c") # Only listflush builds add it below.
+list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_memreclaim.c") # memreclaim: UNDERTALE, added last below.
+list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_wide3doff.c") # wide3doff: UNDERTALE, added last below.
+list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_roomstall.c") # roomstall: its lab build adds it below.
+list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_fightload.c") # fightload: UNDERTALE Old, added last below.
+list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_bootfast.c") # bootfast: UNDERTALE, added below.
+list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_roomcache.c") # roomcache: UNDERTALE, added last below.
+list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_musopen.c") # musopen: UNDERTALE, added below.
+list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_muskeep.c") # muskeep: UNDERTALE, added below.
 # Frame was withdrawn from 1.0 by the owner; keep its recoverable sources out of every link.
 list(FILTER PLATFORM_SOURCES EXCLUDE REGEX "/z_bottomframe(_core|_assets|_settings)?\\.c$")
 if(NOT CTRPORT_GAME STREQUAL "undertale" OR NOT CTRPORT_TARGET STREQUAL "o3ds")
@@ -405,7 +563,8 @@ if(NOT CTRPORT_GAME STREQUAL "undertale")
         "${CMAKE_CURRENT_SOURCE_DIR}/source/z_rosabl.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/source/z_trace_wake.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/source/z_thinrule.c"
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_dwkeep.c")
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_dwkeep.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_storyentry.c")
 endif()
 if(NOT (CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds"))
     list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_rosalow.c")
@@ -424,7 +583,9 @@ if(NOT CTRPORT_GAME STREQUAL "undertale")
     list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_menutime.c") # menutime: UNDERTALE only
     list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_heldslow.c") # heldslow: UNDERTALE only
     list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_layout.c") # layout: UNDERTALE only
+    list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_touch_original.c")
     list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_bootahead.c") # bootahead: UNDERTALE only
+    list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_newgame.c") # newgame: UNDERTALE Old only
 endif()
 # GPU-1 is compiled only by the New DR switch below.
 list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_knightnew_history.c")
@@ -435,7 +596,7 @@ if(NOT CTRPORT_GAME STREQUAL "undertale" OR NOT CTRPORT_GOG_COMPAT)
 endif()
 # sdlat is appended only to profile builds below; ordinary Release has no object.
 list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_sdlat.c")
-# pacealign (change auditfixe, Option A, 2026-11-05; UNDERTALE only): a bench window's edges log the pacer's
+# pacealign (UNDERTALE only): a bench window's edges log the pacer's
 # numbers (source/z_pacealign.c, all late code). Three calls in ctr_benchmark.c go there (ctr_benchmark.h's
 # BENCH_PACE_* names), ctr_benchmark.c gains an accessor at its end, and ctr_frame_pacer.c's end cuts the pacer's
 # numbers at the edge's frame end (CtrPacer_frameBegun and CtrPacer_frameEnded wrapped, below the executable).
@@ -468,16 +629,27 @@ endif()
 if(NOT CTRPORT_GAME STREQUAL "undertale")
     # battlesplit (the split battle layout) is UNDERTALE-only, like inputlate, whose beginFrame link calls it.
     list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c"
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplitbsr.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_bsgroup.c"
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_bsmex.c")
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplitbsr.c")
+    # smartcompact A (z_smartcompact.c: Smart's ensure test and the drawSprite fold) is UNDERTALE-only too.
+    list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_smartcompact.c")
 endif()
-# The spike recorder (change spikerec, build.sh ... spikerec): playtest builds only. Without the word its file is not
+# The spike recorder (build.sh ... spikerec): playtest builds only. Without the word its file is not
 # even compiled, so release builds link exactly the objects they did before (its wraps and defines are further down).
-option(CTRPORT_SPIKEREC "Spike recorder: frames that miss their slot, written to spikes.txt at room changes (playtests)" OFF)
+option(CTRPORT_SPIKEREC "Spike recorder: frames that miss their slot, written to spikes.txt at room changes (test builds)" OFF)
 if(NOT CTRPORT_SPIKEREC)
     list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_spikerec.c")
 endif()
-# labguard (source/z_labguard.c says why; change labguard, 11-08): the lab's startup guard and bounded leave, UNDERTALE
+# The fight gallery (build.sh ... fightgal): an UNDERTALE dev build, never a release. Without the word
+# its file is not even compiled, so release builds link exactly the objects they did before (its wraps, defines,
+# RomFS file and linker lines are further down, all under CTRPORT_FIGHTGAL).
+option(CTRPORT_FIGHTGAL "UNDERTALE fight gallery: start any battle group with a chosen attack forced (dev build)" OFF)
+if(CTRPORT_FIGHTGAL AND (NOT CTRPORT_GAME STREQUAL "undertale" OR CTRPORT_RELEASE_SOURCE_URL))
+    message(FATAL_ERROR "fightgal is an UNDERTALE gallery build, never a release")
+endif()
+if(NOT CTRPORT_FIGHTGAL)
+    list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_fightgal.c")
+endif()
+# labguard (source/z_labguard.c says why): the lab's startup guard and bounded leave, UNDERTALE
 # builds without CTRPORT_RELEASE_SOURCE_URL only. Every public and builder build has that URL: they compile none of it,
 # and their objects, link and bytes are what they were (its defines and wraps are further down).
 option(CTRPORT_LABCRASH "Test only: labguard's fault injection (--labguard-crash, --lab-crash stall-<step>)" OFF)
@@ -486,16 +658,15 @@ if(CTRPORT_GAME STREQUAL "undertale" AND NOT CTRPORT_RELEASE_SOURCE_URL)
 else()
     set(CTRPORT_LABGUARD_ON OFF)
     list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_labguard.c")
+    # settingsline (source/z_settingsline.c): the boot log line with settings.ini's byte count
+    # and SHA-256. The same builds as labguard and main.c's one call under CTRPORT_LABGUARD; a public or builder
+    # build compiles none of it.
+    list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_settingsline.c")
     if(CTRPORT_LABCRASH)
         message(FATAL_ERROR "labcrash: UNDERTALE test builds only (no CTRPORT_RELEASE_SOURCE_URL)")
     endif()
 endif()
-# Development-only code in the AAC slots (lead 11-11, devdiet decision 2): the same builds (UNDERTALE, no release
-# source URL) move labguard (z_labguard.o), the pen log's own pairs and bsrdev out of late text, into dev-only AAC
-# inputs after every other input (aacout.cmake), and late_reserve.ld's selectors for them are dropped from this
-# build's copy (below). Release builds compile none of it, and their scripts are unchanged.
-set(CTRPORT_DEVONLY_AAC ${CTRPORT_LABGUARD_ON})
-# flowdiag (change flowstream round 3, build.sh ... flowdiag): every draw-time tile load and floor guard decision with
+# flowdiag (build.sh ... flowdiag): every draw-time tile load and floor guard decision with
 # free linear and heap memory and plan membership, lab builds only. Without the word its file is not even compiled and
 # its define reaches no object (its wraps are further down).
 option(CTRPORT_FLOWSTREAM_DIAG "LAB ONLY: draw-time tile loads and floor guard decisions with memory and plan membership; never release" OFF)
@@ -506,32 +677,32 @@ elseif(NOT CTRPORT_GAME STREQUAL "undertale")
 elseif(CTRPORT_RELEASE_SOURCE_URL)
     message(FATAL_ERROR "flowdiag must never be packaged as a release")
 endif()
-# frametrace (change benchfix, build.sh ... frametrace): a bench window's frames and SD, decode and tile events, test
+# frametrace (build.sh ... frametrace): a bench window's frames and SD, decode and tile events, test
 # builds only. Without the word its file is not even compiled (its wraps and defines are further down).
 option(CTRPORT_FRAMETRACE "Frame trace: every frame of a bench window and its SD, decode and tile events, to frametrace.txt (tests)" OFF)
 if(NOT CTRPORT_FRAMETRACE)
     list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_frametrace.c")
 endif()
-# change freewins (build.sh ... freewins): main-loop segment timers and off switches, diagnostic builds only. Without the
+# freewins (build.sh ... freewins): main-loop segment timers and off switches, diagnostic builds only. Without the
 # word its file is not compiled and its define reaches no object, so release builds are unchanged.
-option(CTRPORT_FREEWINS "Main-loop segment timers and off switches (lane freewins diagnostics)" OFF)
+option(CTRPORT_FREEWINS "Main-loop segment timers and off switches (freewins diagnostics)" OFF)
 if(NOT CTRPORT_FREEWINS)
     list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_freewins.c")
 endif()
-# The Titan CPU attribution recorder (change titancpu, build.sh ... titandiag): diagnosis builds only, never a release.
+# The Titan CPU attribution recorder (build.sh ... titandiag): diagnosis builds only, never a release.
 # Without the word its file is not compiled (its wraps are further down).
 option(CTRPORT_TITANDIAG "Titan CPU recorder: slow bench frames split by phase and by event, as [td] log lines (diagnosis)" OFF)
 if(NOT CTRPORT_TITANDIAG)
     list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_titandiag.c")
 endif()
-# The exit trail (change credfix, build.sh ... exittrail): o2DS kernel panic diagnosis builds only, never a release.
+# The exit trail (build.sh ... exittrail): o2DS kernel panic diagnosis builds only, never a release.
 # Without the word its file is not compiled (its wraps are further down).
 option(CTRPORT_EXITTRAIL "Exit trail: the exit's steps after the last log line, in labboot.txt (diagnosis)" OFF)
 if(NOT CTRPORT_EXITTRAIL)
     list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_exittrail.c")
 endif()
 # labcrash's fault injection is left out with the exit trail (LG_CRASHTEST below), so asking for both would build a
-# vehicle without its injection: refuse it, as build.sh does (c26rev2 DDUNIT-2).
+# vehicle without its injection: refuse it, as build.sh does.
 if(CTRPORT_LABCRASH AND CTRPORT_EXITTRAIL)
     message(FATAL_ERROR "labcrash: not with exittrail (its fault injection would be left out)")
 endif()
@@ -544,76 +715,120 @@ if(NOT CTRPORT_BALLAST)
 elseif(CTRPORT_RELEASE_SOURCE_URL OR NOT CTRPORT_GAME STREQUAL "undertale")
     message(FATAL_ERROR "CTRPORT_BALLAST is an UNDERTALE test build and never a release (no CTRPORT_RELEASE_SOURCE_URL)")
 endif()
-# dodgefront (change credfix, charter rev 1 item 2, option 3): UNDERTALE Old 3DS only. The centred text line's hand front
-# (source/z_dodgefront.c), bound by vm.c's late VM_aotBindFront through CtrRenderer_prefetchRoom's wrap chain
+# Room-bound AOT entries on UNDERTALE Old register through VM_aotBindFront
+# in CtrRenderer_prefetchRoom's wrap chain
 # (z_roomplan.c, ctr_wrap_chain.h). Late text only; the definition goes on the files that read it (ctr_audio_system.c:
 # flowhitch's link, after roomplan's, calls textfront's).
 # build.sh passes this cache setting for every target; only UT Old consumes its behavior below.
 set(CTRPORT_WRITERFRONT_MODE "ON" CACHE STRING "Writer front: ON, OFF, FALLBACK or COUNT (UNDERTALE Old)")
+set(CTRPORT_STRIPFRONT_MODE "OFF" CACHE STRING "Strips front: OFF, ON, FALLBACK or COUNT (UNDERTALE Old, writerfront builds)")
+set(CTRPORT_HGSKIP_MODE "OFF" CACHE STRING "Hyper Goner covered-strip skip (lab): OFF, ON or DIAG (ON plus the lab's measurement; UNDERTALE Old stripfront + drawpath builds)")
 if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
     set_property(SOURCE "${ENGINE_DIR}/src/vm.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_roomplan.c"
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_dodgefront.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_audio_system.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_room_draw.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_audio_system.c"
         APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_DODGEFRONT)
-    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_dodgefront.c" APPEND PROPERTY COMPILE_OPTIONS
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_room_draw.c" APPEND PROPERTY COMPILE_OPTIONS
         "-Os;-fno-tree-switch-conversion;-fno-jump-tables")
-    # textfront (change simplefix): the centred-text scripts' fronts with the view cull (source/z_textfront.c), the
-    # prefetchRoom chain's link ahead of dodgefront's (ctr_wrap_chain.h). Late text only.
-    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_textfront.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_DODGEFRONT)
-    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_textfront.c" APPEND PROPERTY COMPILE_OPTIONS
-        "-Os;-fno-tree-switch-conversion;-fno-jump-tables")
-    # textcase (change codeclose, lever 1): the dialogue script's switch jumps straight to its case from the builder's
+    if(CTRPORT_AOT_DIR AND NOT CTRPORT_AOT_MODULES AND EXISTS "${CTRPORT_AOT_DIR}/aot_draw_loop.inc")
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_room_draw.c" APPEND PROPERTY
+            INCLUDE_DIRECTORIES "${CTRPORT_AOT_DIR}")
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_room_draw.c" APPEND PROPERTY
+            COMPILE_DEFINITIONS CTRPORT_ROOM_DRAW_INPUT)
+    endif()
+    # textcase: the dialogue script's switch jumps straight to its case from the builder's
     # table (source/z_textcase.c, romfs:/textcase.bin from tools/aot/textcase.py), the prefetchRoom chain's link before
     # dodgefront's (ctr_wrap_chain.h). Late text only.
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_textcase.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_DODGEFRONT)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_textcase.c" APPEND PROPERTY COMPILE_OPTIONS
         "-Os;-fno-tree-switch-conversion;-fno-jump-tables")
-    # writerfront (change freebies): the dialogue writer's Draw as hand code with the generated function as its fallback
+    # writerfront: the native dialogue Draw with the generated function as its fallback
     # (source/z_writerfront.c), the prefetchRoom chain's link between textfront's and dodgefront's (ctr_wrap_chain.h)
     # and vm.c's late VM_aotSwapFront. Late text only. build.sh's nowriterfront / writerfront-fallback /
     # writerfront-count words (test builds) leave it out, send every Draw to the fallback, or count.
     if(CTRPORT_WRITERFRONT_MODE STREQUAL "OFF")
         list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_writerfront.c")
-        list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_trailfront.c")
-        list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_itemfront.c")
+        list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_strnum.c")
+        list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_room_array.c")
         list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_writerfirst.c")
         list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_bulletsplit.c")
+        list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_stripfront.c")
     else()
-        # trailfront (change asrfight): the SAVE Asriel rainbow trail's Draw as hand code, the interpreter its fallback
-        # (source/z_trailfront.c), the prefetchRoom chain's link between writerfront's and dodgefront's, bound by
-        # vm.c's late VM_aotSwapFront (so writerfront builds only). Late text only.
-        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_trailfront.c" APPEND PROPERTY COMPILE_DEFINITIONS
-            CTRPORT_DODGEFRONT CTRPORT_WRITERFRONT CTRPORT_TRAILFRONT)
-        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_trailfront.c" APPEND PROPERTY COMPILE_OPTIONS
+        # Whole-number string conversion stays in the same late slot and prefetch chain position.
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_strnum.c" APPEND PROPERTY COMPILE_DEFINITIONS
+            CTRPORT_DODGEFRONT CTRPORT_WRITERFRONT CTRPORT_STRING_NUMBER)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_strnum.c" APPEND PROPERTY COMPILE_OPTIONS
             "-Os;-fno-tree-switch-conversion;-fno-jump-tables")
-        # itemfront (change asrfight): two item-name scripts as hand code, the interpreter their fallback
-        # (source/z_itemfront.c), the prefetchRoom chain's link between trailfront's and dodgefront's, bound by vm.c's
-        # late VM_aotBindFront. Late text only, after fpsbox.
-        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_itemfront.c" APPEND PROPERTY COMPILE_DEFINITIONS
-            CTRPORT_DODGEFRONT CTRPORT_WRITERFRONT CTRPORT_TRAILFRONT)
-        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_itemfront.c" APPEND PROPERTY COMPILE_OPTIONS
+        # Generate array traversals outside the primary AOT table.
+        if(CTRPORT_AOT_DIR AND NOT CTRPORT_AOT_MODULES AND EXISTS "${CTRPORT_AOT_DIR}/aot_array_map.inc")
+            set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_room_array.c" APPEND PROPERTY
+                INCLUDE_DIRECTORIES "${CTRPORT_AOT_DIR}")
+            set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_room_array.c"
+                "${CMAKE_CURRENT_SOURCE_DIR}/source/z_strnum.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_ROOM_MAP_INPUT)
+        endif()
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_room_array.c" APPEND PROPERTY COMPILE_DEFINITIONS
+            CTRPORT_DODGEFRONT CTRPORT_WRITERFRONT)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_room_array.c" APPEND PROPERTY COMPILE_OPTIONS
             "-Os;-fno-tree-switch-conversion;-fno-jump-tables")
-        # writerfirst (change codeclose, lever 2): wraps writerfront's front so a writer's first Draw takes it too
+        # writerfirst: wraps writerfront's front so a writer's first Draw takes it too
         # (source/z_writerfirst.c), the prefetchRoom chain's link between itemfront's and textcase's, with vm.c's late
         # VM_aotBoundFn. Late text only.
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_writerfirst.c" APPEND PROPERTY COMPILE_DEFINITIONS
             CTRPORT_DODGEFRONT CTRPORT_WRITERFRONT)
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_writerfirst.c" APPEND PROPERTY COMPILE_OPTIONS
             "-Os;-fno-tree-switch-conversion;-fno-jump-tables")
-        # bulletsplit (change creddodge): the credits bullets' text drawn after their run (source/z_bulletsplit.c), the
+        # bulletsplit: the credits bullets' text drawn after their run (source/z_bulletsplit.c), the
         # prefetchRoom chain's link between writerfirst's and textcase's. Late text only.
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_bulletsplit.c" APPEND PROPERTY COMPILE_DEFINITIONS
             CTRPORT_DODGEFRONT CTRPORT_WRITERFRONT)
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_bulletsplit.c" APPEND PROPERTY COMPILE_OPTIONS
             "-Os;-fno-tree-switch-conversion;-fno-jump-tables")
-        # utburst (change flowend r37b): the vine Create's stop / play scripts' check made at build time (gmlaot.py's
+        # stripfront: the Draw of Asriel's first-form strips in native code with the generated
+        # function as its fallback (source/z_stripfront.c), the prefetchRoom chain's link between bulletsplit's and
+        # textcase's (ctr_wrap_chain.h: z_bulletsplit.c gets the define for its next link). Late text only. In a
+        # build only with build.sh's stripfront word (stripfront-fallback: every Draw to the fallback after the
+        # checks; stripfront-count: the fall details logged).
+        if(CTRPORT_STRIPFRONT_MODE STREQUAL "OFF")
+            list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_stripfront.c")
+        else()
+            # (z_battlesplit.c: the Split adapter's entry for the front's rows and its off arm, diag/ctr_m0b_fast.inc and
+            # diag/ctr_m0b.inc under CTRPORT_STRIPFRONT; without them the front draws its rows itself. ctr_renderer.c: the
+            # draw path's side of the rows' bracket, ctr_drawpath_rows.inc, which the adapter's entry needs to link)
+            set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_stripfront.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_bulletsplit.c"
+                "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c"
+                APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_STRIPFRONT)
+            set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_stripfront.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_DODGEFRONT CTRPORT_WRITERFRONT)
+            if(CTRPORT_STRIPFRONT_MODE STREQUAL "FALLBACK")
+                set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_stripfront.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_STRIPFRONT_FALLBACK)
+            elseif(CTRPORT_STRIPFRONT_MODE STREQUAL "COUNT")
+                set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_stripfront.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_STRIPFRONT_COUNT)
+            endif()
+            # hgskip (LAB ONLY): diag/ctr_hgskip.inc in z_battlesplit.c's adapter (CtrM0b_strips asks it
+            # after pass 1; the ini's compose_m0b_hgskip arms it). Only with build.sh's hgskip or hgskipdiag word.
+            # z_datarefuse.c gives its bind the boot check's answer (CtrDataRefuse_known: armed on known data only).
+            if(CTRPORT_HGSKIP_MODE STREQUAL "ON" OR CTRPORT_HGSKIP_MODE STREQUAL "DIAG")
+                set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_HGSKIP)
+                set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_datarefuse.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_HGSKIP)
+                set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c" APPEND PROPERTY OBJECT_DEPENDS
+                    "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_hgskip.inc" "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_hgskip_rule.h")
+                if(CTRPORT_HGSKIP_MODE STREQUAL "DIAG")
+                    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_HGSKIP_DIAG)
+                endif()
+            endif()
+        endif()
+        # utburst: the vine Create's stop / play scripts' check made at build time (gmlaot.py's
         # UTF_NATIVE "bound:" operands), proven at run time through vm.c's late VM_aotBoundFn (engine/src/z_utburst.c).
         set_property(SOURCE "${ENGINE_DIR}/src/z_utburst.c" APPEND PROPERTY COMPILE_DEFINITIONS UTBURST_BOUND)
-        # utring (change flowend r39): the ring parts made without their Create's dispatch, when the part's Create is
+        # utring: the ring parts made without their Create's dispatch, when the part's Create is
         # the code gmlaot.py checked (UTF_NATIVE "objfn:"), proven at run time through VM_aotBoundFn.
         set_property(SOURCE "${ENGINE_DIR}/src/z_utring.c" APPEND PROPERTY COMPILE_DEFINITIONS UTRING_BOUND)
-        set_property(SOURCE "${ENGINE_DIR}/src/vm.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_textfront.c"
+        set_property(SOURCE "${ENGINE_DIR}/src/vm.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_room_draw.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/source/z_writerfront.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_WRITERFRONT)
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_writerfront.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_DODGEFRONT)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_smalltext.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/source/z_writerfront.c" "${ENGINE_DIR}/src/cli/state_hash.c"
+            APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_TEXTSHIP)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY OBJECT_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_smooth_writer.inc" "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_smooth_writer.h")
         if(CTRPORT_WRITERFRONT_MODE STREQUAL "FALLBACK")
             set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_writerfront.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_WRITERFRONT_FALLBACK)
         elseif(CTRPORT_WRITERFRONT_MODE STREQUAL "COUNT")
@@ -621,22 +836,22 @@ if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
         endif()
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_writerfront.c" APPEND PROPERTY COMPILE_OPTIONS
             "-Os;-fno-tree-switch-conversion;-fno-jump-tables")
-        # letterdraw glyph-pair memo (change letterdraw, 11-11): stCarry's glyph metrics kept in one heap block
+        # letterdraw glyph-pair memo: stCarry's glyph metrics kept in one heap block
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_smalltext.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_LDMEMO)
-        # letterdraw plan variants (change letterdraw L1, 11-11): bcPlanFor keeps a writer's plan per first-glyph offset
+        # letterdraw plan variants: bcPlanFor keeps a writer's plan per first-glyph offset
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_smalltext.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_LDPLAN)
     endif()
 else()
-    list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_dodgefront.c")
-    list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_textfront.c")
+    list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_room_draw.c")
     list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_writerfront.c")
-    list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_trailfront.c")
-    list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_itemfront.c")
+    list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_stripfront.c")
+    list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_strnum.c")
+    list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_room_array.c")
     list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_textcase.c")
     list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_writerfirst.c")
     list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_bulletsplit.c")
 endif()
-# utorder (change credfix): UNDERTALE only; its wraps and options are further down.
+# utorder: UNDERTALE only; its wraps and options are further down.
 if(NOT CTRPORT_GAME STREQUAL "undertale")
     list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_utorder.c")
 endif()
@@ -653,7 +868,7 @@ endif()
 # mount above it is a library linked after libctru's original members, so the keyboard applet's members join the link
 # last and every library section that was already there keeps its place (its new sections are late: late_reserve.ld).
 list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_swkbd.c")
-# The phase plan (source/z_phaseplan.c) is DELTARUNE only (review decision, 2026-10-25: on UNDERTALE it gained about
+# The phase plan (source/z_phaseplan.c) is DELTARUNE only (on UNDERTALE it gained about
 # nothing for 4.9 KB of late code); UNDERTALE doesn't build it.
 if(CTRPORT_GAME STREQUAL "undertale")
     list(REMOVE_ITEM PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_phaseplan.c")
@@ -663,7 +878,7 @@ if(CTRPORT_GAME STREQUAL "undertale")
     target_compile_definitions(swkbd_late PRIVATE $<TARGET_PROPERTY:ctrport,COMPILE_DEFINITIONS>)
     target_include_directories(swkbd_late PRIVATE $<TARGET_PROPERTY:ctrport,INCLUDE_DIRECTORIES>)
     target_compile_options(swkbd_late PRIVATE $<TARGET_PROPERTY:ctrport,COMPILE_OPTIONS>
-        -Os -fno-builtin -fno-tree-switch-conversion -fno-jump-tables)
+        -fno-builtin -fno-tree-switch-conversion -fno-jump-tables)
 endif()
 # Keep ctr_memory_lock.c next to ctr_memory.c in sorted source order.
 # Its code is in the late reserve; its two TLS bytes fit the alignment
@@ -687,9 +902,39 @@ ctr_add_shader_library(render2d_shader "${CMAKE_CURRENT_SOURCE_DIR}/source/shade
 dkp_add_embedded_binary_library(render2d_shader_data render2d_shader)
 
 # The performance test's scenes for this game (bench/<game>.txt), then the battle sweep's battles
-# (bench/sweep_<game>.txt, which may include the scenes), packaged in the romfs in the same byte order.
+# (bench/sweep_<game>.txt, which may include the scenes), packaged in the romfs in the same byte order. Coverage
+# additions (bench/coverage_<game>.txt) are a second RomFS file, bench-supplement.txt (below).
 set(BENCH_SCENE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/bench/${GAME_DIR_NAME}.txt" "${CMAKE_CURRENT_SOURCE_DIR}/bench/sweep_${GAME_DIR_NAME}.txt")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${BENCH_SCENE_SOURCES})
+set(COVERAGE_SCENE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/bench/coverage_${GAME_DIR_NAME}.txt")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${BENCH_SCENE_SOURCES} "${COVERAGE_SCENE_SOURCE}")
+# The three scripts are private: the source export leaves them out (manifest-ut.txt, manifest-dr.txt), so a source
+# archive builds both lists empty. A published prebuilt arm is built from a checkout, which has them, so the publish
+# word packs both lists empty too: the download carries no scene scripts and its source archive rebuilds its RomFS
+# byte for byte (romfs_formats.py refuses a non-empty list; srcexport). Lab builds keep the scenes; the
+# code is the same either way. build.sh gives publish its own build
+# directory (-publish), so the lab twin's packages stay beside it. romfs.py --empty checks the pair again when it packs,
+# after every writer below.
+if(CTRPORT_PUBLISH)
+    if(NOT CTRPORT_RELEASE_SOURCE_URL)
+        message(FATAL_ERROR "publish is the published download's build: it needs CTRPORT_RELEASE_SOURCE_URL")
+    endif()
+    if(NOT CTRPORT_GAME STREQUAL "undertale")
+        message(FATAL_ERROR "publish is UNDERTALE's only: the release RomFS gate describes UNDERTALE's files alone, "
+                            "so a DELTARUNE publish arm could not be checked")
+    endif()
+    # The diagnostic words that add scenes to the supplement can't ship in a publish arm: gameend and dimlightdiag.
+    # m0b, the third writer below, leaves its probes arm's scenes out of a publish arm (the release-layout reset).
+    if(CTRPORT_LET_GAME_END)
+        message(FATAL_ERROR "publish packs empty scene lists; gameend (CTRPORT_LET_GAME_END) adds its check's scene "
+                            "to bench-supplement.txt, so the two can't be built together")
+    endif()
+    if(CTRPORT_DIMLIGHT_DIAG)
+        message(FATAL_ERROR "publish packs empty scene lists; dimlightdiag (CTRPORT_DIMLIGHT_DIAG) adds its scenes "
+                            "to bench-supplement.txt, so the two can't be built together")
+    endif()
+    set(BENCH_SCENE_SOURCES "")
+    set(COVERAGE_SCENE_SOURCE "")
+endif()
 set(BENCH_SCENE_TEXT "")
 foreach(source ${BENCH_SCENE_SOURCES})
     if(EXISTS "${source}")
@@ -702,29 +947,22 @@ configure_file("${CMAKE_CURRENT_BINARY_DIR}/bench_scenes.txt.new" "${CMAKE_CURRE
 set(CTRPORT_ROMFS_DIR "${CMAKE_CURRENT_BINARY_DIR}/romfs")
 file(MAKE_DIRECTORY "${CTRPORT_ROMFS_DIR}")
 configure_file("${CMAKE_CURRENT_BINARY_DIR}/bench_scenes.txt" "${CTRPORT_ROMFS_DIR}/bench_scenes.txt" COPYONLY)
-# Frozen main 65726574 ELF sizes, never derived from the editable bench text. Keep this object in the old link
-# order so every later rodata/data/bss address stays put. Freeing this RAM is a separate, measured layout step.
-if(CTRPORT_GAME STREQUAL "deltarune")
-    set(BENCH_RETAINED_SIZE 82654)
-else()
-    set(BENCH_RETAINED_SIZE 20854)
-endif()
-configure_file("${CMAKE_CURRENT_SOURCE_DIR}/bench_placeholder.S.in"
-               "${CMAKE_CURRENT_BINARY_DIR}/bench_scenes_txt.S" @ONLY)
-configure_file("${CMAKE_CURRENT_SOURCE_DIR}/bench_placeholder.h.in"
-               "${CMAKE_CURRENT_BINARY_DIR}/generated/bench_scenes_txt.h" @ONLY)
-add_library(bench_scenes_data OBJECT "${CMAKE_CURRENT_BINARY_DIR}/bench_scenes_txt.S")
 
 # Coverage additions are an optional RomFS file next to bench_scenes.txt, never extra resident
 # scene constants; the loader keeps the primary list's IDs.
-set(COVERAGE_SCENE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/bench/coverage_${GAME_DIR_NAME}.txt")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${COVERAGE_SCENE_SOURCE}")
 if(EXISTS "${COVERAGE_SCENE_SOURCE}")
     configure_file("${COVERAGE_SCENE_SOURCE}" "${CTRPORT_ROMFS_DIR}/bench-supplement.txt" COPYONLY)
 else()
     file(WRITE "${CTRPORT_ROMFS_DIR}/bench-supplement.txt" "")
 endif()
 set(COVERAGE_ROMFS_FILE "${CTRPORT_ROMFS_DIR}/bench-supplement.txt")
+# The fight gallery's groups (bench/fightgal_undertale.txt), in its build alone.
+set(FIGHTGAL_ROMFS_FILES "")
+if(CTRPORT_FIGHTGAL)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/bench/fightgal_undertale.txt")
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/bench/fightgal_undertale.txt" "${CTRPORT_ROMFS_DIR}/fightgal.txt" COPYONLY)
+    set(FIGHTGAL_ROMFS_FILES "${CTRPORT_ROMFS_DIR}/fightgal.txt")
+endif()
 # UNDERTALE's console prompts (btnprompt): the 3DS button glyphs, our own art (assets/btnprompt_glyphs.txt).
 set(BTNPROMPT_ROMFS_FILES "")
 if(CTRPORT_GAME STREQUAL "undertale")
@@ -763,6 +1001,16 @@ if(CTRPORT_GAME STREQUAL "undertale")
         message(FATAL_ERROR "Covered-star key missing: use build.sh with data=<your UNDERTALE folder>")
     endif()
     configure_file("${CTRPORT_PROMPT_INPUT_DIR}/dskip_key.inc" "${CTRPORT_BUILD_ID_DIR}/dskip_key.inc" COPYONLY)
+    # UNDERTALE Old's border-self objects (tools/aot/borderrun.py), included by engine/src/z_borderrun.c.
+    if(NOT EXISTS "${CTRPORT_PROMPT_INPUT_DIR}/borderrun_objects.inc")
+        message(FATAL_ERROR "Border run list missing: use build.sh with data=<your UNDERTALE folder>")
+    endif()
+    configure_file("${CTRPORT_PROMPT_INPUT_DIR}/borderrun_objects.inc" "${CTRPORT_BUILD_ID_DIR}/borderrun_objects.inc" COPYONLY)
+    # The Ruins Froggit's 3DS Mode hint's guards (tools/aot/froghint.py), included by source/z_froghint.c.
+    if(NOT EXISTS "${CTRPORT_PROMPT_INPUT_DIR}/froghint_guards.inc")
+        message(FATAL_ERROR "Froggit hint guards missing: use build.sh with data=<your UNDERTALE folder>")
+    endif()
+    configure_file("${CTRPORT_PROMPT_INPUT_DIR}/froghint_guards.inc" "${CTRPORT_BUILD_ID_DIR}/froghint_guards.inc" COPYONLY)
 endif()
 
 # Deep frame skip's Draw classes for this game (bench/drawskip_<game>.txt), as drawskip_txt.h.
@@ -786,56 +1034,36 @@ target_compile_options(relprep_romfs PRIVATE -Wall -Wextra)
 set(RELPREP_ROMFS_ARCHIVE "${CMAKE_CURRENT_BINARY_DIR}/${CMAKE_STATIC_LIBRARY_PREFIX}relprep_romfs${CMAKE_STATIC_LIBRARY_SUFFIX}")
 set(CMAKE_C_STANDARD_LIBRARIES "${CMAKE_C_STANDARD_LIBRARIES} \"${RELPREP_ROMFS_ARCHIVE}\" -lctru")
 add_executable(ctrport ${PLATFORM_SOURCES} ${ENGINE_SOURCES} ${VENDOR_SOURCES}
-    "${ENGINE_DIR}/src/data_win_slots_3ds.c" "cold/ctr_readback.c")
+    "${ENGINE_DIR}/src/data_win_slots_3ds.c" "cold/ctr_readback.c" "cold/ctr_log_rotation.c")
 release_require_ndebug(ctrport)
 add_dependencies(ctrport relprep_romfs)
 set_property(TARGET ctrport APPEND PROPERTY LINK_DEPENDS "${RELPREP_ROMFS_ARCHIVE}")
+# origdust: monster dust's wide pixels. The generated code's calls of the dust maker's native Draw come to
+# z_utkill_vapor.c's wide branch first, which passes every other call on.
+if(CTRPORT_GAME STREQUAL "undertale")
+    target_link_options(ctrport PRIVATE -Wl,--wrap=Utkill_vaporDraw)
+endif()
 # source/ctr_legal.c: the legal viewer, opened from the paused settings menu's Legal notices item (its options page,
 # source/ctr_screens.c, wraps CtrMenu_open and CtrMenu_update).
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_legal.c"
     PROPERTIES COMPILE_OPTIONS "-fno-jump-tables;-fno-tree-switch-conversion;-fno-builtin")
-# Opt-in measured layout. The generated script carries a complete reference
-# forecast and fails the link on input drift; default builds retain 3dsx.specs.
-set(CTRPORT_PHASE_LAYOUT "" CACHE FILEPATH "Audited phase_lock_layout.py linker script (empty: default)")
-if(CTRPORT_PHASE_LAYOUT)
-    get_filename_component(phase_layout "${CTRPORT_PHASE_LAYOUT}" ABSOLUTE)
-    if(phase_layout MATCHES "[ \t]" OR CMAKE_CURRENT_BINARY_DIR MATCHES "[ \t]")
-        message(FATAL_ERROR "GCC phase-layout specs require paths without whitespace")
-    endif()
-    if(NOT EXISTS "${phase_layout}")
-        message(FATAL_ERROR "Missing phase layout: ${phase_layout}")
-    endif()
-    execute_process(COMMAND "${CMAKE_C_COMPILER}" -print-file-name=3dsx.specs
-        OUTPUT_VARIABLE phase_specs_path OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE phase_specs_result)
-    if(NOT phase_specs_result EQUAL 0 OR NOT EXISTS "${phase_specs_path}")
-        message(FATAL_ERROR "Cannot locate the toolchain's 3dsx.specs")
-    endif()
-    file(READ "${phase_specs_path}" phase_specs)
-    if(NOT phase_specs MATCHES "-T 3dsx.ld%s")
-        message(FATAL_ERROR "Unexpected 3dsx.specs; regenerate and audit the layout")
-    endif()
-    string(REPLACE "-T 3dsx.ld%s" "-T ${phase_layout}" phase_specs "${phase_specs}")
-    set(phase_specs_out "${CMAKE_CURRENT_BINARY_DIR}/phase-layout.specs")
-    file(WRITE "${phase_specs_out}" "${phase_specs}")
-    string(REPLACE "-specs=3dsx.specs" "-specs=${phase_specs_out}" CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS}")
-    set_property(TARGET ctrport APPEND PROPERTY LINK_DEPENDS "${phase_layout}" "${phase_specs_out}")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${phase_layout}" "${phase_specs_path}")
-    target_link_options(ctrport PRIVATE "-Wl,-Map=${CMAKE_CURRENT_BINARY_DIR}/phase-layout.map")
-endif()
 set_target_properties(ctrport PROPERTIES OUTPUT_NAME "${GAME_DIR_NAME}-3ds")
 add_dependencies(ctrport ctrport_build_id)
-# The bench loader no longer references the old data; retain its placeholder and object position explicitly.
-target_link_options(ctrport PRIVATE -Wl,--undefined=bench_scenes_txt)
 # pacealign (UNDERTALE only, above): the renderer's two calls that end a frame in the pacer go to the cut's wrappers.
 if(CTRPORT_GAME STREQUAL "undertale")
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrPacer_frameBegun,--wrap=CtrPacer_frameEnded)
 endif()
-# DR New's tower emit finds coverage runs with clz (towerNextRun) and no longer calls libgcc's __ctzdi2. It stays
-# linked so the code after it keeps its addresses: the late text is 4 KiB set-phase sensitive (dec-1031-setphase).
+# The renderer finds coverage runs with clz (towerNextRun) and does not call libgcc's __ctzdi2. It stays
+# linked so the code after it keeps its addresses: the late text is 4 KiB set-phase sensitive.
 if(GAME_WAD_DEFINE STREQUAL "ENABLE_WAD17" AND CTRPORT_TARGET STREQUAL "n3ds")
     target_link_options(ctrport PRIVATE -Wl,--undefined=__ctzdi2)
 endif()
 
+option(CTRPORT_PLAY "Compile declared Split play changes (Old witness late RX shortfall: Steam 7940 B, GOG 4900 B)" OFF)
+option(CTRPORT_PROFILE "Compile in the GML script profiler" OFF)
+option(CTRPORT_DIMLIGHT_DIAG "Dimlight sandbox/overlay/fault/optical diagnostic (never release)" OFF)
+if(NOT CTRPORT_PLAIN_S)
+# DELTARUNE only (UNDERTALE links plain-S only, which needs none of this reserve and per-unit placement configuration).
 # Late sections and their fixed reserves (late_reserve.ld says why and how features use them). ld only finds 3dsx.ld's
 # sections for that script's INSERTs when the script comes first, and the toolchain's -specs=3dsx.specs names 3dsx.ld
 # first. The link therefore uses a copy of devkitARM's 3dsx.specs that names late_reserve.ld ahead of it. The specs
@@ -843,16 +1071,14 @@ endif()
 set(CTRPORT_LATE_LD_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/late_reserve.ld")
 set(CTRPORT_LATE_LD "${CMAKE_CURRENT_BINARY_DIR}/late_reserve.ld")
 file(READ "${CTRPORT_LATE_LD_SOURCE}" CTRPORT_LATE_LD_TEXT)
-option(CTRPORT_PROFILE "Compile in the GML script profiler" OFF)
 if(CTRPORT_PROFILE OR CTRPORT_REACH_GATE OR CTRPORT_HEAP_PROFILE OR CTRPORT_FREEWINS
    OR NOT CMAKE_BUILD_TYPE STREQUAL "Release")
     # Resolve this before ld reads the script: DEFINED with a later --defsym
-    # in 3dsx.specs' link command can still select the Release default. UNDERTALE Old's and DELTARUNE New's releases
-    # already have 0x4000 (below), so their measurement builds keep one page more.
+    # in 3dsx.specs' link command can still select the Release default. DELTARUNE New's release already has 0x4000
+    # (below), so its measurement builds keep one page more.
     # Heap, segment-timer and development configurations also add diagnostics;
     # keep those in the existing test reserve rather than the release reserve.
-    if((CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
-       OR (CTRPORT_GAME STREQUAL "deltarune" AND CTRPORT_TARGET STREQUAL "n3ds"))
+    if(CTRPORT_TARGET STREQUAL "n3ds")
         string(REPLACE "/* TEST_RODATA_RESERVE */ 0x2000" "0x5000"
                CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
     endif()
@@ -864,276 +1090,112 @@ endif()
 # so both get pages). Only DELTARUNE's .rodata, .data and .bss move, by whole pages; UNDERTALE keeps 0x30000.
 # Later: DELTARUNE Old 3DS two more pages, 0x34000 (crispart needs 6168 B of
 # late code and 971 B were left); DELTARUNE New 3DS one more page, 0x33000 (123 B would be left after crispart, and
-# the DELTARUNE effect work needs New late code). Only that target's .rodata, .data and .bss move, by whole pages.
+# the DELTARUNE effects need New late code). Only that target's .rodata, .data and .bss move, by whole pages.
 # Then flowergpu: DELTARUNE New 3DS two more pages, 0x35000
-# (flowergpu cuts 3 + 4a need 7984 B more late code; 3864 B were left, so 0x34000 still misses by 23 B), and one more
+# (flowergpu needs 7984 B more late code; 3864 B were left, so 0x34000 still misses by 23 B), and one more
 # page of late constants, 0x3000 (2 B would be left). Only that target's .rodata, .data and .bss move.
 # Later: DELTARUNE Old two more pages, 0x36000; DELTARUNE New four, 0x39000
-# (pacer 2328 B, oomport about 2 KB, utflowey's room-load swap 2768 B, dlgvid 1264 B, flowergpu3 cut 4b 3720 B on New,
-# and New sized once for the DR New work in flight). Only that target's .rodata, .data and .bss move.
-# Round 16 (lead rulings (a), integrate16, 2026-10-25): DELTARUNE Old two more pages, 0x38000; DELTARUNE New two,
-# 0x3B000 (rename's SD folder move 3460 B on both, packscreen's first time setup 4997 B on both, flowergpu4's
-# decoration runs 4536 B on New; Old had 646 B left after builderx and drstep F1, New 6710 B). Only that target's
+# (pacer 2328 B, oomport about 2 KB, the room-load swap 2768 B, dlgvid 1264 B, flowergpu 3720 B on New,
+# and New has room for more code of its own). Only that target's .rodata, .data and .bss move.
+# Later: DELTARUNE Old two more pages, 0x38000; DELTARUNE New two,
+# 0x3B000 (the SD folder move 3460 B on both, packscreen's first time setup 4997 B on both, flowergpu's
+# decoration runs 4536 B on New; Old had 646 B left before these, New 6710 B). Only that target's
 # .rodata, .data and .bss move, by whole pages.
-# Then one more page on each (review decision, 2026-10-25): DELTARUNE Old 0x39000, New 0x3C000, for the runtime RomFS
-# name fix after the rename and the options menu and boot log fixes (1944 B on both; Old was 1557 B short, New 37 B).
+# Then one more page on each: DELTARUNE Old 0x39000, New 0x3C000, for the runtime RomFS
+# name fix and the options menu and boot log fixes (1944 B on both; Old was 1557 B short, New 37 B).
 # Only that target's .rodata, .data and .bss move, by one page.
-# Round 17 (review decision option A, integrate17, 2026-10-25): five more pages on each, DELTARUNE Old 0x3E000, New
-# 0x41000. The merged round (smartcut, rosalina2, the tile loop, the phase plan, the pacer spool) left Old 7,589 B
-# and New 7,269 B over; screenshot (shots) builds use about 5.7 KB more; then utstall item 8 (1,190 B), flowergpu's
+# Later: five more pages on each, DELTARUNE Old 0x3E000, New
+# 0x41000. With smartcut, rosalina, the tile loop, the phase plan and the pacer spool, Old was 7,589 B
+# and New 7,269 B over; screenshot (shots) builds use about 5.7 KB more; then utstall (1,190 B), flowergpu's
 # hook (1,821 B, New) and one spare page. Only that target's .rodata, .data and .bss move, by whole pages.
-# Round 18 (integrate18, 2026-10-26): DELTARUNE Old one more page, 0x3F000 (the merged round left 8,979 B, and
-# 3,299 B in shots builds: one spare page). DELTARUNE New ten more, 0x4B000, for the work that all lands there:
-# the merged round left 9,299 B (3,635 B in shots); drresid uses about 13.2 KB, hitches' room preload 0x3000, then
-# drresid's Flowery work and knightnew, and one spare page. Only that target's .rodata, .data and .bss move.
-# Round 21 (review decision A, gamedir2, 2026-10-26): DELTARUNE Old one more page, 0x40000, for gamedir (the game folder's
+# Later: DELTARUNE Old one more page, 0x3F000 (8,979 B were left, and
+# 3,299 B in shots builds: one spare page). DELTARUNE New ten more, 0x4B000, for the code that all goes there:
+# 9,299 B were left (3,635 B in shots); drresid uses about 13.2 KB, the room preload 0x3000, then
+# drresid's Flowery code and knightnew, and one spare page. Only that target's .rodata, .data and .bss move.
+# Later: DELTARUNE Old one more page, 0x40000, for gamedir (the game folder's
 # listing and settings.ini's worker save: 8,652 B there, its constants in late text since DELTARUNE Old had 505 B of
 # late constants left), 1,165 B over at 0x3F000; 2,931 B left. 4 KiB less heap on that target only.
-# Then two more pages, 0x42000 (integrate21, 2026-10-26): legalui's Legal and Credits pages (3,566 B) did not fit in
-# the 2,931 B gamedir2 left (the link failed), and credfix brings 1,444 B more; one spare page. Only DELTARUNE Old's
+# Then two more pages, 0x42000: legalui's Legal and Credits pages (3,566 B) did not fit in
+# the 2,931 B left (the link failed), and the credits fix brings 1,444 B more; one spare page. Only DELTARUNE Old's
 # .rodata, .data and .bss move, by two pages (8 KiB less heap on that target only).
-# cand28 (freebytes page 2, review decision 2026-10-30): DELTARUNE Old one more page, 0x43000. stage75 left 844 B, and the
+# Later: DELTARUNE Old one more page, 0x43000. 844 B were left, and the
 # pacer's game_screen fix and fpsbox, both built for every target, take about 840 B of it. Only DELTARUNE Old's
 # .rodata, .data and .bss move, by one page (Old L1 set mapping unchanged).
-# Round 22 (integrate22, approved shipping claims, 2026-10-27): DELTARUNE New three more pages, 0x4E000. cand21
-# left 19,376 B; the approved claims are 24,753 B: hitches' room preload 12,917, titanthrash R4 2,745, flowend rounds
-# 5-6 2,206, knightnew's pool 2,048 and GPU-2 1,288, perf-titan's markers <= 2,048, perf-knight rank 2 901, drsweep's
+# DELTARUNE New three more pages, 0x4E000. The late text had 19,376 B left
+# and the features to come need 24,753 B: hitches' room preload 12,917, titanthrash 2,745, flowend
+# 2,206, knightnew's pool 2,048 and GPU work 1,288, perf-titan's markers <= 2,048, perf-knight 901, drsweep's
 # list read 348 and credcap 252. Two pages cover them (2,815 B left); the third is the spare page (shots builds use
 # about 5.7 KB more). Only DELTARUNE New's .rodata, .data and .bss move, by three pages (memory is plentiful on New).
-# integrate24 event 2 (plan cbfecf919, approved 2026-10-27): DELTARUNE New four more pages, 0x52000. The stage
-# left 6,307 B after freewins' wins 2+4; the claims are knightgpu L-A 1,476 and perf-flowery L2b about 10,132
+# DELTARUNE New four more pages, 0x52000. The late text
+# had 6,307 B left; knightgpu needs 1,476 and perf-flowery about 10,132
 # (an estimate), so three pages cover them and the fourth is the spare page. Late rodata (2,459 B left) is
 # unchanged: knightgpu uses none. Only DELTARUNE New's .rodata, .data and .bss move, by four pages (linear -16 KB).
-# freebytes DR New page (lead GO 2026-11-01): DELTARUNE New two more pages, 0x54000. 75zg left 5,336 B and 75zh
-# 3,160 B; knightgpu's cover-cull needs 5,296 B of late text (+240 B late rodata, 4,312 B late bss) beside flowerhw
-# D'+E, the pinwheel and the pacer. Text does not move; only DELTARUNE New's .rodata, .data, .bss and TLS move, by
+# DELTARUNE New two more pages, 0x54000. The late text had 5,336 B and then
+# 3,160 B left; knightgpu's cover-cull needs 5,296 B of it (+240 B late rodata, 4,312 B late bss) beside flowerhw,
+# the pinwheel and the pacer. Text does not move; only DELTARUNE New's .rodata, .data, .bss and TLS move, by
 # two pages (linear -8 KB).
-# 75zo DR New pages (lead rulings 2026-11-02): DELTARUNE New five more pages, 0x59000, sized once for 75zo and the
-# next stages: titancpu u1 5,024 B and pacer gbot's veneer move 80 B (in), then knightgpu FC2 5,744 B (+ up to 62 B of
-# phase pads), fpsbox DR ~1,576 B, titancpu u2 rev 2 +448 B (u3 0 B), pacer KM rev 3 5,104 B, titan75's climb pre-read
-# 4,096 B (ceiling) and knightgpu kolp ~1,424 B, against 7,735 B left at 75zn: about 4.6 KB spare after all of them.
-# Late rodata keeps its page (2,386 B left; FC2 +294, KM +826 and titan75 +256 leave about 1,010 B). Whole pages, so
-# text and the 4 KiB set phase do not move; only DELTARUNE New's .rodata, .data, .bss and TLS move, by five pages
+# DELTARUNE New five more pages, 0x59000, sized once for several features:
+# titancpu 5,024 B and pacer gbot's veneer move 80 B, then knightgpu 5,744 B (+ up to 62 B of
+# phase pads), fpsbox DR ~1,576 B, titancpu's second part +448 B, pacer 5,104 B, titan75's climb pre-read
+# 4,096 B (ceiling) and knightgpu kolp ~1,424 B, against 7,735 B left: about 4.6 KB spare after all of them.
+# Late rodata keeps its page (2,386 B left; knightgpu +294, pacer +826 and titan75 +256 leave ~1,010 B). Whole pages,
+# so text and the 4 KiB set phase do not move; only DELTARUNE New's .rodata, .data, .bss and TLS move, by five pages
 # (linear -20 KB).
-# Then one more late-constants page, 0x4000 (lead 2026-11-02): about 950 B would be left after FC2, KM and titan75, with
+# Then one more late-constants page, 0x4000: about 950 B would be left after knightgpu, pacer and titan75, with
 # kolp's constants unpriced. Only DELTARUNE New's .data, .bss and TLS move, by one whole page (linear -4 KB).
-# 75zq unit 15 (review decision 2026-11-03, integrate21's 75zq ledger): DELTARUNE New three more pages, 0x5C000. zq11 left
-# 7,828 B against 14,730 B of pending units: gsfix rev 3 2,439, flowerhw lever 294, the no-move dspe port ~4,108,
-# titancpu sharebuf 4,976, pacer KM5 2,912 and repacka F2 1. Two pages cover them (~1,290 B left); the third is the
+# DELTARUNE New three more pages, 0x5C000. The late text had
+# 7,828 B left against 14,730 B of pending features: gsfix 2,439, flowerhw lever 294, the no-move dspe port ~4,108,
+# titancpu sharebuf 4,976, pacer 2,912 and repacka 1. Two pages cover them (~1,290 B left); the third is the
 # spare page. Text and the 4 KiB set phase do not move; only DELTARUNE New's .rodata, .data, .bss and TLS move, by three
 # whole pages (linear -12 KB).
-# 75zq unit 22 (lead decision 2026-11-03, freebytes design b3f7153a1): DELTARUNE New two more pages, 0x5E000. zq18 left
-# 9,336 B against 12,224 B of firm pending units: knightgpu B'' trim 2,608, titancpu G2 rev 2 2,580, flowerhw entry
-# ~1,044, pacer KM5 5,992 and repacka F2 320; with repacka L1 + L2 1,759 and the titancpu composite ~600 about 2.6 KB
+# DELTARUNE New two more pages, 0x5E000. The late text had
+# 9,336 B left against 12,224 B of pending features: knightgpu trim 2,608, titancpu 2,580, flowerhw entry
+# ~1,044, pacer 5,992 and repacka 320; with 1,759 more for repacka and ~600 more for titancpu about 2.6 KB
 # are left. Late constants keep their page (~3.5 KB left after them). Text and the 4 KiB set phase do not move; only
 # DELTARUNE New's .rodata, .data, .bss and TLS move, by two whole pages (linear -8 KB).
-# 75zq unit 28 (review decision 2026-11-03, freebytes trigger f108cae26): DELTARUNE Old one more page, 0x44000. dofl2
-# (unit 27, 1,599 B on both DELTARUNE targets) left 104 B, and repacka's padded F2 needs 256 B (proved on o3DS:
+# DELTARUNE Old one more page, 0x44000. dofl2
+# (1,599 B on both DELTARUNE targets) left 104 B, and repacka's padded part needs 256 B (measured on Old 3DS:
 # DR Old Flowery worst frames 13-70 ms lower). Text and the 4 KiB set phase do not move; only DELTARUNE Old's
 # .rodata, .data, .bss and TLS move, by one whole page. DR Old's linear memory is at its 32 MB cap, so the 4 KiB
 # comes off the heap (.3dsx 25,536 -> 25,532 KB; installed 80 MB CIA about 39,880 -> 39,876 KB).
-# zq27 DR New pages (review decision 2026-11-04, one reserve-only unit composed ahead of its users): DELTARUNE New four
-# more pages, 0x62000. Frozen 75zq27 left 4,464 B against weirdshd production-ON 5,016 B (its own page folds into
+# DELTARUNE New four more pages, 0x62000, reserved ahead of their users: 4,464 B were left, against
+# 5,016 B for weirdshd when it is on (its own page folds into
 # these), flowerhw palpre (palfast + palpre) 7,040 B, flowerhw vrgen 320 B and flowerhw afill ~3.5-4.5 KB (an
 # estimate): about 4-5 KB are left after all of them. Late constants keep their page. Text and the 4 KiB set phase
 # do not move; only DELTARUNE New's .rodata, .data, .bss and TLS move, by four whole pages (linear -16 KB).
-# menusound (11-06): DELTARUNE Old one more page, 0x45000, as unit 28 did. The menu's hold,
+# menusound: DELTARUNE Old one more page, 0x45000. The menu's hold,
 # the ">" rows and the counter's corner are 592 B on every target, and it had 307 B left: 284 B over, the link fails. Text and
 # the 4 KiB set phase do not move; only DELTARUNE Old's .rodata, .data, .bss and TLS move, by one whole page, and the 4 KiB comes
 # off the heap, as linear is at its cap. 3,811 B left. UNDERTALE and DELTARUNE New are untouched.
+# Vertex ring: one more late-text page per DELTARUNE model. The ring stack left 473 B on
+# Old and 649 B on New. Read-only and writable segments move by one page, with text addresses and set phase fixed.
+# drroom: one sized step instead of a page per feature. DELTARUNE Old six more late-text pages, 0x4C000,
+# and one more late-constants page, 0x3000; DELTARUNE New five more late-text pages, 0x68000. Before this step
+# the release (URL, openh264=off) left Old 1,979 B of late text and 670 B of late constants, New 3,947 B and
+# 3,997 B; the DELTARUNE code this makes room for (4,987 B, 1,836 B and the linkSend allowance of 64 B)
+# takes 6,887 B, and at least 16 KiB stays free after it: Old 19,668 B, New 17,540 B. Late data keeps its page (Old
+# 2,107 B, New 2,399 B left). Text and the 4 KiB set phase do not move; only that target's .rodata, .data, .bss and
+# TLS move, by whole pages. DR Old's linear is at its cap, so its 28 KiB come off the heap.
+# These values include the vertex-ring page (one late-text page per DELTARUNE model), so
+# they sit 0x7000 (plus the constants page) Old and 0x6000 New above the previous 0x45000 / 0x62000.
 # bubblecheck test builds (CTRPORT_BUBBLE_CHECK, never Release): four more pages for the checker, which is late code
 # with the rest of z_smalltext.c. Added ahead of the game's own value below, which then replaces the placeholder.
 if(CTRPORT_BUBBLE_CHECK)
     string(REPLACE "/* LATE_TEXT_RESERVE */ 0x30000" "0x4000 + /* LATE_TEXT_RESERVE */ 0x30000"
            CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
 endif()
-if(CTRPORT_GAME STREQUAL "deltarune" AND CTRPORT_TARGET STREQUAL "o3ds")
-    string(REPLACE "/* LATE_TEXT_RESERVE */ 0x30000" "0x45000"
+if(CTRPORT_TARGET STREQUAL "o3ds")
+    string(REPLACE "/* LATE_TEXT_RESERVE */ 0x30000" "0x4C000"
            CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
-elseif(CTRPORT_GAME STREQUAL "deltarune")
-    string(REPLACE "/* LATE_TEXT_RESERVE */ 0x30000" "0x62000"
-           CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
-    string(REPLACE "/* TEST_RODATA_RESERVE */ 0x2000" "0x4000"
-           CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
-else()
-    # UNDERTALE, Old and New 3DS: late code 0x54000, set once for a batch of merges. A probe with all of them (the
-    # waterfall, lava2, the Smoothing menu, the dust swarm, the builder) used 0x4c564 B on Old (+42,055 B over the
-    # previous 0x44000 build); the rest is room for z_sdmigrate (3.5 KB) and the merge-later list (the tile loop and
-    # helix step, symverdict, the battle code reads, Asgore 8.9 KB, smartcut, the keyboard: about 20 KB) plus one spare
-    # page. Before that it was 0x44000.
-    # Round 17 (review decision option A, integrate17, 2026-10-25): ten more pages, 0x5E000. The merged round (Asgore,
-    # the flame tile loop, circle and helix, the kill waves, smartcut, utflowey's tile aging, the pacer spool,
-    # rosalina2) left Old 27,845 B and New 26,389 B over 0x54000; shots builds use about 5.6 KB more; then utstall
-    # item 8 (1,190 B) and one spare page.
-    # Round 18 (integrate18, 2026-10-26): one more page, 0x5F000 (GOG 0x61000). The merged round (the bench's
-    # presentation fields, Mettaton's break card, utstall F1, the packed tier fix) left Old 7,531 B and New 9,495 B,
-    # but Old only 1,891 B in shots builds: one spare page. Kept small: on the Old 64 MB layout every page comes off
-    # the heap, and so off the packed tier.
-    # Round 19 (integrate19, 2026-10-26): one more page, 0x60000 (GOG 0x62000). The merged round (Hotland partial
-    # sprites, utflowey's opera pre-cull, turned runs and dialogue code read-ahead, cheaplevers) left Old 6,607 B and
-    # New 8,575 B, but only 967 B / 2,927 B in shots builds: hintpos (small) and one spare page.
-    # Round 21 (integrate21, 2026-10-26): four more pages, 0x64000 (GOG 0x66000). cand20 left Old 8,623 B and New
-    # 10,591 B; round 21 brings about 20.5 KB to both (gamedir2 ~8 KB, legalui ~3.5 KB, bubbleclip ~4.5 KB, credfix
-    # ~2.2 KB). On the Old 64 MB layout the 16 KiB comes off the heap and so off the packed tier (measured on Azahar).
-    # Only that target's .rodata, .data and .bss move by whole pages. check_layout --expect-shift summarizes
-    # verified uniform OBJECT shifts; inspect remaining failures (TLS separately), and require shiftproof.py PROVEN.
-    # Round 21f (integrate21, review decision 2026-10-27): one more page, 0x65000 (GOG 0x67000). utflowey2 (packed copies
-    # in spare linear memory, 6,409 B) left Steam Old 305 B, and the Old shots and halfart builds no longer linked
-    # (about 1.3 / 1.8 KB over); P1 work still to come (credfix option 3 about 2 KB, uttour's helpers, pacer no-age).
-    # Round 22 (integrate22, review decision dec-1027-07, 2026-10-27): one more page, 0x66000 (GOG 0x68000). The approved
-    # UNDERTALE Old claims are 5,595 B (credfix option 3 2,135 + credcap 252, flowend rounds 5-6 2,856, drsweep's
-    # list read 348) against the 4,402 B that round 21f's page left.
-    # Round 25 (integrate21 cand25 PLAN, approval 2026-10-28): two more pages on the Old 3DS only, 0x68000 (GOG
-    # 0x6A000); New keeps 0x66000 and its addresses. Old had 2,389 B left after the sound-effect pack (10,360 B),
-    # pcmwait, c112dtm and pacer NF1, against credfix T1 (2,505 B), benchfix r7 (2,292 B) and freewins (b). On the Old
-    # 64 MB layout the heap is on its 20 MB floor, so the 8 KiB comes off linear memory (the tile budget).
-    # cand28 (freebytes, 2026-10-29): one more page on the Old 3DS only, 0x69000 (GOG 0x6B000). cand27 left
-    # 5,063 B; pausemus (immediate pause hold and exact resume, maintainer's ask) linked 316 B past the limit on 542fca37e,
-    # and fpsbox, homecrash, flowend's pre-open, redpix and the pacer's game_screen fix come in the same batch. Only Old
-    # .rodata, .data and .bss move, by one page (Old L1 set mapping unchanged); the 4 KiB comes off linear memory.
-    # cand28 page 2 (freebytes, review decision 2026-10-30): one more, 0x6A000 (GOG 0x6C000). stage75 left 8,868 B; the
-    # ranked set (pacer 596, pausemus 4,116, pre-open 1,088, loadaudio ~716, fpsbox 244, fs5 2,200 B) left 4 B, and
-    # homecrash (1,176 B) and flowhitch (448 B) did not fit. The same whole-page move: linear 4 KiB less.
-    # Page 3 (freebytes, 2026-10-30; merges only if a felt fix needs it): 0x6B000 (GOG 0x6D000). The full cand28
-    # set leaves about 450 B; asrfight's native trail front (1.2-1.8 KB) and a Hopes and Dreams pre-open (150-250 B)
-    # may need room. Same whole-page move, UNDERTALE Old only: linear 4 KiB less.
-    # Page 4 (integrate21 stage75q, review decision 2026-10-30): 0x6C000 (GOG 0x6E000). On stage75p (11,244 B left) the
-    # cand28 set (flowhitch 3m 2,900, flowend 4d 856, loadaudio 1,560, itemfront 3,180, asgore30 asb 4,117 B) linked
-    # 1,369 B past the limit. Same whole-page move, UNDERTALE Old only: linear 4 KiB less (memcap 59,140).
-    # Page 5 (freebytes, GO 2026-11-01 on stage75zg): 0x6D000 (GOG 0x6F000). 75zg left 1,080 B; the credits scene
-    # (creddodge) still misses locked 30 and its levers (lever 1 573 B + dprank 164 B, b' about 1.0-1.3 KB, the pacer
-    # e-rule 400-736 B) need more. Same whole-page move, UNDERTALE Old only: linear 4 KiB less.
-    # Page 6 (freebytes, review decision 2026-11-01 on stage75zl): 0x6E000 (GOG 0x70000). 75zl left 1,120 B against the
-    # next Flowey levers (pacer's chunked kick about 3.9 KB, omegaflowey L1+L2 rev 3 about 690 B, flowend's burst front
-    # about 600 B, a possible half-art port about 1.9 KB). Same whole-page move, UNDERTALE Old only: linear 4 KiB less.
-    # Pages 7 + 8 and New page 1 (integrate21 stage75zn, GO 2026-11-02 on stage75zm): Old 0x70000 (GOG 0x72000),
-    # New 0x67000 (GOG 0x69000). 75zm left Old 3,411 B and New 1,457 B against about 8.5-9 KB (Old) and 3 KB (New) of
-    # GO units (oldexact, restartexact, racefix, audiofix, flowend G1+G2) and the ones still in review (hitbox,
-    # asgore30, cpugen one pool). The same whole-page move: text does not move; only .rodata, .data, .bss and TLS move,
-    # by whole pages (same cache sets). Linear memory 8 KiB less on Old (memcap 59,120), 4 KiB less on New.
-    # New page 2 (lead grant 2026-11-02, stage75zn): 0x68000 (GOG 0x6A000). audiofix's coming head adds about 2.7 KB on
-    # UT New (H1/M1/F1/F2/S2, drone, play-through), with restartexact 630, hitbox 960, cpugen about 1,000 and redpix
-    # about 370 B: past the 5,553 B one page left. The same whole-page move; New's linear 4 KiB less again.
-    # Pages 9 + 10 (review decision 2026-11-02, option C, on freebytes' 75zn ledger): Old 0x72000 (GOG 0x74000). After
-    # hitbox UT Old had 8,318 B left against 8,694 B of READY/gated units (cpugen, the rest of audiofix, redpix, fpsbox,
-    # ctrlui, dlgtop linger, flowend G1+G2) with btlentry and loadgame on top. The same whole-page move: text does not
-    # move; only .rodata, .data, .bss and TLS move, by whole pages. Linear memory 8 KiB less on Old (memcap 59,112).
-    # Old page 11 + New page 3 (integrate21 stage75zo, GO 2026-11-02): Old 0x73000 (GOG 0x75000), New 0x69000
-    # (GOG 0x6B000). After audiofix 75zo left Old 1,866 B (btlentry's slot holds r4 rev 2 + r5) and New 2,434 B against
-    # ctrlui (~1,152 B and its strings), loadgame/dlgtop (up to 1,924 B), dlghold (168 B), omegaflowey's room-330
-    # variant and cpugen (~1 KB). The same whole-page move. Old's heap stays 20 MiB (DEFAULT_HEAP_MIN_MB); its linear
-    # memory, the rest under the 38 MiB cap, drops 8 KiB with the late-constants page below (37.72 MiB, memcap 59,104;
-    # the Omega Flowey set evicted at 36). New's linear 4 KiB less.
-    # Old page 12 (review decision 2026-11-03, freebytes zq ledger): loadgame 1,336 + omegaflowey W2 2,010 + pacer C/A
-    # against 1,391 B left. The same whole-page move; Old's linear memory 4 KiB less (memcap 59,100).
-    # Old pages 13 + 14 (review decision 2026-11-03, 75zq unit 32): pcorder 1,076 + arena ~1,720 + thinart 1,460 +
-    # loadgame <=700 (+ creddodge textfast ~4.6 KB if its rows show value) against 3,422 B left. The same whole-page
-    # move; Old's linear memory 8 KiB less (memcap 59,092). CONSTRAINT: at the Omega Flowey scene's entry, Old sits
-    # within about 4-8 KiB of the linear floor that sheds sound effects and tiles. At 59,092 that shed evicts one more
-    # tile (0.1 MB) than at 59,100 (UT10 capped twins; the tile is not loaded again in that session). Each further Old
-    # page costs a tile there unless linear memory grows (memsplit's 19 / 39 split is the clean fix).
-    # New pages 4 + 5 (lead GO 2026-11-04, 75zq unit 38): New 0x6B000 (GOG 0x6D000). After pcorder New has 1,520 B
-    # left against rngexact 1,556, thinart ~1,460-1,576, loadgame 688, creddodge speed memo 260 and utlife A 88
-    # (4,168 B firm, ~4.9 KB with utlife B and offdraw early-destroy): one page would leave ~700 B. The same
-    # whole-page move: text does not move; only New's .rodata, .data, .bss and TLS move, by two whole pages (New's
-    # heap and linear about 4 KiB less each of 57,268 KB).
-    # Feature reserve (change bufexp, 2026-11-04, on the maintainer's ask for room for post-1.0 features): Old 256 KiB
-    # (0x40000) and New 512 KiB (0x80000) more, unused until features land. The same whole-page move: text does not
-    # move; .rodata, .data, .bss and TLS move by exactly the reserve. On Old every KiB comes off linear memory and the
-    # texture budget (heap held at 20 MiB): Omega Flowey's whole set (25,984 KB) must fit the base budget
-    # (z_utstall.c utflWholeAll), which left ~620 KiB at zq45, so 256 KiB keeps ~360 KiB for the features' own memory
-    # (bufexp's results: 512 KiB clean on Azahar, 1024 KiB cut the set, 3 held frames in the fight).
-    # New loses half each from heap and linear (57,264 KB each). memcap: tools/analysis/console_memcap.py.
-    # New AAC slot (review decision 11-15, N10 rider R9): New's AAC text slot grew 16 KiB (aacout.cmake), which moves
-    # New's late text start by exactly 0x4000; New's late reserve gives the same 0x4000 back (0xEB000 -> 0xE7000), so
-    # New's late text limit, .rodata, .data, .bss, TLS, heap and linear memory do not move. New release late text
-    # free 304,120 B at #43, 16,384 B less from here.
-    set(ctrport_ut_late 0xE7000)
-    if(CTRPORT_TARGET STREQUAL "o3ds")
-        # Old 1.0 envelope (the maintainer's conditional OK, 11-09): six more
-        # pages of late code, 0xB6000 -> 0xBC000, with the AAC text slot's +36 KiB (aacout.cmake) and 284 B of zeroed
-        # late .bss (below).
-        # oldspace [R] prototype: exchange four pages of unused AAC rodata padding
-        # for late text, in release and dev alike (aacout.cmake gives them back).
-        # No text body moves; the combined RX+R end and all writable data stay fixed.
-        set(ctrport_ut_late 0xC0000)
-    endif()
-    if(CTRPORT_GOG_COMPAT)
-        # review decision, gogut round 17: GOG UT alone needs two more 4 KiB pages over Steam (integrate22: over
-        # round 22's 0x66000).
-        math(EXPR ctrport_ut_late "${ctrport_ut_late} + 0x2000" OUTPUT_FORMAT HEXADECIMAL)
-    endif()
-    # testpage (build.sh "testpage"; measurement builds only, never a release): one more 4 KiB page, so that a
-    # lever's A and B both link while the shipping layout is decided at integration (change uthunt T1, 2026-10-31).
-    # Only .rodata, .data and .bss move, by one whole page (set-neutral).
-    if(CTRPORT_TEST_LATE_PAGE)
-        math(EXPR ctrport_ut_late "${ctrport_ut_late} + 0x1000" OUTPUT_FORMAT HEXADECIMAL)
-    endif()
-    # UNDERTALE Old dev builds (no CTRPORT_RELEASE_SOURCE_URL; integrate21 N7, GO 11-14): one more 4 KiB page,
-    # so the dev line keeps the late floor while release Old holds 1,180 B over it. Dev and test code (touch test,
-    # benchmark slot, diagnostics) lands there; release Old is byte-identical. Only .rodata, .data, .bss and TLS move,
-    # by one whole page; the heap stays 20 MiB, so linear memory is 4 KiB less (dev memcap 58,756 -> 58,752 KB). The
-    # touch-test page (build turn #13) is this page now, not a second one. check_devonly_aac declares this compose.
-    if(CTRPORT_TARGET STREQUAL "o3ds" AND NOT CTRPORT_RELEASE_SOURCE_URL)
-        math(EXPR ctrport_ut_late "${ctrport_ut_late} + 0x1000" OUTPUT_FORMAT HEXADECIMAL)
-    endif()
-    string(REPLACE "/* LATE_TEXT_RESERVE */ 0x30000" "${ctrport_ut_late}"
-           CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
-endif()
-# UNDERTALE Old 3DS: two more 4 KiB pages of late constants, 0x4000: the first when 45 B were left, with the
-# per-effect fast paths still to come; the second (integrate21 stage75zo, GO 2026-11-02) when 731 B were left
-# against the controls page's strings. After the profile/reachgate substitution above (0x5000 on this target).
-# Only this target's .data and .bss move, by whole pages; no text or .rodata address changes.
-if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
-    string(REPLACE "/* TEST_RODATA_RESERVE */ 0x2000" "0x4000"
-           CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
-    # Old 1.0 envelope (relready-resize.md): 284 B of zeroed late .bss booked for the pending roots; it crosses into one
-    # more 4 KiB page by design. Features that need late statics take them from here.
-    string(REPLACE "/* RESIZE_BSS_RESERVE */" "__resize_bss_reserve = ABSOLUTE(.); . += 284;"
-           CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
-endif()
-# UNDERTALE New 3DS: one more 4 KiB page of late constants, 0x3000 (integrate21 dv8q, GO 11-09), when 46 B were
-# left. Only this target's .data and .bss move, by one whole page; no text or .rodata address changes. 0x3000, not
-# 0x4000: the dev line's New builds (Release type) link with this same reserve, so a bigger one would not make release
-# match anything already run on hardware; the profile/heap/reachgate/freewins and non-Release builds keep their 0x4000
-# (substituted above), one page more, as the comment above asks.
-if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "n3ds")
     string(REPLACE "/* TEST_RODATA_RESERVE */ 0x2000" "0x3000"
            CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
+else()
+    string(REPLACE "/* LATE_TEXT_RESERVE */ 0x30000" "0x68000"
+           CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
+    string(REPLACE "/* TEST_RODATA_RESERVE */ 0x2000" "0x4000"
+           CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
 endif()
-# freebytes (lead brief 2026-10-29): UNDERTALE Old 3DS's late code reserve is the one every fix spends, while its late
-# constants page had 3,609 B spare. Two cold constant blocks move from the late text block to the end of the late
-# constants list: the crash screen's (z_argcrash.c, 2,004 B) and the bench files' names (ctr_bench_io.c, 480 B). Same
-# bytes, read only in both places; only late addresses change (tools/analysis/check_smoothux_layout.py proves it).
-# ctr_bench_io.o's defensive catch-all for its other read-only input moves with them (it would otherwise take the
-# bench names back into late text). Other targets keep all three lines in late text (DELTARUNE Old has about 400 B of
-# late constants spare).
-if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
-    foreach(freebytes_sel "*(.rodata.argcrash_in_text)" "*(.rodata.pacer_io_in_text)" "*ctr_bench_io.o(.rodata .rodata.*)")
-        string(FIND "${CTRPORT_LATE_LD_TEXT}" "    ${freebytes_sel}
-" freebytes_at)
-        if(freebytes_at LESS 0)
-            message(FATAL_ERROR "freebytes: late_reserve.ld has no line ${freebytes_sel}")
-        endif()
-        string(REPLACE "    ${freebytes_sel}
-" "" CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
-        string(REPLACE "/* FREEBYTES_RODATA */" "${freebytes_sel}
-    /* FREEBYTES_RODATA */"
-               CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
-    endforeach()
-    # freebytes round 3: ctr_screens.c's settings strings (2,036 B, read only by the screens menu, the settings save
-    # and the mode names) go to the end of the late data page (3.3 KB spare), the one cut before the first hot late
-    # unit, so all late code after it moves by one amount. ctr_display.h's CTR_COLD_OS is the other half.
-    string(FIND "${CTRPORT_LATE_LD_TEXT}" "    *(.rodata.screens_in_text)
-" freebytes_at)
-    if(freebytes_at LESS 0)
-        message(FATAL_ERROR "freebytes: late_reserve.ld has no line *(.rodata.screens_in_text)")
-    endif()
-    string(REPLACE "    *(.rodata.screens_in_text)
-" "" CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
-    string(REPLACE "/* FREEBYTES_DATA */" "*(.rodata.screens_in_text)" CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
-endif()
-# freebytes G3 (dec-1031-drnew-page, 2026-10-31): DELTARUNE compiles collision_gm14_dr.c in collision_gm14.c's place
+# freebytes: DELTARUNE compiles collision_gm14_dr.c in collision_gm14.c's place
 # (GameMaker 1.4's collision rules never apply to bytecode 17). Its two small functions take the start of the old
 # block; a pad then ends the block 0x3000 bytes (three 4 KiB pages) before its old end, which was collision_gm14.c's
 # 15,308 bytes (.text.late.colflip_gm14 0x3a98 plus its two RValue copies) after the block's 8-byte alignment. Every
@@ -1168,16 +1230,12 @@ if(CTRPORT_GAME STREQUAL "deltarune")
 " "    KEEP(*(.rodata.late.colflip_gm14))
 " CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
 endif()
-# relprep move (integrate21 stage73, review decision 2026-10-29): the Legal page's code and constants go last in late text
+# relprep move: the Legal page's code and constants go last in late text
 # and late constants, since their size follows the release source URL (the builder's release profile). The pads left
-# in their old places keep everything after them on its stage72 / cand26 cache-line phase: each anchor is the address
-# mod 32 that followed relprep's code (text) and its constants (rodata) in stage72's Steam release link of this game
-# and model (measured on stage72's maps). The pad is 0-31 B, computed by ld from it.
-if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
-    set(ctrport_relprep_phase 20 12)
-elseif(CTRPORT_GAME STREQUAL "undertale")
-    set(ctrport_relprep_phase 28 24)
-elseif(CTRPORT_TARGET STREQUAL "o3ds")
+# in their old places keep everything after them on its earlier cache-line phase: each anchor is the address
+# mod 32 that followed relprep's code (text) and its constants (rodata) in the Steam release link of this game
+# and model before the move. The pad is 0-31 B, computed by ld from it.
+if(CTRPORT_TARGET STREQUAL "o3ds")
     set(ctrport_relprep_phase 12 24)
 else()
     set(ctrport_relprep_phase 12 20)
@@ -1193,90 +1251,21 @@ foreach(kind TEXT RODATA)
     string(REPLACE "/* RELPREP_${kind}_PHASE */ 0" "${ctrport_relprep_${kind_lower}_phase}"
            CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
 endforeach()
-# Phase pads after UNDERTALE's smalltext, z_utflames.o's fast paths, utflames and utflames-helix late text (stage73,
-# review decision 2026-10-29): stage72's address mod 32 after each group, per model (measured on stage72's
-# maps). DELTARUNE has none of these groups: its anchor is the pad's own start, so the pad is 0 B.
-# freebytes round 4 (stage74): pads after utkill (UNDERTALE Old's StateHash_runDraw is smaller) and bootlog (two of its
-# once-a-run functions compiled for size): stage72's address mod 32 after each group on UNDERTALE Old (8 and 8, the
-# same on stage73/74 before freebytes). Elsewhere utkill anchors at the pad's own start, so the pad is 0 B.
-# The bootlog anchor is per target since the boot-log fix (freebytes, 10-29; stage75: the hiding starts before the
-# log's first line and its once-a-run functions are compiled for size on all four targets): cand27's address mod 32
-# after bootlog's constants on each (UT Old 8, UT New 16, DR Old 8, DR New 28), so later late code keeps cand27's phase.
-# The itemfront anchor (lead GO 10-30, dec-1029-phase-pads): UNDERTALE Old 24, the phase itemfront was measured at on
-# the console (asrfight frozen/if4); elsewhere itemfront is empty and the pad is 0 B. The evguard anchor (lead GO 10-30,
-# dec-1029-phase-pads): UNDERTALE Old 16, the phase of evguard's console rows and rev 2 identity build (asgore30
-# frozen/evg1, evg2); a 0 B pad elsewhere (UNDERTALE New was not measured on a console; DELTARUNE has no evguard).
-# The pacerflt anchor (lead GO 10-30, dec-1029-phase-pads): UNDERTALE Old 0, the phase of the prefilter's console rows
-# (change pacer, prefstack run B); a 0 B pad elsewhere (10-30: no New pads; DELTARUNE has none).
-# The flowhitch anchor (lead GO 10-31, dec-1029-phase-pads): UNDERTALE Old 24, the phase of flowhitch rev 3m's console
-# rows (0x18); a 0 B pad elsewhere (no New pads; DELTARUNE's flowhitch section is empty).
-# The postkick anchor (lead 03:2x 10-31, dec-1029-phase-pads; it runs every frame): UNDERTALE Old 8, the phase of its
-# console rows (change pacer, postkick run B: __wrap_Utsw_handleRoomChange at 0x6703e8); a 0 B pad elsewhere
-# (no New pads; DELTARUNE's postkick section is empty).
-# freebytes r5b pads (dec-1029-phase-pads, c26rev r5 F1): smalltextro, aotlate, utsfx, utlava, utoldreg, cheaplevers
-# and asgborder sit at the r5 cut boundaries; each anchor is stage75zd's address mod 32 there (47d487eb0, built at
-# 58baa4700; the next late input's start; utlava: aotul_11, utoldreg: aotult_11_00B8), per UNDERTALE model, so every
-# later late function keeps stage75zd's phase; aotlhelp, aotlgen and utlhelp keep the folded AOT objects' own
-# aotSlotFind copies and aotl_31 on stage75zd's phase too. DELTARUNE has none of the cuts: each anchor is the pad's
-# own start, a 0 B pad.
-if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
-    set(ctrport_smalltext_text_phase 16)
-    set(ctrport_utfaot_text_phase 24)
-    set(ctrport_utflames_text_phase 9)
-    set(ctrport_utfhelix_text_phase 16)
-    set(ctrport_statehash_text_phase 8)
+# Phase pads after UNDERTALE's late groups. DELTARUNE has none of these groups:
+# each anchor is the pad's own start, a 0 B pad. The bootlog anchor is the address mod 32 after bootlog's constants
+# (DR Old 8, DR New 28), so later late code keeps its phase.
+foreach(pad smalltext utfaot utflames utfhelix statehash itemfront evguard pacerflt flowhitch postkick
+        smalltextro aotlate utsfx utlava utoldreg cheaplevers asgborder aotlhelp aotlgen utlhelp)
+    set(ctrport_${pad}_text_phase __${pad}_text_gap_start)
+endforeach()
+if(CTRPORT_TARGET STREQUAL "o3ds")
     set(ctrport_bootlog_text_phase 8)
-    set(ctrport_itemfront_text_phase 24)
-    set(ctrport_evguard_text_phase 16)
-    set(ctrport_pacerflt_text_phase 0)
-    set(ctrport_flowhitch_text_phase 24)
-    set(ctrport_postkick_text_phase 8)
-    set(ctrport_smalltextro_text_phase 24)
-    set(ctrport_aotlate_text_phase 4080)
-    set(ctrport_utsfx_text_phase 0)
-    set(ctrport_utlava_text_phase 16)
-    set(ctrport_utoldreg_text_phase 3136)
-    set(ctrport_cheaplevers_text_phase 8)
-    set(ctrport_asgborder_text_phase 780)
-    set(ctrport_aotlhelp_text_phase 988)
-    set(ctrport_aotlgen_text_phase 1888)
-    set(ctrport_utlhelp_text_phase 1896)
-elseif(CTRPORT_GAME STREQUAL "undertale")
-    set(ctrport_smalltext_text_phase 0)
-    set(ctrport_utfaot_text_phase 8)
-    set(ctrport_utflames_text_phase 25)
-    set(ctrport_utfhelix_text_phase 24)
-    set(ctrport_statehash_text_phase __statehash_text_gap_start)
-    set(ctrport_bootlog_text_phase 16)
-    set(ctrport_itemfront_text_phase __itemfront_text_gap_start)
-    set(ctrport_evguard_text_phase __evguard_text_gap_start)
-    set(ctrport_pacerflt_text_phase __pacerflt_text_gap_start)
-    set(ctrport_smalltextro_text_phase 8)
-    set(ctrport_aotlate_text_phase 0)
-    set(ctrport_utsfx_text_phase 8)
-    set(ctrport_utlava_text_phase 24)
-    set(ctrport_utoldreg_text_phase 8)
-    set(ctrport_cheaplevers_text_phase 16)
-    set(ctrport_asgborder_text_phase 20)
-    set(ctrport_aotlhelp_text_phase 12)
-    set(ctrport_aotlgen_text_phase 16)
-    set(ctrport_utlhelp_text_phase 16)
-    set(ctrport_flowhitch_text_phase __flowhitch_text_gap_start)
-    set(ctrport_postkick_text_phase __postkick_text_gap_start)
 else()
-    foreach(pad smalltext utfaot utflames utfhelix statehash itemfront evguard pacerflt flowhitch postkick
-            smalltextro aotlate utsfx utlava utoldreg cheaplevers asgborder aotlhelp aotlgen utlhelp)
-        set(ctrport_${pad}_text_phase __${pad}_text_gap_start)
-    endforeach()
-    if(CTRPORT_TARGET STREQUAL "o3ds")
-        set(ctrport_bootlog_text_phase 8)
-    else()
-        set(ctrport_bootlog_text_phase 28)
-    endif()
+    set(ctrport_bootlog_text_phase 28)
 endif()
-# knightgpu FC rev 2 pads (c26rev r103 F2, dec-1029-phase-pads): rev 2 grows SY and FC on DELTARUNE New. After SY:
-# stage dr75's (728fe66e8) release address mod 32 of CtrMemory_vramAllocFit, 0x3458c8 (8), FC's own proven phase.
-# After FC: 75zo's (integrate21, 11-02) flowerhw tshare tsStep0 before SY + FC came in, 0x3456b4 (20), so tshare and
+# knightgpu FC rev 2 pads: rev 2 grows SY and FC on DELTARUNE New. After SY:
+# the earlier release address mod 32 of CtrMemory_vramAllocFit, 0x3458c8 (8), FC's own proven phase.
+# After FC: that of flowerhw tshare tsStep0 before SY + FC came in, 0x3456b4 (20), so tshare and
 # every late function after it keep their 32 B phase. Elsewhere, and with FC off, each anchor is the pad's own start, a
 # 0 B pad.
 if(CTRPORT_GAME STREQUAL "deltarune" AND CTRPORT_TARGET STREQUAL "n3ds"
@@ -1297,27 +1286,11 @@ foreach(pad SMALLTEXT UTFAOT UTFLAMES UTFHELIX STATEHASH BOOTLOG ITEMFRONT EVGUA
     string(REPLACE "/* ${pad}_TEXT_PHASE */ 0" "${ctrport_${pad_lower}_text_phase}"
            CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
 endforeach()
-# freebytes H1 (change freebytes, 2026-10-31; late_reserve.ld's H1 holes): on UNDERTALE Old the cold cuts and AOT folds
-# leave holes in place, filled with whole cold loading-screen functions, and the loading screen's end pad moves the late
-# code after it by exactly -4096 B (one I-cache set period). Each hole pad ends on stage75zd's address mod 4096 there
-# (b89469fb3 built with the release URL: the end of the selector the hole follows); the fold pads above take the same
-# mod-4096 anchors with a 4095 mask on UNDERTALE Old (each is its old mod-32 anchor's 4096 B form), 31 elsewhere.
-# Other targets: each H1 pad's own start, a 0 B pad.
-if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
-    set(ctrport_h1loadtime_text_phase 40)
-    set(ctrport_h1coverage_text_phase 2716)
-    set(ctrport_h1rend_text_phase 515)
-    set(ctrport_h1utstall_text_phase 264)
-    set(ctrport_h1bxreview_text_phase 1460)
-    set(ctrport_h1relprep_text_phase 4076)
-    set(ctrport_h1utloop_text_phase 3104)
-    set(ctrport_h1_fold_mask 4095)
-else()
-    foreach(pad loadtime coverage rend utstall bxreview relprep utloop)
-        set(ctrport_h1${pad}_text_phase __h1${pad}_text_gap_start)
-    endforeach()
-    set(ctrport_h1_fold_mask 31)
-endif()
+# freebytes: the H1 holes of late_reserve.ld are UNDERTALE's; on DELTARUNE each H1 pad anchors
+# at its own start, a 0 B pad.
+foreach(pad loadtime coverage rend utstall bxreview relprep utloop)
+    set(ctrport_h1${pad}_text_phase __h1${pad}_text_gap_start)
+endforeach()
 foreach(pad LOADTIME COVERAGE REND UTSTALL BXREVIEW RELPREP UTLOOP)
     string(TOLOWER "${pad}" pad_lower)
     string(FIND "${CTRPORT_LATE_LD_TEXT}" "/* H1${pad}_TEXT_PHASE */ 0" pad_at)
@@ -1327,176 +1300,66 @@ foreach(pad LOADTIME COVERAGE REND UTSTALL BXREVIEW RELPREP UTLOOP)
     string(REPLACE "/* H1${pad}_TEXT_PHASE */ 0" "${ctrport_h1${pad_lower}_text_phase}"
            CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
 endforeach()
-foreach(pad AOTLHELP AOTLGEN AOTLATE UTLAVA UTLHELP UTOLDREG ASGBORDER)
-    string(FIND "${CTRPORT_LATE_LD_TEXT}" "/* ${pad}_TEXT_MASK */ 31" pad_at)
-    if(pad_at LESS 0)
-        message(FATAL_ERROR "freebytes H1: late_reserve.ld has no ${pad}_TEXT_MASK")
-    endif()
-    string(REPLACE "/* ${pad}_TEXT_MASK */ 31" "${ctrport_h1_fold_mask}" CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
-endforeach()
-# freebytes H1 hole limits (flushrev R4-F2): on UNDERTALE Old each hole's end in the frozen H1 layout (stage75zd + H1
-# rev 2, frozen build B2). A hole pads to it while its start is at or before it and pads nothing otherwise, so test
-# profiles that add late code before a hole (shots, spikerec, ...) still link, packed. Release builds (the release
-# source URL set) also ASSERT every hole ends at or before it, so any overflow stops the link whatever its size (a
-# wrapped pad would end the hole 4 KiB or more later). A change that moves late code by whole pages before a hole
-# updates these (codediet B, rebased on E' 11-14: the -4096 B move after utasgore takes bxreview, relprep and asgborder
-# 4 KiB down).
-# Other targets: the hole's own start and end, always true.
-if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
-    set(ctrport_h1loadtime_text_limit 0x608028)
-    set(ctrport_h1coverage_text_limit 0x610a9c)
-    set(ctrport_h1rend_text_limit 0x622203)
-    set(ctrport_h1utstall_text_limit 0x62b108)
-    set(ctrport_aotlhelp_text_limit 0x6353dc)
-    set(ctrport_aotlgen_text_limit 0x635760)
-    set(ctrport_aotlate_text_limit 0x635ff0)
-    set(ctrport_utlava_text_limit 0x640010)
-    set(ctrport_utlhelp_text_limit 0x641768)
-    set(ctrport_h1utloop_text_limit 0x641c20)
-    set(ctrport_utoldreg_text_limit 0x641c40)
-    set(ctrport_h1bxreview_text_limit 0x64e5b4)
-    set(ctrport_h1relprep_text_limit 0x66bfec)
-    set(ctrport_asgborder_text_limit 0x66e30c)
-    # Old 1.0 envelope (relready-resize.md, 029892e87): the AAC text slot's +36 KiB moves all late code by nine whole
-    # pages, so every hole limit moves with it (the rule above); the mod-4096 phases stay.
-    foreach(hole h1loadtime h1coverage h1rend h1utstall aotlhelp aotlgen aotlate utlava utlhelp h1utloop utoldreg
-                 h1bxreview h1relprep asgborder)
-        math(EXPR ctrport_${hole}_text_limit "${ctrport_${hole}_text_limit} + 0x9000" OUTPUT_FORMAT HEXADECIMAL)
-    endforeach()
-    # codediet B (lead 11-09; rebased on E' 11-14): the -4096 B move after utasgore takes the three holes after it 4 KiB
-    # down (the rule above); the ones before it stay.
-    foreach(hole h1bxreview h1relprep asgborder)
-        math(EXPR ctrport_${hole}_text_limit "${ctrport_${hole}_text_limit} - 0x1000" OUTPUT_FORMAT HEXADECIMAL)
-    endforeach()
-endif()
-foreach(hole H1LOADTIME H1COVERAGE H1REND H1UTSTALL AOTLHELP AOTLGEN AOTLATE UTLAVA UTLHELP H1UTLOOP UTOLDREG H1BXREVIEW H1RELPREP ASGBORDER)
-    string(TOLOWER "${hole}" hole_lower)
-    foreach(kind LIMIT STRICT)
-        if(kind STREQUAL "LIMIT")
-            set(hole_marker "/* ${hole}_TEXT_LIMIT */ __${hole_lower}_text_gap_start")
-        else()
-            set(hole_marker "/* ${hole}_TEXT_STRICT */ __${hole_lower}_text_gap_end")
-        endif()
-        string(FIND "${CTRPORT_LATE_LD_TEXT}" "${hole_marker}" hole_at)
-        if(hole_at LESS 0)
-            message(FATAL_ERROR "freebytes H1: late_reserve.ld has no ${hole}_TEXT_${kind}")
-        endif()
-        if(DEFINED ctrport_${hole_lower}_text_limit AND (kind STREQUAL "LIMIT" OR CTRPORT_RELEASE_SOURCE_URL))
-            string(REPLACE "${hole_marker}" "${ctrport_${hole_lower}_text_limit}" CTRPORT_LATE_LD_TEXT
-                   "${CTRPORT_LATE_LD_TEXT}")
-        endif()
-    endforeach()
-endforeach()
-# codediet B (lead 11-09; rebased on E' 11-14; late_reserve.ld's utasgore, packscreen and battletouch H1 holes): dead
-# code at three late sections' ends left the link and its bytes are holes in place. Each pad ends a fixed size after its
-# own section's start (the section's E' size, so it holds whatever a later change adds before it, in Steam, GOG, dev and
-# release builds alike): utasgore 9,720 B less 4,096 on Old (so every later late byte moves by exactly -4,096 B there,
-# the one move) and 9,720 B on New (nothing moves); packscreen 3,860 B and battletouch 9,080 B on both. DELTARUNE: 0,
-# no pad (none of the code is in its build). Release builds cap each section at its size (a test profile that adds
-# code there packs instead).
-if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
-    set(ctrport_cdhole_sizes utasgore 5624 packscreen 3860 battletouch 9080)
-elseif(CTRPORT_GAME STREQUAL "undertale")
-    set(ctrport_cdhole_sizes utasgore 9720 packscreen 3860 battletouch 9080)
-else()
-    set(ctrport_cdhole_sizes utasgore 0 packscreen 0 battletouch 0)
-endif()
-foreach(index 0 2 4)
-    math(EXPR at1 "${index} + 1")
-    list(GET ctrport_cdhole_sizes ${index} hole)
-    list(GET ctrport_cdhole_sizes ${at1} hole_size)
-    string(TOUPPER "${hole}" hole_upper)
-    foreach(hole_marker "/* H1${hole_upper}_TEXT_SIZE */ 0" "/* H1${hole_upper}_TEXT_CAP */ 0x7fffffff")
-        string(FIND "${CTRPORT_LATE_LD_TEXT}" "${hole_marker}" hole_at)
-        if(hole_at LESS 0)
-            message(FATAL_ERROR "codediet H1: late_reserve.ld has no ${hole_marker}")
-        endif()
-    endforeach()
-    string(REPLACE "/* H1${hole_upper}_TEXT_SIZE */ 0" "${hole_size}" CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
-    if(CTRPORT_RELEASE_SOURCE_URL AND hole_size GREATER 0)
-        string(REPLACE "/* H1${hole_upper}_TEXT_CAP */ 0x7fffffff" "${hole_size}" CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
-    endif()
-endforeach()
-# UNDERTALE did not link libctru's RomFS driver on main 36a55611. benchromfs (first) put romfs_dev.o right after its own
-# late lines, so its addresses are frozen there; relprep's later RELPREP_ROMFS_<kind> placeholders stay empty (a second
-# selector for an input section already placed would match nothing). DELTARUNE already linked it at frozen addresses.
-# The archive selectors are read before 3dsx.ld's general section wildcards.
+# relprep's RELPREP_ROMFS_<kind> placeholders stay empty: DELTARUNE links libctru's RomFS driver at its own addresses.
 foreach(kind text rodata data bss)
     string(REPLACE "/* RELPREP_ROMFS_${kind} */" "" CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
-    if(CTRPORT_GAME STREQUAL "undertale")
-        string(REPLACE "*(.${kind}.late.benchromfs)"
-               "*(.${kind}.late.benchromfs)
-    *libctru.a:romfs_dev.o(.${kind} .${kind}.*)"
-               CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
-    endif()
 endforeach()
-# The spike recorder's playtest builds only (change spikerec): two more 4 KiB pages of late code on top of the target's
-# reserve, for its 4.8 KB (UNDERTALE Old had 572 B left on main a7ed1173e, New 2036 B). Text keeps its addresses;
+# The spike recorder's playtest builds only: two more 4 KiB pages of late code on top of the target's
+# reserve, for its 4.8 KB (UNDERTALE Old had 572 B left, New 2036 B). Text keeps its addresses;
 # .rodata, .data and .bss move by two whole pages in those builds alone. Release builds never see this.
 if(CTRPORT_SPIKEREC)
     string(REPLACE "__late_text_limit = ALIGN(__late_text_start, 0x1000) +" "__late_text_limit = ALIGN(__late_text_start, 0x1000) + 0x2000 +"
            CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
 endif()
-# frametrace's test builds only (change benchfix): the same two pages for its code and constants (z_frametrace.c). Text
+# frametrace's test builds only: the same two pages for its code and constants (z_frametrace.c). Text
 # keeps its addresses; .rodata, .data and .bss move by whole pages in those builds alone.
 if(CTRPORT_FRAMETRACE)
     string(REPLACE "__late_text_limit = ALIGN(__late_text_start, 0x1000) +" "__late_text_limit = ALIGN(__late_text_start, 0x1000) + 0x2000 +"
            CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
 endif()
-# flowdiag's lab builds only (change flowstream): one more page for its code and constants (z_flowdiag.c, in flowstream's
-# late section). Text keeps its addresses; .rodata, .data and .bss move by one page in those builds alone.
-if(CTRPORT_FLOWSTREAM_DIAG)
-    string(REPLACE "__late_text_limit = ALIGN(__late_text_start, 0x1000) +" "__late_text_limit = ALIGN(__late_text_start, 0x1000) + 0x1000 +"
-           CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
-endif()
-# The Titan CPU recorder (change titancpu, titandiag builds only): two more 4 KiB pages of late code for its own. Never a
+# The Titan CPU recorder (titandiag builds only): two more 4 KiB pages of late code for its own. Never a
 # release; .rodata, .data and .bss move by two pages in those builds alone.
 if(CTRPORT_TITANDIAG)
     string(REPLACE "__late_text_limit = ALIGN(__late_text_start, 0x1000) +" "__late_text_limit = ALIGN(__late_text_start, 0x1000) + 0x2000 +"
            CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
 endif()
-# Screenshot (shots) builds on Old 3DS, both games (review decision, legalui round 21, 2026-10-26): one more 4 KiB page of
-# late code. Shots builds keep test code release builds leave out, and cand20 left UNDERTALE Old 2,984 B and DELTARUNE
+# Screenshot (shots) builds on Old 3DS, both games: one more 4 KiB page of
+# late code. Shots builds keep test code release builds leave out, and UNDERTALE Old had 2,984 B left and DELTARUNE
 # Old 1,807 B there, less than the Legal and Credits pages' 3.5 KB. Lab and test builds only: release builds, their
 # layout and heap are unchanged; in shots builds .rodata, .data and .bss move by one page.
-# New 3DS too (integrate21 zq48, 2026-11-04): zq47 left UNDERTALE New 1,449 B of late code and its shots build no
-# longer linked, so auditfixe's capture builds patched this line by hand. Still shots builds only, never a release.
+# New 3DS too: UNDERTALE New had 1,449 B of late code left and its shots build no
+# longer linked. Still shots builds only, never a release.
 if(CTRPORT_PLAYER_SHOTS)
     string(REPLACE "__late_text_limit = ALIGN(__late_text_start, 0x1000) +" "__late_text_limit = ALIGN(__late_text_start, 0x1000) + 0x1000 +"
            CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
 endif()
-# UNDERTALE New, every build (review decision, integrate21 zq50, 2026-11-04): one more 4 KiB page of late code, Steam,
-# GOG and shots builds alike (shots builds then have two). zq49 left UNDERTALE New 591 B there, and utlife B (+704 B)
-# and the load bar (<=150 B) come next. UNDERTALE New has no frozen freebytes holes; its .rodata, .data and .bss move by
-# one page and the memory it splits between heap and linear memory is 4 KiB smaller. UNDERTALE Old and DELTARUNE are
-# unchanged.
-if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "n3ds")
+# Playtest shots builds (drawpath playtest shots: the scanout trace on the draw path playtest), lab captures only and
+# never a release or a package in a player's hands: one more 4 KiB page (the shots link
+# ran 425 B past; the playtest build itself keeps 4,927 B). CTRPORT_PLAY_TEST is the command line's cache value here.
+if(CTRPORT_PLAYER_SHOTS AND CTRPORT_PLAY_TEST)
     string(REPLACE "__late_text_limit = ALIGN(__late_text_start, 0x1000) +" "__late_text_limit = ALIGN(__late_text_start, 0x1000) + 0x1000 +"
            CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
 endif()
-# DELTARUNE Old, every build (review decision, integrate21 zq47, 2026-11-04): one more 4 KiB page of late code. zq46 left
-# DELTARUNE Old 860 B there, and auditfixe3's overlay reads (z_overlayread.c, R195b/c/d: a save that is there is never
-# read as missing, both games) need 2,079 B. DELTARUNE is parked: its .rodata, .data and .bss move by one page and its
-# heap is 4 KB smaller; DELTARUNE measurements are re-baselined. UNDERTALE and DELTARUNE New are unchanged.
+# Touch tests without the draw path or m0b reserve space for the post-camera areas (late-order.json): Old 0x4000,
+# New 0x2000. Touch tests with the draw path or m0b use their build family's reserve above instead. These are
+# test links only (build.sh refuses touchtest with a release URL). Text keeps its addresses, but .rodata, .data
+# and .bss move up in these test links.
+if(CTRPORT_TOUCH_TEST AND NOT CTRPORT_DRAWPATH AND NOT CTRPORT_M0B)
+    if(CTRPORT_TARGET STREQUAL "o3ds")
+        set(ctrport_touch_pages 0x4000)
+    else()
+        set(ctrport_touch_pages 0x2000)
+    endif()
+    string(REPLACE "__late_text_limit = ALIGN(__late_text_start, 0x1000) +"
+           "__late_text_limit = ALIGN(__late_text_start, 0x1000) + ${ctrport_touch_pages} +"
+           CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
+endif()
+# DELTARUNE Old, every build: one more 4 KiB page of late code. DELTARUNE Old had
+# 860 B left there, and the overlay reads (z_overlayread.c: a save that is there is never
+# read as missing, both games) need 2,079 B. Its .rodata, .data and .bss move by one page and its
+# heap is 4 KB smaller. UNDERTALE and DELTARUNE New are unchanged.
 if(CTRPORT_GAME STREQUAL "deltarune" AND CTRPORT_TARGET STREQUAL "o3ds")
     string(REPLACE "__late_text_limit = ALIGN(__late_text_start, 0x1000) +" "__late_text_limit = ALIGN(__late_text_start, 0x1000) + 0x1000 +"
-           CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
-endif()
-# dlgtop: main's existing late inputs all have explicit selectors. Its new UT
-# console initializer must reach the appended change selector, past the holes.
-if(CTRPORT_GAME STREQUAL "undertale")
-    string(FIND "${CTRPORT_LATE_LD_TEXT}" "*z_utlife.o" CTRPORT_DLGTOP_EXCLUSION)
-    if(CTRPORT_DLGTOP_EXCLUSION EQUAL -1)
-        message(FATAL_ERROR "dlgtop: late linker exclusions have no *z_utlife.o; main.o cannot be placed safely")
-    endif()
-    string(REPLACE "*z_utlife.o" "*source/main.o *z_utlife.o"
-           CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
-endif()
-option(CTRPORT_DIMLIGHT_DIAG "Dimlight sandbox/overlay/fault/optical diagnostic (never release)" OFF)
-if(CTRPORT_DIMLIGHT_DIAG)
-    # Its new sandbox field accessor belongs to the appended dimlight input,
-    # past every fixed hole; ordinary sandbox code keeps its original place.
-    string(REPLACE "SORT_BY_NAME(EXCLUDE_FILE (" "SORT_BY_NAME(EXCLUDE_FILE (*sandbox_file_system.o "
            CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
 endif()
 # battletouch: libctru's hidTouchRead goes to late code in UNDERTALE only, where battletouch first links it. DELTARUNE
@@ -1510,86 +1373,10 @@ if(CTRPORT_GAME STREQUAL "deltarune")
     string(REPLACE "    *libctru.a:hid.o(.text.hidTouchRead)
 " "" CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
 endif()
-# latereclaim choice routing: late_reserve.ld precedes aacout.ld, so the first
-# selector wins. G100 may compose before or after this unit; its exact late line
-# determines the expected receiving size on each configure. Other builds retain it.
-set(CTRPORT_LATERECLAIM_CHOICE_BYTES 0)
-if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds" AND CTRPORT_RELEASE_SOURCE_URL)
-    set(latereclaim_line "    *(.text_bschoice)\n")
-    string(REPLACE "${latereclaim_line}" "" latereclaim_rest "${CTRPORT_LATE_LD_TEXT}")
-    string(LENGTH "${CTRPORT_LATE_LD_TEXT}" latereclaim_before)
-    string(LENGTH "${latereclaim_rest}" latereclaim_after)
-    string(LENGTH "${latereclaim_line}" latereclaim_length)
-    math(EXPR latereclaim_removed "${latereclaim_before} - ${latereclaim_after}")
-    if(latereclaim_removed EQUAL latereclaim_length)
-        set(CTRPORT_LATERECLAIM_CHOICE_BYTES 76)
-    elseif(NOT latereclaim_removed EQUAL 0)
-        message(FATAL_ERROR "latereclaim: late_reserve.ld must have zero or one exact .text_bschoice selector")
-    endif()
-    string(FIND "${latereclaim_rest}" ".text_bschoice" latereclaim_remaining)
-    if(NOT latereclaim_remaining LESS 0)
-        message(FATAL_ERROR "latereclaim: unrecognized .text_bschoice selector in late_reserve.ld")
-    endif()
-    set(CTRPORT_LATE_LD_TEXT "${latereclaim_rest}")
-    # N11 appended hiscase's two live inputs. Reclaim the entire suffix;
-    # neither original source body/section name changes on any target.
-    foreach(latereclaim_tail noticegate gofps)
-        set(latereclaim_line "    *(.text_${latereclaim_tail}_late)\n")
-        string(REPLACE "${latereclaim_line}" "" latereclaim_rest "${CTRPORT_LATE_LD_TEXT}")
-        string(LENGTH "${CTRPORT_LATE_LD_TEXT}" latereclaim_before)
-        string(LENGTH "${latereclaim_rest}" latereclaim_after)
-        string(LENGTH "${latereclaim_line}" latereclaim_length)
-        math(EXPR latereclaim_removed "${latereclaim_before} - ${latereclaim_after}")
-        string(FIND "${latereclaim_rest}" ".text_${latereclaim_tail}_late" latereclaim_remaining)
-        if(NOT latereclaim_removed EQUAL latereclaim_length OR NOT latereclaim_remaining LESS 0)
-            message(FATAL_ERROR "latereclaim: exactly one ${latereclaim_tail} late selector required")
-        endif()
-        set(CTRPORT_LATE_LD_TEXT "${latereclaim_rest}")
-    endforeach()
-endif()
-# End latereclaim choice routing.
-# Development-only code in the AAC slots (CTRPORT_DEVONLY_AAC above): this build's copy of the script drops the late
-# selectors for labguard, the pen log's own pair and bsrdev, so aacout.cmake's dev-only inputs (after every other AAC
-# input) take them. Release builds keep the script as it is; every line must be found exactly once.
-if(CTRPORT_DEVONLY_AAC)
-    foreach(devonly_line
-            "    *z_labguard.o(.text .text.* .rodata .rodata.*)\n"
-            "    *(.text_battletouchpen)\n"
-            "    *(.rodata_battletouchpen)\n"
-            "    *(.text_bsrdev)\n"
-            "    *(.rodata_bsrdev_in_text)\n"
-            "    *(.homesave_code .homesave_const)\n")
-        string(REPLACE "${devonly_line}" "" devonly_rest "${CTRPORT_LATE_LD_TEXT}")
-        string(LENGTH "${CTRPORT_LATE_LD_TEXT}" devonly_before)
-        string(LENGTH "${devonly_rest}" devonly_after)
-        string(LENGTH "${devonly_line}" devonly_length)
-        math(EXPR devonly_removed "${devonly_before} - ${devonly_after}")
-        if(NOT devonly_removed EQUAL devonly_length)
-            message(FATAL_ERROR "dev-only AAC: late_reserve.ld must have exactly one line '${devonly_line}'")
-        endif()
-        if(devonly_line MATCHES "homesave")
-            # labguard's CtrHomesave_pauseLab only; the other homesave code stays where it is.
-            string(REPLACE "${devonly_line}" "    *(EXCLUDE_FILE (*z_labguard.o) .homesave_code .homesave_const)\n"
-                   CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
-        else()
-            set(CTRPORT_LATE_LD_TEXT "${devonly_rest}")
-        endif()
-    endforeach()
-    # c4 (lead 11-11): P5-1's two inputs exist only with the release source URL (its block below), so in these builds
-    # a pad takes their place, the same bytes at the same alignment (.text_p51 0x44 at 4, .rodata.p51_in_text 0x25,
-    # both models at dv8u12), and every later late input keeps the release phase. tools/analysis/check_devonly_aac.py
-    # checks it against the release map; if P5-1 changes, change these numbers with it.
-    set(devonly_p51 "    *(.text_p51)\n    *(.rodata.p51_in_text)\n")
-    string(FIND "${CTRPORT_LATE_LD_TEXT}" "${devonly_p51}" devonly_p51_at)
-    if(devonly_p51_at LESS 0)
-        message(FATAL_ERROR "dev-only AAC: late_reserve.ld has no P5-1 pair to pad")
-    endif()
-    string(REPLACE "${devonly_p51}" "${devonly_p51}    __devonly_p51_pad_start = ABSOLUTE(.);\n    . = ALIGN(4);\n    . += 0x44;\n    . += 0x25;\n    __devonly_p51_pad_end = ABSOLUTE(.);\n"
-           CTRPORT_LATE_LD_TEXT "${CTRPORT_LATE_LD_TEXT}")
-endif()
 file(WRITE "${CTRPORT_LATE_LD}.new" "${CTRPORT_LATE_LD_TEXT}")
 configure_file("${CTRPORT_LATE_LD}.new" "${CTRPORT_LATE_LD}" COPYONLY)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CTRPORT_LATE_LD_SOURCE}")
+endif()
 set(CTRPORT_SPECS "${CMAKE_CURRENT_BINARY_DIR}/ctrport-3dsx.specs")
 get_filename_component(CTRPORT_DKA_BIN "${CMAKE_C_COMPILER}" DIRECTORY)
 set(CTRPORT_3DSX_SPECS "${CTRPORT_DKA_BIN}/../arm-none-eabi/lib/3dsx.specs")
@@ -1608,15 +1395,29 @@ function(ctrport_native_path out path)
     endif()
     set(${out} "${path}" PARENT_SCOPE)
 endfunction()
-ctrport_native_path(CTRPORT_LATE_LD_NATIVE "${CTRPORT_LATE_LD}")
 ctrport_native_path(CTRPORT_SPECS_NATIVE "${CTRPORT_SPECS}")
 file(READ "${CTRPORT_3DSX_SPECS}" CTRPORT_SPECS_TEXT)
-string(REPLACE "-T 3dsx.ld%s" "-T ${CTRPORT_LATE_LD_NATIVE} -T 3dsx.ld%s" CTRPORT_SPECS_NEW "${CTRPORT_SPECS_TEXT}")
-if(CTRPORT_SPECS_NEW STREQUAL CTRPORT_SPECS_TEXT)
-    message(FATAL_ERROR "late_reserve.ld: ${CTRPORT_3DSX_SPECS} has no '-T 3dsx.ld%s' to put the script ahead of")
+if(CTRPORT_PLAIN_S)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/plain_s.cmake")
+    set(CTRPORT_SDK_3DSX_LD "${CTRPORT_DKA_BIN}/../arm-none-eabi/lib/3dsx.ld")
+    set(CTRPORT_PLAIN_LD "${CMAKE_CURRENT_BINARY_DIR}/plain-s.ld")
+    ctrport_plain_s_linker("${CTRPORT_SDK_3DSX_LD}" "${CTRPORT_PLAIN_LD}" "${CTRPORT_DRAWCHECK}")
+    string(REPLACE "-T 3dsx.ld%s" "-T plain-s.ld" CTRPORT_SPECS_NEW "${CTRPORT_SPECS_TEXT}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CTRPORT_SDK_3DSX_LD}")
+    set_property(TARGET ctrport APPEND PROPERTY LINK_DEPENDS "${CTRPORT_PLAIN_LD}")
+    message(STATUS "UNDERTALE link: plain S (SDK 3dsx.ld with semantic input families)")
+else()
+    ctrport_native_path(CTRPORT_LATE_LD_NATIVE "${CTRPORT_LATE_LD}")
+    string(REPLACE "-T 3dsx.ld%s" "-T ${CTRPORT_LATE_LD_NATIVE} -T 3dsx.ld%s" CTRPORT_SPECS_NEW "${CTRPORT_SPECS_TEXT}")
+    set_property(TARGET ctrport APPEND PROPERTY LINK_DEPENDS "${CTRPORT_LATE_LD}")
 endif()
-if(CTRPORT_GAME STREQUAL "undertale")
-    include("${CMAKE_CURRENT_SOURCE_DIR}/aacout.cmake")
+if(CTRPORT_SPECS_NEW STREQUAL CTRPORT_SPECS_TEXT)
+    message(FATAL_ERROR "Unexpected ${CTRPORT_3DSX_SPECS}: no '-T 3dsx.ld%s' to replace")
+endif()
+if(CTRPORT_PLAIN_S)
+    # No AAC extent padding or placement wrappers; the decoder still omits AAC.
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_audio_decoder.c"
+        APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_NO_AAC)
 endif()
 # (The specs file is written after the options below: the hot-text alignment pad may add a script to it.)
 string(REPLACE "-specs=3dsx.specs" "-specs=${CTRPORT_SPECS_NATIVE}" CTRPORT_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS}")
@@ -1624,7 +1425,7 @@ if(CTRPORT_EXE_LINKER_FLAGS STREQUAL CMAKE_EXE_LINKER_FLAGS)
     message(FATAL_ERROR "late_reserve.ld: CMAKE_EXE_LINKER_FLAGS has no -specs=3dsx.specs to replace")
 endif()
 set(CMAKE_EXE_LINKER_FLAGS "${CTRPORT_EXE_LINKER_FLAGS}")
-set_property(TARGET ctrport APPEND PROPERTY LINK_DEPENDS "${CTRPORT_LATE_LD}" "${CTRPORT_SPECS}")
+set_property(TARGET ctrport APPEND PROPERTY LINK_DEPENDS "${CTRPORT_SPECS}")
 
 target_include_directories(ctrport PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/source"
@@ -1666,11 +1467,15 @@ target_compile_options(ctrport PRIVATE
 # Paths in the build are relative to the repository: __FILE__ (safeMalloc, require*) and the debug information name
 # "./engine/src/vm.c" rather than the checkout's absolute path. A build then comes out byte-identical in every
 # checkout, and the compiler cache (tools/buildcache) can share objects between them.
-# -DCTRPORT_FILE_PREFIX_MAP=OFF keeps the absolute paths, as builds before 2026-10-15 had them.
+# -DCTRPORT_FILE_PREFIX_MAP=OFF keeps the absolute paths.
 option(CTRPORT_FILE_PREFIX_MAP "Build with repo-relative paths in __FILE__ and the debug information" ON)
 if(CTRPORT_FILE_PREFIX_MAP)
     get_filename_component(CTRPORT_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
     target_compile_options(ctrport PRIVATE "-ffile-prefix-map=${CTRPORT_REPO_ROOT}=.")
+    # relprep_romfs (ctr_legal_romfs.c) is its own library and doesn't inherit ctrport's options; without the map its
+    # debug information kept the checkout's absolute path, so ELFs of one commit built in two folders differed
+    # (loaded bytes and the 3dsx were equal).
+    target_compile_options(relprep_romfs PRIVATE "-ffile-prefix-map=${CTRPORT_REPO_ROOT}=.")
 endif()
 
 # Music is decoded with Tremor (integer Vorbis) when the portlibs are installed:
@@ -1714,7 +1519,17 @@ if(NOT CTRPORT_STATE_DUMP_FRAME STREQUAL "")
     set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_state_dump.c" PROPERTIES
         COMPILE_DEFINITIONS "CTRPORT_STATE_DUMP_FRAME=${CTRPORT_STATE_DUMP_FRAME}")
 endif()
-# Diagnostic (change layout S2): a per-bank VRAM census at the bench's own VRAM samples (platform/3ds/diag/
+# Diagnostic: the other-screen text fit and the dialogue draws left on the game screen, one
+# log line per run of frames (platform/3ds/diag/ctr_textfit.inc, included at ctr_renderer.c's end). build.sh textfit
+# only, never a release; off, the renderer's preprocessed text keeps its tokens and line numbers.
+option(CTRPORT_TEXTFIT_LOG "Log the other-screen text fit (diagnostic, build.sh textfit)" OFF)
+if(CTRPORT_TEXTFIT_LOG)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        CTRPORT_TEXTFIT_LOG)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY OBJECT_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_textfit.inc")
+endif()
+# Diagnostic: a per-bank VRAM census at the bench's own VRAM samples (platform/3ds/diag/
 # ctr_vram_census.c). Only ctr_benchmark.c's vramSpaceFree calls are renamed to it, so it samples where "vram min"
 # comes from.
 option(CTRPORT_VRAM_CENSUS "Per-bank VRAM free and largest gap at the bench's samples (diagnostic)" OFF)
@@ -1726,6 +1541,87 @@ if(CTRPORT_VRAM_CENSUS)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_layout.c" APPEND PROPERTY COMPILE_DEFINITIONS
         CTRPORT_LAYOUT_TEST)
 endif()
+# Test build (build.sh's word `drawcheck`): every GPU command list goes by way of the draw check's
+# recorder (platform/3ds/diag/ctr_drawcheck.c; GX_ProcessCommandList wrapped at the link, its one caller being
+# ctr_gpu_queue.c's C3D_FrameSplit), which writes the words of the frames drawcheck.txt asks for. UNDERTALE only.
+option(CTRPORT_DRAWCHECK "Record the GPU's command words for the draw check (test builds)" OFF)
+if(CTRPORT_DRAWCHECK)
+    if(NOT CTRPORT_GAME STREQUAL "undertale")
+        message(FATAL_ERROR "CTRPORT_DRAWCHECK (drawcheck) is an UNDERTALE test build")
+    endif()
+    if(CTRPORT_RELEASE_SOURCE_URL)
+        message(FATAL_ERROR "CTRPORT_DRAWCHECK (drawcheck) is a test build and never a release (no CTRPORT_RELEASE_SOURCE_URL)")
+    endif()
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_drawcheck.c")
+    # logInfo: the lines that say a frame leaves the draw path for the existing route (ctr_drawcheck.c, "Why a frame left
+    # the draw path"). C3D_FrameBufTransfer: a recorded frame's screen transfers (PRES), and the GX commands queued
+    # after its last list, written before them. gxCmdQueueClear: a queue begun again, seen before it is, so that a late
+    # read noted in it is kept (ctr_drawcheck.c __wrap_gxCmdQueueClear).
+    # --build-id: the id a recording names (the late constants' __dc_build_id, placed above).
+    target_link_options(ctrport PRIVATE -Wl,--wrap=GX_ProcessCommandList -Wl,--wrap=logInfo -Wl,--wrap=C3D_FrameBufTransfer
+                        -Wl,--wrap=gxCmdQueueClear -Wl,--build-id=sha1)
+    # For the hooks that the draw path's backend calls under it (ctr_drawpath.inc: CtrDrawcheck_beginDraw, _piece, _endDraw).
+    target_compile_definitions(ctrport PRIVATE CTRPORT_DRAWCHECK)
+endif()
+# Lab measurement (build.sh's word `flushcut`): one binary for both arms of the whole-heap flush A/B.
+# `--ini flushcut=N` (diag/ctr_flushcut.c): bit 0 flushes each command list by range (GX_CMDLIST_FLUSH) and skips
+# C3D_FrameEnd's whole-heap GSPGPU_FlushDataCache (ctr_gpu_queue.c's FLUSHCUT_* macros); bit 1 skips releaseReady's
+# LCD register read on the frame-end path; N / 256 sets the app's core-1 time limit (a measurement arm, re-applied and
+# logged whenever the game sets it again: the APT_SetAppCpuTimeLimit wrap). With bit 0 each new linear block is flushed
+# once when allocated (ctr_memory.c's FLUSHCUT_NEW_LINEAR). Every GSP flush, register read and command-queue trigger is
+# timed by caller and by its phase on the kernel's 2 ms core-1 round. A console row carries the arm in
+# compose_m0b_fastrow (bit 536870912 = 3, bit 1073741824 = limit 30%), its 16 --ini being taken. UNDERTALE with drawpath
+# only: the key is read at battlesplit's --ini link and the draw path's settings.ini link. Those are lever1's two wrap
+# points too: with lever1 its wraps stay, and their next-link calls in ctr_renderer.c (ctr_lever1.inc) are renamed to
+# flushcut's two links, which go on to the real ones (diag/ctr_flushcut.c FC_LINK_*).
+option(CTRPORT_FLUSHCUT "Lab: compare whole-heap flushing and measure GSP call timing" OFF)
+if(CTRPORT_FLUSHCUT)
+    if(CTRPORT_RELEASE_SOURCE_URL)
+        message(FATAL_ERROR "CTRPORT_FLUSHCUT (flushcut) is a lab build and never a release (no CTRPORT_RELEASE_SOURCE_URL)")
+    endif()
+    if(NOT CTRPORT_GAME STREQUAL "undertale" OR NOT CTRPORT_DRAWPATH)
+        message(FATAL_ERROR "CTRPORT_FLUSHCUT (flushcut) is UNDERTALE with drawpath (the key's links)")
+    endif()
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_flushcut.c")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_gpu_queue.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_memory.c"
+        APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_FLUSHCUT)
+    # CTRPORT_LEVER1 is declared further down (an option, default OFF); build.sh gives it on the command line.
+    if(CTRPORT_LEVER1)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_flushcut.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_LEVER1)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY COMPILE_DEFINITIONS
+            "__real_CtrArgui_chainOverrideBattlesplit=CtrFlushcut_chainOverrideBattlesplit"
+            "__real_CtrDrawpath_ini=CtrFlushcut_drawpathIni")
+    endif()
+    target_link_options(ctrport PRIVATE
+        -Wl,--wrap=GSPGPU_FlushDataCache,--wrap=GSPGPU_ReadHWRegs,--wrap=GSPGPU_TriggerCmdReqQueue
+        -Wl,--wrap=CtrArgui_chainOverrideBattlesplit,--wrap=CtrDrawpath_ini,--wrap=APT_SetAppCpuTimeLimit)
+endif()
+# The release implementation of flushcut's bits 0 and 1 (build.sh's word listflush):
+# each command list is flushed by range as GSP takes it and C3D_FrameEnd's whole-heap flush is
+# gone; each new linear block is flushed once, a linear render target when made, and CtrBlank_copyShown invalidates
+# first. No timing, no arm, and nothing in place: ctr_gpu_queue.c and ctr_memory.c keep the default's code size, their
+# FLUSHCUT_* macros only change call targets, and the --wrap of CtrGpu_renderTargetAnywhere adds the target's flush;
+# all new code is source/ctr_listflush.c's late text (in-place hunks broke DELTARUNE Old's hot pins).
+# Bit 1: releaseReady's LCD read is skipped at the frame end through its call target, and the wrap of
+# CtrGpu_logShownWrites says so every [pace] window. The Wide exit: the wrap of
+# gfxSetWide invalidates the top framebuffer as leaveWideMode leaves Wide, before it reads it. The proof:
+# tools/analysis/test_gpu_cache_writers.py.
+# OFF by default. Never with the GPU kick (DELTARUNE New drops GX_CMDLIST_FLUSH
+# and keeps its own heap flushes; the source's #error holds it too) or with the lab word.
+option(CTRPORT_LISTFLUSH "Flush each GPU command list by range instead of the whole heap at frame end" OFF)
+if(CTRPORT_LISTFLUSH)
+    if(CTRPORT_FLUSHCUT)
+        message(FATAL_ERROR "CTRPORT_LISTFLUSH and CTRPORT_FLUSHCUT (its lab form) are the same change: build one")
+    endif()
+    if(CTRPORT_GAME STREQUAL "deltarune" AND CTRPORT_TARGET STREQUAL "n3ds" AND CTRPORT_GPU_KICK)
+        message(FATAL_ERROR "CTRPORT_LISTFLUSH can't go with the GPU kick (DELTARUNE New): give gpukick=off")
+    endif()
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_gpu_queue.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_memory.c"
+        APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_LISTFLUSH)
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_listflush.c")
+    target_link_options(ctrport PRIVATE
+        -Wl,--wrap=CtrGpu_logShownWrites,--wrap=gfxSetWide,--wrap=CtrGpu_renderTargetAnywhere)
+endif()
 # Diagnostic: records what the DSP mixes and every channel start/stop (platform/3ds/diag/ctr_audio_capture.c).
 # ctr_audio_system.c gets a forced include that routes its NDSP channel calls there; its source is unchanged.
 option(CTRPORT_AUDIO_CAPTURE "Record the DSP mix and channel events to the SD card (diagnostic)" OFF)
@@ -1733,27 +1629,11 @@ if(CTRPORT_AUDIO_CAPTURE)
     target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_audio_capture.c")
     set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_audio_system.c" PROPERTIES
         COMPILE_OPTIONS "-include;${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_audio_capture_wrap.h")
-    # menusound's probe in ctr_audio_capture.c: scripted SELECT presses and every menu sound (audiocap-menu.txt).
-    target_link_options(ctrport PRIVATE -Wl,--wrap=hidScanInput,--wrap=hidKeysDown,--wrap=CtrAudio_menuSound)
+    # menusound's probe in ctr_audio_capture.c: every menu sound; its presses (audiocap-menu.txt): benchhid, below.
+    target_link_options(ctrport PRIVATE -Wl,--wrap=CtrAudio_menuSound)
     if(DEFINED ENV{CTRPORT_MENUSOUND_PROBE}) # console rows have no audiocap-menu.txt: the same three numbers at the build
         target_compile_definitions(ctrport PRIVATE CTRPORT_MENUSOUND_PROBE="$ENV{CTRPORT_MENUSOUND_PROBE}")
     endif()
-endif()
-# Diagnostic: when the sound and the picture stop on HOME (platform/3ds/diag/ctr_homeaudio_probe.c, change homeaudio).
-# ON: real presses; AUTO: timed jumps; FAKE: timed holds with no jump (emulators). Off, its file isn't compiled and no wrap is added.
-set(CTRPORT_HOMEAUDIO_PROBE OFF CACHE STRING "HOME stamps: OFF, ON (real presses), AUTO (timed jumps) or FAKE (no jump); never release")
-if(CTRPORT_HOMEAUDIO_PROBE)
-    if(NOT CTRPORT_GAME STREQUAL "undertale")
-        message(FATAL_ERROR "homeaudioprobe is UNDERTALE only")
-    endif()
-    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_homeaudio_probe.c")
-    if(NOT CTRPORT_HOMEAUDIO_PROBE STREQUAL "ON")
-        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_homeaudio_probe.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_HOMEAUDIO_AUTO)
-    endif()
-    if(CTRPORT_HOMEAUDIO_PROBE STREQUAL "FAKE")
-        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_homeaudio_probe.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_HOMEAUDIO_FAKE)
-    endif()
-    target_link_options(ctrport PRIVATE -Wl,--wrap=CtrAudio_homeFreeze,--wrap=CtrAudio_homeThaw,--wrap=gspPresentBuffer,--wrap=hidScanInput,--wrap=aptShouldJumpToHome)
 endif()
 # Diagnostic: logs an FNV-1a hash of every stream's queued PCM (ctr_audio_system.c), to compare builds sample for sample.
 option(CTRPORT_AUDIO_PCM_HASH "Log a hash of every stream's PCM (diagnostic)" OFF)
@@ -1771,15 +1651,32 @@ option(CTRPORT_ADPCM_PROBE "Compare native DSP-ADPCM against its PCM reference b
 option(CTRPORT_ADPCM_SFX "Prototype compressed SFX through the existing PCM feeder" OFF)
 option(CTRPORT_ADPCM_MUSIC "Prototype native DSP music with explicit Vorbis fallback" OFF)
 option(CTRPORT_ADPCM_TEST_UNKNOWN_MTIME "TEST ONLY: accept unknown timestamps on a detected emulator" OFF)
-# UNDERTALE's exact-dual-mono sound effects as DSP-ADPCM from one pack beside data.win (adpcm-sfx.dtsp, made by the
-# builder with tools/audio/sfxpack.py), checked by content at audio startup (source/ctr_adpcm_pack.inc).
-option(CTRPORT_ADPCM_SFXPACK "UNDERTALE mono sound effects as DSP-ADPCM from the builder's pack" OFF)
+# UNDERTALE's exact-dual-mono sound effects as DSP-ADPCM, checked by content at audio startup.
+option(CTRPORT_ADPCM_SFXPACK "UNDERTALE mono sound effects as DSP-ADPCM from adpcm-sfx.dtsp" OFF)
 if(CTRPORT_ADPCM_SFXPACK)
     if(NOT CTRPORT_GAME STREQUAL "undertale" OR CTRPORT_ADPCM_MUSIC OR CTRPORT_ADPCM_SFX OR CTRPORT_ADPCM_PROBE)
         message(FATAL_ERROR "adpcmpack is UNDERTALE only and owns the audio factory wrapper alone")
     endif()
     target_compile_definitions(ctrport PRIVATE CTRPORT_ADPCM_SFXPACK)
     target_link_options(ctrport PRIVATE "-Wl,--wrap=CtrAudioSystem_create")
+endif()
+set(PUBLISH_SFX_ROMFS_FILE "")
+if(CTRPORT_STOREPACK_BOOT)
+    set_property(SOURCE source/main.c source/ctr_texture_pack.c source/ctr_bench_io.c
+        APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_STOREPACK_BOOT)
+endif()
+if(CTRPORT_PUBLISH_SFX_PACK)
+    if(NOT CTRPORT_ADPCM_SFXPACK OR NOT CTRPORT_GAME STREQUAL "undertale" OR
+       NOT CTRPORT_TARGET STREQUAL "o3ds" OR NOT EXISTS "${CTRPORT_PUBLISH_SFX_PACK}")
+        message(FATAL_ERROR "The verified sound pack requires an Old UNDERTALE build with adpcmpack")
+    endif()
+    set(PUBLISH_SFX_ROMFS_FILE "${CTRPORT_ROMFS_DIR}/adpcm-sfx.dtsp")
+    configure_file("${CTRPORT_PUBLISH_SFX_PACK}" "${PUBLISH_SFX_ROMFS_FILE}" COPYONLY)
+    set_property(SOURCE source/ctr_audio_system.c APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_ADPCM_PACK_ROMFS_REQUIRED)
+elseif(CTRPORT_PUBLISH AND CTRPORT_TARGET STREQUAL "o3ds")
+    message(FATAL_ERROR "Publishing Old UNDERTALE requires a verified sound pack")
+else()
+    file(REMOVE "${CTRPORT_ROMFS_DIR}/adpcm-sfx.dtsp")
 endif()
 # TEST ONLY (build word adpcmfault): one linear allocation of the sound feeder or the pack fails (1 tail, 2 seam,
 # 3 piece pool, 4 a voice's ring), to prove no compressed payload reaches a raw DSP queue.
@@ -1839,7 +1736,7 @@ option(CTRPORT_SURFACE_CENSUS "Log how every game surface is made, bound and dra
 if(CTRPORT_SURFACE_CENSUS)
     target_compile_definitions(ctrport PRIVATE CTRPORT_SURFACE_CENSUS)
 endif()
-# Diagnostic (change offdraw): instance census and offdraw.txt's kill / hash-skip experiments (platform/3ds/diag/
+# Diagnostic: instance census and offdraw.txt's kill / hash-skip experiments (platform/3ds/diag/
 # ctr_offdraw.c; main.c and engine/src/cli/state_hash.c call it). Release builds never have it.
 option(CTRPORT_OFFDRAW "Instance census and off-screen kill experiments (diagnostic)" OFF)
 if(CTRPORT_OFFDRAW)
@@ -1870,7 +1767,7 @@ option(CTRPORT_TYPED_CENSUS "typedaot census counters (prototype)" OFF)
 if(CTRPORT_TYPED_CENSUS)
     target_compile_definitions(ctrport PRIVATE CTRPORT_TYPED_CENSUS)
 endif()
-# spdcount (change creddodge, build.sh "spdcount"): per-frame [spd] counts of the speed/direction memo. Test only.
+# spdcount (build.sh "spdcount"): per-frame [spd] counts of the speed/direction memo. Test only.
 option(CTRPORT_SPDCOUNT "creddodge: per-frame speed/direction memo counts in log.txt (test builds only)" OFF)
 if(CTRPORT_SPDCOUNT)
     target_compile_definitions(ctrport PRIVATE CTRPORT_SPDCOUNT)
@@ -1914,57 +1811,90 @@ target_link_options(ctrport PRIVATE
     -Wl,--wrap=GSPGPU_SaveVramSysArea,--wrap=GSPGPU_ImportDisplayCaptureInfo,--wrap=GSPGPU_ReleaseRight,--wrap=GSPGPU_AcquireRight,--wrap=gxCmdQueueWait)
 # ctr_watchdog.c records which thread holds newlib's heap lock for hang reports.
 target_link_options(ctrport PRIVATE -Wl,--wrap=__malloc_lock,--wrap=__malloc_unlock)
-# spdmemo (change creddodge): z_spdmemo.c keeps the last two speed/direction results in front of the engine function.
+# spdmemo: z_spdmemo.c keeps the last two speed/direction results in front of the engine function.
 target_link_options(ctrport PRIVATE -Wl,--wrap=Instance_computeSpeedFromComponents)
-# ofpoll (change creddodge): ctr_open_files.c's end looks at the keepers without the lock before CtrOpenFiles_poll
+# asgstep (UNDERTALE): the runner's event run begin and per-event calls and the motion components go
+# through z_asgstep.c, which calls the real ones for everything it doesn't take; only those calls' targets change.
+if(CTRPORT_GAME STREQUAL "undertale" AND NOT CTRPORT_ASGSTEP_MODE STREQUAL "OFF")
+    target_link_options(ctrport PRIVATE
+        -Wl,--wrap=VM_beginEventRunGuard,--wrap=VM_runEventGuarded,--wrap=Instance_computeComponentsFromSpeed
+        -Wl,--wrap=Runner_finishChapterUnload,--wrap=VM_findSurfaceReaders)
+endif()
+# asgstep8 (UNDERTALE): the step cleanup's draw-list fast keep (runner.c's end) takes runner.o's call of
+# Utdust_deferDestroyed and z_utdust.o's call of Utk_keepDrawList; only those calls' targets change. It is title-wide
+# by design: every UNDERTALE room's cleanup tries it, not Asgore's alone, and it is
+# exact or the real keep runs. Development builds count fast keeps and keeps per room (UTKFAST_COUNT).
+if(CTRPORT_GAME STREQUAL "undertale")
+    target_link_options(ctrport PRIVATE -Wl,--wrap=Utdust_deferDestroyed,--wrap=Utk_keepDrawList)
+    if(NOT CTRPORT_RELEASE_SOURCE_URL)
+        set_property(SOURCE "${ENGINE_DIR}/src/runner.c" APPEND PROPERTY COMPILE_DEFINITIONS UTKFAST_COUNT)
+    endif()
+endif()
+# ofpoll: ctr_open_files.c's end looks at the keepers without the lock before CtrOpenFiles_poll
 # takes it, so a frame with nothing to shed never waits on a thread that holds it.
 target_link_options(ctrport PRIVATE -Wl,--wrap=CtrOpenFiles_poll)
-# glyphsafe (change auditfixe, DEEP-02): z_glyphsafe.c draws argui's text (first-boot hint, FPS counter) only when every
+# glyphsafe: z_glyphsafe.c draws argui's text (first-boot hint, FPS counter) only when every
 # font page and tile it reads is resident.
 target_link_options(ctrport PRIVATE -Wl,--wrap=CtrFps_drawText,--wrap=CtrFpsbox_drawDigits)
-# inisafe (change auditfixe, DEEP-01): z_inisafe.c points the builtins that change a file at stubs that drop the INI
+# glyphfallback (UNDERTALE): z_glyphfallback.c classes a text left out for a char gspglyph's partial
+# table lacks by its font page's state: one EXPECTED FALLBACK line a run while it may still load, UNEXPECTED when it
+# never can; other misses stay gspglyph's UNEXPECTED count. Main's exit reports the last paint's (CtrExit_closeFilesLog).
+# Exit-trail lab builds wrap that name already (z_exittrail.c, below): there z_exittrail.c's wrap calls this file's
+# link, which calls the real one.
+if(CTRPORT_GAME STREQUAL "undertale")
+    target_link_options(ctrport PRIVATE -Wl,--wrap=CtrGspglyph_miss,--wrap=CtrGspglyph_mainTick)
+    if(CTRPORT_EXITTRAIL)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_exittrail.c" APPEND PROPERTY COMPILE_DEFINITIONS
+            "__real_CtrExit_closeFilesLog=CtrGlyphfallback_closeFilesLog")
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_glyphfallback.c" APPEND PROPERTY COMPILE_DEFINITIONS
+            "__wrap_CtrExit_closeFilesLog=CtrGlyphfallback_closeFilesLog")
+    else()
+        target_link_options(ctrport PRIVATE -Wl,--wrap=CtrExit_closeFilesLog)
+    endif()
+endif()
+# inisafe: z_inisafe.c points the builtins that change a file at stubs that drop the INI
 # cache first, once VMBuiltins_registerAll has registered them.
 target_link_options(ctrport PRIVATE -Wl,--wrap=VMBuiltins_registerAll)
-# dndrel (change auditfixe, SCOURS3-002): z_dndrel.c points action_set_motion at a builtin that adds the motion (as
+# dndrel: z_dndrel.c points action_set_motion at a builtin that adds the motion (as
 # motion_add) when the D&D Relative flag is set, once Hitbox_registerAll (UNDERTALE's last builtin registration) ends.
 if(CTRPORT_GAME STREQUAL "undertale")
     target_link_options(ctrport PRIVATE -Wl,--wrap=Hitbox_registerAll)
 endif()
-# alphabyte (change gpuburst C(i)): the two draws other files call directly, z_smalltext.c's Smalltext_drawTexture and
+# alphabyte: the two draws other files call directly, z_smalltext.c's Smalltext_drawTexture and
 # z_utkill_waver.c's CtrUtk_waverRows, reach them through ctr_renderer.c's draw alpha stubs (ABQ), as the vtable's do.
 if(CTRPORT_GAME STREQUAL "undertale")
     target_link_options(ctrport PRIVATE -Wl,--wrap=Smalltext_drawTexture,--wrap=CtrUtk_waverRows)
 endif()
-# bakkeep (change auditfixe, SCOURSOL2-001): z_bakkeep.c recovers a save stranded in its .bak (a failed write) before
+# bakkeep: z_bakkeep.c recovers a save stranded in its .bak (a failed write) before
 # ctr_file_system.c's rename or delete forgets the backup, and keeps the .bak if that recovery fails.
 target_link_options(ctrport PRIVATE -Wl,--wrap=CtrSafeSave_forgetBackup)
-# symkeep (change auditfixe, SCOURT5-003): z_symkeep.c gives symmetric halving's copy array (CtrRenderer.symTex) its
+# symkeep: z_symkeep.c gives symmetric halving's copy array (CtrRenderer.symTex) its
 # whole capacity at a room change while it is empty, so a batch never draws a copy through a block that moved; where
-# the array still grows (R193), CtrArray_add draws the renderer's batches first, and the display caps link names
+# the array still grows, CtrArray_add draws the renderer's batches first, and the display caps link names
 # the renderer.
 if(CTRPORT_GAME STREQUAL "undertale")
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrRenderer_chainFontVerdictsSymverdict,--wrap=CtrArray_add,--wrap=CtrRenderer_chainCapsItemverdict)
 endif()
-# credfail (change auditfixe, DEEP-11): z_credfail.c says on the Credits page when the build has no credits to show
+# credfail: z_credfail.c says on the Credits page when the build has no credits to show
 # (romfs:/credits.txt missing, empty or unreadable) and that B goes back, once ctr_legal.c's CtrLegalui_open drew it.
 if(CTRPORT_GAME STREQUAL "undertale")
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrLegalui_open)
 endif()
-# sleepflush (change auditfixe, SCOURS2-005): z_sleepflush.c adds an APT hook at the first CtrFileSystem_create that
+# sleepflush: z_sleepflush.c adds an APT hook at the first CtrFileSystem_create that
 # flushes the save queue before the console sleeps or the HOME Menu opens.
 target_link_options(ctrport PRIVATE -Wl,--wrap=CtrFileSystem_create,--wrap=CtrFileSystem_destroy)
-# wrapfix (change auditfixe, SCOURT2-001): z_wrapfix.c points draw_text_ext at a copy whose wrap keeps every letter of a
+# wrapfix: z_wrapfix.c points draw_text_ext at a copy whose wrap keeps every letter of a
 # word wider than the width and runs it past the width, as GameMaker 1.4 on PC does, once UtKill_registerAll (in
 # VM_create's builtin chain, called from z_utflames.c) ends.
 if(CTRPORT_GAME STREQUAL "undertale")
     target_link_options(ctrport PRIVATE -Wl,--wrap=UtKill_registerAll)
 endif()
-# overlayread (change auditfixe3, SCOURSOL3-002): z_overlayread.c gives every overlay file system whole-file readers
+# overlayread: z_overlayread.c gives every overlay file system whole-file readers
 # that fail unless they read the whole file (ctr_file_system.c's and main.c's OverlayFileSystem_create calls).
 target_link_options(ctrport PRIVATE -Wl,--wrap=OverlayFileSystem_create)
-# Setup notices (polish audit, 11-06): the layout and the advice of a notice, main.c and the audio frozen.
+# Setup notices: the layout and the advice of a notice, with main.c and the audio unchanged.
 target_link_options(ctrport PRIVATE -Wl,--wrap=CtrNotice_first,--wrap=CtrNotice_missing)
-# credclip (change auditfixe, CREDPOP-001): z_credclip.c keeps the Credits roll's rows outside its window black after
+# credclip: z_credclip.c keeps the Credits roll's rows outside its window black after
 # each line ctr_legal.c draws through the menu font's painter, so lines slide in and out instead of popping.
 if(CTRPORT_GAME STREQUAL "undertale")
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrOptmenu_text)
@@ -1973,15 +1903,28 @@ endif()
 # of a half-written or wrong-format buffer. The move runs from keepBottom's releaseMirrors call (the end of
 # ctr_renderer.c), so no code before it changes.
 # The wrapper tells keepBottom's call by its return address, so every UNDERTALE link is checked: all keepBottom's
-# calls in the window, no new one, keepBottom longer than the window; the ELF is deleted otherwise (R428-1).
+# calls in the window, no new one, keepBottom longer than the window; the ELF is deleted otherwise.
 if(CTRPORT_GAME STREQUAL "undertale")
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrTextures_releaseMirrors)
+    # Also a wrap meant for one caller (CTRPORT_ONE_CALLER, set where the wrap is): no other linked object may name it.
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/link-objects.rsp"
+        CONTENT "\"$<JOIN:$<TARGET_OBJECTS:ctrport>,\"\n\">\"\n")
     set_property(TARGET ctrport APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/check_scanout_hook.cmake")
     add_custom_command(TARGET ctrport POST_BUILD
         COMMAND "${CMAKE_COMMAND}" "-DELF=$<TARGET_FILE:ctrport>" "-DNM=${CTRPORT_DKA_BIN}/arm-none-eabi-nm"
                 "-DOBJDUMP=${CTRPORT_DKA_BIN}/arm-none-eabi-objdump"
                 "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" -DCALLS=3
+                "-DONE_CALLER=$<TARGET_PROPERTY:ctrport,CTRPORT_ONE_CALLER>"
+                "-DOBJECTS=${CMAKE_CURRENT_BINARY_DIR}/link-objects.rsp"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/check_scanout_hook.cmake"
+        VERBATIM)
+    # bstall's strip and fine runs: one copy of CtrBattlesplit_tallKeeps, called by
+    # UNDERTALE Old's fine run wrappers and run entries, or the ELF is deleted.
+    set_property(TARGET ctrport APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/check_fbrtall_keeps.cmake")
+    add_custom_command(TARGET ctrport POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" "-DELF=$<TARGET_FILE:ctrport>" "-DNM=${CTRPORT_DKA_BIN}/arm-none-eabi-nm"
+                "-DOBJDUMP=${CTRPORT_DKA_BIN}/arm-none-eabi-objdump"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/check_fbrtall_keeps.cmake"
         VERBATIM)
 endif()
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_credclip.c" PROPERTIES COMPILE_OPTIONS "-Os")
@@ -1999,15 +1942,30 @@ if(CTRPORT_PACER_OBSERVE OR CTRPORT_PACER_R2R3A)
     message(FATAL_ERROR "Adaptive pacer cushion retired by owner: use constant low input delay")
 endif()
 if(NOT (CTRPORT_GAME STREQUAL "deltarune" AND CTRPORT_TARGET STREQUAL "o3ds"))
-    # The bench's held-frame lines (ctr_benchheld.inc, change stallfix): read at benchshownRead's flip read, reported at
+    # The bench's held-frame lines (ctr_benchheld.inc): read at benchshownRead's flip read, reported at
     # each scene's result. The retired cushion prototype cannot wrap this path.
-    # DELTARUNE Old builds link none of it (its +2 KB of late text did not fit there, integrate24, 10-28): that build
+    # DELTARUNE Old builds link none of it (its +2 KB of late text did not fit there): that build
     # stays byte-identical but for its build id, until a DELTARUNE Old late page takes it.
     target_compile_definitions(ctrport PRIVATE CTRPORT_BENCH_HELD=1)
-    target_link_options(ctrport PRIVATE -Wl,--wrap=CtrPacer_getFlipTotals,--wrap=CtrPacer_logLevels)
+    target_link_options(ctrport PRIVATE -Wl,--wrap=CtrPacer_logLevels)
+    if(CTRPORT_GAME STREQUAL "deltarune")
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_frame_pacer.c" APPEND PROPERTY COMPILE_DEFINITIONS
+            "__real_gfxScreenSwapBuffers=CtrBenchHeld_swap")
+    endif()
 endif()
 
-# change flowerhw D'+E (DR New tower cuts, vine_new_retain.inc): its tower CPU profile (build.sh ... towerprof),
+option(CTRPORT_BENCH_ADOPT "Old UNDERTALE benchmark adoption attribution (lab only)" OFF)
+if(CTRPORT_BENCH_ADOPT)
+    if(NOT CTRPORT_GAME STREQUAL "undertale" OR NOT CTRPORT_TARGET STREQUAL "o3ds" OR CTRPORT_RELEASE_SOURCE_URL)
+        message(FATAL_ERROR "benchadopt requires an Old UNDERTALE measurement build")
+    endif()
+    foreach(source ctr_benchmark ctr_frame_pacer)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/${source}.c" APPEND PROPERTY
+            COMPILE_DEFINITIONS CTRPORT_BENCH_ADOPT)
+    endforeach()
+endif()
+
+# DR New tower cuts (vine_new_retain.inc): their tower CPU profile (build.sh ... towerprof),
 # [tprof] lines with the tower draws' CPU time per frame. Test builds only.
 option(CTRPORT_FLOWERHW_TPROF "Test-only: tower draw CPU profile (flowerhw)" OFF)
 if(CTRPORT_FLOWERHW_TPROF)
@@ -2035,8 +1993,8 @@ else()
         -Wl,--wrap=CtrExitFiles_openLog,--wrap=stat,--wrap=fopen,--wrap=fputs,--wrap=fputc,--wrap=fclose
         -Wl,--wrap=fflush,--wrap=fprintf,--wrap=fwrite,--wrap=mkdir)
     if(GAME_DIR_NAME STREQUAL "deltarune" AND CTRPORT_TARGET STREQUAL "o3ds")
-        # Restore round-13 TLS GOT/literal bytes after adding the I/O wrappers.
-        # Proven by pacer-got-link-probe-r2; strict old-byte gates stay required.
+        # The I/O wrappers change the order of the TLS GOT entries and literals.
+        # This hash size restores it.
         target_link_options(ctrport PRIVATE -Wl,--hash-size=16411)
     endif()
 endif()
@@ -2053,6 +2011,16 @@ if(NOT CTRPORT_PACER_OBSERVE AND NOT (CTRPORT_GAME STREQUAL "deltarune" AND CTRP
 endif()
 # benchfix probe (build.sh ... bfprobe; never a release): times the main thread's waits in a sweep (ctr_benchmark.c's
 # end). Only call targets change; without the word nothing here is compiled or wrapped.
+option(CTRPORT_EXITSAFE_EXTERNAL_WAITS "Lab probe supplies the wait wrappers" OFF)
+if(CTRPORT_EXITSAFE_EXTERNAL_WAITS)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_argcrash.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_perfsignals.c"
+        APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_EXITSAFE_EXTERNAL_WAITS)
+else()
+    target_link_options(ctrport PRIVATE
+        -Wl,--wrap=svcSleepThread,--wrap=svcWaitSynchronization,--wrap=svcWaitSynchronizationN
+        -Wl,--wrap=svcArbitrateAddress,--wrap=svcArbitrateAddressNoTimeout,--wrap=CondVar_Wait)
+endif()
 option(CTRPORT_BENCHFIX_PROBE "Main-thread wait probe for sweep starts (benchfix; diagnostics only)" OFF)
 if(CTRPORT_BENCHFIX_PROBE)
     if(CTRPORT_SPIKEREC)
@@ -2060,11 +2028,12 @@ if(CTRPORT_BENCHFIX_PROBE)
     endif()
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_benchmark.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_watchdog.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_BENCHFIX_PROBE)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_argcrash.c"
+        APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_EXITSAFE_BFPROBE)
     target_link_options(ctrport PRIVATE
         -Wl,--wrap=CtrLog_beginConsole,--wrap=LightLock_Lock,--wrap=RecursiveLock_Lock,--wrap=LightEvent_Wait
         -Wl,--wrap=CondVar_Wait,--wrap=CondVar_WaitTimeout
-        -Wl,--wrap=LightEvent_WaitTimeout,--wrap=svcSleepThread,--wrap=svcWaitSynchronization
-        -Wl,--wrap=svcWaitSynchronizationN,--wrap=FSUSER_OpenFile,--wrap=FSUSER_OpenFileDirectly
+        -Wl,--wrap=LightEvent_WaitTimeout,--wrap=FSUSER_OpenFile,--wrap=FSUSER_OpenFileDirectly
         -Wl,--wrap=FSUSER_OpenDirectory,--wrap=FSUSER_CreateDirectory,--wrap=FSUSER_DeleteFile,--wrap=FSUSER_RenameFile
         -Wl,--wrap=FSFILE_Read,--wrap=FSFILE_Write,--wrap=FSFILE_GetSize,--wrap=FSFILE_Flush,--wrap=FSFILE_Close
         -Wl,--wrap=FSDIR_Read)
@@ -2102,15 +2071,14 @@ target_link_options(ctrport PRIVATE
 # then linear memory takes it. Threads free newlib's per-thread number caches when they end. newlib's own _free_r is
 # wrapped too: fclose frees setvbuf's buffer, which came from malloc, with it.
 target_link_options(ctrport PRIVATE -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free,--wrap=_free_r,--wrap=threadCreate)
-target_link_options(ctrport PRIVATE -Wl,--wrap=gspInit)
+target_link_options(ctrport PRIVATE -Wl,--wrap=gspInit,--wrap=archiveUnmountAll)
 # source/main.c: an abort after such an allocation failed anyway shows an out-of-memory screen.
 target_link_options(ctrport PRIVATE -Wl,--wrap=abort)
-# R216b4 (change auditfixe2): CtrLab_fail and CtrLab_aimHost's callers in other files (main.c, z_argcrash.c,
-# z_leavekeep.c) go through ctr_lab.c's end, which reads the save guard's clock before the claim and goes on with the
-# same arguments and return address. Their code and ctr_lab.c's old code keep every instruction. UNDERTALE only, as the
-# whole R216 net (R216d, source/ctr_r216_ut.h): DELTARUNE Old's late text has no room for it (DELTARUNE round).
+# Keep the caller and return address through the worker fatal check. UNDERTALE also reads the save guard's clock
+# before the claim (R216b4), including on the separate CtrLab_aimHost path.
+target_link_options(ctrport PRIVATE -Wl,--wrap=CtrLab_fail)
 if(GAME_WAD_DEFINE STREQUAL "ENABLE_WAD16")
-    target_link_options(ctrport PRIVATE -Wl,--wrap=CtrLab_fail,--wrap=CtrLab_aimHost)
+    target_link_options(ctrport PRIVATE -Wl,--wrap=CtrLab_aimHost)
 endif()
 # source/memory_report.c (heapfrag): each heap layout report also gives the largest block malloc can hand out and the
 # largest linear piece, and the out-of-memory screen records the top chunk at the failure; the log writer thread warms
@@ -2119,10 +2087,20 @@ target_link_options(ctrport PRIVATE -Wl,--wrap=CtrMemory_logHeapLayout,--wrap=Ct
 # nativemac: data versions added after revision 1 (ctr_data_version.c's end). The one wrap of CtrDataVersion_check;
 # its chain's links and their order are in source/ctr_wrap_chain.h.
 target_link_options(ctrport PRIVATE -Wl,--wrap=CtrDataVersion_check)
-# utrect (change uthunt; UNDERTALE only): z_utrect.c registers the filled-rectangle script's builtin after VM_create's
+# utrect (UNDERTALE only): z_utrect.c registers the filled-rectangle script's builtin after VM_create's
 # other registrations through this wrap, so vm.c changes only that call's target.
 if(CTRPORT_GAME STREQUAL "undertale")
-    target_link_options(ctrport PRIVATE -Wl,--wrap=Utgap_registerAll)
+    target_link_options(ctrport PRIVATE -Wl,--wrap=Utgap_registerAll,--wrap=VM_free)
+endif()
+option(CTRPORT_SUBSTRCURSOR_STATS "Print UNDERTALE snapshot hits, misses and over-cap fallbacks" OFF)
+if(CTRPORT_SUBSTRCURSOR_STATS)
+    if(NOT CTRPORT_GAME STREQUAL "undertale" OR CTRPORT_RELEASE_SOURCE_URL)
+        message(FATAL_ERROR "CTRPORT_SUBSTRCURSOR_STATS requires an UNDERTALE diagnostic build")
+    endif()
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/diag/z_substrcursor_stats.c")
+    set_property(SOURCE "${ENGINE_DIR}/src/z_substrcursor.c" "${CMAKE_CURRENT_SOURCE_DIR}/diag/z_substrcursor_stats.c"
+        APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_SUBSTRCURSOR_STATS)
+    target_link_options(ctrport PRIVATE -Wl,--wrap=CtrRenderer_logStats)
 endif()
 # source/z_chapterleak.c (chapterleak): the chapter switch gives back the renderer's effect textures (ctr_renderer.c's
 # late tail) before the renderer goes. Wrapped, so ctr_chapters.c and main.c stay as they were.
@@ -2155,10 +2133,10 @@ target_link_options(ctrport PRIVATE
 # end of source/ctr_audio_system.c: the menu's open wrap above calls CtrLegal_close first (its only caller outside
 # ctr_legal.c), and every close goes through CtrMenu_close. Wrapped, so main's and the menu's code keep their addresses.
 target_link_options(ctrport PRIVATE -Wl,--wrap=CtrLegal_close,--wrap=CtrMenu_close)
-# SCOURSOL2-004 (change auditfixe2, 11-04): a held key on the Legal and Credits pages keeps repeating past 255 frames,
-# through a wrap at ctr_legal.c's end (.text_legalheld), so CtrLegalui_update keeps its size (RULES 3adf7ac34).
+# A held key on the Legal and Credits pages keeps repeating past 255 frames,
+# through a wrap at ctr_legal.c's end (.text_legalheld), so CtrLegalui_update keeps its size.
 target_link_options(ctrport PRIVATE -Wl,--wrap=CtrLegalui_update)
-# The game folder's names from one listing, settings.ini read once and written once (gamedir, smoothux and gamedir2):
+# The game folder's names from one listing, settings.ini read once and written once (gamedir):
 # source/z_gamedir.c, a layer over the card's device that main()'s first call (CtrOpenFiles_track, wrapped) installs
 # over ctr_open_files' own; CtrLog_openFile, wrapped, logs what the listing found. A missing name in the game folder
 # is answered without the card, which took about 200-400 ms a lookup on the Old test consoles; settings.ini's writes
@@ -2173,11 +2151,9 @@ set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_gamedir.c" PRO
 target_link_options(ctrport PRIVATE -Wl,--wrap=GSPLCD_PowerOffBacklight,--wrap=GSPLCD_PowerOnBacklight,--wrap=gfxExit)
 # Shared fatal-exit fix: invalidate the software painter before libctru closes
 # graphics. Preserve the existing backlight wrapper and redirect its one call.
-if(CTRPORT_GAME STREQUAL "undertale")
-    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_screens.c" APPEND PROPERTY
-        COMPILE_DEFINITIONS "__real_gfxExit=CtrFatalGfx_exit")
-endif()
-# Luma3DS's Rosalina menu with the other screen Off (change rosalina2, maintainer 2026-10-25): source/ctr_rosalina.c, all late
+set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_screens.c" APPEND PROPERTY
+    COMPILE_DEFINITIONS "__real_gfxExit=CtrFatalGfx_exit")
+# Luma3DS's Rosalina menu with the other screen Off: source/ctr_rosalina.c, all late
 # code, lights the bottom backlight while the player's buttons form Rosalina's combo. gspLcdExit is wrapped to start
 # its watcher at the first backlight change that leaves the bottom screen dark. Compiled like ctr_screens.c (named
 # constants, no folded printf or switch tables). Release builds log nothing from it; CTRPORT_ROSALINA_PROBE (build.sh
@@ -2185,19 +2161,19 @@ endif()
 target_link_options(ctrport PRIVATE -Wl,--wrap=gspLcdExit)
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_rosalina.c" PROPERTIES COMPILE_OPTIONS
     "-Os;-fno-builtin-printf;-fno-builtin-puts;-fno-builtin-putchar;-fno-builtin-fprintf;-fno-builtin-fputs;-fno-tree-switch-conversion;-fno-jump-tables")
-# exitpanic rosacore (10-30): the watcher's threadCreate calls go to z_leavekeep.c's CtrRosalina_threadCreate (the
+# rosacore: the watcher's threadCreate calls go to z_leavekeep.c's CtrRosalina_threadCreate (the
 # same call, another target; no instruction in ctr_rosalina.c changes). On a core-1 ask with the app's CPU time limit
 # still 0 it returns NULL as the kernel's refusal (E0A01839) would, without the refused create: that create looks
 # to keep a thread count past the process's end, one per run (docs/3ds-hardware.md, "Thread slots lost across 3dsx
 # launches"). The watcher then falls back to -2, as it did after the refusal.
-# R216b5 (change auditfixe2, c26rev2 R216b4 findings 2-3; UNDERTALE only, DELTARUNE Old's late text is full): the
+# UNDERTALE only (DELTARUNE Old's late text is full): the
 # create goes through ctr_rosalina.c's CtrRosalina_threadPub first (it publishes the watcher's handle atomically and
 # makes no watcher once a crash screen has stopped it), and the file's CtrScreens_bottomDark calls go to its
 # CtrRosalina_dark (the bottom counts as lit once a crash screen has stopped the watcher); z_argcrash.c's
 # CtrRosalina_quiet call goes to its CtrArgcrash_quiet, which asks the pending screen's paint again while the watcher
-# is not yet quiet. Each is the same call to another target; no instruction of an existing body changes. (R216d: the
+# is not yet quiet. Each is the same call to another target; no instruction of an existing body changes. (The
 # watcher's thread then runs CtrRosalina_watchRun, which lights the bottom after a crash stop; DELTARUNE's create is
-# CtrRosalina_threadCreate as before R216.)
+# CtrRosalina_threadCreate.)
 if(GAME_WAD_DEFINE STREQUAL "ENABLE_WAD16")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_rosalina.c" APPEND PROPERTY COMPILE_DEFINITIONS
         "threadCreate=CtrRosalina_threadPub" "CtrScreens_bottomDark=CtrRosalina_dark")
@@ -2207,11 +2183,11 @@ else()
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_rosalina.c" APPEND PROPERTY COMPILE_DEFINITIONS
         "threadCreate=CtrRosalina_threadCreate")
 endif()
-# rosafreeze3 bug 2 (11-05; source/z_rosabl.c says why): no bottom power-off while Rosalina's combo is forming or
-# just was. The watcher's sleep, the HID shared memory it reads and its gsp::Lcd send (R217d: its power-off after the
+# Rosalina's combo (source/z_rosabl.c says why): no bottom power-off while the combo is forming or
+# just was. The watcher's sleep, the HID shared memory it reads and its gsp::Lcd send (its power-off after the
 # hold and power-on after that carry out the app's newest bottom request) go to z_rosabl.c in ctr_rosalina.c, and the
 # real power-off and power-on calls go there in ctr_screens.c: the same calls and loads, other targets, so no
-# instruction in either file changes (on UNDERTALE Old their late code can't grow: the freebytes H1 holes after it pad
+# instruction in either file changes (on UNDERTALE Old their late code can't grow: the holes after it pad
 # 0 B). z_rosabl.c is appended late code, compiled like ctr_rosalina.c.
 if(CTRPORT_GAME STREQUAL "undertale")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_rosalina.c" APPEND PROPERTY COMPILE_DEFINITIONS
@@ -2221,7 +2197,7 @@ if(CTRPORT_GAME STREQUAL "undertale")
     set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_rosabl.c" PROPERTIES COMPILE_OPTIONS
         "-Os;-fno-builtin-printf;-fno-builtin-puts;-fno-builtin-putchar;-fno-builtin-fprintf;-fno-builtin-fputs;-fno-tree-switch-conversion;-fno-jump-tables")
 endif()
-# keep-lit (change dlglight, 11-07; source/z_keeplit.c says why): Other screen Off with dialogue on the bottom keeps that
+# keep-lit (source/z_keeplit.c says why): Other screen Off with dialogue on the bottom keeps that
 # screen lit. The same calls, other targets, so no instruction in either file changes. ctr_renderer.c checks the offsets.
 if(CTRPORT_GAME STREQUAL "undertale")
     set(CTRPORT_KEEPLIT_OFFSETS "CTRPORT_KEEPLIT_DIRTY_AT=12828" "CTRPORT_KEEPLIT_BACKLIGHT_AT=12829")
@@ -2240,26 +2216,39 @@ endif()
 # dimlight: retain existing power/keep-lit bodies and retarget their callers.
 # The early loader records settings after optmenu and all CLI overrides. Only
 # its calls use these new names; the existing parser and menu wrappers stay put.
+set(CTRPORT_LCD_ON_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_optmenu.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/z_argcrash.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/z_dimlight.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/z_loadscreen.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/z_rosabl.c")
+set(CTRPORT_LCD_OFF_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_optmenu.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/z_dimlight.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/z_rosabl.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/z_selectland.c")
+set(CTRPORT_GFX_EXIT_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/z_dimlight.c")
 if(CTRPORT_GAME STREQUAL "undertale")
     # Cold LCD opens must not wait for session capacity during restore/exit.
     # The wrapper passes every other service straight to libctru.
     target_link_options(ctrport PRIVATE -Wl,--wrap=srvGetServiceHandle,--wrap=gspLcdInit)
     # Rosalina already owns __wrap_gspLcdExit. Keep its body/start-watcher
     # behavior and retarget only its real-release continuation through our guard
-    # (below: in development builds through battlesplit-rework's log first).
-    # battlesplit-rework (z_dimlight.c's end, 11-10 4(i), c26rev5 F3): in development builds only (no release
+    # (below: in development builds through z_dimlight.c's log first).
+    # The log (z_dimlight.c's end): in development builds only (no release
     # source URL), the backlight requests are logged through dimlight's dev wrappers; release builds make the calls as
     # before.
     if(CTRPORT_RELEASE_SOURCE_URL)
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_rosalina.c" APPEND PROPERTY COMPILE_DEFINITIONS
             "__real_gspLcdExit=CtrDimlight_lcdExit")
-        target_compile_definitions(ctrport PRIVATE
-            "GSPLCD_PowerOnBacklight=CtrDimlight_powerOn"
-            "GSPLCD_PowerOffBacklight=CtrDimlight_powerOff" "gfxExit=CtrDimlight_gfxExit")
+        set(dimlight_suffix "")
     else()
-        target_compile_definitions(ctrport PRIVATE
-            "GSPLCD_PowerOnBacklight=CtrDimlight_powerOnBsr"
-            "GSPLCD_PowerOffBacklight=CtrDimlight_powerOffBsr" "gfxExit=CtrDimlight_gfxExit")
+        set(dimlight_suffix "Bsr")
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_rosalina.c" APPEND PROPERTY COMPILE_DEFINITIONS
             "__real_gspLcdExit=CtrDimlight_lcdExitBsr")
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_dimlight.c"
@@ -2269,6 +2258,12 @@ if(CTRPORT_GAME STREQUAL "undertale")
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY COMPILE_DEFINITIONS
             "gspLcdInit=CtrBattlesplit_lcdInitBsr")
     endif()
+    set_property(SOURCE ${CTRPORT_LCD_ON_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS
+        "GSPLCD_PowerOnBacklight=CtrDimlight_powerOn${dimlight_suffix}")
+    set_property(SOURCE ${CTRPORT_LCD_OFF_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS
+        "GSPLCD_PowerOffBacklight=CtrDimlight_powerOff${dimlight_suffix}")
+    set_property(SOURCE ${CTRPORT_GFX_EXIT_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS
+        "gfxExit=CtrDimlight_gfxExit")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY COMPILE_DEFINITIONS
         "CtrKeeplit_setDisplay=CtrDimlight_setDisplay")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_argui.c" APPEND PROPERTY COMPILE_DEFINITIONS
@@ -2284,14 +2279,14 @@ if(CTRPORT_GAME STREQUAL "undertale")
         "gspLcdInit=CtrDimlight_backlightsInit")
     set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_dimlight.c" PROPERTIES COMPILE_OPTIONS "-Os")
 endif()
-# oflog (first update, change bootmask; source/z_oflog.c says why): a room change's open-files line takes the handle
+# oflog (source/z_oflog.c says why): a room change's open-files line takes the handle
 # census only where the kernel gives a believable count, which every console does; on Azahar the census was 61 ms of
 # every room change. Late code only.
 if(CTRPORT_GAME STREQUAL "undertale")
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrOpenFiles_log)
     set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_oflog.c" PROPERTIES COMPILE_OPTIONS "-Os")
 endif()
-# stackfloor (change stackfloor, 11-07; source/z_stackfloor.c says why): no thread stack under 8 KiB. ctr_memory.c's
+# stackfloor (source/z_stackfloor.c says why): no thread stack under 8 KiB. ctr_memory.c's
 # threadCreate wrap calls the floor instead of CtrExitGsp_threadCreate: the same call, another target, so no instruction
 # there changes; the floor is late code, appended last.
 if(CTRPORT_GAME STREQUAL "undertale")
@@ -2299,17 +2294,17 @@ if(CTRPORT_GAME STREQUAL "undertale")
         "CtrExitGsp_threadCreate=CtrStackfloor_threadCreate")
     set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_stackfloor.c" PROPERTIES COMPILE_OPTIONS "-Os")
 endif()
-# bootahead (first update, changes bootmask and bootahead2; source/z_bootahead.c says why): the menu's song and its level's
-# tiles behind the loading bar. Boot-only code, in the AAC slot (aacout.cmake), run once a boot.
+# bootahead (source/z_bootahead.c says why): the menu's song and its level's
+# tiles behind the loading bar. Boot-only code, run once a boot.
 if(CTRPORT_GAME STREQUAL "undertale")
     set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_bootahead.c" PROPERTIES COMPILE_OPTIONS "-Os")
 endif()
-# exitpanic argbind (10-31; DELTARUNE only, source/z_argbind.c says why): argui's texture cache, audio system and asset
+# argbind (DELTARUNE only, source/z_argbind.c says why): argui's texture cache, audio system and asset
 # indices follow a chapter switch from its first frame. ctr_renderer.c's CtrTextures_init call and main.c's
 # CtrBench_sessionStartedLate call go to z_argbind.c (the same calls, another target; no other instruction in either
 # file changes), which make them and then set the new load's values, as argui's prefetch wrap does one frame later.
 # main.c's CtrChapters_unloadGame call goes there too: it empties argui's cache and audio pointers before the old load
-# is freed (the new renderer's screen set-up swaps buffers before its texture set-up; c26rev r65 F1).
+# is freed (the new renderer's screen set-up swaps buffers before its texture set-up).
 if(CTRPORT_GAME STREQUAL "deltarune")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY COMPILE_DEFINITIONS
         "CtrTextures_init=CtrArgbind_texturesInit")
@@ -2322,19 +2317,53 @@ option(CTRPORT_ROSALINA_PROBE "Test only: log each pause and switch the Rosalina
 if(CTRPORT_ROSALINA_PROBE)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_rosalina.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_ROSALINA_PROBE)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_rosabl.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_ROSALINA_PROBE)
+    if(GAME_WAD_DEFINE STREQUAL "ENABLE_WAD16" AND NOT CTRPORT_RELEASE_SOURCE_URL)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_memory.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_rosalina.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/source/z_leavekeep.c"
+            APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_THREAD_PROBE)
+    endif()
 endif()
-# UT-001 on UNDERTALE Old (change rosaport; source/z_rosalow.c says why): the app's core 1 limit goes down to 25 while the
+# rosalow, on UNDERTALE Old (source/z_rosalow.c says why): the app's core 1 limit goes down to 25 while the
 # player's buttons form Rosalina's combo. z_rosabl.c's sleep goes to z_rosalow.c, the session's input start is wrapped, so
 # and the watcher's thread create, so no existing instruction changes; ctr_rosalina.c gets one late function at its end (CTRPORT_ROSALOW), which starts the
 # watcher at session start whatever the bottom backlight does. The watcher then passes at HID's 234 a second, so
 # z_rosabl.c's 150 ms of grace takes 36 passes. z_rosalow.c is appended late code, compiled like ctr_rosalina.c.
 # CTRPORT_ROSALOW_TEST (build.sh rosalow=arm or rosalow=script, tests only): the arm byte, or Azahar's scripted buttons.
 set(CTRPORT_ROSALOW_TEST "" CACHE STRING "Test only: arm or script (source/z_rosalow.c)")
+option(CTRPORT_ROSAWATCH_CONTROL "Test only: retain the Old watcher's game-core fallback with the core probe" OFF)
+option(CTRPORT_ROSAWATCH_TRY_IDLE "Test only: price the Old watcher's low-priority game-core fallback" OFF)
+if(CTRPORT_ROSAWATCH_CONTROL AND
+   (CTRPORT_RELEASE_SOURCE_URL OR NOT CTRPORT_ROSALINA_PROBE OR
+    NOT (CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")))
+    message(FATAL_ERROR "CTRPORT_ROSAWATCH_CONTROL requires the UNDERTALE Old lab core probe")
+endif()
+if(CTRPORT_ROSAWATCH_TRY_IDLE AND
+   (CTRPORT_RELEASE_SOURCE_URL OR CTRPORT_ROSAWATCH_CONTROL OR NOT CTRPORT_ROSALINA_PROBE OR
+    NOT (CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")))
+    message(FATAL_ERROR "CTRPORT_ROSAWATCH_TRY_IDLE requires the UNDERTALE Old lab core probe without control")
+endif()
 if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrInput_start -Wl,--wrap=CtrRosalina_threadCreate)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_rosabl.c" APPEND PROPERTY COMPILE_DEFINITIONS
         "CtrRosalina_guardSleep=CtrRosalow_wait" "ROSABL_GRACE_POLLS=36")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_rosalina.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_ROSALOW)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_rosalina.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        CTRPORT_ROSAWATCH "CtrRosalina_threadCreate=CtrRosawatch_create")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_inputlate.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        "CtrInput_start=CtrRosawatch_sessionInput")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_rosalow.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        CTRPORT_ROSAWATCH)
+    if(CTRPORT_ROSAWATCH_CONTROL)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_rosalina.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_ROSAWATCH_CONTROL)
+    endif()
+    if(CTRPORT_ROSAWATCH_TRY_IDLE)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_rosalina.c" APPEND PROPERTY COMPILE_DEFINITIONS
+            CTRPORT_ROSAWATCH_TRY_IDLE)
+    endif()
+    if(CTRPORT_ROSALINA_SIM)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_rosalow.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_ROSALINA_SIM)
+    endif()
     set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_rosalow.c" PROPERTIES COMPILE_OPTIONS
         "-Os;-fno-builtin-printf;-fno-builtin-puts;-fno-builtin-putchar;-fno-builtin-fprintf;-fno-builtin-fputs;-fno-tree-switch-conversion;-fno-jump-tables")
     if(CTRPORT_ROSALINA_PROBE)
@@ -2373,7 +2402,7 @@ target_link_options(ctrport PRIVATE -Wl,--wrap=hidKeysUp)
 target_link_options(ctrport PRIVATE -Wl,--wrap=CtrLab_booted,--wrap=CtrLog_setConsoleEnabled,--wrap=CtrScreens_moveConsoles)
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_optmenu.c" PROPERTIES COMPILE_OPTIONS
     "-Os;-fno-builtin-printf;-fno-builtin-puts;-fno-builtin-putchar;-fno-builtin-fprintf;-fno-builtin-fputs;-fno-tree-switch-conversion;-fno-jump-tables")
-# The options menu's Controls page (change ctrlui, 11-02), all late code in source/ctr_ctrlui.c: optmenu's Controls row
+# The options menu's Controls page, all late code in source/ctr_ctrlui.c: optmenu's Controls row
 # and its keys for a page not its own call it (two call changes in ctr_optmenu.c, slots kept). Compiled like optmenu.
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_ctrlui.c" PROPERTIES COMPILE_OPTIONS
     "-Os;-fno-builtin-printf;-fno-builtin-puts;-fno-builtin-putchar;-fno-builtin-fprintf;-fno-builtin-fputs;-fno-tree-switch-conversion;-fno-jump-tables")
@@ -2387,8 +2416,6 @@ if(CTRPORT_PLAYER_SHOTS)
     target_link_options(ctrport PRIVATE -Wl,--wrap=hidScanInput)
     # optmenu's test probe (ctr_optmenu.c) counts frames there; release builds don't wrap it.
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrRenderer_dialogueShown)
-    # Its SELECT press probe (opt_press_at) reports the press there.
-    target_link_options(ctrport PRIVATE -Wl,--wrap=hidKeysDown)
 endif()
 # Its strings are named arrays in the late constants; printf folded to puts, or a switch table, would add constants to
 # .rodata and move it.
@@ -2444,9 +2471,22 @@ set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_pixgrid.c" P
 # nothing else wraps). Late code only. DELTARUNE builds compile the file empty.
 if(CTRPORT_GAME STREQUAL "undertale")
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrRenderer_setFrameSkipKeepApp)
+    target_link_options(ctrport PRIVATE -Wl,--wrap=CtrMagic_setLegacyCrisp,--wrap=CtrMagic_tagReplayItem)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        CtrRenderer_setFrameSkipKeepApp=CtrMagic_frameKeepApp)
+    set_property(SOURCE "${ENGINE_DIR}/src/runner.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        CtrUtk_armPlain=CtrMagic_armPlain CtrUtk_plainReady=CtrMagic_plainReady
+        CtrUtk_plainAt=CtrMagic_plainAt CtrUtk_plainBatch=CtrMagic_plainBatch CtrUtk_turnedFast=CtrMagic_turnedFast)
+    # magicland: the Smoothing page's notice asks Magic's capability reader (CtrMagic_smoothingCaps, ctr_krsharp.c),
+    # which wraps optbugs' pinned one, so .text_optbugs keeps its bytes and no later late code moves.
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_ctrlui.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        CtrOptbugs_smoothingCaps=CtrMagic_smoothingCaps)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY OBJECT_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_magic_legacy.inc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/analysis/vine_extract.py")
 endif()
-set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_krsharp.c" PROPERTIES COMPILE_OPTIONS "-Os" COMPILE_DEFINITIONS "Krsharp_verdicts=Menulag_verdicts")
-# argui (round 5, after btnprompt): game-themed options menu, first-boot hint and FPS counter, late code only
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_krsharp.c" PROPERTIES COMPILE_OPTIONS "-Os")
+# argui (after btnprompt): game-themed options menu, first-boot hint and FPS counter, late code only
 # (source/ctr_argui.c). GSPLCD_PowerOffBacklight is wrapped once, by menupause (ctr_screens.c), whose wrapper
 # asks CtrArgui_keepLit first.
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_argui.c" PROPERTIES COMPILE_OPTIONS
@@ -2459,9 +2499,9 @@ if(CTRPORT_GAME STREQUAL "deltarune")
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrTextures_init,--wrap=C3D_TexFlush,--wrap=CtrPacer_init)
 endif()
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_pixfix_press.c" PROPERTIES COMPILE_OPTIONS "-Os")
-# DELTARUNE's stretched battle box keeps its corners on its edges at native (pixfix, task C):
-# source/ctr_pixfix_nslice.c holds the pixel grid for the stretched battle box's nine-slice corners, from an
-# outer vtable installed after CtrRenderer_create (UNDERTALE wraps the same function for ctr_pixgrid.c). DELTARUNE only:
+# source/ctr_pixfix_nslice.c works from an
+# outer vtable installed after CtrRenderer_create
+# (UNDERTALE wraps the same function for ctr_pixgrid.c):
 # UNDERTALE compiles the file empty.
 if(CTRPORT_GAME STREQUAL "deltarune")
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrRenderer_setSurfaceReaders)
@@ -2497,8 +2537,8 @@ endif()
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_symverdict.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/source/z_symverdict_dr.c" PROPERTIES COMPILE_OPTIONS
     "-Os;-fno-builtin-printf;-fno-builtin-puts;-fno-builtin-putchar;-fno-builtin-fprintf;-fno-builtin-fputs;-fno-tree-switch-conversion;-fno-jump-tables")
-# source/z_sdmigrate.c (sdmigrate, both games): what is left of the old SD folder's move (retired 2026-10-27,
-# hashfix: CtrSdMigrate_run does nothing) and, on DELTARUNE, the chapter check's line and cache folder (a wrap of
+# source/z_sdmigrate.c (sdmigrate, both games): what is left of the old SD folder's move (retired:
+# CtrSdMigrate_run does nothing) and, on DELTARUNE, the chapter check's line and cache folder (a wrap of
 # BxChapterHash_check). Compiled like z_smalltext.c, so all of it stays in the late code area.
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_sdmigrate.c" PROPERTIES COMPILE_OPTIONS
     "-Os;-fno-builtin-printf;-fno-builtin-puts;-fno-builtin-putchar;-fno-builtin-fprintf;-fno-builtin-fputs;-fno-tree-switch-conversion;-fno-jump-tables")
@@ -2521,20 +2561,20 @@ option(CTRPORT_PKLIN_DIAG "UNDERTALE Old: a linear free-block census at each roo
 option(CTRPORT_PKLIN_STRESS "UNDERTALE Old: slow promotion reads that each room load stops (test only)" OFF)
 if(CTRPORT_GAME STREQUAL "undertale")
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrRoomload_prefetchRoom,--wrap=CtrTextures_roomLoadFinish)
-    # change utflowey: z_utstall.c also wraps RoomLoad_collect (z_roomload.c; texcacheCollectWholeRead's once-a-frame call), so
-    # that in a scene rule A cut, tiles with a packed copy look older than tiles that would come from the SD card.
+    # z_utstall.c also wraps RoomLoad_collect (z_roomload.c; texcacheCollectWholeRead's once-a-frame call), so
+    # that in a scene, tiles with a packed copy look older than tiles that would come from the SD card.
     target_link_options(ctrport PRIVATE -Wl,--wrap=RoomLoad_collect)
     if(CTRPORT_TARGET STREQUAL "o3ds")
-        # change utflowey, packed-tier fix (UNDERTALE Old only): a promotion needs its size plus 4 MB of heap free (the
+        # Packed-tier fix (UNDERTALE Old only): a promotion needs its size plus 4 MB of heap free (the
         # low-heap line, 3 MB, and 1 MB), not 8 MB, which a 64 MB Old 3DS never has in play. Within the packed budget,
         # idle copies go one for one for it. z_utstall.c's RoomLoad_collect wrap promotes only a page read from the SD
         # card again within a minute, and sizes the Old budget from the game's measured heap need.
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_tile_reader.c" APPEND PROPERTY COMPILE_DEFINITIONS
             "READER_PROMOTION_RESERVE=(4u * 1024u * 1024u)")
-        # change utflowey2 (UNDERTALE Old only): its linear tier is removed (11-11); CTRPORT_PKLIN stays for the CTR_PKLIN_*
-        # names (z_utstall.c's forwards) and for freewins L1, which keys on it. pklindiag and pklinstress do nothing now.
+        # UNDERTALE Old only: the linear tier is removed; CTRPORT_PKLIN stays for the CTR_PKLIN_*
+        # names (z_utstall.c's forwards) and for freewins, which keys on it. pklindiag and pklinstress do nothing now.
         target_compile_definitions(ctrport PRIVATE CTRPORT_PKLIN)
-        # change codeclose (F1/F6, UNDERTALE Old only): usReadCode's call of RoomPlan_roomCode reads the plan's code after
+        # UNDERTALE Old only: usReadCode's call of RoomPlan_roomCode reads the plan's code after
         # the tiles with z_roomload.c's coalesced, non-aborting reader and hands usReadCode nothing (z_roomload.c's end).
         target_link_options(ctrport PRIVATE -Wl,--wrap=RoomPlan_roomCode)
         target_link_options(ctrport PRIVATE -Wl,--wrap=CtrAudioSystem_shedSfx)
@@ -2549,12 +2589,12 @@ if(CTRPORT_GAME STREQUAL "undertale")
         endif()
     endif()
 else()
-    # change utflowey, DELTARUNE only: source/z_phaseplan.c (phaseplan) wraps RoomLoad_collect. romfs:/roomplan/phases.dtph
+    # DELTARUNE only: source/z_phaseplan.c (phaseplan) wraps RoomLoad_collect. romfs:/roomplan/phases.dtph
     # (tools/roomplan/build_phases.py, made by build.sh) splits a long room's tiles into phases; once a phase starts,
     # the next one's tiles are readied in the background.
     target_link_options(ctrport PRIVATE -Wl,--wrap=RoomLoad_collect)
 endif()
-# change utstall item 8 step 1 (both games): a tile read the game thread performs while it waits for another
+# Both games: a tile read the game thread performs while it waits for another
 # (CtrTileReader_wait) uses the cache file the game thread keeps open instead of opening its own and handing it to
 # the reader thread to close. Late code in ctr_tile_reader.c and ctr_textures.c; nothing else wraps these two.
 target_link_options(ctrport PRIVATE -Wl,--wrap=CtrTileReader_wait,--wrap=CtrTileReader_start)
@@ -2604,7 +2644,7 @@ set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_bggrid.c" PR
 option(CTRPORT_CRASH_TEST "Compile in the debug crash-test trigger in source/z_argcrash.c" OFF)
 set(ARGCRASH_COMPILE_OPTIONS
     "-Os;-fno-builtin-printf;-fno-builtin-puts;-fno-builtin-putchar;-fno-builtin-fprintf;-fno-builtin-fputs;-fno-tree-switch-conversion;-fno-jump-tables;-DCTRPORT_RELEASE_VER=${RELEASE_VERSION}")
-if(CTRPORT_CRASH_TEST)
+if(CTRPORT_CRASH_TEST OR CTRPORT_EXITTRAIL)
     list(APPEND ARGCRASH_COMPILE_OPTIONS "-DCTRPORT_CRASH_TEST=1")
 endif()
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_argcrash.c" PROPERTIES COMPILE_OPTIONS "${ARGCRASH_COMPILE_OPTIONS}")
@@ -2613,6 +2653,9 @@ target_link_options(ctrport PRIVATE
     -Wl,--wrap=CtrLaunchArgs_parse,--wrap=CtrMemory_markGameThread,--wrap=CtrWatchdog_watch,--wrap=CtrWatchdog_stop,--wrap=CtrHbldr_setNext
     -Wl,--wrap=CtrLab_exiting,--wrap=CtrLab_poll,--wrap=CtrLog_emergency,--wrap=LightEvent_Init,--wrap=LightEvent_Signal
     -Wl,--wrap=platformLog,--wrap=svcOutputDebugString,--wrap=aptMainLoop,--wrap=svcBreak,--wrap=exit)
+if(CTRPORT_GAME STREQUAL "undertale")
+    target_link_options(ctrport PRIVATE -Wl,--wrap=aptLaunchLibraryApplet)
+endif()
 
 # Builds with the heap profiler (source/ctr_heap_profile.c), which logs the call stacks holding the most heap at
 # each [mem] line. Every allocation walks its call stack, so loading is slower.
@@ -2621,17 +2664,23 @@ if(CTRPORT_HEAP_PROFILE)
     target_compile_definitions(ctrport PRIVATE CTRPORT_HEAP_PROFILE)
     target_compile_options(ctrport PRIVATE -funwind-tables)
     # strdup allocates inside newlib, out of sight of the malloc wrapper, and so do number conversion and stdio
-    # (_malloc_r and the rest, recorded only when malloc's wrapper isn't the caller).
-    target_link_options(ctrport PRIVATE -Wl,--wrap=strdup,--wrap=strndup,--wrap=_malloc_r,--wrap=_calloc_r,--wrap=_realloc_r)
+    # (_malloc_r and the rest, recorded only when malloc's wrapper isn't the caller), and memalign (instpool's
+    # Instance blocks: without its wrapper a freed block stays live in the census).
+    target_link_options(ctrport PRIVATE -Wl,--wrap=strdup,--wrap=strndup,--wrap=_malloc_r,--wrap=_calloc_r,--wrap=_realloc_r,--wrap=_memalign_r)
 endif()
 
-# Test only (change utasgore): performance counters around the step, the draw and sampled drawSprite calls
+# Test only: performance counters around the step, the draw and sampled drawSprite calls
 # (source/ctr_asgprobe.c, all late code). The link sends main.c's Runner_step and Runner_drawViews calls to its wrappers.
 option(CTRPORT_ASG_PROBE "Compile in the performance-counter frame probe" OFF)
 if(CTRPORT_ASG_PROBE)
+    if(CTRPORT_RELEASE_SOURCE_URL)
+        message(FATAL_ERROR "asgprobe is unavailable in release builds")
+    endif()
     target_compile_definitions(ctrport PRIVATE CTRPORT_ASG_PROBE)
     target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_asgprobe.c")
     target_link_options(ctrport PRIVATE -Wl,--wrap=Runner_step,--wrap=Runner_drawViews)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        "RunnerKeyboard_beginFrame=Asgprobe_keyboardBeginFrame")
     # (asgore30) runner.c's event runs, for the probe's split of the step by code.
     target_link_options(ctrport PRIVATE -Wl,--wrap=VM_beginEventRun,--wrap=VM_endEventRun,--wrap=VM_runEventBound)
     # Compiled for size, to fit the late text reserve beside the units it measures.
@@ -2647,7 +2696,17 @@ if(CTRPORT_ASG_PROBE)
     endif()
 endif()
 
-# Test only (change flowerhw, 2026-11-03): each table put in front of the renderer's notes itself (CTR_VTCHAIN_NOTE,
+# Compare planned Smart-fine draws against the full path, independently of the PMU probe.
+option(CTRPORT_UTA_SHADOW "Check Smart-fine draw plans against the full draw path" OFF)
+if(CTRPORT_UTA_SHADOW)
+    if(NOT CTRPORT_GAME STREQUAL "undertale" OR CTRPORT_RELEASE_SOURCE_URL OR CTRPORT_PROFILE)
+        message(FATAL_ERROR "utashadow requires an UNDERTALE lab build without render profiling")
+    endif()
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        "UTA_SHADOW=1")
+endif()
+
+# Test only: each table put in front of the renderer's notes itself (CTR_VTCHAIN_NOTE,
 # ctr_renderer.h) and source/ctr_vtchain.c stops the run when one goes on in front of a chain that already holds it (a
 # copy calling back into its own table loops: smalltext over the tower decorations). build.sh never sets it: a test
 # build directory's cache does, and a release never carries it (the notes are no tokens without it; the run logs a
@@ -2657,7 +2716,7 @@ if(CTRPORT_VTCHAIN_CHECK)
     target_compile_definitions(ctrport PRIVATE CTRPORT_VTCHAIN_CHECK)
     target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_vtchain.c")
 endif()
-# Test only (change flowhalf): the largest scale each texture page item is drawn at in one room (source/ctr_halfcensus.c,
+# Test only: the largest scale each texture page item is drawn at in one room (source/ctr_halfcensus.c,
 # all late code). The link sends main.c's Runner_drawViews call to its wrapper.
 option(CTRPORT_HALF_CENSUS "Compile in the half-resolution draw-scale census" OFF)
 if(CTRPORT_HALF_CENSUS)
@@ -2665,7 +2724,7 @@ if(CTRPORT_HALF_CENSUS)
     target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_halfcensus.c")
     target_link_options(ctrport PRIVATE -Wl,--wrap=Runner_drawViews)
 endif()
-# Prototype (change flowhalf): art stored at half resolution (source/ctr_halfart.c, all late code), from the patch
+# Prototype: art stored at half resolution (source/ctr_halfart.c, all late code), from the patch
 # tools/analysis/halfart_pack.py made at build time (romfs:/halfart/<game>.dthr). The link sends the texture cache's
 # key and its PNG page decodes to the wrappers there.
 set(CTRPORT_HALFART_FILE "" CACHE FILEPATH "The half-resolution art patch for the RomFS (build.sh halfart=...; empty: none)")
@@ -2685,21 +2744,19 @@ else()
     file(REMOVE "${CTRPORT_ROMFS_DIR}/halfart/${CTRPORT_GAME}.dthr")
 endif()
 
-# The retained engine slots were measured for unprofiled GCC Release only.
-# Keep relocation and slot emission on the same explicit build-type gate.
+# The engine's section order and late text are for unprofiled GCC Release only.
 if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT CTRPORT_PROFILE AND NOT CTRPORT_HEAP_PROFILE AND NOT CTRPORT_FREEWINS)
     set_property(SOURCE "${ENGINE_DIR}/src/runner.c" "${ENGINE_DIR}/src/vm_builtins.c"
         APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_LAYERFIX_RELEASE_LAYOUT)
-    add_custom_command(TARGET ctrport PRE_LINK
-        COMMAND "${CMAKE_COMMAND}" "-DOBJECT_DIR=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/ctrport.dir"
-            "-DENGINE_DIR=${ENGINE_DIR}" "-DOBJDUMP=${CMAKE_OBJDUMP}"
-            -P "${CMAKE_CURRENT_SOURCE_DIR}/check_layerfix_inputs.cmake"
-        VERBATIM)
+    if(CTRPORT_GAME STREQUAL "undertale")
+        set_property(SOURCE "${ENGINE_DIR}/src/z_round_gm14.c"
+            APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_LAYERFIX_RELEASE_LAYOUT)
+    endif()
 endif()
 
-# simplefix (2026-10-28): runner.c's and vm_builtins.c's Collision_computeBBox round their edges through
-# z_bboxround.c's Collision_bboxRound (the same bits as GMLReal_bankersRound, without newlib's floor). Their slots are
-# kept at each file's end under the release-layout gate above. Other users of collision.h keep the old rounding.
+# simplefix: runner.c's and vm_builtins.c's Collision_computeBBox round their edges through
+# z_bboxround.c's Collision_bboxRound (the same bits as GMLReal_bankersRound, without newlib's floor). Other users of
+# collision.h keep the old rounding.
 set_property(SOURCE "${ENGINE_DIR}/src/runner.c" "${ENGINE_DIR}/src/vm_builtins.c"
     APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_BBOX_ROUND)
 
@@ -2741,14 +2798,6 @@ if(CTRPORT_AOT_DIR)
     target_link_options(ctrport PRIVATE -Wl,--wrap=VM_reset)
 endif()
 option(CTRPORT_AOT_STRESS "Make the generated code hand over to the interpreter every few blocks (testing)" OFF)
-# Hole tenants (hole hook v2): engine/src/aot/hole/aot_hole_<name>.c with an optional aot_hole_<name>.options; the
-# contract is in aot_hole.cmake. Ordinary late sources everywhere but the hole of UNDERTALE Old's padded AOT block.
-include("${CMAKE_CURRENT_SOURCE_DIR}/aot_hole.cmake")
-# The same glob the function makes, written here too so the build-file readers in tools/analysis see what the list can
-# hold (they do not follow a function's PARENT_SCOPE result); the function sets the same list.
-file(GLOB CTRPORT_AOT_HOLE_SOURCES CONFIGURE_DEPENDS "${ENGINE_DIR}/src/aot/hole/aot_hole_*.c")
-ctrport_aot_hole_tenants("${ENGINE_DIR}/src/aot/hole" CTRPORT_AOT_HOLE_SOURCES)
-set(CTRPORT_AOT_HOLE_PLACED OFF)
 # A directory from prepare.py --chapters holds one folder of generated code per chapter (aot_modules.txt lists them).
 # Each is linked into a module of its own, loaded when its chapter starts (source/ctr_aot_module.h); see "AOT modules"
 # below. The region they load into is CTRPORT_AOT_REGION_MB, by default the target's budget.
@@ -2770,7 +2819,7 @@ if(CTRPORT_AOT_MODULES)
     endif()
     target_compile_definitions(ctrport PRIVATE CTRPORT_AOT CTRPORT_AOT_MODULES CTRPORT_AOT_REGION_MB=${CTRPORT_AOT_REGION_MB})
 elseif(CTRPORT_AOT_DIR)
-    # aot_late.c: UNDERTALE's late copies (gmlaot.py's LATE_COPIES; late_reserve.ld puts the whole file in late text).
+    # aot_late.c: UNDERTALE's generated late copies. late_reserve.ld places the Flowey and Old Opera inputs separately.
     file(GLOB CTRPORT_AOT_SOURCES CONFIGURE_DEPENDS "${CTRPORT_AOT_DIR}/aot_gen_*.c" "${CTRPORT_AOT_DIR}/aot_table.c"
          "${CTRPORT_AOT_DIR}/aot_late.c" "${CTRPORT_AOT_DIR}/aot_gettext.c")
     # Typed regions: aot_typed.c from a typed list, or aot_typed_bind.c and aot_typed_<n>.c from prepare.py --typed all
@@ -2786,56 +2835,12 @@ elseif(CTRPORT_AOT_DIR)
     # Appended entries follow every existing unit, including typed code. Keep the original glob/link order intact.
     file(GLOB CTRPORT_AOT_APPEND_SOURCES CONFIGURE_DEPENDS "${CTRPORT_AOT_DIR}/aot_append_*.c")
     list(APPEND CTRPORT_AOT_SOURCES ${CTRPORT_AOT_APPEND_SOURCES})
-    # Hot entries (gmlaot.py --hot-from, change aotmore 2026-11-16): new entries for the worst frames, after the appended
+    # Hot entries (gmlaot.py --hot-from): new entries for the worst frames, after the appended
     # units, so every existing unit keeps its place and only the padding below shrinks. Each file carries its entries'
     # reference arrays and strings in its own text (gmlaot.py hot_refs).
     file(GLOB CTRPORT_AOT_HOT_SOURCES CONFIGURE_DEPENDS "${CTRPORT_AOT_DIR}/aot_hot_*.c")
     list(APPEND CTRPORT_AOT_SOURCES ${CTRPORT_AOT_HOT_SOURCES})
-    set(CTRPORT_AOT_PAD_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/aot/selection/${CTRPORT_GAME}-${CTRPORT_TARGET}-pad.txt")
-    # Hole tenants (above): with a pad file they link after every generated file and right before aot_pad.c, so their
-    # code takes bytes of the padding instead of new addresses: tools/aot/aot_pad.py counts aot_hole_*.o as part of the
-    # block and lowers the pad file by what they add, and nothing after the block moves.
     set(CTRPORT_AOT_GENERATED_SOURCES ${CTRPORT_AOT_SOURCES})
-    if(CTRPORT_AOT_HOLE_SOURCES)
-        ctrport_aot_hole_placed(CTRPORT_AOT_HOLE_PLACED "${CTRPORT_GAME}" "${CTRPORT_TARGET}" "${CTRPORT_AOT_PAD_FILE}")
-    endif()
-    if(CTRPORT_AOT_HOLE_PLACED)
-        list(APPEND CTRPORT_AOT_SOURCES ${CTRPORT_AOT_HOLE_SOURCES})
-        set_property(SOURCE ${CTRPORT_AOT_HOLE_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_AOT_HOLE)
-    endif()
-    # A fixed AOT block (change aotprof, 2026-10-28): tools/aot/selection/<game>-<target>-pad.txt (tools/aot/aot_pad.py)
-    # gives the bytes aot_pad.c, linked after every other AOT object, adds to the AOT code, constants and statics and
-    # to the string pool, so they end where a base build had them and the libraries and data after them keep their
-    # addresses when the selection changes. Only the AOT functions move. The padding has no symbols
-    # (tools/analysis/check_layout.py compares symbols).
-    if(EXISTS "${CTRPORT_AOT_PAD_FILE}")
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CTRPORT_AOT_PAD_FILE}")
-        foreach(kind text rodata bss str)
-            set(CTRPORT_AOT_PAD_${kind} 0)
-        endforeach()
-        file(STRINGS "${CTRPORT_AOT_PAD_FILE}" CTRPORT_AOT_PAD_LINES REGEX "^(text|rodata|bss|str) [0-9]+$")
-        foreach(line ${CTRPORT_AOT_PAD_LINES})
-            string(REGEX MATCH "^([a-z]+) ([0-9]+)$" _ "${line}")
-            set(CTRPORT_AOT_PAD_${CMAKE_MATCH_1} "${CMAKE_MATCH_2}")
-        endforeach()
-        string(CONCAT CTRPORT_AOT_PAD_ASM
-            [[__asm__(".section .text.aotpad,\"axR\",%progbits\n\t.p2align 0\n\t.space ]] "${CTRPORT_AOT_PAD_text}" [[\n"]] "\n"
-            [[        ".section .rodata,\"aR\",%progbits\n\t.p2align 0\n\t.space ]] "${CTRPORT_AOT_PAD_rodata}" [[\n"]] "\n"
-            [[        ".section .bss,\"awR\",%nobits\n\t.p2align 0\n\t.space ]] "${CTRPORT_AOT_PAD_bss}" [[\n");]] "\n")
-        if(CTRPORT_AOT_PAD_str GREATER 0)
-            # One string of str bytes with its terminator, of DEL characters (0x7f), which no other string ends with,
-            # so the pool merges nothing into it.
-            math(EXPR CTRPORT_AOT_PAD_str_fill "${CTRPORT_AOT_PAD_str} - 1")
-            string(CONCAT CTRPORT_AOT_PAD_ASM "${CTRPORT_AOT_PAD_ASM}"
-                [[__asm__(".section .rodata.str1.4,\"aMSR\",%progbits,1\n\t.p2align 2\n\t.fill ]] "${CTRPORT_AOT_PAD_str_fill}"
-                [[, 1, 0x7f\n\t.byte 0\n");]] "\n")
-        endif()
-        set(CTRPORT_AOT_PAD_C "${CMAKE_CURRENT_BINARY_DIR}/aotpad/aot_pad.c")
-        file(CONFIGURE OUTPUT "${CTRPORT_AOT_PAD_C}" CONTENT "// Generated by platform/3ds/CMakeLists.txt from tools/aot/selection/${CTRPORT_GAME}-${CTRPORT_TARGET}-pad.txt.\n${CTRPORT_AOT_PAD_ASM}" @ONLY)
-        list(APPEND CTRPORT_AOT_SOURCES "${CTRPORT_AOT_PAD_C}")
-        list(APPEND CTRPORT_AOT_GENERATED_SOURCES "${CTRPORT_AOT_PAD_C}")
-        message(STATUS "AOT block padding: text ${CTRPORT_AOT_PAD_text} B, rodata ${CTRPORT_AOT_PAD_rodata} B, bss ${CTRPORT_AOT_PAD_bss} B, string pool ${CTRPORT_AOT_PAD_str} B")
-    endif()
     if(NOT EXISTS "${CTRPORT_AOT_DIR}/aot_table.c")
         message(FATAL_ERROR "CTRPORT_AOT_DIR ${CTRPORT_AOT_DIR} has no aot_table.c: run tools/aot/gmlaot.py first")
     endif()
@@ -2879,9 +2884,9 @@ elseif(CTRPORT_AOT_DIR)
             COMPILE_DEFINITIONS "${CTRPORT_TYPED_DEFS}")
         # freebytes: aot_late.c and aot_utold_loop.c share one aotStoreSlow and aotToInt32Slow (engine/src/aot/vm_aot.h,
         # AOT_LATE_SHARED_*) and call collision_gm14.c's RValue conversions (engine/src/rvalue.h, RVALUE_OTHER_EXTERN);
-        # these two files' copies were byte-identical after relocation and their callers' code is unchanged
-        # (freebytes results). UNDERTALE Old only, as part of H1 (2026-10-31): each fold's freed bytes
-        # stay a hole in place (late_reserve.ld's H1 holes), filled with cold loading-screen code, so no hot code moves
+        # these two files' copies were byte-identical after relocation and their callers' code is unchanged.
+        # UNDERTALE Old only: each fold's freed bytes
+        # stay a hole in place (late_reserve.ld's holes), filled with cold loading-screen code, so no hot code moves
         # by less than a whole 4 KiB set period. UNDERTALE New keeps its own copies and its bytes.
         if(CTRPORT_TARGET STREQUAL "o3ds")
             set(CTRPORT_LATE_OTHER_DEFS "RValue_toRealOther=Colflip14_toRealOther;RValue_toInt32Other=Colflip14_toInt32Other;RVALUE_OTHER_EXTERN")
@@ -2889,53 +2894,11 @@ elseif(CTRPORT_AOT_DIR)
             set_property(SOURCE "${CTRPORT_AOT_DIR}/aot_utold_loop.c" APPEND PROPERTY COMPILE_DEFINITIONS AOT_LATE_SHARED_EXTERN ${CTRPORT_LATE_OTHER_DEFS})
             # z_asgborder.c (Asgore's sided fire, UNDERTALE late) had a third aotStoreSlow from the same source: it calls
             # aot_late.c's. Not byte-identical: GCC scheduled three blocks differently, with the same live state, memory
-            # writes and calls at each join (c26rev r5 review, c27e983a9).
+            # writes and calls at each join.
             set_property(SOURCE "${ENGINE_DIR}/src/z_asgborder.c" APPEND PROPERTY COMPILE_DEFINITIONS AOT_LATE_SHARED_EXTERN)
         endif()
     endif()
-    # Late padding (change codeshrink-aot, 2026-11-16): the pad file's `late <file> <section> <bytes>` lines
-    # (tools/aot/aot_pad.py) add bytes after one function of a late generated file, in subsection 1 of the function's
-    # own section, so a late function that got smaller keeps its section's size and the late code after it keeps its
-    # address. The bytes come from a header named with -include: the generated file is not edited, they have no symbol,
-    # and the link keeps or drops them with the function. Placed after every COMPILE_OPTIONS line above that sets the
-    # whole property.
-    if(EXISTS "${CTRPORT_AOT_PAD_FILE}")
-        file(STRINGS "${CTRPORT_AOT_PAD_FILE}" CTRPORT_AOT_LATE_PAD_LINES REGEX "^late ")
-        # The late generated files (tools/aot/aot_pad.py LATE_OBJECT), named literally so the build-file readers in
-        # tools/analysis decide every source a property reaches: no name is built from ${...} or from a match.
-        set(CTRPORT_AOT_LATE_PAD_KNOWN aot_late aot_gettext aot_utold_loop aot_utold_regions)
-        foreach(line ${CTRPORT_AOT_LATE_PAD_LINES})
-            if(NOT line MATCHES "^late (aot_[a-z_]+) (\\.text\\.[A-Za-z0-9_.]+) ([1-9][0-9]*)$")
-                message(FATAL_ERROR "AOT late padding: ${CTRPORT_AOT_PAD_FILE} has the line '${line}'")
-            endif()
-            if(NOT CMAKE_MATCH_1 IN_LIST CTRPORT_AOT_LATE_PAD_KNOWN)
-                message(FATAL_ERROR "AOT late padding: '${line}' names ${CMAKE_MATCH_1}, not one of the late generated files (${CTRPORT_AOT_LATE_PAD_KNOWN}); add it to CTRPORT_AOT_LATE_PAD_KNOWN")
-            endif()
-            if(NOT EXISTS "${CTRPORT_AOT_DIR}/${CMAKE_MATCH_1}.c")
-                message(FATAL_ERROR "AOT late padding: no ${CTRPORT_AOT_DIR}/${CMAKE_MATCH_1}.c for '${line}'")
-            endif()
-        endforeach()
-        # Each file's lines in pad-file order; a file with no line gets no header.
-        foreach(late_pad_file aot_late aot_gettext aot_utold_loop aot_utold_regions)
-            set(late_pad_asm "")
-            foreach(line ${CTRPORT_AOT_LATE_PAD_LINES})
-                if(line MATCHES "^late (aot_[a-z_]+) (\\.text\\.[A-Za-z0-9_.]+) ([1-9][0-9]*)$")
-                    if(CMAKE_MATCH_1 STREQUAL late_pad_file)
-                        string(APPEND late_pad_asm
-                            [[__asm__(".pushsection ]] "${CMAKE_MATCH_2}" [[,\"ax\",%progbits\n\t.subsection 1\n\t.space ]]
-                            "${CMAKE_MATCH_3}" [[\n\t.popsection\n");]] "\n")
-                    endif()
-                endif()
-            endforeach()
-            if(NOT late_pad_asm STREQUAL "")
-                set(late_pad_header "${CMAKE_CURRENT_BINARY_DIR}/aotpad/${late_pad_file}_pad.h")
-                file(CONFIGURE OUTPUT "${late_pad_header}" CONTENT "// Generated by platform/3ds/CMakeLists.txt from tools/aot/selection/${CTRPORT_GAME}-${CTRPORT_TARGET}-pad.txt.\n${late_pad_asm}" @ONLY)
-                set_property(SOURCE "${CTRPORT_AOT_DIR}/${late_pad_file}.c" APPEND PROPERTY COMPILE_OPTIONS "-include" "${late_pad_header}")
-                message(STATUS "AOT late padding: ${late_pad_file}.c (${late_pad_header})")
-            endif()
-        endforeach()
-    endif()
-    # UNDERTALE's late-text reclaim (change argcheck) leaves aotResolveInlineBindings out of static-table builds
+    # UNDERTALE's late-text reclaim leaves aotResolveInlineBindings out of static-table builds
     # (vm_aot_inline.c); it comes back only when the generated code calls it (gmlaot.py emits the call in aot_gen_*.c
     # for a typed region that inlines a script). The default UNDERTALE typed list inlines none.
     foreach(_aot_src IN LISTS CTRPORT_AOT_SOURCES CTRPORT_NUMERIC_SOURCES)
@@ -2955,10 +2918,6 @@ elseif(CTRPORT_AOT_DIR)
         target_compile_definitions(ctrport PRIVATE CTRPORT_AOT_STRESS)
     endif()
 endif()
-if(CTRPORT_AOT_HOLE_SOURCES AND NOT CTRPORT_AOT_HOLE_PLACED)
-    # No hole in this build: the tenants are ordinary late sources (their #ifndef CTRPORT_AOT_HOLE placement).
-    target_sources(ctrport PRIVATE ${CTRPORT_AOT_HOLE_SOURCES})
-endif()
 
 # Without them the build falls back to the vendored stb_vorbis, which works but
 # decodes in floating point and costs noticeably more CPU.
@@ -2976,9 +2935,6 @@ if(CTRPORT_USE_TREMOR AND TREMOR_INCLUDE_DIR AND TREMOR_LIBRARY AND OGG_LIBRARY)
     set(CTRPORT_AUDIO_LIBS ${TREMOR_LIBRARY} ${OGG_LIBRARY})
 else()
     message(STATUS "Ogg Vorbis decoder: stb_vorbis (install 3ds-libvorbisidec and 3ds-libogg for Tremor)")
-endif()
-if(CTRPORT_GAME STREQUAL "undertale")
-    aacout_configure_decoder()
 endif()
 
 # Software H.264 decoding where there's no hardware decoder (the Old 3DS, or an
@@ -3010,42 +2966,32 @@ elseif(CTRPORT_VIDEO_OPENH264)
 else()
     message(STATUS "Software H.264 decoder: none (CTRPORT_VIDEO_OPENH264 is off)")
 endif()
-target_link_libraries(ctrport PRIVATE render2d_shader_data bench_scenes_data drawskip_data citro3d ${CTRPORT_AUDIO_LIBS} m)
+target_link_libraries(ctrport PRIVATE render2d_shader_data drawskip_data citro3d ${CTRPORT_AUDIO_LIBS} m)
 if(CTRPORT_GAME STREQUAL "undertale")
     target_link_libraries(ctrport PRIVATE ctru m benchromfs_mount swkbd_late ctru)
 endif()
 target_link_options(ctrport PRIVATE "-Wl,-Map=${CMAKE_CURRENT_BINARY_DIR}/release-link.map")
-# release-link.objects: the sha256 of this ELF, its map and each object file it loaded, so check_devonly_aac.py
-# --release-objdir can prove an object directory is this link's (c26rev8 BS13-1). change builds only, not the player's.
+# release-link.objects: the sha256 of this ELF, its map and each object file it loaded, so a reader (link receipts,
+# check_layout) can prove an object directory is this link's. Development builds only, not the player's.
 if(NOT "$ENV{CTRPORT_PLAYER_BUILD}" STREQUAL "1")
-    set_property(TARGET ctrport APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/link_objects.cmake")
+    set(layout_registry_arg "")
+    if(NOT CTRPORT_PLAIN_S)
+        get_filename_component(layout_registry "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/analysis/late-order.json" ABSOLUTE)
+        set(layout_registry_arg "-DLATE_ORDER=${layout_registry}")
+        set_property(TARGET ctrport APPEND PROPERTY LINK_DEPENDS "${layout_registry}")
+    endif()
+    set_property(TARGET ctrport APPEND PROPERTY LINK_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/link_objects.cmake")
     add_custom_command(TARGET ctrport POST_BUILD
         COMMAND "${CMAKE_COMMAND}" "-DELF=$<TARGET_FILE:ctrport>" "-DMAP=${CMAKE_CURRENT_BINARY_DIR}/release-link.map"
                 "-DDIR=${CMAKE_CURRENT_BINARY_DIR}" "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/release-link.objects"
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/link_objects.cmake"
+                ${layout_registry_arg} -P "${CMAKE_CURRENT_SOURCE_DIR}/link_objects.cmake"
         VERBATIM)
 endif()
 
-# Hot-text alignment pad. On the Old models, whose 16 KB 4-way
-# I-cache has no L2 behind it, shifting the hot code by a few cache lines cost up to 2.4% fps.
-# hotpin/<game>-<target>.ld puts the code back at the addresses of the base it was generated from, with zero fill that
-# never runs. It only matches the configuration it was made for (plain Release, no openh264), and it only holds until
-# the next text change ahead of the hot set.
-if(CMAKE_BUILD_TYPE STREQUAL "Release" AND CTRPORT_LAYOUT_PINS_ENABLED)
-    if(CTRPORT_PROFILE)
-        set(KNFUSE_TILED_BYTES 2960)
-    else()
-        set(KNFUSE_TILED_BYTES 2464)
-    endif()
-    set_property(TARGET ctrport APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/hotpin/check_knfuse_size.cmake")
-    add_custom_command(TARGET ctrport POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" "-DELF=$<TARGET_FILE:ctrport>" "-DNM=${CTRPORT_DKA_BIN}/arm-none-eabi-nm"
-                "-DEXPECTED=${KNFUSE_TILED_BYTES}" -P "${CMAKE_CURRENT_SOURCE_DIR}/hotpin/check_knfuse_size.cmake"
-        VERBATIM)
-endif()
 # The heap / linear memory split (source/ctr_memory.c) is worked out from what the load image leaves of the grant, and
 # some of its rules switch at a threshold. check_memory_split.cmake stops the build when this ELF is within 4 MB of
-# one (integrate16: UNDERTALE New's image passed 12 MB and its linear memory fell from 56 to 32 MB unnoticed).
+# one (UNDERTALE New's image once passed 12 MB and its linear memory fell from 56 to 32 MB unnoticed).
 # A CTRPORT_MEMORY_CAP_KB test build splits a different amount, so it is not checked.
 if(NOT CTRPORT_MEMORY_CAP_KB)
     if(GAME_WAD_DEFINE STREQUAL "ENABLE_WAD17")
@@ -3067,7 +3013,7 @@ if(NOT CTRPORT_MEMORY_CAP_KB)
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/check_memory_split.cmake"
         VERBATIM)
 endif()
-# creddodge tbox (c26rev r19 F1): drawTextImpl's string test calls the cdReachBox thunk, which passes r9 on as the text
+# creddodge tbox: drawTextImpl's string test calls the cdReachBox thunk, which passes r9 on as the text
 # length. check_cdreach_thunk.cmake proves r9 holds textLen at that call on every build, whatever the compiler, pins or
 # profile, and deletes the ELF otherwise, before either package target reads it. 0 B at run time.
 if(GAME_WAD_DEFINE STREQUAL "ENABLE_WAD16" AND NOT CTRPORT_PROFILE AND NOT CMAKE_BUILD_TYPE MATCHES "^(Debug|MinSizeRel)$")
@@ -3081,9 +3027,14 @@ add_custom_command(TARGET ctrport POST_BUILD
             "-DOBJDUMP=${CTRPORT_DKA_BIN}/arm-none-eabi-objdump" "-DEXPECT=${CTRPORT_CDREACH_EXPECT}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/check_cdreach_thunk.cmake"
     VERBATIM)
+# Hot-text alignment pad. On the Old models, whose 16 KB 4-way
+# I-cache has no L2 behind it, shifting the hot code by a few cache lines cost up to 2.4% fps.
+# hotpin/<game>-<target>.ld puts the code back at the addresses of the base it was generated from, with zero fill that
+# never runs. It only matches the configuration it was made for (plain Release, no openh264), and it only holds until
+# the next text change ahead of the hot set.
 set(CTRPORT_HOTPIN_LD "${CMAKE_CURRENT_SOURCE_DIR}/hotpin/${GAME_DIR_NAME}-${CTRPORT_TARGET}.ld")
 option(CTRPORT_HOTPIN "Link with the hot-text alignment pad when hotpin/ has one for this game and target" ON)
-if(CTRPORT_LAYOUT_PINS_ENABLED AND CTRPORT_HOTPIN AND EXISTS "${CTRPORT_HOTPIN_LD}" AND CMAKE_BUILD_TYPE STREQUAL "Release"
+if(NOT CTRPORT_PLAIN_S AND CTRPORT_LAYOUT_PINS_ENABLED AND CTRPORT_HOTPIN AND EXISTS "${CTRPORT_HOTPIN_LD}" AND CMAKE_BUILD_TYPE STREQUAL "Release"
    AND NOT CTRPORT_PROFILE AND NOT CTRPORT_HEAP_PROFILE AND NOT CTRPORT_AOT_STRESS AND NOT CTRPORT_MEMORY_CAP_KB
    AND NOT CTRPORT_OPENH264_LINKED AND NOT CTRPORT_REACH_GATE
    AND CTRPORT_DEBUG_RECORD_FAIL_AFTER STREQUAL "")
@@ -3149,27 +3100,24 @@ endif()
 file(WRITE "${CTRPORT_SPECS}.new" "${CTRPORT_SPECS_NEW}")
 configure_file("${CTRPORT_SPECS}.new" "${CTRPORT_SPECS}" COPYONLY)
 
-# Qualification explicitly opts in; the player/builder path never installs this command by default.
-set(ut_hot_list "${CMAKE_CURRENT_SOURCE_DIR}/hotpin/undertale-${CTRPORT_TARGET}.hot")
-set(ut_hot_check "${CMAKE_CURRENT_SOURCE_DIR}/hotpin/check_ut_hot.cmake")
-include("${CMAKE_CURRENT_SOURCE_DIR}/hotpin/ut_hot_policy.cmake")
-ut_hot_eligible(ut_hot_enabled ut_hot_skip)
-if(ut_hot_enabled)
-    set_property(TARGET ctrport APPEND PROPERTY LINK_DEPENDS "${ut_hot_list}" "${ut_hot_check}")
-    add_custom_command(TARGET ctrport POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" "-DELF=$<TARGET_FILE:ctrport>"
-                "-DNM=${CTRPORT_DKA_BIN}/arm-none-eabi-nm" "-DLIST=${ut_hot_list}"
-                -P "${ut_hot_check}"
-        VERBATIM)
-    message(STATUS "UT release hot-symbol guard: ${ut_hot_list}")
-elseif(CTRPORT_UT_HOTCHECK AND ut_hot_skip)
-    message(STATUS "UT release hot-symbol guard: skipped (${ut_hot_skip})")
-endif()
-
 # ===[ .3dsx ]===
 # Placeholder art drawn by assets/make_art.py: one icon and banner per game and target.
+option(CTRPORT_SMDH_SHOP_TEST "Use the SHOP SPLIT TEST title on the shop playtest package" OFF)
+if(CTRPORT_SMDH_SHOP_TEST AND NOT CTRPORT_PLAY_TEST)
+    message(FATAL_ERROR "CTRPORT_SMDH_SHOP_TEST requires the playtest recipe")
+endif()
 if(CTRPORT_GAME STREQUAL "undertale")
     set(APP_NAME "UNDERTALE")
+    if(CTRPORT_SMDH_SHOP_TEST)
+        set(APP_NAME "SHOP SPLIT TEST")
+    elseif(CTRPORT_FIGHTGAL)
+        # The private encounter gallery (build.sh fightgal) on build.sh's playtest recipe: its own title beside that build's.
+        set(APP_NAME "UT GALLERY (playtest)")
+    elseif(CTRPORT_PLAY_TEST)
+        # A title of its own: HOME and the Homebrew Launcher tell a playtest package
+        # from a release. The shop package keeps its own title above; release titles are unchanged.
+        set(APP_NAME "UNDERTALE (playtest)")
+    endif()
 else()
     set(APP_NAME "deltarune-3ds (unofficial)")
 endif()
@@ -3178,16 +3126,40 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/legal.cmake")
 # Description and build identity are generated only in SMDH, never in the ELF.
 set(CTRPORT_SMDH_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/smdh.cmake")
 set(CTRPORT_SMDH_ARGS "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}/../.." "-DGAME=${CTRPORT_GAME}"
-    "-DMODEL=${CTRPORT_TARGET}" "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}")
+    "-DMODEL=${CTRPORT_TARGET}" "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}" "-DREBUILD_IDENTITY=${CTRPORT_REBUILD_IDENTITY}"
+    "-DRELEASE_LABEL=${CTRPORT_SMDH_RELEASE_LABEL}")
 set(APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon-${GAME_DIR_NAME}-${CTRPORT_TARGET}.png")
 set(APP_BANNER "${CMAKE_CURRENT_SOURCE_DIR}/assets/banner-${GAME_DIR_NAME}-${CTRPORT_TARGET}.png")
 
 # Enabled by build.sh only for the measured GOG data digest; Steam retains the original link and bodies.
+set(CTRPORT_GOG_DEFINE_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_data_version.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_pixgrid.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/z_argcrash.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/z_itemverdict.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/z_labguard.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/z_storepack.c")
+# The DELTARUNE source export omits the UNDERTALE-only compatibility implementation.
+if(CTRPORT_GAME STREQUAL "undertale" OR EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/source/z_gogut.c")
+    list(APPEND CTRPORT_GOG_DEFINE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/source/z_gogut.c")
+endif()
 if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_GOG_COMPAT)
-    target_compile_definitions(ctrport PRIVATE CTRPORT_GOG_COMPAT)
+    set_property(SOURCE ${CTRPORT_GOG_DEFINE_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_GOG_COMPAT)
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrChapters_init,--wrap=CtrChapters_returnToLauncher,--wrap=CtrPack_romfsName)
 endif()
-# datarefuse (change auditfixe, playblocker #8; R215c, maintainer 11-05): UNDERTALE builds only from an unmodified Steam or
+option(CTRPORT_TOUCH_ORIGINAL_TABLE "Use the draw placement table generated from verified UNDERTALE data by build.sh" OFF)
+if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TOUCH_ORIGINAL_TABLE)
+    set(touch_original_dir "${CMAKE_CURRENT_BINARY_DIR}/touch-original")
+    if(NOT EXISTS "${touch_original_dir}/draws.inc")
+        message(FATAL_ERROR "Original battle touch requires the generated touch-original/draws.inc")
+    endif()
+    set(touch_original_source "${CMAKE_CURRENT_SOURCE_DIR}/source/z_touch_original.c")
+    set_property(SOURCE "${touch_original_source}" APPEND PROPERTY INCLUDE_DIRECTORIES "${touch_original_dir}")
+    set_property(SOURCE "${touch_original_source}" APPEND PROPERTY COMPILE_DEFINITIONS
+        CTRPORT_TOUCH_ORIGINAL_TABLE="draws.inc")
+endif()
+# datarefuse: UNDERTALE builds only from an unmodified Steam or
 # GOG data.win. build.sh passes that file's size after tools/aot/data_versions.py --build-input checked it against the
 # known rows (and refused anything else); the data-version tables then keep only that row (DATA_VERSION_SIZE,
 # source/ctr_data_version.h), so any other data.win, another known copy too, is unknown on the console: the RomFS
@@ -3206,25 +3178,31 @@ if(CTRPORT_GAME STREQUAL "undertale")
     endif()
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c" APPEND PROPERTY COMPILE_DEFINITIONS
         CtrNotice_report=CtrDataRefuse_report)
-    # crash.txt and each hang.txt report start with the unsupported data.win's line (R243b/R243c): the three report
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_datarefuse.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        CtrNotice_report=CtrDrop_confirmDataPaused)
+    # crash.txt and each hang.txt report start with the unsupported data.win's line: the three report
     # writers' file writes go to z_datarefuse.c, which writes the line ahead of a report. Only these call targets change.
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_argcrash.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_lab.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_watchdog.c" APPEND PROPERTY COMPILE_DEFINITIONS
         FSFILE_Write=CtrDataRefuse_reportWrite)
     # An unknown data.win never gets offkill.bin/offdoom.bin's early destroys (build-input object numbers, z_datarefuse.c).
     target_link_options(ctrport PRIVATE -Wl,--wrap=OffKill_roomChange)
-    # Test builds only: the warning saves both screens and reads A as pressed (datawarntest.txt, z_datarefuse.c).
-    option(CTRPORT_DATAWARN_TEST "UNDERTALE: the data.win warning's screen capture and A press (test builds)" OFF)
-    if(CTRPORT_DATAWARN_TEST)
-        if(CTRPORT_PLAYER_SHOTS)
-            message(FATAL_ERROR "CTRPORT_DATAWARN_TEST and shots builds both wrap hidKeysDown")
-        endif()
-        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_datarefuse.c" APPEND PROPERTY COMPILE_DEFINITIONS
-            DATAREFUSE_WARN_TEST)
-        target_link_options(ctrport PRIVATE -Wl,--wrap=hidKeysDown)
-    endif()
 endif()
 set(APP_BANNER_AUDIO "${CMAKE_CURRENT_SOURCE_DIR}/assets/banner.wav")
+set(CTRPORT_PUBLISH_HOME "" CACHE PATH "Verified HOME inputs for a prebuilt download or its lab twin")
+if(CTRPORT_PUBLISH AND NOT CTRPORT_PUBLISH_HOME)
+    message(FATAL_ERROR "publish needs the staged HOME inputs (build.sh publish)")
+endif()
+if(CTRPORT_PUBLISH_HOME)
+    set(APP_ICON "${CTRPORT_PUBLISH_HOME}/icon-${GAME_DIR_NAME}-${CTRPORT_TARGET}.png")
+    set(APP_BANNER "${CTRPORT_PUBLISH_HOME}/banner-${GAME_DIR_NAME}-${CTRPORT_TARGET}.png")
+    set(APP_BANNER_AUDIO "${CTRPORT_PUBLISH_HOME}/banner.wav")
+    foreach(asset IN ITEMS "${APP_ICON}" "${APP_BANNER}" "${APP_BANNER_AUDIO}")
+        if(NOT EXISTS "${asset}")
+            message(FATAL_ERROR "missing staged HOME input: ${asset}")
+        endif()
+    endforeach()
+endif()
 
 # Check at every build, including after a commit without reconfiguration. The
 # helper rewrites its output only when metadata, icon or packaging tool changes.
@@ -3368,6 +3346,10 @@ else()
     message(WARNING "${CIA_SKIP_NOTE}. The .3dsx still builds.")
     add_custom_target(cia COMMAND "${CMAKE_COMMAND}" -E echo "${CIA_SKIP_NOTE}" VERBATIM)
 endif()
+# Preserve 3DSX-before-CIA ordering in one Make walk, including shared verification.
+add_dependencies(cia ctrport_3dsx)
+add_custom_target(ctrport_packages)
+add_dependencies(ctrport_packages cia)
 
 # Choose the palette retry hooks for the Old binary once at link time.
 # The New binary keeps main's calls and loading policy with no runtime test.
@@ -3381,11 +3363,19 @@ get_target_property(vine_delegate ctrport C_COMPILER_LAUNCHER)
 if(NOT CTRPORT_PYTHON_EXECUTABLE)
   message(FATAL_ERROR "Diagnostic launcher requires the qualified host Python")
 endif()
+set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_smart_region_axes.inc")
 set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/source/vine_old_observer.inc" "${CMAKE_CURRENT_SOURCE_DIR}/source/vine_new_retain.inc" "${CMAKE_CURRENT_SOURCE_DIR}/source/drpix_replay.inc")
 # titancpu L1's late code, and the launcher's own routing tables (a changed route recompiles the renderer).
 set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/source/vine_titancpu.inc"
              "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/analysis/vine_old_observer_compile.py" "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/analysis/vine_old_parent.py")
 set_property(TARGET ctrport PROPERTY C_COMPILER_LAUNCHER "${CTRPORT_PYTHON_EXECUTABLE};-X;utf8;-I;${CMAKE_CURRENT_SOURCE_DIR}/../../tools/analysis/vine_old_observer_compile.py;${vine_delegate};--")
+if(CTRPORT_GAME STREQUAL "deltarune" AND CTRPORT_RELEASE_SOURCE_URL AND CMAKE_BUILD_TYPE STREQUAL "Release"
+   AND NOT CTRPORT_PROFILE AND NOT CTRPORT_HEAP_PROFILE AND NOT CTRPORT_FREEWINS)
+    # The atlas and spare calls now reach the generation fences. Keep the two
+    # original queue definitions and their input placements in the release.
+    target_link_options(ctrport PRIVATE -Wl,--undefined=C3D_FrameSync,--undefined=CtrGpu_waitDraws)
+endif()
 
 # The room plan (roomplan): source/z_roomplan.c gives each room without a rooms.dtm record the plan's first tiles
 # (tools/roomplan/build_plan.py, made by build.sh from the player's data.win), and leaves rooms still as planned out of
@@ -3394,6 +3384,7 @@ set_property(TARGET ctrport PROPERTY C_COMPILER_LAUNCHER "${CTRPORT_PYTHON_EXECU
 # romfs:/roomplan/undertale.dtp, seeded after CtrTextures_init. DELTARUNE: romfs:/roomplan/<chapter folder>.dtp, one per
 # chapter, seeded at CtrTextures_init's CtrMemory_setHeapReliever call (pixpress wraps CtrTextures_init there).
 set(CTRPORT_ROOMPLAN_FILE "" CACHE FILEPATH "The UNDERTALE room plan for the RomFS (build.sh makes it; empty: none)")
+set(CTRPORT_MUSAHEAD_FILE "" CACHE FILEPATH "UNDERTALE battle music table derived with the room plan")
 set(CTRPORT_ROOMPLAN_DIR "" CACHE PATH "The DELTARUNE room plans (<chapter folder>.dtp) for the RomFS (build.sh makes them; empty: none)")
 option(CTRPORT_ROOMPLAN_RECORDER "Record each room visit's draws, tiles and code reads (debug: the room plan campaign)" OFF)
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_roomplan.c" PROPERTIES COMPILE_OPTIONS
@@ -3401,6 +3392,15 @@ set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_roomplan.c" PR
 if(CTRPORT_GAME STREQUAL "undertale")
     # CtrDataVersion_check: roomplan is a link of its chain (source/ctr_wrap_chain.h), wrapped once above.
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrTextures_init,--wrap=CtrTileReader_writeFile)
+    if(CTRPORT_MUSAHEAD_FILE AND CTRPORT_USE_TREMOR AND TREMOR_INCLUDE_DIR AND TREMOR_LIBRARY AND OGG_LIBRARY)
+        configure_file("${CTRPORT_MUSAHEAD_FILE}" "${CMAKE_CURRENT_BINARY_DIR}/generated/musahead_generated.h" COPYONLY)
+        foreach(source z_musahead.c z_utstall.c ctr_audio_system.c)
+            set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/${source}" APPEND PROPERTY
+                COMPILE_DEFINITIONS CTRPORT_MUSAHEAD)
+        endforeach()
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_musahead.c" APPEND PROPERTY
+            INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    endif()
     # Phase 2: the scene's code entries are read back at the room change where the bytecode lives on file (Old).
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrRenderer_prefetchRoom)
     if(CTRPORT_ROOMPLAN_FILE)
@@ -3446,6 +3446,11 @@ set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_freebies.c" PR
     "-Os;-fno-builtin-printf;-fno-builtin-puts;-fno-builtin-putchar;-fno-builtin-fprintf;-fno-builtin-fputs;-fno-tree-switch-conversion;-fno-jump-tables")
 if(CTRPORT_GAME STREQUAL "undertale")
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrRenderer_skipPresent)
+    if(NOT CTRPORT_RELEASE_SOURCE_URL)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_benchfid_window.c"
+                            "${CMAKE_CURRENT_SOURCE_DIR}/source/z_utsfx.c"
+                     APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_SONGAHEAD_LAB)
+    endif()
     # usstop (UT-002): shutdownAudio's CtrReadAhead_shutdown call first holds the sound plan's worker idle
     # (source/ctr_audio_system.c's end). Wrapped, so shutdownAudio keeps its code; DELTARUNE has no worker. A copy
     # still under way after its wait keeps the heap: the exit's owner decides at aptExit, and svcExitProcess calls
@@ -3464,16 +3469,75 @@ if(CTRPORT_GAME STREQUAL "undertale")
         file(REMOVE "${CTRPORT_ROMFS_DIR}/roomplan/undertale-sfx.dtp")
     endif()
 endif()
-# drresid (DELTARUNE New): source/z_drresid.c streams a fight's later tiles in ahead of their first draw, from
-# romfs:/roomplan/tracks.dtp (tools/roomplan/build_tracks.py, made by build.sh). It wraps CtrTextures_beginFrame,
-# which the New builds don't otherwise wrap (the Old builds do, for the palette retries; the recorder build does, and
-# compiles drresid empty). Late code only; UNDERTALE and the Old models compile it empty.
-if(CTRPORT_GAME STREQUAL "deltarune" AND CTRPORT_TARGET STREQUAL "n3ds" AND NOT CTRPORT_ROOMPLAN_RECORDER)
+# roomstall (build.sh "roomstall", UNDERTALE tests only, never a release): source/z_roomstall.c
+# times each room payload read and the log file's writes, and adds two run-time switches (--ini roomstall_cache=N,
+# --ini roomstall_flush=S; off unless given). Late code and wraps only; ctr_bench_io.c's stdio wraps call it.
+option(CTRPORT_ROOMSTALL "Lab spike: room payload and log write timing, payload cache and log flush switches" OFF)
+if(CTRPORT_ROOMSTALL)
+    if(NOT CTRPORT_GAME STREQUAL "undertale" OR CTRPORT_PACER_CSV_DIAG OR CTRPORT_RELEASE_SOURCE_URL)
+        message(FATAL_ERROR "roomstall is an UNDERTALE lab build: never a release (CTRPORT_RELEASE_SOURCE_URL), "
+            "without pacer-csv-diag")
+    endif()
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_roomstall.c")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_bench_io.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_benchfid_window.c"
+        APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_ROOMSTALL)
+    target_link_options(ctrport PRIVATE
+        -Wl,--wrap=DataWin_loadRoomPayloadSized,--wrap=BinaryReader_beginRoomWindow,--wrap=CtrLog_flushSoon)
+endif()
+# bootfast (UNDERTALE, source/z_bootfast.c says why): data.win's parse reads its chunks ahead on a
+# thread (engine/src/data_win.c's UNDERTALE console hooks; Old and New), and big scripts' bytecode is kept through the
+# move to cache/bytecode.bin (z_btlentry.c's CtrCodeVerify_move; Old). No wrap. Storyfill (CTRPORT_STORYFILL, UNDERTALE
+# Old, as fightload's builds): the boot's story room waits for its first frame's tiles only and fills in the rest while
+# it plays; the setting storyfill (settings.ini or --ini) turns it off (0; 1, the default). Hooks in z_utstall.c,
+# z_newgame.c, ctr_textures.c, ctr_tile_reader.c and z_benchfid_window.c, a save-chain link in ctr_wrap_chain.h. The lab
+# build word "bootfast" (CTRPORT_BOOTFAST, never a release) puts the read-ahead and the kept bytecode behind --ini
+# bootfast=MASK (0 by default), logs the story's fill-in and closes, and keeps the lab boot trail's file open.
+if(CTRPORT_GAME STREQUAL "undertale")
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_bootfast.c")
+endif()
+if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds" AND NOT CTRPORT_ROOMPLAN_RECORDER)
+    target_compile_definitions(ctrport PRIVATE CTRPORT_STORYFILL)
+endif()
+option(CTRPORT_BOOTFAST "Lab spike: boot-time levers behind --ini bootfast=MASK" OFF)
+if(CTRPORT_BOOTFAST)
+    if(NOT CTRPORT_GAME STREQUAL "undertale" OR CTRPORT_RELEASE_SOURCE_URL)
+        message(FATAL_ERROR "bootfast is an UNDERTALE lab build: never a release (CTRPORT_RELEASE_SOURCE_URL)")
+    endif()
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_bootfast.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_textures.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_utstall.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_newgame.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_boot_trail.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_benchfid_window.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_tile_reader.c"
+        APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_BOOTFAST)
+endif()
+set(CTRPORT_AUDHANDLE_LENGTHS_FILE "" CACHE FILEPATH "UNDERTALE game-step audio durations")
+if(CTRPORT_GAME STREQUAL "undertale")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c" APPEND PROPERTY
+        COMPILE_DEFINITIONS "Hitcheck_createRunner=Audhandle_createRunner")
+    # audioid: ctr_audioid.inc counts the backend's silent voice refusals and stolen streams at their sites and
+    # publishes them with the [audit] window lines, before each bench scene's line and at the session's end, marking
+    # a count shown only when the log took its line (--wrap=CtrExit_postRecord: postLine's one call).
+    target_link_options(ctrport PRIVATE
+        -Wl,--wrap=CtrAudio_menuSound,--wrap=Sa_reportWindow,--wrap=Sa_reportExit,--wrap=CtrBench_lateSceneStart
+        -Wl,--wrap=CtrExit_postRecord)
+    if(CTRPORT_AUDHANDLE_LENGTHS_FILE)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_audio_system.c" APPEND PROPERTY
+            COMPILE_DEFINITIONS CTRPORT_AUDHANDLE_REQUIRED=1)
+        configure_file("${CTRPORT_AUDHANDLE_LENGTHS_FILE}" "${CTRPORT_ROMFS_DIR}/audio/undertale.asl" COPYONLY)
+        add_custom_command(OUTPUT "${CTRPORT_3DSX_OUTPUT}" APPEND DEPENDS "${CTRPORT_ROMFS_DIR}/audio/undertale.asl")
+    else()
+        file(REMOVE "${CTRPORT_ROMFS_DIR}/audio/undertale.asl")
+    endif()
+endif()
+# source/z_drresid.c reads romfs:/roomplan/tracks.dtp
+# (tools/roomplan/build_tracks.py, made by build.sh) and wraps CtrTextures_beginFrame:
+# The New builds wrap frame begin for room residency (DELTARUNE) or tile load counters (UNDERTALE).
+# The palette retry and recorder builds already provide that hook.
+if(CTRPORT_TARGET STREQUAL "n3ds" AND NOT CTRPORT_ROOMPLAN_RECORDER)
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrTextures_beginFrame)
 endif()
-# flowerhw cold (DELTARUNE New; review decision 2026-11-03): on the first room after a front-end or game-over room (a save,
-# chapter or retry load) the room load runs once more with up to 1 s more (z_drresid.c wraps CtrRoomload_prefetchRoom,
-# which nothing else wraps there; the flowcode probe build does, so it goes without). OFF builds without it (an A arm).
+# z_drresid.c wraps CtrRoomload_prefetchRoom,
+# which nothing else wraps there; the flowcode probe build does, so it goes without.
+# OFF builds without it.
 option(CTRPORT_FLOWERHW_COLD "Finish the first room's seed after a save or chapter load, on DELTARUNE New" ON)
 if(CTRPORT_FLOWERHW_COLD AND NOT CTRPORT_FLOWCODE AND CTRPORT_GAME STREQUAL "deltarune" AND CTRPORT_TARGET STREQUAL "n3ds"
    AND NOT CTRPORT_ROOMPLAN_RECORDER)
@@ -3487,10 +3551,10 @@ set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_flowstream.c" 
     "-Os;-fno-builtin-printf;-fno-builtin-puts;-fno-builtin-putchar;-fno-builtin-fprintf;-fno-builtin-fputs;-fno-tree-switch-conversion;-fno-jump-tables")
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_drresid.c" PROPERTIES COMPILE_OPTIONS
     "-Os;-fno-builtin-printf;-fno-builtin-puts;-fno-builtin-putchar;-fno-builtin-fprintf;-fno-builtin-fputs;-fno-tree-switch-conversion;-fno-jump-tables")
-# flowstream (UNDERTALE Old; review decision 2026-10-29): the define that compiles z_flowstream.c. A refill's tile read is
+# flowstream (UNDERTALE Old): the define that compiles z_flowstream.c. A refill's tile read is
 # admitted with the promotion reserve (4 MiB there) and allocated with heap relief off: ctr_tile_reader.c's heapFree
 # mallinfo, perform's header parse and its malloc call z_flowstream.c's late hooks instead (CTR_READ_*; every other build
-# compiles the original calls). fs5 rev 2: its page file opens go through a hook too (the game thread's wait never
+# compiles the original calls). Its page file opens go through a hook too (the game thread's wait never
 # opens or reads for the refill read), and ctr_textures.c gets CtrTextures_flowstreamInstall (late code at its end).
 if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_tile_reader.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_flowstream.c"
@@ -3499,73 +3563,87 @@ if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
 endif()
 # btlentry (UNDERTALE Old): source/z_btlentry.c reads a battle group's planned tiles on the reader during the encounter
 # animation, before the room change (late code only; every other build compiles it empty). It wraps flowstream's
-# once-a-frame call and its five reader hooks; the wrapped calls are in z_utstall.c and ctr_tile_reader.c. Round 5 reads
-# the battle's code too, and wraps main.c's DataWin_moveBytecodeToFile call for the bytecode file's path.
+# once-a-frame call and its five reader hooks; the wrapped calls are in z_utstall.c and ctr_tile_reader.c. It also reads
+# the battle's code, and wraps main.c's DataWin_moveBytecodeToFile call for the bytecode file's path.
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_btlentry.c" PROPERTIES COMPILE_OPTIONS
     "-Os;-fno-builtin-printf;-fno-builtin-puts;-fno-builtin-putchar;-fno-builtin-fprintf;-fno-builtin-fputs;-fno-tree-switch-conversion;-fno-jump-tables")
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_storyentry.c" PROPERTIES COMPILE_OPTIONS
     "-Os;-fno-builtin-printf;-fno-builtin-puts;-fno-builtin-putchar;-fno-builtin-fprintf;-fno-builtin-fputs;-fno-tree-switch-conversion;-fno-jump-tables")
 if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds" AND NOT CTRPORT_ROOMPLAN_RECORDER)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_btlentry.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_FLOWSTREAM_READ)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        CtrPacer_logLevelStats=CtrStoryEntry_logLevelStats)
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrFlowstream_collect,--wrap=CtrFlowstream_readHeader,--wrap=CtrFlowstream_readMallinfo,--wrap=CtrFlowstream_readMalloc
         -Wl,--wrap=CtrFlowstream_gameFile,--wrap=CtrFlowstream_openFile,--wrap=DataWin_moveBytecodeToFile
-        -Wl,--wrap=rename) # AUD-16 (z_btlentry.c's end): the bytecode file read back as it is written
-    # utfade A (z_btlentry.c's end): a door's destination read during its fade-out. Two calls are pointed at it by name,
+        -Wl,--wrap=rename) # z_btlentry.c's end: the bytecode file read back as it is written
+    # utfade (z_btlentry.c's end): a door's destination read during its fade-out. Two calls are pointed at it by name,
     # each unit's code the same size: z_utstall.c's once-a-frame call of flowstream (it calls btlentry's wrap on) and
     # ctr_textures.c's call of the room load in CtrTextures_roomLoadedOld (it calls z_utstall.c's wrap on).
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_utstall.c" APPEND PROPERTY COMPILE_DEFINITIONS
         CtrFlowstream_collect=CtrUtfadeA_collect)
-    # entryload (ctr_textures.c's end): z_utstall.c's calls of the real CtrTextures_roomLoadFinish go to entryload's
-    # by name, which makes that call and then keeps the dialogue fonts' tiles packed in the heap; a draw's
+    # entryload (ctr_textures.c's end): z_utstall.c's (and z_newgame.c's) calls of the real CtrTextures_roomLoadFinish go
+    # to entryload's by name, which makes that call and then keeps the dialogue fonts' tiles packed in the heap; a draw's
     # CtrTextures_ensureTiles unpacks a missing one from there. flowdiag and frametrace wrap those calls themselves, so
     # their builds keep nothing.
-    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_utstall.c" APPEND PROPERTY COMPILE_DEFINITIONS
-        __real_CtrTextures_roomLoadFinish=CtrEntryload_roomLoadFinish)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_utstall.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_newgame.c"
+        APPEND PROPERTY COMPILE_DEFINITIONS __real_CtrTextures_roomLoadFinish=CtrEntryload_roomLoadFinish)
     if(NOT CTRPORT_FLOWSTREAM_DIAG AND NOT CTRPORT_FRAMETRACE)
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_textures.c" APPEND PROPERTY COMPILE_DEFINITIONS
             CTRPORT_ENTRYLOAD_TILES)
         target_link_options(ctrport PRIVATE -Wl,--wrap=CtrTextures_ensureTiles,--wrap=CtrTextures_ensureTilesBut)
-        # tilenames (change tilemiss, 11-08): entryload's wraps call z_utstall.c's in place of the real ensure functions
+        # tilenames: entryload's wraps call z_utstall.c's in place of the real ensure functions
         # (each call the same size), which call the real ones and log a line for each tile a draw reads from the card.
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_textures.c" APPEND PROPERTY COMPILE_DEFINITIONS
             __real_CtrTextures_ensureTilesBut=CtrTilenames_ensureTilesBut __real_CtrTextures_ensureTiles=CtrTilenames_ensureTiles)
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_utstall.c" APPEND PROPERTY COMPILE_DEFINITIONS
             CTRPORT_TILENAMES)
     endif()
-    # bthand (change tilemiss, 11-08; z_btlentry.c's end): that call goes to bthand's first, which hands btlentry's
-    # finished reads to the battle room's load and then calls utfade A's (the same size). storyentry (change storyentry,
-    # 11-15; z_btlentry.c's end): it goes to storyentry's first, which places btlentry's code read and makes room for
+    # bthand (z_btlentry.c's end): that call goes to bthand's first, which hands btlentry's
+    # finished reads to the battle room's load and then calls utfade's (the same size). storyentry
+    # (z_btlentry.c's end): it goes to storyentry's first, which places btlentry's code read and makes room for
     # its tiles, then calls bthand's (the same size).
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_textures.c" APPEND PROPERTY COMPILE_DEFINITIONS
         CtrRoomload_prefetchRoom=CtrStoryEntry_roomLoad)
     # storyentry: source/z_storyentry.c (btlentry's pick of a New Home story battle's encounter scene, and the room
-    # making) compiles only here; every other build compiles it empty.
+    # making) compiles only here. Other UNDERTALE builds compile it empty.
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_storyentry.c" APPEND PROPERTY COMPILE_DEFINITIONS
         CTRPORT_STORYENTRY)
+    if(CTRPORT_LABGUARD_ON)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_storyentry.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/source/z_btlentry.c" APPEND PROPERTY COMPILE_DEFINITIONS
+            CTRPORT_STORYHITCH_WALK_LOG)
+    endif()
     # r220 F1: btlentry's calls of the reader's CtrTileReader_finished go to utfade A's (the same size, in its slot), so
     # its once-a-frame installs never take a door read; utfade A reaches the reader's own by its assembler name.
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_btlentry.c" APPEND PROPERTY COMPILE_DEFINITIONS
         CtrTileReader_finished=CtrUtfadeA_finished)
 endif()
-# leftcode (change auditfixe R295, UNDERTALE Old): after the whole room load, the room's object code its step 1 left on a
-# slow card (z_roomload.c's end, CtrLeftcode_roomLoaded, which calls CtrTextures_roomLoadedOld first). ctr_argui.c's call
-# is pointed at it by name, the same size; nothing else changes.
+# leftcode (UNDERTALE Old): after the whole room load, the room's object code its step 1 left on a
+# slow card (z_roomload.c's end, CtrLeftcode_roomLoaded, which calls CtrTextures_roomLoadedOld first).
+# newgame: then, on the boot's first story load if it has no save, the new-game path's payload windows, code
+# and tiles load behind the loading bar (source/z_newgame.c, CtrNewgame_roomLoaded, which calls leftcode's
+# first). z_selectland.c's call is pointed at newgame's by name, the same size; and z_utstall.c's call of bootahead's
+# CtrBootahead_begin is pointed at CtrNewgame_bootahead, the same size, which calls it and takes the boot's one decision
+# from its level. Nothing else changes.
 if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
-    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_argui.c" APPEND PROPERTY COMPILE_DEFINITIONS
-        CtrTextures_roomLoadedOld=CtrLeftcode_roomLoaded)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_selectland.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        CtrTextures_roomLoadedOld=CtrNewgame_roomLoaded)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_utstall.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        CtrBootahead_begin=CtrNewgame_bootahead)
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_newgame.c" PROPERTIES COMPILE_OPTIONS "-Os")
 endif()
-# menufirst (change menufirst, 11-07; UNDERTALE): the options menu's two sounds go into the SFX cache at each room load,
+# menufirst (UNDERTALE): the options menu's two sounds go into the SFX cache at each room load,
 # the first behind the loading bar, so its first open sounds at once (ctr_optmenu.c's end, CtrOptmenu_prepareRoom, which
 # calls CtrOptmenu_prepareGlyphs first). ctr_argui.c's call is pointed at it by name, the same size; nothing else changes.
 if(CTRPORT_GAME STREQUAL "undertale")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_argui.c" APPEND PROPERTY COMPILE_DEFINITIONS
         CtrOptmenu_prepareGlyphs=CtrOptmenu_prepareRoom)
-    # R420: credwait's vblank wait for a moved Legal or Credits page (z_credclip.c's one call) goes through
+    # credwait's vblank wait for a moved Legal or Credits page (z_credclip.c's one call) goes through
     # CtrOptmenu_credWait, which notes it, so optFlush's copy of those pages doesn't wait a second time that frame.
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_credclip.c" APPEND PROPERTY COMPILE_DEFINITIONS
         gspWaitForEvent=CtrOptmenu_credWait)
 endif()
-# LAB ONLY, never release (review decision 11-02 on btlentry's reserve): the smallest heap free per window around a battle's
+# LAB ONLY, never release: the smallest heap free per window around a battle's
 # start, after every heap allocation (newlib's allocators wrapped); with FAULT, btlentry's reads cycle through refused,
 # failed and dropped outcomes, for the fallback's identity gate.
 option(CTRPORT_BTLENTRY_DIAG "LAB ONLY btlentry heap free proof, never release" OFF)
@@ -3599,6 +3677,12 @@ if(CTRPORT_ROOMPLAN_RECORDER)
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrTextures_beginFrame,--wrap=CtrTextures_ensureTiles,--wrap=CtrTextures_ensureTilesBut,--wrap=Runner_create)
 endif()
 
+# seamTiles skips CtrTextures_ensureTilesBut where the call would change nothing (ctr_renderer.c, seamSettled).
+# Builds whose wraps of it act on every call (flowdiag, frametrace, the room plan recorder) make every call.
+if(CTRPORT_GAME STREQUAL "undertale" AND NOT CTRPORT_FLOWSTREAM_DIAG AND NOT CTRPORT_FRAMETRACE AND NOT CTRPORT_ROOMPLAN_RECORDER)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        SEAM_ENSURE_SKIP)
+endif()
 # cut10: 1.0 has Standard / Normal only, including legacy --ini values. Keep
 # the retained parser/default bodies and all hot renderer code in place.
 target_link_options(ctrport PRIVATE -Wl,--wrap=CtrDisplay_defaults)
@@ -3608,30 +3692,31 @@ set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_screens.c" APPEND PR
 # (z_benchfid_window.c), whose fallthrough must still reach cut10's normalization, not the raw parser.
 set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_benchfid_window.c" APPEND PROPERTY
     COMPILE_DEFINITIONS "__real_CtrDisplay_override=CtrCut10_override")
-# Approved Crisp sprite art (crispart): exact-sized chapter packs and late hooks only. Existing wrappers chain
-# through ctr_wrap_chain.h / optmenu's next-link aliases. UNDERTALE compiles z_crispart.c empty.
-set(CTRPORT_CRISPART_DIR "" CACHE PATH "Verified chapter .dtca packs made by build.sh")
+# Crisp sprite art (crispart): exact-sized packs and late hooks only. Existing wrappers chain
+# through ctr_wrap_chain.h / optmenu's next-link aliases. UNDERTALE's pack (its battle buttons, hudart) is read by
+# z_smalltext.c; UNDERTALE compiles only z_crispart.c's pack check.
+set(CTRPORT_CRISPART_DIR "" CACHE PATH "Verified .dtca packs made by build.sh")
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_crispart.c" PROPERTIES COMPILE_OPTIONS
     "-Os;-fno-builtin-printf;-fno-builtin-puts;-fno-builtin-putchar;-fno-builtin-fprintf;-fno-builtin-fputs;-fno-tree-switch-conversion;-fno-jump-tables")
 if(CTRPORT_GAME STREQUAL "deltarune")
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrRenderer_loadFontVerdicts)
     # crispart's next link (symverdict's on New 3DS, then itemverdict's) is named in source/ctr_wrap_chain.h.
-    file(GLOB crispart_stale "${CTRPORT_ROMFS_DIR}/art/*.dtca")
-    if(crispart_stale)
-        file(REMOVE ${crispart_stale})
-    endif()
-    if(CTRPORT_CRISPART_DIR)
-        file(GLOB crispart_files "${CTRPORT_CRISPART_DIR}/*.dtca")
-        foreach(crispart_file IN LISTS crispart_files)
-            get_filename_component(crispart_name "${crispart_file}" NAME)
-            set(crispart_dest "${CTRPORT_ROMFS_DIR}/art/${crispart_name}")
-            configure_file("${crispart_file}" "${crispart_dest}" COPYONLY)
-            add_custom_command(OUTPUT "${CTRPORT_3DSX_OUTPUT}" APPEND DEPENDS "${crispart_dest}")
-            if(MAKEROM_EXE AND BANNERTOOL_EXE)
-                add_custom_command(OUTPUT "${CIA_OUTPUT}" APPEND DEPENDS "${crispart_dest}")
-            endif()
-        endforeach()
-    endif()
+endif()
+file(GLOB crispart_stale "${CTRPORT_ROMFS_DIR}/art/*.dtca")
+if(crispart_stale)
+    file(REMOVE ${crispart_stale})
+endif()
+if(CTRPORT_CRISPART_DIR)
+    file(GLOB crispart_files "${CTRPORT_CRISPART_DIR}/*.dtca")
+    foreach(crispart_file IN LISTS crispart_files)
+        get_filename_component(crispart_name "${crispart_file}" NAME)
+        set(crispart_dest "${CTRPORT_ROMFS_DIR}/art/${crispart_name}")
+        configure_file("${crispart_file}" "${crispart_dest}" COPYONLY)
+        add_custom_command(OUTPUT "${CTRPORT_3DSX_OUTPUT}" APPEND DEPENDS "${crispart_dest}")
+        if(MAKEROM_EXE AND BANNERTOOL_EXE)
+            add_custom_command(OUTPUT "${CIA_OUTPUT}" APPEND DEPENDS "${crispart_dest}")
+        endif()
+    endforeach()
 endif()
 
 # inputlate: the accepted HID latch, all new code/state late. Existing display,
@@ -3663,10 +3748,10 @@ if(CTRPORT_TITANDIAG)
 endif()
 endif()
 
-# postkick (change pacer): a frame that changes no room runs main.c's UTSW_ROOMCHANGE after the GPU has the frame
+# postkick: a frame that changes no room runs main.c's UTSW_ROOMCHANGE after the GPU has the frame
 # (source/z_postkick.c; the endFrame chain's last link, ctr_wrap_chain.h). Its own block, after inputlate's link
 # options (the same order on the link line), so inputlate's block keeps one target_link_options call
-# (checked by a link-order test).
+# (inputlate's link test relies on that).
 if(CTRPORT_GAME STREQUAL "undertale")
 target_link_options(ctrport PRIVATE -Wl,--wrap=Utsw_handleRoomChange)
 endif()
@@ -3682,16 +3767,40 @@ if(MAKEROM_EXE AND BANNERTOOL_EXE)
     add_custom_command(OUTPUT "${CIA_OUTPUT}" APPEND DEPENDS "${ROMFS_CONTENT_STAMP}")
 endif()
 
+set(CTRPORT_MAGIC_TABLE_FILE "" CACHE FILEPATH "The UNDERTALE sampling table made by build.sh")
+set(CTRPORT_MAGIC_ARROWS_FILE "" CACHE FILEPATH "The UNDERTALE Crisp shield-arrow atlas made by build.sh")
+set(MAGIC_ROMFS_FILES "")
+if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_MAGIC_TABLE_FILE)
+    set(MAGIC_TABLE_ROMFS_FILE "${CTRPORT_ROMFS_DIR}/layout/undertale.dtma")
+    configure_file("${CTRPORT_MAGIC_TABLE_FILE}" "${MAGIC_TABLE_ROMFS_FILE}" COPYONLY)
+    list(APPEND MAGIC_ROMFS_FILES "${MAGIC_TABLE_ROMFS_FILE}")
+else()
+    file(REMOVE "${CTRPORT_ROMFS_DIR}/layout/undertale.dtma")
+endif()
+if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_MAGIC_ARROWS_FILE)
+    set(MAGIC_ARROWS_ROMFS_FILE "${CTRPORT_ROMFS_DIR}/layout/undertale.dtua")
+    configure_file("${CTRPORT_MAGIC_ARROWS_FILE}" "${MAGIC_ARROWS_ROMFS_FILE}" COPYONLY)
+    list(APPEND MAGIC_ROMFS_FILES "${MAGIC_ARROWS_ROMFS_FILE}")
+else()
+    file(REMOVE "${CTRPORT_ROMFS_DIR}/layout/undertale.dtua")
+endif()
+
 # Both external packers enumerate directories in host order. Serialize once with
 # an explicit UTF-16 key; no timestamp, locale or filesystem-order dependency.
+# publish: the packer itself refuses unless both bench lists are present and empty, after every writer above and below.
+set(CTRPORT_ROMFS_EMPTY_ARGS "")
+if(CTRPORT_PUBLISH)
+    set(CTRPORT_ROMFS_EMPTY_ARGS --empty bench_scenes.txt --empty bench-supplement.txt)
+endif()
 add_custom_command(OUTPUT "${CTRPORT_ROMFS_RAW}" "${CTRPORT_ROMFS_IVFC}"
     COMMAND "${CTRPORT_PYTHON_EXECUTABLE}" -X utf8 -I "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/romfs.py"
             --source "${CTRPORT_ROMFS_DIR}" --raw "${CTRPORT_ROMFS_RAW}" --ivfc "${CTRPORT_ROMFS_IVFC}"
+            ${CTRPORT_ROMFS_EMPTY_ARGS}
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/romfs.py"
             "${ROMFS_CONTENT_STAMP}" "${CTRPORT_FONT_TABLES_STAMP}"
             ${CTRPORT_AOT_MODULE_FILES} ${RELEASE_LEGAL_FILES}
-            "${CTRPORT_ROMFS_DIR}/bench_scenes.txt" "${COVERAGE_ROMFS_FILE}"
-            ${BTNPROMPT_ROMFS_FILES} ${LOADSCREEN_ROMFS_FILES}
+            "${CTRPORT_ROMFS_DIR}/bench_scenes.txt" "${COVERAGE_ROMFS_FILE}" ${MAGIC_ROMFS_FILES}
+            ${BTNPROMPT_ROMFS_FILES} ${LOADSCREEN_ROMFS_FILES} ${PUBLISH_SFX_ROMFS_FILE} ${FIGHTGAL_ROMFS_FILES}
     COMMENT "Packing sorted RomFS for both formats"
     VERBATIM)
 add_custom_target(ctrport_romfs DEPENDS "${CTRPORT_ROMFS_RAW}" "${CTRPORT_ROMFS_IVFC}")
@@ -3705,8 +3814,8 @@ if(MAKEROM_EXE AND BANNERTOOL_EXE)
 endif()
 
 # A public UNDERTALE build (CTRPORT_RELEASE_SOURCE_URL: every builder and release build) has no Performance test in
-# its options menu (maintainer 11-04): the Debug page is Stats and log and Back (ctr_optmenu.c), and the review adapter
-# greys no row (z_builderx_review.c). Only these two objects see the define, so lab and development builds compile
+# its options menu: the Debug page is Stats and log and Back (ctr_optmenu.c), and z_builderx_review.c
+# greys no row. Only these two objects see the define, so lab and development builds compile
 # as before and keep the test.
 if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_RELEASE_SOURCE_URL)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_optmenu.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_builderx_review.c"
@@ -3715,14 +3824,16 @@ if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_RELEASE_SOURCE_URL)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_public_benchfile.c"
         APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_PUBLIC_BENCH_FILE)
     target_link_options(ctrport PRIVATE -Wl,--wrap=bootHookStat)
-
+    # benchsilent: the refused benchrun.txt is named once, when the log is open (z_public_benchfile.c,
+    # BENCHFILE_IGNORED). z_labguard.c wraps the same function only in non-public builds.
+    target_link_options(ctrport PRIVATE -Wl,--wrap=CtrWatchdog_start)
 endif()
 # Keep UT's release-only performance-test menu guard; DR uses upstream's exact runtime.
 if(CTRPORT_GAME STREQUAL "undertale")
     get_target_property(builderx_delegate ctrport C_COMPILER_LAUNCHER)
     set_property(TARGET ctrport PROPERTY C_COMPILER_LAUNCHER
         "${CTRPORT_PYTHON_EXECUTABLE};-X;utf8;-I;${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/builderx_compile.py;${builderx_delegate};--builderx-compiler")
-    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_optmenu.c"
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_optmenu.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_smalltext.c"
         APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/builderx_compile.py")
 endif()
 # DR compact adapters: only main's three cold calls change; UT's compiler path stays exactly as qualified.
@@ -3748,7 +3859,7 @@ if(CTRPORT_PROFILE AND CTRPORT_SDLAT)
         CTRPORT_SDLAT_CHAIN)
 endif()
 
-# uttc (change uthunt T1; build.sh "uttc=off" / "uttc-force", test builds only): without the tile pre-filter (runner.h's
+# uttc (build.sh "uttc=off" / "uttc-force", test builds only): without the tile pre-filter (runner.h's
 # UTTC_ON), or with its fallbacks forced (runner.c's end).
 set(CTRPORT_UTTC_MODE "" CACHE STRING "uttc test mode: empty, OFF or FORCE")
 if(CTRPORT_UTTC_MODE STREQUAL "OFF")
@@ -3757,7 +3868,7 @@ elseif(CTRPORT_UTTC_MODE STREQUAL "FORCE")
     set_property(SOURCE "${ENGINE_DIR}/src/runner.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_UTTC_FORCE)
 endif()
 
-# dprank (change uthunt; build.sh "dprank=off" / "dprank-diag", test builds only): drawPassFind always takes the scan, or
+# dprank (build.sh "dprank=off" / "dprank-diag", test builds only): drawPassFind always takes the scan, or
 # also counts its rank hits and fallbacks into the log (runner.c, below drawPassFirst).
 set(CTRPORT_DPRANK_MODE "" CACHE STRING "dprank test mode: empty, OFF or DIAG")
 if(CTRPORT_DPRANK_MODE STREQUAL "OFF")
@@ -3772,7 +3883,7 @@ if(CTRPORT_FREEWINS)
         APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_FREEWINS)
 endif()
 
-# The spike recorder (change spikerec; source/z_spikerec.c says how it works): the main loop's watchdog marks, its
+# The spike recorder (source/z_spikerec.c says how it works): the main loop's watchdog marks, its
 # room-change call and the game thread's SD card reads are wrapped, so main.c and every existing function keep their
 # code and addresses; only those call targets change. Its define reaches only the two files that use it (z_spikerec.c,
 # and ctr_audio_system.c's accessor at its end), so every other object is the release build's. Compiled like
@@ -3784,11 +3895,56 @@ if(CTRPORT_SPIKEREC)
         "-Os;-fno-builtin-printf;-fno-builtin-puts;-fno-builtin-putchar;-fno-builtin-fprintf;-fno-builtin-fputs;-fno-tree-switch-conversion;-fno-jump-tables")
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrWatchdog_mark,--wrap=CtrBench_handleRoomChange,--wrap=FSFILE_Read)
 endif()
-# frametrace (change benchfix; source/z_frametrace.c says what it records): the main loop's watchdog marks, the SD and
+# The fight gallery (source/z_fightgal.c says how it works): the bench's per-frame call, its picker and
+# bottom-screen questions, its session start and the Options menu's save are wrapped, z_argcrash.c's next link of the
+# launch-arguments chain is the gallery's (ctr_wrap_chain.h), and ctr_optmenu.c's FPS counter call (CtrOptmenu_drawFps)
+# is pointed at the gallery's by name; every existing function keeps its code, only those call targets change.
+# Compiled like z_spikerec.c, for size.
+if(CTRPORT_FIGHTGAL)
+    if(CTRPORT_TITANDIAG)
+        message(FATAL_ERROR "fightgal and titandiag both wrap CtrBench_sessionStartedLate")
+    endif()
+    if(CTRPORT_FRAMETRACE OR CTRPORT_SPIKEREC)
+        message(FATAL_ERROR "fightgal's trace and frametrace or spikerec all wrap CtrWatchdog_mark")
+    endif()
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_fightgal.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_argcrash.c"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_exit.c"
+        APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_FIGHTGAL)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_optmenu.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        "__wrap_arguiDrawText=CtrFightgal_fpsDraw")
+    # -fno-merge-constants: its strings must not join the late string pool, or ld dedupes an earlier late unit's
+    # string into them and every late function after that unit moves (by z_writerfront's 3 bytes, for example).
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_fightgal.c" APPEND PROPERTY COMPILE_OPTIONS
+        "-Os;-fno-merge-constants;-fno-builtin-printf;-fno-builtin-puts;-fno-builtin-putchar;-fno-builtin-fprintf;-fno-builtin-fputs;-fno-tree-switch-conversion;-fno-jump-tables")
+    target_link_options(ctrport PRIVATE
+        -Wl,--wrap=CtrBench_beginFrame,--wrap=CtrBench_pickerOpen,--wrap=CtrBench_wantsBottomScreen
+        -Wl,--wrap=CtrBench_sessionStartedLate,--wrap=CtrBtnprompt_saveEdits
+        # The recipe's pins, written after each Step (z_fightgal.c, fgPinAfterStep).
+        -Wl,--wrap=CtrMidfight_afterStep
+        # --exit-after leaves once go mode has run its range (main.c asks CtrBench_takeFinished).
+        -Wl,--wrap=CtrBench_takeFinished
+        # The frame trace: the main loop's watchdog marks (heldslow's CtrHeldslow_mark calls CtrWatchdog_mark; framelead
+        # already wraps CtrHeldslow_mark), as frametrace and spikerec take them.
+        -Wl,--wrap=CtrWatchdog_mark
+        # greenswipe's self-test pen (z_battletouch.c's end): the touch screen's read, taken over only while
+        # greenswipe_test.txt's script holds the pen.
+        -Wl,--wrap=hidTouchRead)
+    # The trace's pacer state: frametrace's accessor at ctr_frame_pacer.c's end, in the gallery's late text.
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_frame_pacer.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        CTRPORT_FIGHTGAL)
+    # galcue (ctr_musguess.inc's end): an entry's fresh song spare also forgets the song opened before it.
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_audio_system.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        CTRPORT_FIGHTGAL)
+    # greenswipe (the product path is in every UNDERTALE build, z_battletouch.c's end): the gallery adds its
+    # preset and look switches, the self-test pen and the log (CTRPORT_GREENSWIPE_TEST).
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battletouch.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        CTRPORT_GREENSWIPE_TEST)
+endif()
+# frametrace (source/z_frametrace.c says what it records): the main loop's watchdog marks, the SD and
 # RomFS calls, audio decode reads and the renderer's tile loads are wrapped, so every existing function keeps its code
 # and address; only those call targets change. Its define reaches only the three files that use it (z_frametrace.c, and
 # ctr_benchmark.c's and ctr_frame_pacer.c's accessors at their ends). ctr_audio_system.c's own CtrDecoder_read wrap
-# (flowend's, unconditional) is renamed there, and z_frametrace.c's wrap calls it. Compiled like z_spikerec.c.
+# (unconditional) is renamed there, and z_frametrace.c's wrap calls it. Compiled like z_spikerec.c.
 if(CTRPORT_FRAMETRACE)
     if(CTRPORT_SPIKEREC)
         message(FATAL_ERROR "frametrace and spikerec both wrap CtrWatchdog_mark and FSFILE_Read")
@@ -3810,7 +3966,7 @@ if(CTRPORT_FRAMETRACE)
         -Wl,--wrap=FSUSER_DeleteFile,--wrap=FSFILE_Read,--wrap=FSFILE_Write,--wrap=FSFILE_Flush,--wrap=FSFILE_Close
         -Wl,--wrap=CtrTextures_ensureTiles,--wrap=CtrTextures_ensureTilesBut,--wrap=CtrBench_takeFinished)
 endif()
-# The Titan CPU recorder (change titancpu; source/z_titandiag.c says how it works): the main loop's watchdog marks, the
+# The Titan CPU recorder (source/z_titandiag.c says how it works): the main loop's watchdog marks, the
 # bench's per-frame calls, the runner's profiler zones, its event calls into the VM and the render target calls are
 # wrapped, so every existing function keeps its code; only those call targets change. Diagnosis builds only.
 if(CTRPORT_TITANDIAG)
@@ -3821,7 +3977,7 @@ if(CTRPORT_TITANDIAG)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_titandiag.c" APPEND PROPERTY COMPILE_OPTIONS "-O2;-fno-jump-tables")
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrWatchdog_mark,--wrap=CtrBench_sessionStartedLate,--wrap=CtrBench_beginFrameTimed,--wrap=CtrBench_endFrameTimed,--wrap=Profiler_enterKind,--wrap=Profiler_exit,--wrap=VM_beginEventRun,--wrap=VM_endEventRun,--wrap=VM_runEvent,--wrap=VM_executeCode,--wrap=C3D_RenderTargetDelete,--wrap=CtrPacer_waitForSlot,--wrap=CtrPacer_levelWait)
 endif()
-# framelead (lead 11-15, change stepdrift; UNDERTALE Old only; the end of source/ctr_frame_pacer.c says how it works): a
+# framelead (UNDERTALE Old only; the end of source/ctr_frame_pacer.c says how it works): a
 # frame's work may start frame_lead_ms (settings.ini or --ini, 0-8; default 6) before its slot's vblank. New and
 # DELTARUNE link none of it: their call targets are unchanged. Only call targets
 # change: the pacer's own next calls of C3D_FrameCounter, gspWaitForEvent and gspSetEventCallback (its pacebot wraps,
@@ -3829,8 +3985,8 @@ endif()
 # the parser (benchfid's load, cut10's override, battletouch's save). The slot wait and the stats line are wrapped,
 # or, where titandiag or sdlat already wraps them, framelead is their next link.
 # ctr_frame_pacer.c's own __real_ names go to CtrFramelead_link_* names that --defsym binds to the links: pointed
-# straight at the links, GCC saw calls into its own file and re-ordered pacebot's late functions (#50, 4 moved).
-# c26rev7 FL-1: Auto's level wait and main.c's watchdog marks (heldslow's, by name) are wrapped too, and heldslow's
+# straight at the links, GCC saw calls into its own file and re-ordered pacebot's late functions (4 moved).
+# Auto's level wait and main.c's watchdog marks (heldslow's, by name) are wrapped too, and heldslow's
 # wrap of the frames' swap goes on to framelead's link (battletouch's define, below) before battletouch's: each shows
 # its reader a led slot's tick no later than now.
 if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
@@ -3871,8 +4027,9 @@ if(CTRPORT_EXITTRAIL)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_exittrail.c" APPEND PROPERTY COMPILE_OPTIONS "-Os;-fno-jump-tables")
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrExit_closeFilesLog,--wrap=threadJoin,--wrap=fsExit,--wrap=aptExit,--wrap=srvExit,--wrap=__appExit,--wrap=__libctru_exit,--wrap=CtrLinkFiles_enable,--wrap=CtrExit_flush,--wrap=CtrExitOnce_chain,--wrap=CtrLinkFiles_prepare,--wrap=CtrLab_crashTest)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_leavekeep.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_EXITTRAIL)
-    # usstop's provoke test (--ini usprovoke=1-12 or usprovoke.txt, UNDERTALE): source/ctr_audio_system.c's end.
-    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_audio_system.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_EXITTRAIL)
+    # usstop's provoke test (--ini usprovoke=1-13 or usprovoke.txt, UNDERTALE) and the paint/acknowledgement markers.
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_audio_system.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_argcrash.c"
+        APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_EXITTRAIL)
     if(CTRPORT_GAME STREQUAL "undertale")
         # usstop's provoke test: with usprovoke.txt, the run leaves after its bench (Azahar has no --exit-after).
         target_link_options(ctrport PRIVATE -Wl,--wrap=CtrLaunchArgs_sendFilesMB,--wrap=envDestroyHandles,--wrap=srvGetServiceHandleDirect)
@@ -3881,7 +4038,7 @@ endif()
 # leavekeep (source/z_leavekeep.c says why): the lab leaves and filesRecover end without libctru's heap unmap (and,
 # in exit trail builds only, --lab-crash can fire after NDSP starts: the CtrLab_crashTest wrap in the block above).
 # svcControlMemory, not __libctru_exit, is wrapped: a wrap's __real_ reference
-# from a change object pulls its libctru archive member earlier and moves libctru's text (svc.o is in the link already).
+# from a port object pulls its libctru archive member earlier and moves libctru's text (svc.o is in the link already).
 set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_leavekeep.c" APPEND PROPERTY COMPILE_OPTIONS "-Os;-fno-jump-tables")
 target_link_options(ctrport PRIVATE -Wl,--wrap=svcControlMemory)
 # labguard (source/z_labguard.c; UNDERTALE non-public builds only, CTRPORT_LABGUARD_ON above): ctr_lab.c's leave calls
@@ -3891,13 +4048,21 @@ target_link_options(ctrport PRIVATE -Wl,--wrap=svcControlMemory)
 if(CTRPORT_LABGUARD_ON)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_labguard.c"
         APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_LABGUARD)
+    # Admission snapshots are a lab-only settings file in the game-folder cache.
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_launch_args.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_gamedir.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_bootfast.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_settingsline.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_benchsettings.c" # a snapshot's battle_layout = 2 is not migrated
+        APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_ROW_SETTINGS)
     # homesave must pause the startup fallback before its queued-save drain.
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_sleepflush.c"
         APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_LABGUARD)
     # ctr_lab.c's leave steps go through z_labguard.c: these names are renamed for that one file (as datarefuse's
     # FSFILE_Write is, and before its first line, so its declarations are renamed with its calls). Its source is
     # unchanged and every function keeps its code shape; only call targets change. fallbackMain's wait becomes the
-    # steps' monitor; CtrSaveguard_exit and CtrSaveguard_labAppend are what R216's renames of CtrExitFiles_labExit and
+    # steps' monitor; CtrSaveguard_exit and CtrSaveguard_labAppend are what the renames of CtrExitFiles_labExit and
     # LabProto_append lead to; datarefuse's report writer leads to the report file's stamp.
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_lab.c" APPEND PROPERTY COMPILE_DEFINITIONS
         LightEvent_Signal=CtrLabguard_leaveSignal LightEvent_Wait=CtrLabguard_fallback
@@ -3907,12 +4072,19 @@ if(CTRPORT_LABGUARD_ON)
         CtrSaveguard_labAppend=CtrLabguard_append)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_labguard.c" APPEND PROPERTY COMPILE_OPTIONS
         "-Os;-fno-jump-tables;-fno-merge-constants")
+    # The essay keyboard's launch (z_argcrash.c's wrap) goes through labguard's applet gate (z_labguard.c part 3): one
+    # call target in that file; its source and every public build are unchanged.
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_argcrash.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        __real_aptLaunchLibraryApplet=CtrLabguard_launchApplet)
     # datarefuse's report writer (every UNDERTALE build's FSFILE_Write define for ctr_lab.c, above) stays the next link.
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_labguard.c" APPEND PROPERTY COMPILE_DEFINITIONS
         LG_FS_WRITE_NEXT=CtrDataRefuse_reportWrite)
+    # runnerhash: state_hash.c's runner-only state hash (statehash.txt's "runnerhash", az.py run
+    # --runner-hash) in these builds only; a public or builder build's state_hash.c preprocesses as before.
+    set_property(SOURCE "${ENGINE_DIR}/src/cli/state_hash.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_LABGUARD)
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrWatchdog_start,--wrap=CtrBootTrail_mark,--wrap=CtrLab_start)
     # labguard's own fault injection (--labguard-crash, --lab-crash stall-<step>) only with build.sh's "labcrash"
-    # (lead 11-11, devdiet): no row uses it, so the plain dev build leaves it out and CtrLab_crashTest binds as in
+    # option: no row uses it, so the plain dev build leaves it out and CtrLab_crashTest binds as in
     # release.
     if(CTRPORT_LABCRASH AND NOT CTRPORT_EXITTRAIL)
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_labguard.c" APPEND PROPERTY COMPILE_DEFINITIONS LG_CRASHTEST)
@@ -3921,6 +4093,12 @@ if(CTRPORT_LABGUARD_ON)
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_argcrash.c" APPEND PROPERTY COMPILE_DEFINITIONS
             CTRPORT_LABGUARD_ARGS)
     endif()
+endif()
+# Both games' lab builds share the exit transport. Startup labguard and its wrappers stay UNDERTALE-only.
+if(NOT CTRPORT_RELEASE_SOURCE_URL)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_exit_files.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_log.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_exit_midfile.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_exit_log.c"
+        APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_LAB_EXIT_LINK)
 endif()
 # utorder (source/z_utorder.c says why; UNDERTALE only): GameMaker 1.4's draw order at equal depth. Each instance's key
 # is taken where it is made and where its depth changes, and main.c's draw calls keep the list first (no full rebuild
@@ -3959,7 +4137,6 @@ if(CTRPORT_DR_OLD_CIA80_TILES)
         -Wl,--undefined=CtrTextures_roomThrashing,--undefined=CtrTextures_lendBudgetInRoom)
 endif()
 
-set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/analysis/flowervramg_palette_retry.py")
 # flowfull's exact New DR code acquisition probe; no renderer or VM instrumentation.
 option(CTRPORT_FLOWCODE "Move recognized chapter-5 bytecode to exact hidden-room preloads" OFF)
 set(CTRPORT_FLOWCODE_PLAN "" CACHE FILEPATH "Numeric exact-file FCD1 room code plan")
@@ -3987,11 +4164,11 @@ else()
     file(REMOVE "${CTRPORT_ROMFS_DIR}/roomplan/chapter5-flowcode.bin")
 endif()
 
-# Knight GPU-1 (change knightnew, round 21): the Knight's afterimage spill copies skip their unused native columns.
+# knightnew: the Knight's afterimage spill copies skip their unused native columns.
 # build.sh turns it on for DELTARUNE New by default ("knightnew-history=off" leaves it out); the switch is accepted but
-# empty in both UNDERTALE targets and DELTARUNE Old. Cache/preload experiments stay parked (drresid owns SD stalls).
+# empty in both UNDERTALE targets and DELTARUNE Old. It has no cache or preload part (drresid handles SD stalls).
 option(CTRPORT_KNIGHTNEW_HISTORY "Trim Knight history spill padding on New DR" OFF)
-# Knight GPU A (change knightgpu): with L-A on, a hot spilled surface that finds no VRAM gap of its size gets one by
+# knightgpu-compact: a hot spilled surface that finds no VRAM gap of its size gets one by
 # sliding a bank's surfaces together (ctr_renderer.c's and ctr_memory.c's ends). build.sh "knightgpu-compact=off" is
 # the control without it; "knightgpu-compact=force" the forced control (moves every few frames; tests only).
 option(CTRPORT_KNIGHTGPU_COMPACT "Compact VRAM for hot spilled surfaces on New DR" ON)
@@ -4004,8 +4181,8 @@ if(CTRPORT_KNIGHTNEW_HISTORY AND CTRPORT_GAME STREQUAL "deltarune" AND CTRPORT_T
     endforeach()
     target_link_options(ctrport PRIVATE
         -Wl,--wrap=CtrRenderer_beginFrame,--wrap=CtrRenderer_endFrame,--wrap=GX_TextureCopy)
-    # Knight GPU L-A (change knightgpu): while the application surface draws native, its texture's unused full-resolution
-    # memory holds hot spilled surfaces (ctr_renderer.c's end), through GPU-1's beginFrame wrapper. Exact pixels.
+    # Knight GPU: while the application surface draws native, its texture's unused full-resolution
+    # memory holds hot spilled surfaces (ctr_renderer.c's end), through the beginFrame wrapper. Exact pixels.
     option(CTRPORT_KNIGHTGPU_LEND "Lend the application surface's unused memory to spilled surfaces on New DR" ON)
     if(CTRPORT_KNIGHTGPU_LEND)
         foreach(part ctr_renderer z_knightnew_history)
@@ -4025,25 +4202,25 @@ if(CTRPORT_KNIGHTNEW_HISTORY AND CTRPORT_GAME STREQUAL "deltarune" AND CTRPORT_T
             endif()
         endif()
     endif()
-    # Knight GPU d2 (change knightgpu): tiled draws make no tile quads out of view, and held additive passes are made a
+    # Knight GPU: tiled draws make no tile quads out of view, and held additive passes are made a
     # texture tile at a time (ctr_renderer.c's end, through e5xDrawSpriteTiled). Exact pixels.
     option(CTRPORT_KNIGHTGPU_TILED "Cull tiled draws' tile quads and batch held additive passes by tile on New DR" ON)
     if(CTRPORT_KNIGHTGPU_TILED)
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY
             COMPILE_DEFINITIONS CTRPORT_KNIGHTGPU_TILED_ON)
     endif()
-    # Knight GPU SY (change knightgpu): tiles' copies in VRAM are given up for a surface only when that leaves a block
+    # Knight GPU SY: tiles' copies in VRAM are given up for a surface only when that leaves a block
     # it fits (ctr_renderer.c's end, through initVramTarget's call). Exact pixels.
     option(CTRPORT_KNIGHTGPU_SMARTYIELD "Give up tiles' VRAM copies for a surface only when that makes room on New DR" ON)
     if(CTRPORT_KNIGHTGPU_SMARTYIELD)
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY
             COMPILE_DEFINITIONS CTRPORT_KGSY_ON)
     endif()
-    # Knight GPU FC (change knightgpu): while the detail-keeping shrink's strip is neither made nor wanted (native drawing),
+    # Knight GPU FC: while the detail-keeping shrink's strip is neither made nor wanted (native drawing),
     # hot tiles get VRAM copies placed best fit, leaving the room's wanted size in one piece, instead of none while its
     # 1408 KB stays free (ctr_renderer.c's and ctr_memory.c's ends, through KnightGpu_beginFrame). Exact pixels. Needs
-    # the lending (L-A) and SY. TEST-ONLY branch knightgpu-fc75 (on stage75zk): ON here, for its console verdict;
-    # its late code fits the 0x54000 late text page that 75zk already has (freebytes 73ba6de03).
+    # the lending (L-A) and SY. ON here; its late code fits the 0x54000 late text page.
+    #
     option(CTRPORT_KNIGHTGPU_FRAGCOPY "Copy hot tiles into VRAM gaps a room cannot use on New DR" ON)
     if(CTRPORT_KNIGHTGPU_FRAGCOPY AND CTRPORT_KNIGHTGPU_LEND AND CTRPORT_KNIGHTGPU_SMARTYIELD)
         foreach(part ctr_renderer ctr_memory)
@@ -4072,9 +4249,9 @@ if(CTRPORT_KNIGHTNEW_HISTORY AND CTRPORT_GAME STREQUAL "deltarune" AND CTRPORT_T
     set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_knightnew_history.c" PROPERTIES
         COMPILE_OPTIONS "-Os;-fno-tree-switch-conversion;-fno-jump-tables")
 endif()
-# Knight GPU O9 (change knightgpu): blend and fog calls made while a batch is open are held, and drawn only when they
+# Knight GPU O9: blend and fog calls made while a batch is open are held, and drawn only when they
 # change something (ctr_renderer.c's end). The exports other files draw with are wrapped to settle them first. The
-# condition below is the one line that picks the builds (DELTARUNE New now; UNDERTALE once freebytes frees its bytes:
+# condition below is the one line that picks the builds (DELTARUNE New now; UNDERTALE once it has the bytes free:
 # widen it to (CTRPORT_GAME STREQUAL "undertale" OR (TILED and n3ds)); the pads already fit UNDERTALE New and Old).
 # New only, named here so a stray -DCTRPORT_KNIGHTGPU_TILED=ON cannot turn it on for Old. Never with the natsurf6 wide
 # experiment: its soft draws change filterOverride before the checked draw, and a held run that merges (blend and fog
@@ -4180,7 +4357,7 @@ if(CTRPORT_GAME STREQUAL "undertale")
 endif()
 
 # hitcheck: all UT box readers select PC bounds. Install inside the
-# colexact/RNG assembly chain, so their pool and retained-slot passes still run.
+# colexact/RNG assembly chain.
 if(CTRPORT_GAME STREQUAL "undertale")
     target_sources(ctrport PRIVATE "${ENGINE_DIR}/src/z_hitcheck.c")
     set_source_files_properties("${ENGINE_DIR}/src/z_hitcheck.c" PROPERTIES
@@ -4194,8 +4371,6 @@ if(CTRPORT_GAME STREQUAL "undertale")
             APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_HITCHECK_ROUTED)
         set_property(SOURCE "${ENGINE_DIR}/src/runner.c" "${ENGINE_DIR}/src/vm_builtins.c" "${ENGINE_DIR}/src/spatial_grid.c"
             APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/hitcheck_compile.py")
-        set_property(SOURCE "${ENGINE_DIR}/src/collision_gm14.c" "${ENGINE_DIR}/src/z_utflames.c" "${ENGINE_DIR}/src/colline_gm14.c" APPEND PROPERTY OBJECT_DEPENDS
-            "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/hitcheck_compile.py")
     endif()
 endif()
 
@@ -4208,15 +4383,6 @@ if(CTRPORT_GAME STREQUAL "undertale")
     target_sources(ctrport PRIVATE "${ENGINE_DIR}/src/z_colexact.c")
     set_source_files_properties("${ENGINE_DIR}/src/z_colexact.c" PROPERTIES
         COMPILE_OPTIONS "-Os;-fno-merge-constants;-fno-tree-switch-conversion;-fno-jump-tables")
-    # Option A (2026-10-29): restore the two complete string groups, keeping
-    # labels and every code chunk. The adapter rejects any unexpected pool.
-    if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT CTRPORT_PROFILE AND NOT CTRPORT_HEAP_PROFILE AND NOT CTRPORT_FREEWINS)
-        get_target_property(colexact_delegate ctrport C_COMPILER_LAUNCHER)
-        set_property(TARGET ctrport PROPERTY C_COMPILER_LAUNCHER
-            "${CTRPORT_PYTHON_EXECUTABLE};-X;utf8;-I;${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/colexact_compile.py;${colexact_delegate};--colexact-compiler")
-        set_property(SOURCE "${ENGINE_DIR}/src/vm_builtins.c" APPEND PROPERTY OBJECT_DEPENDS
-            "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/colexact_compile.py")
-    endif()
 endif()
 
 # utbugs4: replace center before VM_create caches it, set Runner position hooks before room creation events.
@@ -4228,8 +4394,8 @@ if(CTRPORT_GAME STREQUAL "undertale")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_utold_contblack.c" APPEND PROPERTY
         COMPILE_DEFINITIONS __real_Btnprompt_registerAll=CtrUtWindow_register)
     # The room change reaches the real function from ctr_loadaudio_mix.inc (CtrLoadmix_handleRoomChange, included by
-    # ctr_audio_system.c) since loadaudio 76dd8ab09; on z_freebies.c this define was dead and the window hooks never
-    # installed (UT-036 regression, zq47). tools/analysis/test_utwindow_chain.py checks the chain from the caller.
+    # ctr_audio_system.c); on z_freebies.c this define would be dead and the window hooks never
+    # installed. tools/analysis/test_utwindow_chain.py checks the chain from the caller.
     # utfade (source/z_utfade.c) sits in front: a door's room change shows black while the room loads. The chain is
     # CtrLoadmix_handleRoomChange -> CtrUtfade_pendingRoom -> CtrGameover_pendingRoom -> CtrListfree_pendingRoom
     # -> CtrUtWindow_pendingRoom -> the real function; each unit's __real_ call names the next link. No new link wraps.
@@ -4249,26 +4415,11 @@ if(CTRPORT_GAME STREQUAL "undertale")
     endif()
 endif()
 
-# fpsbox: retain the two shrinking original glyph/paint slots exactly; all
-# additions are tail inputs. The adapter only inserts unreachable zero bytes.
-get_target_property(fpsbox_delegate ctrport C_COMPILER_LAUNCHER)
 if(CTRPORT_GAME STREQUAL "deltarune")
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrArgbind_unloadGame)
 endif()
-set_property(TARGET ctrport PROPERTY C_COMPILER_LAUNCHER
-    "${CTRPORT_PYTHON_EXECUTABLE};-X;utf8;-I;${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/fpsbox_compile.py;${fpsbox_delegate};--fpsbox-compiler")
-set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_argui.c" APPEND PROPERTY OBJECT_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/fpsbox_compile.py")
-
-# labcut: one lab-only join wrapper, with the two cold exit bodies retained in
-# their stage75w slots. Keep its late input last after player-facing units.
+# labcut: one lab-only join wrapper. Keep its late input last after player-facing units.
 target_link_options(ctrport PRIVATE -Wl,--wrap=CtrExit_closeLog)
-get_target_property(labcut_delegate ctrport C_COMPILER_LAUNCHER)
-set_property(TARGET ctrport PROPERTY C_COMPILER_LAUNCHER
-    "${CTRPORT_PYTHON_EXECUTABLE};-X;utf8;-I;${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/labcut_compile.py;${labcut_delegate};--labcut-compiler")
-set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_exit_log.c"
-    "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_exit_midfile.c" APPEND PROPERTY OBJECT_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/labcut_compile.py")
 # depthmove (DELTARUNE only): runner.c keeps automatic layers' element lists as deques (z_depthmove.c). The other
 # objects' layer lookups are wrapped so that a list they grow with arrput always has a spare slot; runner.c's own
 # calls are direct.
@@ -4284,7 +4435,7 @@ if(CTRPORT_KNSURF AND CTRPORT_GAME STREQUAL "deltarune" AND CTRPORT_TARGET STREQ
         COMPILE_DEFINITIONS CTRPORT_KNSURF)
 endif()
 
-# sharebuf (change titancpu): surfaces made by the objects the builder lists (romfs:/roomplan/sharebuf.dtp,
+# sharebuf: surfaces made by the objects the builder lists (romfs:/roomplan/sharebuf.dtp,
 # tools/roomplan/build_sharebuf.py) share one buffer. ctr_renderer_sharebuf.inc is compiled in the vine helper pass
 # only (the original pass, and so the file's own code, never sees it); vine_old_observer_compile.py routes the calls
 # to it in the assembly, and its sections are linked last. Off (build.sh sharebuf=off) compiles none of it;
@@ -4318,15 +4469,6 @@ if(CTRPORT_SHAREBUF AND CTRPORT_GAME STREQUAL "deltarune" AND CTRPORT_TARGET STR
     endif()
 endif()
 
-# redpix: preserve the original packing callback's section position after its cold call is retargeted.
-if(CTRPORT_GAME STREQUAL "undertale" AND CMAKE_BUILD_TYPE STREQUAL "Release")
-    get_target_property(redpix_delegate ctrport C_COMPILER_LAUNCHER)
-    set_property(TARGET ctrport PROPERTY C_COMPILER_LAUNCHER
-        "${CTRPORT_PYTHON_EXECUTABLE};-X;utf8;-I;${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/redpix_compile.py;${redpix_delegate};--redpix-compiler")
-    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_texture_pack.c" APPEND PROPERTY OBJECT_DEPENDS
-        "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/redpix_compile.py")
-endif()
-
 # dlghold: retain genuine dialogue gaps, but end replay on the first menu frame.
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_dlghold.c" PROPERTIES COMPILE_OPTIONS "-Os;-fno-merge-constants")
 if(CTRPORT_GAME STREQUAL "undertale")
@@ -4334,7 +4476,7 @@ if(CTRPORT_GAME STREQUAL "undertale")
         -Wl,--undefined=__wrap_CtrDialogue_holdAllowed)
 else()
     # DELTARUNE New: Crisp art's ARM entry is fpsbox's retained one (ctr_fpsbox.c, CtrFpsbox_crispVeneer, which
-    # z_crispart.c names); dlghold adds none of its own (75zo, one shared entry).
+    # z_crispart.c names); dlghold adds none of its own (one shared entry).
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrDialogue_init)
 endif()
 
@@ -4355,26 +4497,26 @@ if(CTRPORT_GAME STREQUAL "deltarune" AND CTRPORT_TARGET STREQUAL "n3ds")
     endif()
 endif()
 
-# GPU kick (change pacer, 2026-10-31; cheaplevers' guard20 kick, ef31f2fbd): while a DELTARUNE New frame still
+# GPU kick: while a DELTARUNE New frame still
 # records, an existing split hands the GPU the commands recorded so far (ctr_gpu_kick.inc, included at the end of
 # ctr_gpu_queue.c). build.sh's gpukick words; default ON in DELTARUNE New in multi mode with the rev3 gate, and
-# "gpukick=off" is the control: then no object or link command changes. Policy E: the flags and hooks never reach
+# "gpukick=off" is the control: then no object or link command changes. The flags and hooks never reach
 # UNDERTALE or DELTARUNE Old. The launcher compiles each ordinary body without the kick and
 # appends only the kick's late sections; z_knightnew_history.c's wrappers and benchfix's draw wait keep their bodies,
 # with only their downstream calls routed (tools/analysis/cheaplevers_kick_compile.py). Mode: single (one prefix per
 # recording, history guard), multi (a prefix at each later split once the last is off the GPU, series-time guard) or
 # multi-force (every recording; Azahar identity diagnostic only, never a console or release package).
-# Rev2 (lead 2026-11-01): no prefix in a frame that loads or sync-copies textures, or right after one that loaded
+# Rev2: no prefix in a frame that loads or sync-copies textures, or right after one that loaded
 # (C3D_SyncTextureCopy is wrapped to count them), and a per-frame kick trace for slow frames in the log.
-# Rev3 (lead 2026-11-02, Knight kfinal lever 1): multi kicks only after 3 frames in a row whose main + GPU passed the
+# Rev3: multi kicks only after 3 frames in a row whose main + GPU passed the
 # slot while each fit it (ctr_gpu_kick.inc's gate), and logs each turn of the gate.
-# KM rev 5 (change pacer, c26rev R123/R131; 75zq append-only port): a bounded chain of 8 KB ranges, the gate on the
+# KM rev 5 (append-only): a bounded chain of 8 KB ranges, the gate on the
 # late-serial shape, no frame-end self-joins (ctr_gpu_kick5.inc). The launcher's first helper pass still builds rev 4.1
 # (ctr_gpu_kick.inc) in place, its exports branching to rev 5, whose code, constants and state are appended in their
 # own late sections (.pacer_km5_late), so no existing address moves. Multi only (the single prefix is gone).
 option(CTRPORT_GPU_KICK "Submit flushed command prefixes while recording (DR New)" ON)
 set(CTRPORT_GPU_KICK_MODE "multi" CACHE STRING "GPU kick mode: multi or multi-force (identity diagnostic)")
-# R123's compact per-frame trace (KT lines between bench windows, a 1024-record ring): OFF for release (R131 F3);
+# Compact per-frame trace (KT lines between bench windows, a 1024-record ring): OFF for release;
 # console row builds turn it on (build.sh gpukick-trace).
 option(CTRPORT_GPU_KICK_TRACE "GPU kick per-frame trace between bench windows (KM rev 5; row builds only)" OFF)
 if(CTRPORT_GAME STREQUAL "deltarune" AND CTRPORT_TARGET STREQUAL "n3ds" AND CTRPORT_GPU_KICK)
@@ -4451,17 +4593,22 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/pinwheel.cmake")
 # dlgtop: UT loading only; DR compile and link paths are untouched.
 if(CTRPORT_GAME STREQUAL "undertale")
 # loadgame: choose the console screen before its first print; retain main's calls.
-target_link_options(ctrport PRIVATE -Wl,--wrap=consoleInit)
+target_link_options(ctrport PRIVATE -Wl,--wrap=consoleInit,--wrap=gfxFlushBuffers)
+set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_benchmark.c"
+    APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_BENCH_STATUS_FLUSH)
+target_link_options(ctrport PRIVATE -Wl,--wrap=gfxSetScreenFormat)
+# Keep the console control-character dispatch in its late code section. GCC's
+# jump table otherwise adds 14 bytes to ordinary rodata before the AOT tables.
+set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_rgb8_console.c"
+    APPEND PROPERTY COMPILE_OPTIONS -fno-jump-tables)
 
-# Retain the frozen loader's cold function order and shortened body extents.
+# The loading screen's two swap calls go to the startup cover (loadgame_compile.py).
 get_target_property(loadgame_delegate ctrport C_COMPILER_LAUNCHER)
 set_property(TARGET ctrport PROPERTY C_COMPILER_LAUNCHER
     "${CTRPORT_PYTHON_EXECUTABLE};-X;utf8;-I;${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/loadgame_compile.py;${loadgame_delegate};--loadgame-compiler")
 set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_loadscreen.c"
-    "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c"
     APPEND PROPERTY OBJECT_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/loadgame_compile.py"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/loadgame-order.json")
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/loadgame_compile.py")
 endif()
 
 # drawbatch: seam copies are for the Old models (a burst of draws there holds a frame; the New 3DS has the time).
@@ -4477,11 +4624,11 @@ set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_seamcopy.c" PR
 # verdict and display caps chains, source/ctr_wrap_chain.h). Late code only; its strings are named late constants.
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_thinrule.c" PROPERTIES COMPILE_OPTIONS
     "-Os;-fno-builtin-printf;-fno-builtin-puts;-fno-builtin-putchar;-fno-builtin-fprintf;-fno-builtin-fputs;-fno-tree-switch-conversion;-fno-jump-tables")
-# numcache (change loadclass, both games): a thread's number-cache walk takes newlib's real list count, and the
+# numcache (both games): a thread's number-cache walk takes newlib's real list count, and the
 # UNDERTALE Old 3DS audio arena's calloc zeroes its whole block (source/z_numcache.c). Late code only; no strings.
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_numcache.c" PROPERTIES COMPILE_OPTIONS
     "-Os;-fno-builtin-printf;-fno-builtin-puts;-fno-builtin-putchar;-fno-builtin-fprintf;-fno-builtin-fputs;-fno-tree-switch-conversion;-fno-jump-tables")
-# dwkeep (change loadclass 10, UNDERTALE only): data.win's later opens to read are sub-files of one kept handle, so
+# dwkeep (UNDERTALE only): data.win's later opens to read are sub-files of one kept handle, so
 # they skip the game folder's lookup (source/z_dwkeep.c; a link of CtrOpenFiles_track's chain, ctr_wrap_chain.h).
 # Late code only; its strings are named constants in its late text.
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_dwkeep.c" PROPERTIES COMPILE_OPTIONS
@@ -4491,8 +4638,7 @@ set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_dwkeep.c" PROP
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_thinart.c" PROPERTIES
     COMPILE_OPTIONS "-Os;-fno-builtin-printf;-fno-builtin-puts;-fno-builtin-putchar;-fno-builtin-fprintf;-fno-builtin-fputs;-fno-tree-switch-conversion;-fno-jump-tables")
 
-# RNG entry redirects run after the existing canonical-pool pass. Ordinary
-# compiler input and graph stay identical to the frozen release bodies.
+# UNDERTALE RNG and GM 1.4 rounding redirects run after the canonical-pool pass.
 if(CTRPORT_GAME STREQUAL "undertale")
     get_target_property(rngexact_delegate ctrport C_COMPILER_LAUNCHER)
     set_property(TARGET ctrport PROPERTY C_COMPILER_LAUNCHER
@@ -4506,8 +4652,6 @@ endif()
 if(CTRPORT_GAME STREQUAL "undertale")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_file_system.c" APPEND PROPERTY
         COMPILE_DEFINITIONS "opendir=CtrSaveaudit_scanOpen;readdir=CtrSaveaudit_scanNext;CtrSafeSave_recover=CtrSaveaudit_scanRecover")
-    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_saveaudit.c" PROPERTIES
-        COMPILE_OPTIONS "-Os;-fno-merge-constants")
 endif()
 
 # R333: test-only fatal UI injection, isolated from the player's saves directory.
@@ -4530,19 +4674,18 @@ if(CTRPORT_GAME STREQUAL "undertale")
         COMPILE_OPTIONS "-Os;-fno-merge-constants")
 endif()
 
-# audpar: restore the two original position jump-table chunks after the paused
-# query changes GCC's emission order. The linked-image proof remains strict.
+# audpar: append the audio object's Sans music and sound duplicate bodies and route their calls.
 if(CTRPORT_GAME STREQUAL "undertale" AND CMAKE_BUILD_TYPE STREQUAL "Release")
     get_target_property(audpar_delegate ctrport C_COMPILER_LAUNCHER)
     set_property(TARGET ctrport PROPERTY C_COMPILER_LAUNCHER
         "${CTRPORT_PYTHON_EXECUTABLE};-X;utf8;-I;${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/audpar_compile.py;${audpar_delegate};--audpar-compiler")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_audio_system.c" APPEND PROPERTY OBJECT_DEPENDS
-        "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/audpar_compile.py")
-    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_roomload.c" APPEND PROPERTY OBJECT_DEPENDS
-        "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/audpar_compile.py")
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/audpar_compile.py;${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/sfxlate_object.py")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_audio_system.c" APPEND PROPERTY
+        COMPILE_DEFINITIONS "CTRPORT_SANS_MUSIC_FROZEN")
 endif()
 
-# upd1 SCOURW6-001: remember the menu-open snapshot and submit pending edits at
+# Remember the menu-open snapshot and submit pending edits at
 # the existing post-loop call, before teardown. Only call targets change in main.
 if(CTRPORT_GAME STREQUAL "undertale")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c" APPEND PROPERTY
@@ -4555,18 +4698,17 @@ if(CTRPORT_GAME STREQUAL "undertale")
         COMPILE_OPTIONS "-Os;-fno-merge-constants")
 endif()
 
-# battlesplit (change battlesplit, UNDERTALE): the split battle layout. All its code, constants and state are late
+# battlesplit (UNDERTALE): the split battle layout. All its code, constants and state are late
 # (late_reserve.ld). It takes main.c's Runner_drawViews call, except in the test builds that take it themselves (the
 # counter probe and the half census). The half census never splits; the counter probe passes the call on to it.
 if(CTRPORT_GAME STREQUAL "undertale")
     set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c"
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplitbsr.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_bsgroup.c"
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_bsmex.c" PROPERTIES
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplitbsr.c" PROPERTIES
         COMPILE_OPTIONS "-Os;-fno-merge-constants;-fno-tree-switch-conversion;-fno-jump-tables")
     if(NOT CTRPORT_ASG_PROBE AND NOT CTRPORT_HALF_CENSUS)
         target_link_options(ctrport PRIVATE -Wl,--wrap=Runner_drawViews)
     elseif(NOT CTRPORT_HALF_CENSUS)
-        # asgsmart (c26rev6 ASGS1-1): the counter probe's draw wrapper calls the split's by the name it has here, so a
+        # asgsmart: the counter probe's draw wrapper calls the split's by the name it has here, so a
         # probe run with battle_layout=1 splits and its counts are the Split's (the probe's step wrapper does the same
         # with inputlate's, above).
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c" APPEND PROPERTY COMPILE_DEFINITIONS
@@ -4578,14 +4720,46 @@ if(CTRPORT_GAME STREQUAL "undertale")
     # wrappers where runner.c makes the calls, UTK_PLAIN_RUNS).
     target_link_options(ctrport PRIVATE
         -Wl,--wrap=CtrUtk_plainAt,--wrap=CtrUtk_plainBatch,--wrap=CtrUtk_turnedKept,--wrap=CtrUtk_turnedFast)
+    # firebreak (fine runs, UNDERTALE Old): runner.c's arm and its question after the armed draw come to
+    # ctr_renderer.c's end first, and the split's run wrappers call ctr_fbrtall.c's functions as their real ones
+    # (which call ctr_renderer.c's, except for a draw bstall's strip could keep), so a fine run's later draws are
+    # routed as a plain run's.
+    # L2: the split's two plain run wrappers are renamed CtrBsRun_*, and ctr_fbrtall.c's run entries take the wraps'
+    # names in front of them (a tall frame's moved fine run draws in the run).
+    if(CTRPORT_TARGET STREQUAL "o3ds")
+        target_link_options(ctrport PRIVATE -Wl,--wrap=CtrUtk_armPlain,--wrap=CtrUtk_plainReady)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c" APPEND PROPERTY COMPILE_DEFINITIONS
+                     "__real_CtrUtk_plainAt=CtrFbrTall_plainAt" "__real_CtrUtk_plainBatch=CtrFbrTall_plainBatch"
+                     "CtrUtk_bsRunDraw11f=CtrFbr_runDraw"
+                     "__wrap_CtrUtk_plainAt=CtrBsRun_plainAt" "__wrap_CtrUtk_plainBatch=CtrBsRun_plainBatch")
+        # firebreak, the part run: the border script's calls (its AOT wrapper's and SansSpawn_borderFirst's) come to
+        # ctr_renderer.c's end first, which puts its part draw in the table that script's draw_sprite_part calls last.
+        target_link_options(ctrport PRIVATE -Wl,--wrap=UtFlames_borderDraw)
+        # lever1 (a release may build it; build.sh
+        # gives it to the draw path's UNDERTALE Old lab builds by default): turned fine runs and the stars, armed unless a
+        # fastrow line lacks bit 1048576 (diag/ctr_lever1.inc and ctr_lever1_stars.inc at ctr_renderer.c's end; for the
+        # bit, the --ini chain's battlesplit link and, for settings.ini's line, z_battlesplit.c's calls of the draw
+        # path's key reader are wrapped). z_battlesplit.c takes the word for the composer's answer the lever asks
+        # (CtrM0b_lever1Answers, at diag/ctr_m0b_fast.inc's end) and the stars' copies driver (ctr_m0b.inc).
+        option(CTRPORT_LEVER1 "Turned fine runs and stars in the UNDERTALE Old draw path; default in lab builds" OFF)
+        if(CTRPORT_LEVER1)
+            if(NOT CTRPORT_GAME STREQUAL "undertale" OR NOT CTRPORT_M0B OR NOT CTRPORT_DRAWPATH)
+                message(FATAL_ERROR "CTRPORT_LEVER1 is an UNDERTALE Old word with m0b and drawpath")
+            endif()
+            set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c"
+                         APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_LEVER1)
+            # A release (CTRPORT_RELEASE_SOURCE_URL) links the wraps but reads no lab key: lever1's fastrow arm is
+            # compiled out (diag/ctr_lever1.inc, CTRPORT_LEVER1_RELEASE), and the adapter says the line.
+            if(CTRPORT_RELEASE_SOURCE_URL)
+                set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY COMPILE_DEFINITIONS
+                             CTRPORT_LEVER1_RELEASE)
+            endif()
+            target_link_options(ctrport PRIVATE -Wl,--wrap=CtrArgui_chainOverrideBattlesplit,--wrap=CtrDrawpath_ini)
+        endif()
+    endif()
     # battlesplit17: every layer switch from z_battlesplit.c passes its band clip first (the wrapper is in that file,
     # battlesplit's AAC tenant; CtrRenderer_bsLayer itself stays where it is).
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrRenderer_bsLayer)
-    # arenaclr (asgsmart, 11-14): the layer's clear puts z_battlesplit.c's clear twin in the split's table (the
-    # wrapper is in that file's .text_arenaclr; CtrRenderer_bsClearLayer stays where it is).
-    target_link_options(ctrport PRIVATE -Wl,--wrap=CtrRenderer_bsClearLayer)
-    # battlesplit22 (ctr_renderer.c's end): the Split's top margin drawn before the present, and 14c/14f's strip noted.
-    target_link_options(ctrport PRIVATE -Wl,--wrap=CtrRenderer_bsPresent5,--wrap=CtrRenderer_bsStripCopy14)
     # bsplace (build.sh "bsplace", tests only, never Release): L switches preset A's placement between (b) and (c).
     option(CTRPORT_BS_PLACESWITCH "Test only: L switches the split battle's box placement between (b) and (c)" OFF)
     if(CTRPORT_BS_PLACESWITCH)
@@ -4594,11 +4768,11 @@ if(CTRPORT_GAME STREQUAL "undertale")
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY COMPILE_DEFINITIONS
             CTRPORT_BS_PLACESWITCH)
     elseif(CTRPORT_LABGUARD_ON)
-        # devsplit (lead 11-11 08:4x, maintainer: "3ds mode on by default for our testing" until it is reliable): every dev
+        # devsplit (3DS mode on by default in dev builds): every dev
         # build (UNDERTALE, no release source URL) defaults battle_layout to Split when the menu, --ini and settings.ini
         # leave it unset. Nothing else differs from release's Split: per-fight seams (bsSeamB), the same present, no L
-        # switch and no seam-crossing log (those stay bsplace's). Release builds never get the define. Parked: back to
-        # release's Original default when maintainer says the 3DS mode is reliable (owner: lead).
+        # switch and no seam-crossing log (those stay bsplace's). Release builds never get the define and keep the
+        # Original default.
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c" APPEND PROPERTY COMPILE_DEFINITIONS
             CTRPORT_BS_DEVSPLIT)
     endif()
@@ -4645,7 +4819,7 @@ if(CTRPORT_GAME STREQUAL "undertale")
         COMPILE_OPTIONS "-Os;-fno-merge-constants;-fno-tree-switch-conversion;-fno-jump-tables")
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrDialogue_init,--wrap=CtrDialogue_allowed)
     # Its settings link after keep-lit's (the same call in z_keeplit.c, another target): a popup open when dialogue
-    # leaves the bottom screen is closed there (review c26rev3).
+    # leaves the bottom screen is closed there.
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_keeplit.c" APPEND PROPERTY COMPILE_DEFINITIONS
         "CtrRenderer_chainDisplayInputlate=CtrPopbot_setDisplay")
 endif()
@@ -4662,18 +4836,14 @@ endif()
 # battletouch (UNDERTALE): the stylus in battles (source/z_battletouch.c, all late; DELTARUNE compiles it empty). Only
 # call targets change: inputlate's CtrInput_take and Runner_step link (ctr_wrap_chain.h), and screens' calls to
 # benchfidLoad, benchfidOverride and CtrDisplay_save (the battle_touch setting). Its options are two rows on the main
-# page (tools/buildcache/builderx_compile.py routes optmenu's main-page keys and draw there); the Controls page is as
-# before, so the first slot's Battles row and page code is not wrapped in, and its __real_ calls name the originals
-# (--defsym: no code; codediet B put that code in .text.battletouch_unused, which gc-sections drops, and its bytes
-# are a hole). CTRPORT_TOUCH_TEST (build.sh
-# "touchtest"; test builds only): touchscript.txt in the game folder drives the pen, and each stylus frame is logged.
+# page (tools/buildcache/builderx_compile.py routes optmenu's main-page keys and draw there).
+# CTRPORT_TOUCH_TEST (build.sh "touchtest"; test builds only): touchscript.txt in the game folder drives the pen,
+# and each stylus frame is logged.
 if(CTRPORT_GAME STREQUAL "undertale")
     set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_battletouch.c" PROPERTIES
         COMPILE_OPTIONS "-Os;-fno-merge-constants;-fno-tree-switch-conversion;-fno-jump-tables")
     target_link_options(ctrport PRIVATE
-        -Wl,--wrap=CtrInput_take,--wrap=benchfidLoad,--wrap=benchfidOverride,--wrap=CtrDisplay_save
-        -Wl,--defsym=__real_CtrCtrlui_main=CtrCtrlui_main,--defsym=__real_CtrCtrlui_update=CtrCtrlui_update
-        -Wl,--defsym=__real_CtrCtrlui_holdMoves=CtrCtrlui_holdMoves)
+        -Wl,--wrap=CtrInput_take,--wrap=benchfidLoad,--wrap=benchfidOverride,--wrap=CtrDisplay_save)
     # The first-battle hint (split: painted on the top screen's finished frames before their flip): heldslow's wrap of
     # the frames' swap continues (Old) to framelead's (by its link name, bound to CtrFramelead_pacerSwap above), then to
     # Battletouch_pacerSwap, which calls the real swap; on New straight to Battletouch_pacerSwap. A call target only.
@@ -4684,10 +4854,14 @@ if(CTRPORT_GAME STREQUAL "undertale")
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_frame_pacer.c" APPEND PROPERTY COMPILE_DEFINITIONS
             "__real_CtrScreens_pacerSwap=Battletouch_pacerSwap")
     endif()
+    # metfire: the Mettaton prompt's idle paint counts the consoles' uses (z_battletouch.c, btMfConsoleUsed):
+    # every CtrLog_endConsole call from another object, and the log writer's flush of a page it printed on, reach it
+    # first. Call targets only.
+    target_link_options(ctrport PRIVATE -Wl,--wrap=CtrLog_endConsole,--wrap=CtrRgb8_flushPrinted)
 endif()
 option(CTRPORT_TOUCH_TEST "Test only: touchscript.txt drives the stylus in battles, and stylus frames are logged" OFF)
 # A touch-test build is a dev build: its late code fits only with the UNDERTALE Old dev page, which a release source
-# URL turns off (c26rev7, integrate21 N7). Refuse the combination instead of linking a touch test without that page.
+# URL turns off. Refuse the combination instead of linking a touch test without that page.
 if(CTRPORT_TOUCH_TEST AND CTRPORT_RELEASE_SOURCE_URL)
     message(FATAL_ERROR "CTRPORT_TOUCH_TEST is a test build and never a release (no CTRPORT_RELEASE_SOURCE_URL)")
 endif()
@@ -4696,9 +4870,9 @@ if(CTRPORT_TOUCH_TEST)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battletouch.c" "${ENGINE_DIR}/src/runner.c" APPEND PROPERTY
                  COMPILE_DEFINITIONS CTRPORT_TOUCH_TEST)
 endif()
-# The pen log (lead 11-08): test builds keep every stylus sample in a ring and write it as one [pen] line a while after
+# The pen log: test builds keep every stylus sample in a ring and write it as one [pen] line a while after
 # the pen lifts, so a player's log has the console's samples. Never in a public build (CTRPORT_RELEASE_SOURCE_URL).
-# The same switch gives battlesplit's pick log its bottom-screen sampler (z_battlesplit.c, c26rev5's F2 on P6).
+# The same switch gives battlesplit's pick log its bottom-screen sampler (z_battlesplit.c).
 if(CTRPORT_GAME STREQUAL "undertale" AND NOT CTRPORT_RELEASE_SOURCE_URL)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battletouch.c"
                  "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c"
@@ -4710,21 +4884,81 @@ if(CTRPORT_GAME STREQUAL "undertale" AND NOT CTRPORT_RELEASE_SOURCE_URL)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_benchmark.c"
                  APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_BENCH_STATUS_ROWS=1)
 endif()
-# benchglobal (lead 11-14): the bench's global.X reaches the name's global VARI entry, as PUSHGLB does, not the first
+# Peak-frame provenance is for UNDERTALE lab sweep logs, never published builds.
+if(CTRPORT_GAME STREQUAL "undertale" AND NOT CTRPORT_RELEASE_SOURCE_URL AND NOT CTRPORT_PUBLISH)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_benchmark.c"
+                 APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_SWEEP_PEAK_FRAME)
+endif()
+# Lab coverage sweeps create their screenshot folder at setup, before the first measured Step.
+if(NOT CTRPORT_RELEASE_SOURCE_URL)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_benchmark.c"
+                 APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_SWEEP_SETUP_MKDIR)
+endif()
+# benchglobal: the bench's global.X reaches the name's global VARI entry, as PUSHGLB does, not the first
 # entry of that name (UNDERTALE's mercy: a monster's first, then the global). ctr_benchmark.c empties its id cache each
 # time a data file is loaded. Release objects unchanged.
 if(CTRPORT_GAME STREQUAL "undertale" AND NOT CTRPORT_RELEASE_SOURCE_URL)
     set_property(SOURCE "${ENGINE_DIR}/src/bench_script.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_benchmark.c"
                  APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_BENCH_GLOBAL_VARI)
 endif()
-# battletouch #51 (lead 11-15): the tap hold's "pace: tap hold bottom" line (ctr_renderer.c), touch-test builds
-# only (u2 r2): its code and string sit in the production btswitch AAC input, so a plain dev build must link that
+# benchhid: a scene script's keys also take buttons and TOUCH@x,y, given to the console's own
+# input reads (diag/ctr_bench_hid.c says how; engine/src/bench_script.h has the syntax). The benchglobal gate: UNDERTALE
+# builds without a release source URL, so no release compiles or links any of it. Builds that would clash leave it
+# out, and their scripts refuse the words as bad keys: playtest and fightgal (the tour's and greenswipe's pens,
+# hidTouchRead), dimlightdiag (main.c's CtrBench_running). Every link sits beneath the existing wraps: inputlate's
+# hidKeysHeld, optmenu's hidKeysUp (and in shots builds ctr_screens.c's hidScanInput) and
+# touchquiz's CtrInput_take continue here; only call targets change. main.c's one lab-only line lets the script's SELECT
+# open Options; the script's VK keys (bench_script.c) and inputlate's game-key delivery meet in one key state there. The
+# lab probe on these reads (audiocap's menusound) is called from the adapter, with no wraps of its own.
+if(CTRPORT_GAME STREQUAL "undertale" AND NOT CTRPORT_RELEASE_SOURCE_URL AND NOT CTRPORT_PLAY_TEST AND NOT CTRPORT_FIGHTGAL
+   AND NOT CTRPORT_DIMLIGHT_DIAG)
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_bench_hid.c")
+    set_property(SOURCE "${ENGINE_DIR}/src/bench_script.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_inputlate.c"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_BENCH_HID)
+    set_property(SOURCE "${ENGINE_DIR}/src/bench_script.c" APPEND PROPERTY COMPILE_DEFINITIONS
+                 "RunnerKeyboard_onKeyDown=CtrBenchHid_vkKeyDown" "RunnerKeyboard_onKeyUp=CtrBenchHid_vkKeyUp")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_inputlate.c" APPEND PROPERTY COMPILE_DEFINITIONS
+                 "__real_hidKeysHeld=CtrBenchHid_keysHeld"
+                 "RunnerKeyboard_onKeyDown=CtrBenchHid_padKeyDown" "RunnerKeyboard_onKeyUp=CtrBenchHid_padKeyUp")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_optmenu.c" APPEND PROPERTY COMPILE_DEFINITIONS
+                 "__real_hidKeysUp=CtrBenchHid_keysUp")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_touchquiz.c" APPEND PROPERTY COMPILE_DEFINITIONS
+                 "__real_CtrInput_take=CtrBenchHid_take")
+    target_link_options(ctrport PRIVATE -Wl,--wrap=hidTouchRead,--wrap=hidKeysDown)
+    if(CTRPORT_PLAYER_SHOTS)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_screens.c" APPEND PROPERTY COMPILE_DEFINITIONS
+                     "__real_hidScanInput=CtrBenchHid_scanInput")
+    else()
+        target_link_options(ctrport PRIVATE -Wl,--wrap=hidScanInput)
+    endif()
+    if(CTRPORT_AUDIO_CAPTURE)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_bench_hid.c"
+                     "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_audio_capture.c" APPEND PROPERTY COMPILE_DEFINITIONS
+                     BENCHHID_AUDIO_CAPTURE)
+    endif()
+elseif(CTRPORT_AUDIO_CAPTURE AND DEFINED ENV{CTRPORT_MENUSOUND_PROBE})
+    message(FATAL_ERROR "audiocap's menusound probe reads the HID through diag/ctr_bench_hid.c: "
+        "UNDERTALE, no release source URL, playtest, fightgal or dimlightdiag")
+endif()
+# benchfps: a scene script's "fps on" shows the FPS counter during that scene (bench_script.h).
+# UNDERTALE builds without a release source URL, so no release compiles or links any of it; dimlightdiag points
+# ctr_argui.c's bench checks at its own probe, so it leaves this out. ctr_argui.c's three CtrBench_running calls (its
+# paint, the prepared page and the carried counter) call ctr_benchmark.c's CtrBench_hidesOverlays instead, which hides
+# them as before unless the running script said "fps on": only the call target changes.
+if(CTRPORT_GAME STREQUAL "undertale" AND NOT CTRPORT_RELEASE_SOURCE_URL AND NOT CTRPORT_DIMLIGHT_DIAG)
+    set_property(SOURCE "${ENGINE_DIR}/src/bench_script.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_benchmark.c"
+                 APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_BENCH_FPS)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_argui.c" APPEND PROPERTY COMPILE_DEFINITIONS
+                 "CtrBench_running=CtrBench_hidesOverlays")
+endif()
+# battletouch: the tap hold's "pace: tap hold bottom" line (ctr_renderer.c), touch-test builds
+# only: its code and string sit in the production btswitch AAC input, so a plain dev build must link that
 # input as release does (check_devonly_aac rule 1: dev's production end is release's used end).
 if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TOUCH_TEST)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c"
                  APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_BTH_LOG)
 endif()
-# menutime (change scanout, ethanlog5 row 13; UNDERTALE only): the options menu's open and close timed for the log, and
+# menutime (UNDERTALE only): the options menu's open and close timed for the log, and
 # its glyphs read in the game's load behind the loading bar so that its first open never reads the card, and the press
 # that closes it no longer redraws its page (z_menutime.c). main.c's open, update, save, close, display caps, display
 # set-up and frame wait, ctr_optmenu.c's screens' open, vblank waits and Legal mark, z_loadscreen.c's call of the first
@@ -4754,7 +4988,7 @@ if(CTRPORT_GAME STREQUAL "undertale")
         "__real_CtrTextures_init=CtrMenutime_texturesInit")
 endif()
 
-# logfix (change scanout, logaudit G8, both games): the audio system's queued log records arrive whole, each ending its
+# logfix (both games): the audio system's queued log records arrive whole, each ending its
 # line (z_logfix.c). ctr_audio_system.c's formatting calls are pointed at CtrLogfix_vsnprintf by name, which marks a
 # text that did not fit and keeps its newline; the sound-effect pack's posts go through CtrLogfix_post (its table in
 # ctr_adpcm_pack.inc), which splits a record longer than a message slot. The same calls with other targets, so no
@@ -4764,27 +4998,87 @@ set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_audio_system.c" APPE
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_logfix.c" PROPERTIES
     COMPILE_OPTIONS "-Os;-fno-merge-constants;-fno-tree-switch-conversion;-fno-jump-tables")
 
-# heldslow (change scanout, logaudit G1, UNDERTALE only): a [held] record of each game-screen image that stayed up
-# longer than its frames' slots planned (a late frame, a room change's load, a stall), and G2's [slow] record of each
+# heldslow (UNDERTALE only): a [held] record of each game-screen image that stayed up
+# longer than its frames' slots planned (a late frame, a room change's load, a stall), and a [slow] record of each
 # frame whose main thread took over 33.4 ms, split at main.c's watchdog marks; printed every [perf] window. The frames'
 # swap is wrapped (ctr_argui.c's branch is its only caller); ctr_frame_pacer.c's flips, ctr_gpu_queue.c's display
 # transfers, ctr_renderer.c's half-rate skip and main.c's stats call and marks are pointed at the appended code by
-# name. No existing code or address moves. movehold (change bonepulse, 11-09): the flips' swaps go by way of
+# name. No existing code or address moves. movehold: the flips' swaps go by way of
 # CtrMovehold_swap (the end of ctr_frame_pacer.c), which counts the picture a screen move kept up, then heldslow's.
+option(CTRPORT_DRAWBASE_PMU "Record the Old Split baseline (measurement only)" OFF)
+option(CTRPORT_STEP_BENCH "Compare exact Step paths in an Old UNDERTALE drawbasepmu build" OFF)
 if(CTRPORT_GAME STREQUAL "undertale")
+    set(heldslow_mark CtrHeldslow_mark)
+    if(CTRPORT_DRAWBASE_PMU)
+        set(heldslow_mark DrawBase_mark)
+    endif()
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_frame_pacer.c" APPEND PROPERTY COMPILE_DEFINITIONS
         "__real_gfxScreenSwapBuffers=CtrMovehold_swap" CTRPORT_HELDSLOW=1)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY COMPILE_DEFINITIONS
         "CtrPacer_skipSlot=CtrHeldslow_skipSlot")
     # The bottom count (ctr_gpu_queue.c's end): releaseReady asks it, and it asks dlgblank. C3D_FrameEnd's display
-    # transfers go by way of the frame's note at its hand-over (c26rev7 F1).
+    # transfers go by way of the frame's note at its hand-over.
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_gpu_queue.c" APPEND PROPERTY COMPILE_DEFINITIONS
         "C3D_FrameBufTransfer=CtrHeldslow_transfer" CTRPORT_HELDSLOW=1)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c" APPEND PROPERTY COMPILE_DEFINITIONS
-        "CtrPacer_logStats=CtrHeldslow_logStats" "CtrWatchdog_mark=CtrHeldslow_mark" CTRPORT_HELDSLOW=1)
+        "CtrPacer_logStats=CtrHeldslow_logStats" "CtrWatchdog_mark=${heldslow_mark}" CTRPORT_HELDSLOW=1
+        "CtrBench_takeFinished=CtrBench_takeFinishedWithPace"
+        # savewarn's (end of this file), which asks CtrBench_wantsBottomScreenWithPace.
+        "CtrBench_wantsBottomScreen=CtrSavewarn_wantsBottom")
     set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_heldslow.c" PROPERTIES
         COMPILE_OPTIONS "-Os;-fno-merge-constants;-fno-tree-switch-conversion;-fno-jump-tables")
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrScreens_pacerSwap)
+    if(CTRPORT_USE_TREMOR AND TREMOR_INCLUDE_DIR AND TREMOR_LIBRARY AND OGG_LIBRARY)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c" APPEND PROPERTY COMPILE_DEFINITIONS
+            "CtrMidfight_beginFrame=CtrSansMusic_beginFrame")
+    endif()
+endif()
+
+# Old UNDERTALE Split baseline probe. Leave the ordinary objects and scene list alone.
+if(CTRPORT_DRAWBASE_PMU)
+    if(NOT CTRPORT_GAME STREQUAL "undertale" OR NOT CTRPORT_TARGET STREQUAL "o3ds"
+       OR CTRPORT_RELEASE_SOURCE_URL)
+        message(FATAL_ERROR "drawbasepmu requires an Old UNDERTALE measurement build")
+    endif()
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_drawbase_pmu.c")
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_drawbase_pmu.c" PROPERTIES
+        COMPILE_OPTIONS "-Os")
+    foreach(source ctr_benchmark ctr_frame_pacer ctr_gpu_queue)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/${source}.c" APPEND PROPERTY
+            COMPILE_DEFINITIONS CTRPORT_DRAWBASE_PMU)
+    endforeach()
+    # asrkick (the L1D row pair): with the composer, its --ini chain hands drawbasepmu the drawbase_pmu_events
+    # line (diag/ctr_m0b.inc's CtrM0b_ini, in z_battlesplit.c); every other build's objects are unchanged.
+    if(CTRPORT_M0B)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c" APPEND PROPERTY COMPILE_DEFINITIONS
+            CTR_DRAWBASE_PMU_INI)
+    endif()
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        "CtrRenderer_endFrame=DrawBase_endFrame" "CtrBench_endFrameTimed=DrawBase_endFrameTimed")
+    # The GX_* entry points: the GX work a frame (drawbase-gx.bin, emulator only; ctr_drawbase_pmu.c).
+    # With drawcheck too, GX_ProcessCommandList has one wrapper, the draw check's (diag/ctr_drawcheck.c), whose call
+    # of the real entry is drawbasepmu's count (its wrapper's body, named DrawBase_gxList), which then calls the real
+    # entry: caller -> the recorder -> the count -> GX_ProcessCommandList. The count is the inner one, so it sees the
+    # words that are sent. Neither file's source changes; the post-link check is told the chain.
+    set(drawbase_gx_wraps --wrap=GX_ProcessCommandList,)
+    set(drawbase_gx_chain "")
+    if(CTRPORT_DRAWCHECK)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_drawcheck.c" APPEND PROPERTY COMPILE_DEFINITIONS
+            "__real_GX_ProcessCommandList=DrawBase_gxList")
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_drawbase_pmu.c" APPEND PROPERTY COMPILE_DEFINITIONS
+            "__wrap_GX_ProcessCommandList=DrawBase_gxList")
+        set(drawbase_gx_wraps "") # the draw check's block wraps it
+        set(drawbase_gx_chain "-DCHAIN=GX_ProcessCommandList:DrawBase_gxList")
+    endif()
+    target_link_options(ctrport PRIVATE -Wl,--wrap=CtrBench_takeFinishedWithPace,${drawbase_gx_wraps}--wrap=GX_MemoryFill,--wrap=GX_DisplayTransfer,--wrap=GX_TextureCopy,--wrap=GX_FlushCacheRegions)
+    # Every call of the five reaches its wrapper, or the ELF is deleted (check_drawbase_gx_wraps.cmake: --wrap misses
+    # calls made inside the object that defines the entry, as it did for the first hook on gxCmdQueueAdd).
+    set_property(TARGET ctrport APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/check_drawbase_gx_wraps.cmake")
+    add_custom_command(TARGET ctrport POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" "-DELF=$<TARGET_FILE:ctrport>" "-DNM=${CTRPORT_DKA_BIN}/arm-none-eabi-nm"
+                "-DOBJDUMP=${CTRPORT_DKA_BIN}/arm-none-eabi-objdump" ${drawbase_gx_chain}
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/check_drawbase_gx_wraps.cmake"
+        VERBATIM)
 endif()
 
 # dimlightdiag: test-only call redirections; release objects remain untouched.
@@ -4826,7 +5120,7 @@ if(CTRPORT_DIMLIGHT_DIAG)
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battletouch.c" APPEND PROPERTY
             COMPILE_DEFINITIONS "__real_CtrScreens_pacerSwap=CtrDimdiag_pacerSwap")
     else()
-        # This change's earlier base predates heldslow: the diagnostic owns the
+        # Without heldslow in the build, the diagnostic owns the
         # wrapper here, with the same observer and real-swap continuation.
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_dimlight.c" APPEND PROPERTY
             COMPILE_DEFINITIONS "CtrDimdiag_pacerSwap=__wrap_CtrScreens_pacerSwap")
@@ -4836,21 +5130,19 @@ if(CTRPORT_DIMLIGHT_DIAG)
         COMPILE_DEFINITIONS "CTRPORT_DIMLIGHT_DIAG")
 endif()
 
-# dimlight: preserve GCC's original local call graph and optimized slots.
-# The renderer's existing utwindow adapter routes its cold LCD operands.
-# The outer adapter routes the watcher and restores the screens object's cold
-# function order; it forwards renderer -c to the existing inner adapter.
+# dimlight: the renderer's existing utwindow adapter routes its cold LCD operands.
+# The outer adapter routes the watcher; it forwards renderer -c to the existing inner adapter.
 if(CTRPORT_GAME STREQUAL "undertale")
     get_target_property(dimlight_delegate ctrport C_COMPILER_LAUNCHER)
     set_property(TARGET ctrport PROPERTY C_COMPILER_LAUNCHER
         "${CTRPORT_PYTHON_EXECUTABLE};-X;utf8;-I;${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/dimlight_compile.py;${dimlight_delegate};--dimlight-compiler")
-    foreach(dimlight_source ctr_renderer ctr_rosalina ctr_screens)
+    foreach(dimlight_source ctr_renderer ctr_rosalina)
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/${dimlight_source}.c" APPEND PROPERTY OBJECT_DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/dimlight_compile.py")
     endforeach()
 endif()
 
-# layout (change layout, UNDERTALE): the element layout model, its settings keys (text_place, layout_preset) and the
+# layout (UNDERTALE): the element layout model, its settings keys (text_place, layout_preset) and the
 # stylus's answer to what the bottom screen shows (z_layout.c, ctr_layout.h). ctr_argui.c's three display-settings calls
 # are pointed at its links by name, the same size (argui -> layout -> screens); nothing else in it changes. All its
 # code, constants and state are late (late_reserve.ld, "layout").
@@ -4892,8 +5184,8 @@ endif()
 # test builds only) also takes main.c's hidKeysUp, CtrRenderer_endFrame and --ini calls (CtrArgui_override, through
 # ctr_display.h's redirect), each by name and the same size; hidKeysUp because main.c calls it once, in the main loop
 # (hidScanInput is also the fatal and out-of-memory screens' poll, which must never spin); its code and constants go
-# in the AAC slots after every production input (aacout.cmake) and its state is the last late .bss line, so every
-# other address is the plain build's.
+# in the AAC sections after every production input and its state is the last late .bss line, so every other address
+# is the plain build's.
 set(CTRPORT_FRAMEEND_LINK CtrBottomPaint_frameEnd)
 if(CTRPORT_BALLAST)
     set(CTRPORT_FRAMEEND_LINK CtrBallast_frameEnd)
@@ -4905,7 +5197,7 @@ if(CTRPORT_BALLAST)
         "hidKeysUp=CtrBallast_keysUp" "CtrRenderer_endFrame=CtrBallast_endFrame" "CtrArgui_override=CtrBallast_override")
 endif()
 
-# boxcache composition (paintchg): ca8140068's transfer-kept path, heap state.
+# boxcache composition (paintchg): the transfer-kept path, heap state.
 if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY COMPILE_DEFINITIONS
         "C3D_FrameBufClear=CtrBoxcache_frameBufClear")
@@ -4924,7 +5216,7 @@ if(CTRPORT_GAME STREQUAL "undertale")
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY COMPILE_DEFINITIONS
             "C3D_FrameEnd=${CTRPORT_FRAMEEND_LINK}")
     endif()
-    foreach(paintchg_writer main ctr_log ctr_argui ctr_optmenu ctr_renderer z_scanout z_loadscreen ctr_rosalina z_pacerflush z_argcrash)
+    foreach(paintchg_writer main ctr_log ctr_argui ctr_optmenu ctr_renderer z_scanout z_loadscreen ctr_rosalina z_pacerflush z_argcrash z_selectland)
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/${paintchg_writer}.c" APPEND PROPERTY COMPILE_DEFINITIONS
             "GSPGPU_FlushDataCache=CtrBottomPaint_cpuFlush")
     endforeach()
@@ -4941,7 +5233,7 @@ if(CTRPORT_GAME STREQUAL "undertale")
     endif()
 endif()
 
-# Frame is not a 1.0 feature (owner ruling, 2026-11-09). Sources remain
+# Frame is not a 1.0 feature. Sources remain
 # recoverable, but neither an old CMake cache nor a private pack enables it.
 if(CTRPORT_GAME STREQUAL "undertale")
     target_compile_definitions(ctrport PRIVATE CTRPORT_NO_BOTTOMFRAME)
@@ -4952,6 +5244,7 @@ foreach(retired_frame_area RANGE 0 6)
 endforeach()
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/asrholdbenchready.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/bench_scope.cmake")
 # noticescroll: original call graphs and frozen bodies compile as before; three clear calls
 # are redirected to the appended bulk clear (including its bridge preserving GCC's extra r1 promise).
 # Reader edges use resident records and an 8 KiB decode cache, with bounded FILE fallback. Existing close/exit wrappers release both.
@@ -4974,23 +5267,23 @@ if(CTRPORT_GAME STREQUAL "undertale")
     set_property(TARGET ctrport PROPERTY C_COMPILER_LAUNCHER
         "${CTRPORT_PYTHON_EXECUTABLE};-X;utf8;-I;${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/portmenu_compile.py;${portmenu_delegate};--portmenu-compiler")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_menuborder.c"
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_scanout.c" APPEND PROPERTY OBJECT_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_scanout.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_file_system.c" APPEND PROPERTY OBJECT_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/portmenu_compile.py")
 endif()
 
-# bottomflip (change bonepulse, 11-09; UNDERTALE only): with the game on top, a held bottom-screen flip is presented from
+# bottomflip (UNDERTALE only): with the game on top, a held bottom-screen flip is presented from
 # the bottom's own vblank callback instead of the top's, and both screens' real shown intervals are counted (the late
-# code at the end of source/ctr_frame_pacer.c). Link wraps only, so no existing body changes. The HOME audio probe
-# wraps gspPresentBuffer itself (a test build), so it leaves bottomflip out. CtrPacer_init's wrap (the state, made
-# before the first frame) is DELTARUNE's pixfix's there; both are never in one build.
-if(GAME_WAD_DEFINE STREQUAL "ENABLE_WAD16" AND NOT CTRPORT_HOMEAUDIO_PROBE)
+# code at the end of source/ctr_frame_pacer.c). Link wraps only, so no existing body changes. CtrPacer_init's wrap (the
+# state, made before the first frame) is DELTARUNE's pixfix's there; both are never in one build.
+if(GAME_WAD_DEFINE STREQUAL "ENABLE_WAD16")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_frame_pacer.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_BOTTOMFLIP)
     target_link_options(ctrport PRIVATE
         -Wl,--wrap=gspPresentBuffer,--wrap=gspIsPresentPending,--wrap=CtrBottomPaint_vblank1Lock,--wrap=CtrGpu_takePaceStats
         -Wl,--wrap=CtrPacer_init)
 endif()
 
-# stalecarry (change battlesplit, 11-13; UNDERTALE development builds only, never with a release source URL): each Game
+# stalecarry (UNDERTALE development builds only, never with a release source URL): each Game
 # screen change's carry source, its buffers and an estimate of how long the carried frame shows, on the bench's
 # screen-move line (source/z_stalecarry.c, with a reader of bottomflip's counts at the end of source/ctr_frame_pacer.c).
 # Call targets
@@ -5002,10 +5295,9 @@ endif()
 # the word nothing here is compiled, nothing is retargeted, the screen-move line goes to the normal log and battle_probe
 # takes 0 to 31. Rows that read the carry fields or the death flash watch (battle_probe 32) need a stalecarry build.
 option(CTRPORT_STALECARRY_PROBE "stalecarry: screen-move carry fields and the death flash watch (UNDERTALE diagnostics)" OFF)
-if(CTRPORT_STALECARRY_PROBE AND (NOT GAME_WAD_DEFINE STREQUAL "ENABLE_WAD16" OR CTRPORT_HOMEAUDIO_PROBE
-        OR CTRPORT_RELEASE_SOURCE_URL))
+if(CTRPORT_STALECARRY_PROBE AND (NOT GAME_WAD_DEFINE STREQUAL "ENABLE_WAD16" OR CTRPORT_RELEASE_SOURCE_URL))
     message(FATAL_ERROR "CTRPORT_STALECARRY_PROBE is an UNDERTALE diagnostic build: never a release "
-        "(no CTRPORT_RELEASE_SOURCE_URL) and not with the HOME audio probe (it needs bottomflip)")
+        "(no CTRPORT_RELEASE_SOURCE_URL)")
 endif()
 if(CTRPORT_STALECARRY_PROBE)
     target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_stalecarry.c")
@@ -5088,7 +5380,7 @@ if(CTRPORT_GAME STREQUAL "undertale")
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/touchoverworld_compile.py")
 endif()
 
-# Naming: append ordinary late code/constants; retain the two qualified edges (lead 11-10).
+# Naming: append ordinary late code/constants; retain the two qualified edges.
 option(CTRPORT_TOUCH_NAME_TRACE "Test only: per-frame naming trace for naming campaigns" OFF)
 if(CTRPORT_TOUCH_NAME_TRACE)
     if(NOT CTRPORT_TOUCH_TEST OR NOT CTRPORT_GAME STREQUAL "undertale" OR CTRPORT_RELEASE_SOURCE_URL)
@@ -5105,6 +5397,8 @@ if(CTRPORT_GAME STREQUAL "undertale")
             APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_TOUCH_TEST)
     endif()
     get_target_property(touchname_delegate ctrport C_COMPILER_LAUNCHER)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battletouch.c" APPEND PROPERTY
+        COMPILE_DEFINITIONS CTRPORT_STEERED_SCENE_ROUTE)
     set_property(TARGET ctrport PROPERTY C_COMPILER_LAUNCHER
         "${CTRPORT_PYTHON_EXECUTABLE};-X;utf8;-I;${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/touchname_compile.py;${touchname_delegate};--touchname-compiler")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battletouch.c"
@@ -5113,10 +5407,10 @@ if(CTRPORT_GAME STREQUAL "undertale")
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/touchname_compile.py")
 endif()
 
-# P5-1 runs last: earlier layout adapters may emit assembly before producing the final main.o.
-# This orders the inner adapters; the reviewed outer launchers below delegate through P5-1.
+# This adapter runs last: earlier layout adapters may emit assembly before producing the final main.o.
+# This orders the inner adapters; the outer launchers below delegate through it.
 if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_RELEASE_SOURCE_URL)
-    # Preserve main.c's approved source revision and its compiled slot. Route its sole stat relocation only.
+    # Preserve main.c's source revision and its compiled slot. Route its sole stat relocation only.
     get_target_property(p51_delegate ctrport C_COMPILER_LAUNCHER)
     set_property(TARGET ctrport PROPERTY C_COMPILER_LAUNCHER
         "${CTRPORT_PYTHON_EXECUTABLE};-X;utf8;-I;${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/public_benchfile_compile.py;${p51_delegate};--p51-compiler")
@@ -5142,12 +5436,12 @@ if(CTRPORT_GAME STREQUAL "undertale")
         -Wl,--wrap=CtrRenderer_chainBeginFrameBattlesplit,--wrap=CtrRenderer_chainEndFrameBattlesplit)
 endif()
 
-# gpuburst F1 (UNDERTALE on the Old models): the tiles' and seam copies' CtrMemory_vramAllocTop by VRAM bank
-# (source/z_vramtop.c, appended late code). Wrapped, so the callers keep their code; --undefined keeps ctr_memory.c's
-# version, unused, where it was.
-if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
-    target_link_options(ctrport PRIVATE -Wl,--wrap=CtrMemory_vramAllocTop,--undefined=CtrMemory_vramAllocTop)
+# soulland: the runner's after-Create call goes through z_battlesplit.c's soulentry area first (a Split
+# encounter's SOUL flies to FIGHT); its code is under ENABLE_WAD16 and CTRPORT_M0B, as this wrap.
+if(GAME_WAD_DEFINE STREQUAL "ENABLE_WAD16" AND CTRPORT_M0B)
+    target_link_options(ctrport PRIVATE -Wl,--wrap=CtrM0b_hgCreated)
 endif()
+
 
 # bootline: consoleInit publishes only its physical console LCD. Retain the SDK
 # global-swap definition in its old slot even though its sole caller is wrapped.
@@ -5171,6 +5465,7 @@ if(CTRPORT_GAME STREQUAL "undertale")
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/dlgflash_compile.py")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY OBJECT_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_dlgflash.inc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/sfxlate_object.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/analysis/utwindow_compile.py")
     if(NOT CTRPORT_RELEASE_SOURCE_URL)
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY
@@ -5214,7 +5509,7 @@ endif()
 # fpsghost: bounded telemetry belongs to the non-public dev line, independent of
 # the optional player screenshot feature. Public release objects see no define.
 # The diagnostic reads GPU registers and logs inside every Options open/close window, so it would skew dev
-# timing rows (toolfix F2): dev builds compile it only with this opt-in word (lead 11-11 09:0x).
+# timing rows: dev builds compile it only with this opt-in word.
 option(CTRPORT_FPSGHOST_DIAG "fpsghost Options-window GPU/log diagnostic, dev opt-in" OFF)
 if(CTRPORT_GAME STREQUAL "undertale" AND NOT CTRPORT_RELEASE_SOURCE_URL AND CTRPORT_FPSGHOST_DIAG)
     foreach(fpsghost_unit ctr_fpsbox ctr_optmenu ctr_frame_pacer ctr_argui)
@@ -5236,7 +5531,7 @@ if(CTRPORT_GAME STREQUAL "undertale")
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/fpsghost_return_compile.py")
 endif()
 
-# parity: reviewed R409b retained forward body and mandatory package gate.
+# parity: forward body and mandatory package gate.
 if(CTRPORT_GAME STREQUAL "undertale")
     get_target_property(parity_motion_delegate ctrport C_COMPILER_LAUNCHER)
     set_property(TARGET ctrport PROPERTY C_COMPILER_LAUNCHER
@@ -5245,6 +5540,25 @@ if(CTRPORT_GAME STREQUAL "undertale")
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/parity_motion_compile.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/parity_motion_verify.py"
         "${ENGINE_DIR}/src/parity_motion_body.inc")
+    if(CTRPORT_TARGET STREQUAL "o3ds" AND CMAKE_BUILD_TYPE STREQUAL "Release" AND
+       NOT CTRPORT_PROFILE AND NOT CTRPORT_HEAP_PROFILE AND NOT CTRPORT_FREEWINS)
+        set(step_exact_sources "${ENGINE_DIR}/src/z_step_motion.c" "${ENGINE_DIR}/src/z_step_bbox.c"
+            "${ENGINE_DIR}/src/z_step_angle.c")
+        target_sources(ctrport PRIVATE ${step_exact_sources})
+        set_property(SOURCE ${step_exact_sources} APPEND PROPERTY COMPILE_OPTIONS -fno-fast-math)
+        set_property(SOURCE ${step_exact_sources} "${ENGINE_DIR}/src/runner.c" "${ENGINE_DIR}/src/vm_builtins.c" "${ENGINE_DIR}/src/z_utdust.c"
+            APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_EXACT_STEP)
+        if(CTRPORT_STEP_BENCH)
+            if(NOT CTRPORT_DRAWBASE_PMU OR CTRPORT_RELEASE_SOURCE_URL OR CTRPORT_BALLAST OR CTRPORT_SAVEWARN_TEST)
+                message(FATAL_ERROR "stepbench requires drawbasepmu without ballast or savefail")
+            endif()
+            set_property(SOURCE "${ENGINE_DIR}/src/z_step_motion.c" "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_drawbase_pmu.c"
+                APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_STEP_BENCH)
+            set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c"
+                APPEND PROPERTY COMPILE_DEFINITIONS "CtrArgui_override=DrawBase_stepOverride")
+            set(step_bench_wired ON)
+        endif()
+    endif()
     # Always verify before packaging, including incremental builds with no relink.
     # The receipt binds source, adapter and object; the verifier checks linked bytes.
     add_custom_target(parity_motion_release_check ALL
@@ -5256,6 +5570,9 @@ if(CTRPORT_GAME STREQUAL "undertale")
         DEPENDS ctrport VERBATIM)
     add_dependencies(ctrport_3dsx parity_motion_release_check)
     add_dependencies(cia parity_motion_release_check)
+endif()
+if(CTRPORT_STEP_BENCH AND NOT step_bench_wired)
+    message(FATAL_ERROR "stepbench requires a standard Old UNDERTALE lab build")
 endif()
 
 # Third reviewed outer launcher: dlgflash, fpsghost_return, then sfxlate.
@@ -5276,7 +5593,7 @@ if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/sfxlate_compile.py;${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/sfxlate_object.py;${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/portmenu_compile.py;${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_sfxlate_cooler.inc")
 endif()
 
-# parity: recovered e94e1a7ca traversal, appended on the frozen stage.
+# parity: recovered traversal, appended on the frozen stage.
 if(CTRPORT_GAME STREQUAL "undertale")
     target_sources(ctrport PRIVATE "${ENGINE_DIR}/src/z_utlife_collision.c"
         "${ENGINE_DIR}/src/z_utlife_collision_membership.c")
@@ -5295,12 +5612,18 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/sfxlate_boost.cmake")
 # pass adds only named late sections; existing sprite branches keep their size.
 if(CTRPORT_GAME STREQUAL "undertale")
     target_link_options(ctrport PRIVATE -Wl,--wrap=CtrMenutime_open)
+    # gosplit: the dialogue recorder's per-instance answer goes through game over's latch first
+    # (ctr_gameoverscreen.inc's __wrap_CtrDlghome_redirects): in a Split Game Over message only its writer is recorded.
+    # And main's console question (BLANK_SHOWN, the define below) through the Split Game Over room's hold of the screen
+    # without the game (__wrap_CtrGameover_dialogueShown): no stats or log console there while the room has it.
+    target_link_options(ctrport PRIVATE -Wl,--wrap=CtrDlghome_redirects,--wrap=CtrGameover_dialogueShown)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY OBJECT_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_gameoverscreen.inc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_stockfade.inc"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/analysis/vine_extract.py")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY COMPILE_DEFINITIONS
         __real_Runner_handlePendingRoomChange=CtrListfree_pendingRoom)
-    # listfree (change stepdrift): after a room change, free the per-object instance lists left empty (z_listfree.c,
+    # listfree: after a room change, free the per-object instance lists left empty (z_listfree.c,
     # .aacout.text.listfree on both models). Its link sits between game over and utwindow: CtrGameover_pendingRoom ->
     # CtrListfree_pendingRoom -> CtrUtWindow_pendingRoom -> the real function, and it frees after they return.
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_listfree.c" APPEND PROPERTY COMPILE_DEFINITIONS
@@ -5314,8 +5637,10 @@ endif()
 if(CTRPORT_GAME STREQUAL "undertale")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_menutime.c" APPEND PROPERTY
         COMPILE_DEFINITIONS "Upd1_menuOpen=CtrDlgtop_menuOpen")
+    # Main's query goes through game over's Bottom owner first (ctr_gameoverscreen.inc's
+    # CtrGameover_dialogueShown), which answers the dialogue's own CtrDlgtop_consoleShown unless the hand-back holds it.
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c" APPEND PROPERTY
-        COMPILE_DEFINITIONS "CtrBlank_dialogueShown=CtrDlgtop_consoleShown")
+        COMPILE_DEFINITIONS "CtrBlank_dialogueShown=CtrGameover_dialogueShown")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY OBJECT_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_dlgtop_retire.inc"
         "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_dlgtop_closeblack.inc"
@@ -5332,6 +5657,37 @@ if(CTRPORT_GAME STREQUAL "undertale")
     endforeach()
 endif()
 
+# Preserve the local layout body and retarget one allocation call.
+if(CTRPORT_GAME STREQUAL "undertale")
+    get_target_property(shopmove_delegate ctrport C_COMPILER_LAUNCHER)
+    set_property(TARGET ctrport PROPERTY C_COMPILER_LAUNCHER
+        "${CTRPORT_PYTHON_EXECUTABLE};-X;utf8;-I;${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/shopmove_compile.py;${shopmove_delegate};--shopmove-compiler")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_layout.c" APPEND PROPERTY OBJECT_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/shopmove_compile.py;${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/portmenu_compile.py")
+endif()
+
+# Whole shops use physical placement, never the saved Game-screen byte.
+if(CTRPORT_GAME STREQUAL "undertale")
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_shopmove.c")
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_shopmove.c" PROPERTIES
+        COMPILE_OPTIONS "-marm;-Os;-fno-merge-constants;-fno-tree-switch-conversion;-fno-jump-tables")
+    target_link_options(ctrport PRIVATE -Wl,--wrap=CtrScreens_gameBelow,--wrap=CtrLayout_chain18,--wrap=CtrDlgtop_begin,--wrap=CtrLayout_otherText,--wrap=CtrOptbattle_keysOriginal)
+endif()
+
+# Outermost launcher: the compile cache once more, around the whole chain (tools/buildcache/compile_cache.py,
+# "Launcher results"). For the recipes in its LAUNCHER_RECIPES only (ctr_renderer.c's routed assembly and its
+# receipts), it keeps what the chain makes of a compile it runs with -S, checked against every file the chain read and
+# every compiler run's preprocessed source. It traces the chain's Python, so it only acts where the dispatcher runs the
+# chain in one process (CTRPORT_LAUNCH_DISPATCH, not --processes), and only with the compile cache on (build.sh passes
+# its launcher, empty under CTRPORT_CCACHE=0). Development and lab builds only: a build with
+# CTRPORT_RELEASE_SOURCE_URL (every public and publish build) runs the chain uncached. Any other
+# compile runs its chain as before.
+if(CTRPORT_LAUNCH_DISPATCH AND CTRPORT_COMPILE_CACHE_LAUNCHER AND NOT CTRPORT_RELEASE_SOURCE_URL)
+    get_target_property(cachewrap_delegate ctrport C_COMPILER_LAUNCHER)
+    set_property(TARGET ctrport PROPERTY C_COMPILER_LAUNCHER
+        "${CTRPORT_COMPILE_CACHE_LAUNCHER};--launcher;${cachewrap_delegate};--launcher-compiler")
+endif()
+
 # Last: the launcher dispatcher wraps the finished C_COMPILER_LAUNCHER chain.
 include("${CMAKE_CURRENT_SOURCE_DIR}/launch_dispatch.cmake")
 
@@ -5339,3 +5695,766 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/launch_dispatch.cmake")
 # Keep this new unit's constant pools private for its appended late selector.
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_popup_home.c" PROPERTIES
     COMPILE_OPTIONS "-Os;-fno-merge-constants;-fno-tree-switch-conversion;-fno-jump-tables")
+# S-3 bench/test screenshots: rendered bottom content has its own epoch.
+# Release (including URL-set bench-file builds) retains its exact old path.
+if(CTRPORT_GAME STREQUAL "undertale" AND NOT CTRPORT_RELEASE_SOURCE_URL)
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_shotepoch.c")
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_shotepoch.c" PROPERTIES
+        COMPILE_OPTIONS "-marm;-Os;-fno-merge-constants;-fno-tree-switch-conversion;-fno-jump-tables")
+    foreach(shotepoch_unit ctr_renderer ctr_frame_pacer)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/${shotepoch_unit}.c"
+            APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_SHOT_EPOCH)
+    endforeach()
+    # The fight sign-off recording (source/z_signoffhash.c): with signoff.txt on the card, a --statehash run
+    # hashes the runner state with the renderer's table unwrapped, and the pictures the LCDs show. Plain sections.
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_signoffhash.c")
+    target_link_options(ctrport PRIVATE -Wl,--wrap=StateHash_begin,--wrap=StateHash_endFrame)
+endif()
+# froghint: the Ruins Froggit's 3DS Mode hint in place of the PC fullscreen-key hint (source/z_froghint.c).
+# Only new late code and constants. z_utwindow.c's one call to the real Btnprompt_registerAll names this unit, which
+# makes that call itself (the same call, another target).
+if(CTRPORT_GAME STREQUAL "undertale")
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_froghint.c")
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_froghint.c" PROPERTIES
+        COMPILE_OPTIONS "-Os;-fno-merge-constants;-fno-tree-switch-conversion;-fno-jump-tables")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_utwindow.c" APPEND PROPERTY
+        COMPILE_DEFINITIONS __real_Btnprompt_registerAll=CtrFroghint_register)
+endif()
+
+# The encounter adapter calls the same menu, save and frame entry points as main.
+# Preserve those redirects on every model and diagnostic profile.
+if(CTRPORT_GAME STREQUAL "undertale")
+    target_link_options(ctrport PRIVATE -Wl,--wrap=CtrOpt3ds_keys,--wrap=CtrOpt3ds_compose)
+    set(midfight_source "${CMAKE_CURRENT_SOURCE_DIR}/cold/ctr_midfight.c")
+    target_sources(ctrport PRIVATE "${midfight_source}")
+    get_source_file_property(midfight_definitions "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c" COMPILE_DEFINITIONS)
+    list(FILTER midfight_definitions INCLUDE REGEX "^(CtrArgui_menu(Open|Update)|Upd1_menuOpen|CtrBtnprompt_saveEdits|CtrRenderer_(beginFrame|endFlickerProbe|prefetchRoom))=")
+    set_source_files_properties("${midfight_source}" PROPERTIES COMPILE_DEFINITIONS "${midfight_definitions}")
+endif()
+
+# The composer on the Split route (UNDERTALE; build.sh's word `m0b`, its own build tree). OFF, the default:
+# nothing of it is compiled (z_battlesplit.c's hooks are empty) and no pack is in the RomFS. ON: diag/ctr_m0b.inc
+# at z_battlesplit.c's end, the composer (engine/src/compose/compose.c, with its own float flags: its answers are
+# pinned without fast-math or contraction; compose_extend.c, the geometry of a resolver's extend, is built the same
+# way for the same reason), and the pack build.sh made from the player's data as
+# romfs:/layout/undertale.cpk. --ini compose_m0b picks compare (1) or compose (2); 0, the default, leaves the route alone
+# (3 and 4 are timing arms, and the value's tens turn the hardware counters on: the adapter's head lists them).
+option(CTRPORT_M0REC "Record logical operations in the m0b lab build" OFF)
+if(CTRPORT_M0REC)
+    if(NOT CTRPORT_M0B OR NOT CTRPORT_GAME STREQUAL "undertale" OR CTRPORT_RELEASE_SOURCE_URL)
+        message(FATAL_ERROR "CTRPORT_M0REC requires an UNDERTALE m0b lab build")
+    endif()
+    target_compile_definitions(ctrport PRIVATE ENABLE_M0REC CTRPORT_M0REC)
+    target_include_directories(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/diag")
+    target_sources(ctrport PRIVATE "${ENGINE_DIR}/src/cli/m0rec.c" "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0rec_sd.c")
+    set_source_files_properties("${ENGINE_DIR}/src/cli/m0rec.c" PROPERTIES
+        COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off")
+endif()
+# With CTRPORT_M0B: vm.c keeps its event marker too, and every read of a draw's site is compared with the marker's
+# (engine/src/z_composeevent.h, COMPOSE_EVENT_DUAL). The check of the rule that reads the site with nothing in vm.c.
+option(CTRPORT_M0B_DUAL "With CTRPORT_M0B: compare each draw's site with the event marker's (a check build)" OFF)
+set(CTRPORT_M0B_PACK_FILE "" CACHE FILEPATH "The composer's pack for the RomFS (build.sh makes it; empty: none)")
+# With CTRPORT_M0B: the draw path (build.sh's word `drawpath`), the place-a-piece interface's backend 2
+# (source/ctr_drawpath.inc, included at ctr_renderer.c's end). A run picks it: compose_m0b=9, compose_m0b_backend=2.
+option(CTRPORT_DRAWPATH "With CTRPORT_M0B: compile in the draw path, backend 2 (test builds)" OFF)
+if(CTRPORT_DRAWPATH AND NOT CTRPORT_M0B)
+    message(FATAL_ERROR "CTRPORT_DRAWPATH needs CTRPORT_M0B (its producer)")
+endif()
+if(CTRPORT_PANEL_TRACE AND (NOT CTRPORT_GAME STREQUAL "undertale" OR NOT CTRPORT_DRAWPATH
+                            OR CTRPORT_RELEASE_SOURCE_URL OR CTRPORT_PUBLISH))
+    message(FATAL_ERROR "paneltrace requires an UNDERTALE drawpath lab build")
+endif()
+# The draw path brings presentpub: the composed Split route's bottom in libctru's
+# spare page, published by the stock per-LCD swaps with the top's transfer first (source/ctr_presentpub.h). It acts
+# only on a GX generation the draw path drew whole (compose_m0b=9, backend 2, a split battle): Original, a battle the
+# route does not split and the stylus hint keep the stock single page. presentpub = 0 (an --ini or settings.ini line)
+# keeps the stock page in the same package (the lab's A arm; a release form reads no such key, ctr_battlesplit.h).
+# Builds without the draw path compile none of it. A release with the draw path has it
+# (its release-form late text is its own area, .late.text.presentpub in late_reserve.ld).
+# With CTRPORT_DRAWPATH: twocam (the two-camera Split; build.sh's word `twocam`), the composed
+# Split frame drawn through its camera set (engine/src/twocam/twocam.c, diag/ctr_m0b_twocam.inc,
+# source/ctr_drawpath_twocam.inc) when the --ini or settings.ini line compose_twocam = 1 says so; the same binary
+# without it draws as the drawpath build. Publish enables the two cameras and uses its own late reserve (.late.twocam);
+# the additional pages above are for local diagnostic builds.
+option(CTRPORT_TWOCAM "With CTRPORT_DRAWPATH: the two-camera Split display behind compose_twocam" OFF)
+if(CTRPORT_TWOCAM AND (NOT CTRPORT_DRAWPATH OR NOT CTRPORT_GAME STREQUAL "undertale"))
+    message(FATAL_ERROR "CTRPORT_TWOCAM needs CTRPORT_DRAWPATH (the composed route) in an UNDERTALE build")
+endif()
+# The release layout: a release may build the composed route (m0b, drawpath, lever1, stripfront). Its
+# source is in the release kit (manifest-ut.txt), and in release form (CTRPORT_RELEASE_SOURCE_URL) the adapter's log
+# lines carry a code and their arguments, not their text (CTRPORT_M0B_T1, diag/ctr_t1_log.h; tools/compose/t1_codes.py
+# turns a log back into the text). The adapter's test words stay lab only: m0rec (above) and m0bdual.
+if(CTRPORT_RELEASE_SOURCE_URL AND CTRPORT_M0B_DUAL)
+    message(FATAL_ERROR "CTRPORT_M0B_DUAL (m0bdual) is a test build and never a release")
+endif()
+if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_M0B AND CTRPORT_RELEASE_SOURCE_URL)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_M0B_T1)
+    # The same release-form test for the renderer: lever1's stars (diag/ctr_lever1_stars.inc and its hooks in
+    # ctr_renderer.c, ctr_lever1.inc and ctr_gameoverscreen.inc) stay out of the release form, as their release
+    # recipe is unproven; so do the two cameras' H9 lab levers (ctr_renderer.c's ASG_H9
+    # block: the release form's adapter reads no compose_twocam_h9, and asgEnd's release slot has no room for them).
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_M0B_T1)
+    # And for fbrtall's run entries: in the two cameras' release form they go on to the cameras'
+    # own run entries (CtrTcRun_*), which keep the split's wrappers whole; without the cameras nothing reads it there.
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_fbrtall.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_M0B_T1)
+endif()
+if(CTRPORT_GAME STREQUAL "undertale")
+    if(CTRPORT_M0B)
+        target_compile_definitions(ctrport PRIVATE CTRPORT_M0B)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY OBJECT_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_box.h")
+        if(CTRPORT_M0B_DUAL)
+            target_compile_definitions(ctrport PRIVATE COMPOSE_EVENT_DUAL)
+        endif()
+        if(CTRPORT_DRAWPATH)
+            target_compile_definitions(ctrport PRIVATE CTRPORT_DRAWPATH CTRPORT_PRESENTPUB)
+            if(NOT CTRPORT_RELEASE_SOURCE_URL)
+                set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_gpu_queue.c"
+                    APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_PP_TRACKPAD_LOG)
+            endif()
+            if(CTRPORT_PANEL_TRACE)
+                target_compile_definitions(ctrport PRIVATE CTRPORT_PANEL_TRACE)
+            endif()
+            if(CTRPORT_TWOCAM)
+                target_compile_definitions(ctrport PRIVATE CTRPORT_TWOCAM)
+                # The strict numeric region can lend a repeat or submit a whole grid without a loan.
+                # Check both the trigger and call: aot=<dir> can supply a stale repeat-only producer.
+                if(CTRPORT_TARGET STREQUAL "o3ds" AND CTRPORT_NUMERIC_SOURCES AND NOT CTRPORT_DRAWCHECK
+                   AND NOT CTRPORT_PROFILE AND NOT CTRPORT_TYPED_STATS AND NOT CTRPORT_TYPED_STRESS AND NOT CTRPORT_AOT_STRESS)
+                    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CTRPORT_AOT_DIR}/aot_utold_regions.c")
+                    file(STRINGS "${CTRPORT_AOT_DIR}/aot_utold_regions.c" quick_wiring
+                        REGEX "^ +(if \\(CtrQuick_repeat != nullptr|uint32_t quick = CtrQuick_numeric\\()" LIMIT_COUNT 3)
+                    list(LENGTH quick_wiring quick_count)
+                    if(NOT quick_count EQUAL 2 OR NOT "${quick_wiring}" MATCHES
+                       "^ +if \\(CtrQuick_repeat != nullptr \\|\\| CtrQuick_span != nullptr\\) \\{; +uint32_t quick = CtrQuick_numeric\\(")
+                        message(FATAL_ERROR "Old two-camera repeat needs exactly one verified span-aware 00B8 producer in aot_utold_regions.c; regenerate the numeric pair")
+                    endif()
+                    set_property(SOURCE "${CTRPORT_AOT_DIR}/aot_utold_regions.c"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c"
+                        APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_QUICK_REPEAT)
+                    # Its producer's counts (ctr_quick.h) are the lab and -pt forms' alone, as the two files' above: the
+                    # release form (CTRPORT_M0B_T1, set for them under the same test) counts nothing in the region either.
+                    if(CTRPORT_RELEASE_SOURCE_URL)
+                        set_property(SOURCE "${CTRPORT_AOT_DIR}/aot_utold_regions.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_M0B_T1)
+                    endif()
+                endif()
+                # The specials (engine/src/twocamspec/twocamspec.c) are the camera set's two hooks
+                # (twocam.h's weak TwoCam_frameHook and TwoCam_drawHook); compose.c's Compose_framePlaces and
+                # Compose_specPlace, which they read, compile under the same word.
+                target_sources(ctrport PRIVATE "${ENGINE_DIR}/src/twocam/twocam.c" "${ENGINE_DIR}/src/twocamspec/twocamspec.c")
+                set_source_files_properties("${ENGINE_DIR}/src/twocam/twocam.c" "${ENGINE_DIR}/src/twocamspec/twocamspec.c"
+                    PROPERTIES COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off")
+                set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY OBJECT_DEPENDS
+                    "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_drawpath_twocam.inc" "${ENGINE_DIR}/src/twocam/twocam.h"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_neonx_render.inc" "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_neonx.h"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_omega_basis.h")
+                # A lab cap on the cameras (to compare cap 3 with cap 5 from one package): the
+                # environment's CTRPORT_TWOCAM_MAX at configure time (4..8) is twocam.h's TWOCAM_MAX in every unit of
+                # the build, and the specials' ini line compose_twocam_cap then picks 0 or 3..that many. Unset: twocam.h's
+                # own 3, and nothing here changes a build. Lab builds only: the cap sizes the camera set's structures, and
+                # a release form (CTRPORT_RELEASE_SOURCE_URL; publish and publish-twin set the cameras) is rebuilt from its
+                # words and URL alone, so an ambient cap would change its objects unrecorded. A release refuses it.
+                if(DEFINED ENV{CTRPORT_TWOCAM_MAX})
+                    if(CTRPORT_RELEASE_SOURCE_URL OR CTRPORT_PUBLISH)
+                        message(FATAL_ERROR "CTRPORT_TWOCAM_MAX (the lab camera cap) is set in the environment, and a "
+                            "release form (CTRPORT_RELEASE_SOURCE_URL, publish, publish-twin) keeps twocam.h's own "
+                            "cap: unset it for this build")
+                    endif()
+                    target_compile_definitions(ctrport PRIVATE TWOCAM_MAX=$ENV{CTRPORT_TWOCAM_MAX})
+                    message(STATUS "twocam: TWOCAM_MAX=$ENV{CTRPORT_TWOCAM_MAX} (lab cap, CTRPORT_TWOCAM_MAX)")
+                endif()
+                # asrkick: the kick's code compiles only where its one caller does, the strip run's m0bTcKickEnd
+                # (diag/ctr_m0b_twocam.inc, under CTRPORT_STRIPFRONT: UNDERTALE Old with stripfront, set on ctr_renderer.c
+                # and z_battlesplit.c above). ctr_gpu_queue.c includes the kick's queue half under the same word, so it
+                # gets it here, read from ctr_renderer.c's own definitions. A build without the strip run (every New
+                # one) links no kick symbol (tools/compose/twocam_kick_syms.py). The kick's measurement needs the kick,
+                # so it sits under the same test: with drawbasepmu (the measurement builds' word) the camera-set hash and
+                # margins behind compose_twocam_ksample, and the command ring's cliffs (ctr_gpu_twocam.inc's wraps of
+                # the ring's wrap and the early run's split, counted in every frame).
+                get_source_file_property(tcRendererDefs "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" COMPILE_DEFINITIONS)
+                if("CTRPORT_STRIPFRONT" IN_LIST tcRendererDefs)
+                    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_gpu_queue.c" APPEND PROPERTY
+                        COMPILE_DEFINITIONS CTRPORT_STRIPFRONT)
+                    if(CTRPORT_DRAWBASE_PMU)
+                        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_gpu_queue.c"
+                            "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c" APPEND PROPERTY COMPILE_DEFINITIONS CTR_TC_MEASURE)
+                        target_link_options(ctrport PRIVATE -Wl,--wrap=CtrGpu_wrapCommandBuffer,--wrap=CtrGpu_splitFrame)
+                        # The lab: the main thread's waits for the GPU from other objects (K's costs).
+                        target_link_options(ctrport PRIVATE -Wl,--wrap=CtrGpu_waitIdle)
+                    endif()
+                endif()
+            endif()
+            # Stage 1b's side stream (ctr_drawpath.inc): citro3d's context update and its end of a command list pass
+            # through the draw path first, which puts the deferred panel's words in before either.
+            target_link_options(ctrport PRIVATE -Wl,--wrap=C3Di_UpdateContext,--wrap=C3Di_SplitFrame)
+            set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY OBJECT_DEPENDS
+                "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_drawpath.inc" "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_place_piece.h"
+                "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_drawpath_emit.h" "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_drawpath_fill.inc"
+                "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_drawpath_group.inc"
+                "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_drawpath_transform.inc"
+                "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_drawpath_alpha.inc"
+                "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_drawpath_replay.inc")
+        endif()
+        target_sources(ctrport PRIVATE "${ENGINE_DIR}/src/compose/compose.c" "${ENGINE_DIR}/src/compose/compose_extend.c")
+        set_source_files_properties("${ENGINE_DIR}/src/compose/compose.c" "${ENGINE_DIR}/src/compose/compose_extend.c"
+            PROPERTIES COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off")
+        # The port's named probes: the one module the host recorder samples with too (it refuses fast-math itself:
+        # its float forms are the split route's), built through diag/ctr_m0b_port.c, which names its code's late
+        # section. The adapter's sampler calls it for every name but the lift.
+        target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_port.c")
+        set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_port.c" PROPERTIES
+            COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off"
+            OBJECT_DEPENDS "${ENGINE_DIR}/src/compose/compose_port_probes.c;${ENGINE_DIR}/src/compose/compose_port_probes.h")
+        if(CTRPORT_GAME STREQUAL "undertale")
+            # G100's default deck is shared by play and no-play. Both adapters admit the probe from the same
+            # appended names that the provider compiles; DELTARUNE's catalogs and code stay unchanged.
+            set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_port.c"
+                "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c" "${ENGINE_DIR}/src/play/asg_roll.c"
+                APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_UT_WON_PROBE)
+            set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c" APPEND PROPERTY OBJECT_DEPENDS
+                "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_glove.inc"
+                "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_words.inc" "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_omegawords.h")
+        endif()
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c" APPEND PROPERTY OBJECT_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b.inc" "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_rule.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_landed.h" "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_probes.inc" "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_hold.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_fast.inc" "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_box.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_arm.inc" "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_waver.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_hphold.inc" "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_gate.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_cap.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_hgargs.inc" "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_hgargs.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_lever1_stars.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_asrstarship.inc" "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_asrstar_state.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_ptdefault.h" "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_place_piece.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_t1_log.h")
+        if(CTRPORT_TWOCAM)
+            set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c" APPEND PROPERTY OBJECT_DEPENDS
+                "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_twocam.inc" "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_twocam_quick.h"
+                "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_swipe.inc" "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_swipe.h"
+                "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_g45rain.inc"
+                "${ENGINE_DIR}/src/twocam/twocam.h"
+                "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_neonx_m0b.inc" "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_neonx.h"
+                "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_omega_basis.h")
+            if(CTRPORT_DRAWPATH)
+                target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_swipe.c")
+                set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_swipe.c" PROPERTIES
+                    COMPILE_OPTIONS "-Os;-fno-merge-constants;-fno-tree-switch-conversion;-fno-jump-tables")
+                # Only originalDrawUnarmed's BL is wrapped. Every other undefined caller stays on the stock query: a file
+                # that starts to ask it is listed here, or check_scanout_hook.cmake refuses the link.
+                target_link_options(ctrport PRIVATE -Wl,--wrap=CtrLayout_originalTwin)
+                set_property(TARGET ctrport PROPERTY CTRPORT_ONE_CALLER "CtrLayout_originalTwin:z_battlesplit")
+                set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_gpu_queue.c"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battletouch.c" APPEND PROPERTY COMPILE_DEFINITIONS
+                    "CtrLayout_originalTwin=__real_CtrLayout_originalTwin")
+            endif()
+        endif()
+        # The passes outside the view go through the adapter's links (diag/ctr_m0b_hold.inc, m0bhWatch), chained the
+        # way bonegate's are: only the continuation call targets of the wrappers before them change.
+        if(NOT CTRPORT_HALF_CENSUS AND NOT CTRPORT_ASG_PROBE)
+            set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_bonegate.c" APPEND PROPERTY COMPILE_DEFINITIONS
+                "__real_Runner_drawPre=CtrM0b_drawPre" "__real_Runner_drawGUI=CtrM0b_drawGUI")
+            set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_utorder.c" APPEND PROPERTY COMPILE_DEFINITIONS
+                "__real_Runner_drawPost=CtrM0b_drawPost")
+        else()
+            set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_utorder.c" APPEND PROPERTY COMPILE_DEFINITIONS
+                "__real_Runner_drawPre=CtrM0b_drawPre" "__real_Runner_drawPost=CtrM0b_drawPost"
+                "__real_Runner_drawGUI=CtrM0b_drawGUI")
+        endif()
+        # The adapter's counts at the start of the run's exit, while the log is open (main's exits call this first).
+        target_link_options(ctrport PRIVATE -Wl,--wrap=CtrAptTrace_stop)
+        # What main's loop does once a Step and its Draw are done waits out a held pass (diag/ctr_m0b_hold.inc): the
+        # keyboard's frame on every pass, and the two that only a test run calls, the state hash and the test's
+        # frame end. main.c asks nothing itself.
+        if(CTRPORT_TITANDIAG)
+            message(FATAL_ERROR "CTRPORT_M0B with CTRPORT_TITANDIAG: both wrap CtrBench_endFrameTimed; chain them first")
+        endif()
+        target_link_options(ctrport PRIVATE
+            -Wl,--wrap=RunnerKeyboard_beginFrame,--wrap=Utsw_stateHashEndFrame,--wrap=CtrBench_endFrameTimed)
+        # Frame skip never leaves a held pass unshown: main's two skip setters, given no skip while the input is kept.
+        target_link_options(ctrport PRIVATE -Wl,--wrap=CtrRenderer_setFrameSkip,--wrap=CtrRenderer_setHalfRate)
+        # The probes arm's scenes (bench/m0b_<game>.txt) follow the coverage scenes in the RomFS supplement, in this
+        # build alone: every other build's supplement is as it was. Never in a publish arm, whose lists are empty.
+        set(M0B_SCENE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/bench/m0b_${GAME_DIR_NAME}.txt")
+        if(EXISTS "${M0B_SCENE_SOURCE}" AND NOT CTRPORT_PUBLISH)
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${M0B_SCENE_SOURCE}")
+            file(READ "${COVERAGE_ROMFS_FILE}" m0b_supplement_text)
+            file(READ "${M0B_SCENE_SOURCE}" m0b_scene_text)
+            file(WRITE "${COVERAGE_ROMFS_FILE}" "${m0b_supplement_text}
+${m0b_scene_text}")
+        endif()
+    endif()
+    if(CTRPORT_M0B AND CTRPORT_M0B_PACK_FILE)
+        configure_file("${CTRPORT_M0B_PACK_FILE}" "${CTRPORT_ROMFS_DIR}/layout/undertale.cpk" COPYONLY)
+        add_custom_command(OUTPUT "${CTRPORT_3DSX_OUTPUT}" APPEND DEPENDS "${CTRPORT_ROMFS_DIR}/layout/undertale.cpk")
+    else()
+        file(REMOVE "${CTRPORT_ROMFS_DIR}/layout/undertale.cpk")
+    endif()
+endif()
+# The composer admits declared Split play changes before Step. The 1.0 recipe can opt in independently of
+# playtest, which also enables the lab's fault injection and single-fight boot settings.
+option(CTRPORT_PLAY_TEST "With CTRPORT_M0B: the declared Split play changes and their table (test builds)" OFF)
+if(CTRPORT_PLAY_TEST)
+    if(NOT CTRPORT_M0B OR NOT CTRPORT_GAME STREQUAL "undertale" OR CTRPORT_RELEASE_SOURCE_URL)
+        message(FATAL_ERROR "CTRPORT_PLAY_TEST (playtest) is an UNDERTALE m0b test build and never a release")
+    endif()
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_PLAY_TEST)
+    set_property(SOURCE
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_frame_pacer.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_benchmark.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_gpu_queue.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_heldslow.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battletouch.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_inputlate.c"
+        APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_PLAY_TEST_BOOT)
+    target_compile_definitions(ctrport PRIVATE CTRPORT_SHOPCENTRE_TRACE)
+endif()
+if(CTRPORT_PLAY OR CTRPORT_PLAY_TEST)
+    if(NOT CTRPORT_M0B OR NOT CTRPORT_GAME STREQUAL "undertale")
+        message(FATAL_ERROR "Split play changes need the UNDERTALE composer (CTRPORT_M0B)")
+    endif()
+    if(CTRPORT_PLAY AND NOT CTRPORT_DRAWPATH)
+        message(FATAL_ERROR "CTRPORT_PLAY needs the composer draw path (CTRPORT_DRAWPATH)")
+    endif()
+    if(NOT CTRPORT_AOT_DIR OR NOT EXISTS "${CTRPORT_AOT_DIR}/aot_play.c")
+        message(FATAL_ERROR "Split play changes need their play table (${CTRPORT_AOT_DIR}/aot_play.c: tools/aot/prepare.py --compose)")
+    endif()
+    if(NOT EXISTS "${CTRPORT_SHOPCENTRE_SITES}")
+        message(FATAL_ERROR "Split play needs build_shopcentre.py's resolved shop sites")
+    endif()
+    target_compile_definitions(ctrport PRIVATE CTRPORT_SHOPCENTRE)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        "SHOPCENTRE_SITES_FILE=\"${CTRPORT_SHOPCENTRE_SITES}\"")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY OBJECT_DEPENDS
+        "${CTRPORT_SHOPCENTRE_SITES}" "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_shopcentre.inc")
+    target_sources(ctrport PRIVATE "${ENGINE_DIR}/src/play/play_change.c" "${ENGINE_DIR}/src/play/play_gate.c"
+                   "${CTRPORT_AOT_DIR}/aot_play.c")
+    # So Sorry's attack gate (play_gate.c, diag/ctr_m0b_gate.inc): arms the gate encounter at the frame end's decision
+    # (Compose_endFrame, whose callers are all composer code in late text) and around each Step (Battletouch_step, whose
+    # one caller is CtrM0b_step's tail, late). The VM's call of CtrPlay_holdClose and play_change.c stay as they are.
+    target_link_options(ctrport PRIVATE -Wl,--wrap=Compose_endFrame,--wrap=Battletouch_step)
+    target_compile_definitions(ctrport PRIVATE CTRPORT_FLIGHT_PLAY)
+    target_sources(ctrport PRIVATE "${ENGINE_DIR}/src/play/asg_roll.c" "${ENGINE_DIR}/src/play/asg_drops.c")
+    # omegastep: Omega's knife SOUL knives' Step natively, in
+    # phase-major runs, and Split's band-aid set-up off the first green Step (engine/src/play/omega_step.c), bound by
+    # the knife Step's bytecode at load (play/omega_step_bind.h) and switched at run time by omega_step (ctr_display.c,
+    # default 1; 0 is the stock path). Hooks: runner.c's event run, play_change.c's band-aids, main.c's load and the
+    # frame after Draw GUI. Its doubles round as the VM's do. Builds without a release URL count and log every knife.
+    target_compile_definitions(ctrport PRIVATE CTRPORT_OMEGASTEP)
+    target_sources(ctrport PRIVATE "${ENGINE_DIR}/src/play/omega_step.c")
+    set_source_files_properties("${ENGINE_DIR}/src/play/omega_step.c" PROPERTIES
+        COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off")
+    if(NOT CTRPORT_RELEASE_SOURCE_URL)
+        set_property(SOURCE "${ENGINE_DIR}/src/play/omega_step.c" APPEND PROPERTY COMPILE_DEFINITIONS OMEGASTEP_COUNT)
+    endif()
+    # kkorb: Knight Knight's sun or moon chosen once at the orb's pick in Split, reached
+    # by asg_roll.c's create, choose and lifetime wraps and m0bAsgStep. Its comparisons are the game's, so IEEE.
+    target_sources(ctrport PRIVATE "${ENGINE_DIR}/src/play/kk_orb.c")
+    set_source_files_properties("${ENGINE_DIR}/src/play/kk_orb.c" PROPERTIES
+        COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off")
+    # capanchor: the caption's create-at rows at a create (diag/ctr_m0b_cap.c, late text), reached by asg_roll.c's one
+    # create wrap after the adapter's own; the adapter's object keeps its bytes.
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_cap.c")
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_cap.c" PROPERTIES
+        COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_ASG_ROLL)
+    target_link_options(ctrport PRIVATE
+        -Wl,--wrap=UtFlames_registerAll,--wrap=CtrM0b_instanceCreated,--wrap=ComposePort_named
+        -Wl,--wrap=CtrPlay_reset,--wrap=CtrPlay_enterRoom,--wrap=CtrPlay_detach)
+    # asgember (diag/ctr_m0b_twocam.inc's end says what), camera builds only: m0bAsgStep's call of
+    # AsgRoll_setSplit goes to the camera adapter's link, which runs look A's fade (z_asgstep.c) after the selector's
+    # call; the camera sprite slot holds the ember entry (CtrAsgEmber_drawSprite, in front of m0bTcDrawSprite), and the
+    # report's first count clear is source/z_asgembertc.c's (the battle's ember total, then the clear). Only those
+    # references' targets change in camera code. The default draw's two sprite routes (runner.c's drawRoomSpriteRoute
+    # literals, CtrBattletouch_drawStockSprite and CtrBattletouch_drawTrackpadSprite) link to the adapter's, which take
+    # look A's 75 % for a Split G100 ember while the selector is on and are the stock routes otherwise.
+    # z_asgembertc.c holds the embers' two log lines (T1 in the release form,
+    # as z_battlesplit.c's); ctr_renderer.c gets CTRPORT_ASG_EMBER for the refused set's cause
+    # (CtrDrawpath_twocamCustomCause, in source/ctr_drawpath_twocam.inc's .text.asgember).
+    if(CTRPORT_TWOCAM)
+        target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_asgembertc.c")
+        if(CTRPORT_M0B AND CTRPORT_RELEASE_SOURCE_URL)
+            set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_asgembertc.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_M0B_T1)
+        endif()
+        target_link_options(ctrport PRIVATE -Wl,--wrap=AsgRoll_setSplit
+            -Wl,--wrap=CtrBattletouch_drawStockSprite,--wrap=CtrBattletouch_drawTrackpadSprite)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_ASG_EMBER)
+    endif()
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_PLAY_ADMISSION)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c" APPEND PROPERTY OBJECT_DEPENDS
+        "${ENGINE_DIR}/src/play/play_change.h")
+endif()
+
+# capanchor in the UNDERTALE m0b recipes without play (m0b, drawpath, m0rec; build.sh gives them the same default
+# declaration deck, so the caption's pack): the same create continuation, its unit owning the one create wrap there
+# (asg_roll.c owns it in a play recipe, above), and the adapter's named admission listing the caption's two. The play
+# recipes (the composed release's) and DELTARUNE compile none of it.
+if(CTRPORT_M0B AND CTRPORT_GAME STREQUAL "undertale" AND NOT (CTRPORT_PLAY OR CTRPORT_PLAY_TEST))
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_cap.c")
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_m0b_cap.c" PROPERTIES
+        COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off" COMPILE_DEFINITIONS CTRPORT_CAP_CREATE_WRAP)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_CAP_NAMED)
+    target_link_options(ctrport PRIVATE -Wl,--wrap=CtrM0b_instanceCreated)
+endif()
+
+# instpool (source/z_instpool.c says why; UNDERTALE only): freed Instance blocks go to a short list for
+# the next instance. Instance_free's callers are all in other files (a link wrap), and instance.c's calloc calls go to
+# Instpool_calloc through an asm label forced into that file alone, so every existing function keeps its code; only
+# call targets change. UNDERTALE only until DELTARUNE identity can be run on a DELTARUNE test copy: a
+# DELTARUNE build compiles neither z_instpool.c nor the redirect, nor links the wrap.
+if(CTRPORT_GAME STREQUAL "undertale")
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_instpool.c")
+    set_property(SOURCE "${ENGINE_DIR}/src/instance.c" APPEND PROPERTY COMPILE_OPTIONS
+        "-include;${CMAKE_CURRENT_SOURCE_DIR}/source/z_instpool_redirect.h")
+    set_property(SOURCE "${ENGINE_DIR}/src/instance.c" APPEND PROPERTY OBJECT_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_instpool_redirect.h")
+    target_link_options(ctrport PRIVATE -Wl,--wrap=Instance_free)
+endif()
+# cdtopup (engine/src/colline_gm14.c's cdTopupStep says why; UNDERTALE only, as instpool): after a Step
+# that made no instance, the Instance list and the selfVars table pools are filled ahead while the frame has time to
+# spare. swkbd's call of the real Runner_step (the last link of UNDERTALE's Step chain) goes to cdTopupStep, which makes
+# that call; the pacer gives it this frame's due vblank (CtrPacer_cdtopupClock, appended to ctr_frame_pacer.c); the one
+# malloc in colline_gm14.c goes through Cdtopup_malloc (an asm label forced into that file alone), which counts
+# selfvars_pool_empty. The pacer stats wrapper prints [pool] after the pacer line. Old main.c reaches it through
+# CtrStoryEntry_logLevelStats, which also reports private staging heap refusals. New main.c calls the wrapper directly.
+if(CTRPORT_GAME STREQUAL "undertale")
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_cdtopup.c")
+    set_property(SOURCE "${ENGINE_DIR}/src/colline_gm14.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_CDTOPUP)
+    set_property(SOURCE "${ENGINE_DIR}/src/colline_gm14.c" APPEND PROPERTY COMPILE_OPTIONS
+        "-include;${CMAKE_CURRENT_SOURCE_DIR}/source/z_cdtopup_redirect.h")
+    set_property(SOURCE "${ENGINE_DIR}/src/colline_gm14.c" APPEND PROPERTY OBJECT_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_cdtopup_redirect.h;${CMAKE_CURRENT_SOURCE_DIR}/source/z_cdtopup.h")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_frame_pacer.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        CTRPORT_CDTOPUP)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_frame_pacer.c" APPEND PROPERTY OBJECT_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_cdtopup.h")
+    # UNDERTALE Old: the deep pool's copy of the top-up takes this call (cdpool, below).
+    if(CTRPORT_TARGET STREQUAL "o3ds")
+        set(ctrport_cdtopup_step CdPool_topupStep)
+    else()
+        set(ctrport_cdtopup_step cdTopupStep)
+    endif()
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_swkbd.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        "__real_Runner_step=${ctrport_cdtopup_step}")
+    target_link_options(ctrport PRIVATE -Wl,--wrap=CtrPacer_logLevelStats)
+endif()
+# cdpool (source/z_cdpool.c says why; UNDERTALE Old only): the selfVars table pools
+# keep 80 tables a size (New 24). colline_gm14.c's three pool functions and its pool statics keep their frozen places,
+# sizes and bytes. z_cdpool.c's copies of the three functions, which keep a size's
+# tables past the 24th in their own appended overflow, take the calls: createAndInitInstance's create (runner.c),
+# Instance_freeContents' free (instance.c) and swkbd's real Runner_step (the top-up, above). colline_gm14.c gives its
+# statics' addresses to them under CTRPORT_CDPOOL (global names, no code). The old functions, unreached, stay linked in
+# their slots (--undefined), so nothing after them moves. The copy's malloc counts as colline_gm14.c's does.
+if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_cdpool.c")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_cdpool.c" APPEND PROPERTY COMPILE_OPTIONS
+        "-include;${CMAKE_CURRENT_SOURCE_DIR}/source/z_cdtopup_redirect.h")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_cdpool.c" APPEND PROPERTY OBJECT_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_cdtopup_redirect.h;${CMAKE_CURRENT_SOURCE_DIR}/source/z_cdtopup.h")
+    set_property(SOURCE "${ENGINE_DIR}/src/colline_gm14.c" APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_CDPOOL)
+    set_property(SOURCE "${ENGINE_DIR}/src/runner.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        "cdInstanceCreate=CdPool_instanceCreate")
+    set_property(SOURCE "${ENGINE_DIR}/src/instance.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        "cdFreeSelfVars=CdPool_freeSelfVars")
+    target_link_options(ctrport PRIVATE
+        -Wl,--undefined=cdInstanceCreate,--undefined=cdFreeSelfVars,--undefined=cdTopupStep)
+endif()
+# fightload (source/z_fightload.c says how; UNDERTALE Old only): a fight's entry waits in
+# its hidden frame until its music is open, its code read (sized exactly, the 2 MiB heap floor unchanged) and its
+# planned sound effects copied and kept for the fight; whatever still loads late is logged. The setting fightload
+# (settings.ini or --ini) turns it off (0), keeps the waits alone (1) or also starts the sound copies at the encounter
+# (2, the default).
+# Plain sections (z_fightload.c added last, so no earlier code moves); hooks behind CTRPORT_FIGHTLOAD in z_utstall.c,
+# z_roomload.c, z_utsfx.c, z_btlentry.c, z_benchfid_window.c and ctr_audio_system.c. Loads only: Original's pictures,
+# play and state are unchanged.
+if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds" AND NOT CTRPORT_ROOMPLAN_RECORDER)
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_fightload.c")
+    target_compile_definitions(ctrport PRIVATE CTRPORT_FIGHTLOAD)
+    # AOT builds already wrap VM_reset above; interpreter builds need the same fight exit boundary.
+    if(NOT CTRPORT_AOT_DIR)
+        target_link_options(ctrport PRIVATE -Wl,--wrap=VM_reset)
+    endif()
+endif()
+
+if(CTRPORT_GAME STREQUAL "undertale")
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_saveresult.c")
+endif()
+
+# UNDERTALE only (source/z_savewarn.c): a failed save pauses
+# the game for its warning while the game has the bottom screen (A goes on), and every Split frame whose bottom panel
+# goes to no screen is counted and named (EXPECTED for the test's, else UNEXPECTED). main.c's yield, its SAVE FAILED
+# line and its question to the test (heldslow's rename above) go to z_savewarn.c, which makes the calls they made;
+# z_inputlate.c's call of the real test's frame start (z_titandiag.c's in a titandiag build) goes there too, so the
+# input latch sees the pause; CtrSafeSave_failed's callers are in other files (a link wrap counts each failure). Every
+# existing function keeps its code; only call targets change.
+if(CTRPORT_GAME STREQUAL "undertale")
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_savewarn.c")
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_savewarn.c" PROPERTIES
+        COMPILE_OPTIONS "-Os;-fno-merge-constants;-fno-tree-switch-conversion;-fno-jump-tables")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        "CtrBlank_yieldBottom=CtrSavewarn_yield" "CtrOptmenu_saveWarn=CtrSavewarn_line"
+        "CtrMidfight_endSession=CtrSavewarn_endSession")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_inputlate.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        "__real_CtrBench_beginFrameTimed=CtrSavewarn_beginFrameTimed")
+    if(CTRPORT_TITANDIAG)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_titandiag.c" APPEND PROPERTY COMPILE_DEFINITIONS
+            "__real_CtrBench_beginFrameTimed=CtrSavewarn_beginFrameTimed")
+    endif()
+    # A declared hold's passes skip that frame start (z_inputlate.c): they ask savewarn's hand-back settle themselves.
+    # Composer builds only; the call is under CTRPORT_M0B.
+    if(CTRPORT_M0B)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_inputlate.c" APPEND PROPERTY COMPILE_DEFINITIONS
+            "CTR_HELD_SETTLE_INPUTLATE=CtrSavewarn_heldSettle")
+    endif()
+    target_link_options(ctrport PRIVATE -Wl,--wrap=CtrSafeSave_failed)
+    # savewarn's call of the bottom loan's next link goes through the renderer's Options-close hand-back
+    # (ctr_renderer.c's CtrUiclose_yield), which calls it first.
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_savewarn.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        "CtrBench_yieldBottom=CtrUiclose_yield")
+    # Its menu side: the close (ctr_ctrlui.c's CtrOptbugs_closeMenu, reached from ctr_legal.c) keeps its page instead of
+    # a black clear when that hand-back is sure to follow (ctr_renderer.c's __wrap_CtrOptbugs_closeMenu).
+    target_link_options(ctrport PRIVATE -Wl,--wrap=CtrOptbugs_closeMenu)
+    # Lab only: the GPU costs Auto's levels are given around that hand-back (ctr_renderer.c's __wrap_CtrPacer_levelGpu).
+    if(CTRPORT_PLAYER_SHOTS)
+        target_link_options(ctrport PRIVATE -Wl,--wrap=CtrPacer_levelGpu)
+    endif()
+endif()
+# savefail (build.sh savefail; UNDERTALE test builds only, never a release): --ini savefail_at=F[,G] shows a test warning
+# at frame F (and G) without failing a save. --ini savefail_ack=K dismisses only test warnings after K frames
+# (z_savewarn.c's test part, .text_savewarntest). main.c's --ini calls (CtrArgui_override, through ctr_display.h's
+# redirect) go to z_savewarn.c, which hands every other line on; ballast takes the same call, so the two don't mix.
+option(CTRPORT_SAVEWARN_TEST "Show a save warning without failing a write (savefail test builds)" OFF)
+if(CTRPORT_SAVEWARN_TEST)
+    if(NOT CTRPORT_GAME STREQUAL "undertale" OR CTRPORT_RELEASE_SOURCE_URL OR CTRPORT_BALLAST)
+        message(FATAL_ERROR "savefail is an UNDERTALE test build (not a release, not with ballast)")
+    endif()
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_savewarn.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        CTRPORT_SAVEWARN_TEST)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        "CtrArgui_override=CtrSavewarn_override")
+endif()
+# Test and play diagnostics. The default recipe has no registry object or hooks.
+option(CTRPORT_FALLSCAN "Record fallback names and the thread census in test/play builds" OFF)
+if(CTRPORT_FALLSCAN)
+    if(CTRPORT_RELEASE_SOURCE_URL)
+        message(FATAL_ERROR "CTRPORT_FALLSCAN (fallscan) is a diagnostic build and never a release")
+    endif()
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_fallback.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_fallback_lifecycle.c")
+    target_compile_definitions(ctrport PRIVATE CTRPORT_FALLSCAN)
+    target_link_options(ctrport PRIVATE
+        -Wl,--wrap=CtrPacer_bootAndTrackFiles,--wrap=CtrLog_setFrameTimed,--wrap=CtrRenderer_setHalfRate)
+    # Interpose on main's existing calls to keep its retained slot the same size.
+    # Forward through any test recipe's existing endFrame adapter.
+    set(fallscan_main "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c")
+    get_property(fallscan_defines SOURCE "${fallscan_main}" PROPERTY COMPILE_DEFINITIONS)
+    set(fallscan_end_frame CtrRenderer_endFrame)
+    foreach(definition IN LISTS fallscan_defines)
+        if(definition MATCHES "^CtrRenderer_endFrame=(.+)$")
+            set(fallscan_end_frame "${CMAKE_MATCH_1}")
+            list(REMOVE_ITEM fallscan_defines "${definition}")
+        endif()
+    endforeach()
+    set_property(SOURCE "${fallscan_main}" PROPERTY COMPILE_DEFINITIONS
+        ${fallscan_defines} "CtrRenderer_endFrame=CtrFallback_renderEnd"
+        "CtrExit_closeFilesLog=CtrFallback_closeFilesLog")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_fallback_lifecycle.c" APPEND PROPERTY
+        COMPILE_DEFINITIONS "CTR_FALLSCAN_END_FRAME=${fallscan_end_frame}")
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_fallback.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/diag/ctr_fallback_lifecycle.c" PROPERTIES
+        COMPILE_OPTIONS "-Os;-fno-merge-constants")
+endif()
+
+# scissorwrap (source/z_scissorwrap.c says why; both games): a normal-mode scissor with nothing in it
+# that stands on column 0 or the first PICA row (right or bottom 0) is sent as one no pixel passes, where citro3d's
+# right - 1 and bottom - 1 wrapped to 1023 and admitted the whole width or height. Every C3D_SetScissor call is
+# link-wrapped, so every existing function keeps its code; only call targets change. scissorcensus (build.sh; TEST
+# ONLY, never a release) counts and names the repairs in the log.
+target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_scissorwrap.c")
+target_link_options(ctrport PRIVATE -Wl,--wrap=C3D_SetScissor)
+# A/B overrides and counters exist in lab builds of either game only.
+option(CTRPORT_REND2_TIMING "UNDERTALE Old lab timing with the release renderer adapters" OFF)
+if(CTRPORT_REND2_TIMING AND (CTRPORT_RELEASE_SOURCE_URL OR NOT CTRPORT_GAME STREQUAL "undertale"
+   OR NOT CTRPORT_TARGET STREQUAL "o3ds" OR NOT CTRPORT_DRAWPATH OR NOT CTRPORT_FRAMETRACE))
+    message(FATAL_ERROR "CTRPORT_REND2_TIMING requires UNDERTALE Old with drawpath and frametrace, without a release source URL")
+endif()
+if(NOT CTRPORT_RELEASE_SOURCE_URL)
+    foreach(rend2_unit ctr_renderer z_benchfid_window)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/${rend2_unit}.c" APPEND PROPERTY
+            COMPILE_DEFINITIONS CTRPORT_REND2_LAB)
+    endforeach()
+endif()
+if(CTRPORT_RELEASE_SOURCE_URL OR CTRPORT_REND2_TIMING)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY
+        COMPILE_DEFINITIONS CTRPORT_REND2_ROUTED)
+endif()
+set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_renderer.c" APPEND PROPERTY OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/analysis/rend2_compile.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/analysis/vine_extract.py")
+option(CTRPORT_SCISSOR_CENSUS "TEST ONLY: log the empty scissors scissorwrap repairs (build.sh scissorcensus)" OFF)
+if(CTRPORT_SCISSOR_CENSUS)
+    if(CTRPORT_RELEASE_SOURCE_URL)
+        message(FATAL_ERROR "CTRPORT_SCISSOR_CENSUS (scissorcensus) is a test build and never a release")
+    endif()
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_scissorwrap.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        CTRPORT_SCISSOR_CENSUS)
+endif()
+
+# Both games (source/z_gameclock.c): the
+# game's clock (current_time, get_timer, delta_time) leaves out every frame main doesn't step and every stretch the app
+# is away (HOME Menu, sleep, a library applet), each logged. main.c's input scan (right after its frame start, before
+# the menu or a test takes over) and its call of the test's frame start come to z_gameclock.c first (which then makes
+# them: hidScanInput's link wraps where a unit has one; inputlate's link wrap of the test's frame start in UNDERTALE,
+# the test's own in DELTARUNE), and z_argcrash.c's call of the real CtrWatchdog_watch gives it the runner. Every
+# existing function keeps its code; only call targets change.
+target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_gameclock.c")
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_gameclock.c" PROPERTIES
+    COMPILE_OPTIONS "-Os;-fno-merge-constants;-fno-tree-switch-conversion;-fno-jump-tables")
+set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/main.c" APPEND PROPERTY COMPILE_DEFINITIONS
+    "CtrBench_beginFrameTimed=CtrGameclock_beginFrameTimed" "hidScanInput=CtrGameclock_scanInput")
+set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_argcrash.c" APPEND PROPERTY COMPILE_DEFINITIONS
+    "__real_CtrWatchdog_watch=CtrGameclock_watch")
+# memreclaim (source/z_memreclaim.c says why; UNDERTALE): memory the models held for nothing.
+# The link wraps main.c's gfxInitDefault call (the top screen's buffers at half size: Old and New);
+# pcmwait's calls of the real linear allocation and z_loadscreen.c's call of the real VM_create (its boot line; on Old
+# the code locals) go to z_memreclaim.c's links by name on both models, and on Old z_loadscreen.c's call of the real
+# DataWin_parse and z_utstall.c's call of the real room load too, each call the same size, which make that call (the
+# stdio buffer, giant one-shot bytecode). Every existing function keeps its code; only call targets change. The worker
+# stacks are z_memreclaim.h's MEMRECLAIM_SMALL_STACKS (Old).
+# wide3doff (source/z_wide3doff.c says why): wide (800 px) and 3D
+# are not offered in 1.0. Their source stays, built only with CTRPORT_WIDE3D=ON, which no recipe gives. Off (UNDERTALE,
+# Old and New): memreclaim's gfxInitDefault wrap asks CtrWide3doff_caps (neither) in place of CtrDisplay_queryCaps, so
+# the top screen's buffers are halved on every model, and the calls of the real CtrRenderer_setDisplay (z_inputlate.c's
+# link, z_layout.c's CtrLayout_display18) go to CtrWide3doff_setDisplay, which refuses wide and 3D before the renderer.
+# The hardware's caps stay everywhere else (the renderer, the backlight). DELTARUNE is unchanged.
+option(CTRPORT_WIDE3D "Offer wide (800 px) and 3D with full top screen buffers (not in 1.0: OFF in every recipe)" OFF)
+if(CTRPORT_WIDE3D)
+    target_compile_definitions(ctrport PRIVATE CTRPORT_WIDE3D=1)
+endif()
+if(CTRPORT_GAME STREQUAL "undertale")
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_memreclaim.c")
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_memreclaim.c" PROPERTIES COMPILE_OPTIONS
+        "-Os;-fno-merge-constants;-fno-builtin-printf;-fno-builtin-puts;-fno-builtin-putchar;-fno-builtin-fprintf;-fno-builtin-fputs;-fno-tree-switch-conversion;-fno-jump-tables")
+    target_link_options(ctrport PRIVATE -Wl,--wrap=gfxInitDefault)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_audio_system.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        __real_CtrMemory_linearAllocOnce=Memreclaim_linearAllocOnce)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_loadscreen.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        __real_VM_create=Memreclaim_vmCreate)
+    if(CTRPORT_TARGET STREQUAL "o3ds")
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_utstall.c" APPEND PROPERTY COMPILE_DEFINITIONS
+            __real_CtrRoomload_prefetchRoom=Memreclaim_prefetchRoom)
+    endif()
+    if(NOT CTRPORT_WIDE3D)
+        target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_wide3doff.c")
+        set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/source/z_wide3doff.c" PROPERTIES COMPILE_OPTIONS
+            "-Os;-fno-merge-constants;-fno-tree-switch-conversion;-fno-jump-tables")
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_memreclaim.c" APPEND PROPERTY COMPILE_DEFINITIONS
+            CtrDisplay_queryCaps=CtrWide3doff_caps)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_inputlate.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_layout.c"
+            APPEND PROPERTY COMPILE_DEFINITIONS __real_CtrRenderer_setDisplay=CtrWide3doff_setDisplay)
+    endif()
+endif()
+# roomcache (source/z_roomcache.c says why; UNDERTALE, both models): the last 4 rooms' payload
+# bytes in one 64 KB heap arena, so going back to a room doesn't read data.win behind a log write. initRoom's call of
+# DataWin_loadRoomPayloadSized, DataWin_loadRoomPayload's call of BinaryReader_beginRoomWindow and the unloads' calls of
+# DataWin_free (the kept bytes go with their data.win) are wrapped, so all keep their code; only call targets change.
+# A build that wraps the first two names for its own switches leaves this out.
+if(CTRPORT_GAME STREQUAL "undertale" AND NOT CTRPORT_ROOMSTALL)
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_roomcache.c")
+    target_link_options(ctrport PRIVATE
+        -Wl,--wrap=DataWin_loadRoomPayloadSized,--wrap=BinaryReader_beginRoomWindow,--wrap=DataWin_free)
+endif()
+# musopen (source/z_musopen.c says why; UNDERTALE only): a music file opens with
+# fewer SD card calls. ctr_audio_decoder.c's two calls into it are the only call targets that change.
+# muskeep (source/z_muskeep.c says why; UNDERTALE only): a song played again within a second of its
+# stop starts from its kept decoder.
+if(CTRPORT_GAME STREQUAL "undertale")
+    target_sources(ctrport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_musopen.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_muskeep.c")
+endif()
+# stackpeak (build.sh stackpeak; TEST ONLY, never a release; UNDERTALE Old with the audio arena): every thread's stack
+# high-water mark in the log at each room load and at the thread's end, with the full stack sizes (z_memreclaim.c's
+# test part, .text_memreclaimtest). The arena's call of the real CtrLab_runThread (ctr_audio_system.c) goes to it.
+option(CTRPORT_STACKPEAK "TEST ONLY: log each thread's stack high-water mark (build.sh stackpeak)" OFF)
+if(CTRPORT_STACKPEAK)
+    if(CTRPORT_RELEASE_SOURCE_URL OR NOT CTRPORT_GAME STREQUAL "undertale" OR NOT CTRPORT_TARGET STREQUAL "o3ds"
+       OR CTRPORT_AUDIO_METRICS OR CTRPORT_HEAP_PROFILE OR CTRPORT_BTLENTRY_DIAG OR CTRPORT_BTLENTRY_FAULT)
+        message(FATAL_ERROR "stackpeak is an UNDERTALE o3ds test build with the audio arena (never a release)")
+    endif()
+    target_compile_definitions(ctrport PRIVATE CTRPORT_STACKPEAK)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_audio_system.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        __real_CtrLab_runThread=CtrStackpeak_runThread)
+endif()
+
+# The G95 Draw's bullet births (g95burst; engine/src/z_g95burst.inc says why): UNDERTALE
+# Old camera play builds with the generated code's single table, release included; New 3DS and DELTARUNE never.
+# The startup check and parse bind the verified Windows data identity, and the VM certifies its resident bytecode.
+# The lease lives with the VM. build.sh's nog95burst (test builds) leaves the front out,
+# the stock control arm. Development builds count and log (G95BURST_COUNT).
+set(CTRPORT_G95BURST_MODE "ON" CACHE STRING "G95 Draw bullet births: ON or OFF (UNDERTALE Old camera play builds)")
+if(NOT CTRPORT_G95BURST_MODE STREQUAL "ON" AND NOT CTRPORT_G95BURST_MODE STREQUAL "OFF")
+    message(FATAL_ERROR "CTRPORT_G95BURST_MODE must be ON or OFF, not '${CTRPORT_G95BURST_MODE}'")
+endif()
+# Without z_g95burst.inc a tree builds with the path off.
+if(NOT EXISTS "${ENGINE_DIR}/src/z_g95burst.inc")
+    set(CTRPORT_G95BURST_MODE "OFF")
+endif()
+set(loadscreen_parse_link Memreclaim_dataWinParse)
+if(CTRPORT_G95BURST_MODE STREQUAL "ON" AND CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds"
+    AND CTRPORT_M0B AND CTRPORT_DRAWPATH AND CTRPORT_TWOCAM AND CTRPORT_LEVER1 AND CTRPORT_PLAY
+    AND CTRPORT_AOT_DIR AND NOT CTRPORT_AOT_MODULES AND NOT CTRPORT_AOT_STRESS AND NOT CTRPORT_PROFILE
+    AND NOT CTRPORT_M0REC AND NOT CTRPORT_ROOMPLAN_RECORDER)
+    set(g95burst_sources "${ENGINE_DIR}/src/vm.c" "${ENGINE_DIR}/src/data_win.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/ctr_data_version.c" "${CMAKE_CURRENT_SOURCE_DIR}/source/z_battlesplit.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/z_cacheupgrade.c")
+    set(loadscreen_parse_link G95Burst_parseVerified)
+    set_property(SOURCE ${g95burst_sources} APPEND PROPERTY COMPILE_DEFINITIONS CTRPORT_G95BURST)
+    if(NOT CTRPORT_RELEASE_SOURCE_URL)
+        set_property(SOURCE ${g95burst_sources} APPEND PROPERTY COMPILE_DEFINITIONS G95BURST_COUNT)
+    endif()
+endif()
+if(CTRPORT_GAME STREQUAL "undertale" AND CTRPORT_TARGET STREQUAL "o3ds")
+    # Keep the frozen loadscreen's single call. The G95 link calls Memreclaim before observing the DataWin.
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/z_loadscreen.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        __real_DataWin_parse=${loadscreen_parse_link})
+endif()
+
+# Check on every build, including an incremental build after generated inputs change.
+if(CTRPORT_GAME STREQUAL "undertale")
+    get_target_property(scoped_target_sources ctrport SOURCES)
+    foreach(scope_list IN ITEMS CTRPORT_LCD_ON_SOURCES CTRPORT_LCD_OFF_SOURCES CTRPORT_GFX_EXIT_SOURCES
+                                CTRPORT_GOG_DEFINE_SOURCES)
+        foreach(scoped_source IN LISTS ${scope_list})
+            # These two readers are intentionally absent from some profiles.
+            if((NOT CTRPORT_GOG_COMPAT AND scoped_source STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/source/z_gogut.c")
+               OR (NOT CTRPORT_LABGUARD_ON AND scoped_source STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/source/z_labguard.c"))
+                continue()
+            endif()
+            if(NOT scoped_source IN_LIST scoped_target_sources)
+                message(FATAL_ERROR "${scoped_source} in ${scope_list} is not a source of ctrport")
+            endif()
+        endforeach()
+    endforeach()
+endif()
+set(scoped_define_aot_args "")
+if(CTRPORT_AOT_DIR)
+    list(APPEND scoped_define_aot_args --aot "${CTRPORT_AOT_DIR}")
+endif()
+add_custom_target(ctrport_check_scoped_defines
+    COMMAND "${CTRPORT_PYTHON_EXECUTABLE}" -X utf8 -I
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/buildcache/check_scoped_defines.py"
+        --platform "${CMAKE_CURRENT_SOURCE_DIR}" --engine "${ENGINE_DIR}" --build "${CMAKE_CURRENT_BINARY_DIR}"
+        ${scoped_define_aot_args}
+        --gog ${CTRPORT_GOG_DEFINE_SOURCES} --lcd-on ${CTRPORT_LCD_ON_SOURCES}
+        --lcd-off ${CTRPORT_LCD_OFF_SOURCES} --gfx-exit ${CTRPORT_GFX_EXIT_SOURCES}
+    VERBATIM)
+add_dependencies(ctrport_check_scoped_defines ctrport_build_id)
+if(TARGET aotm_hostsyms)
+    add_dependencies(ctrport_check_scoped_defines aotm_hostsyms)
+endif()
+add_dependencies(ctrport ctrport_check_scoped_defines)
+
+if(CTRPORT_PLAIN_S)
+    # Apply after all producers (including generated AOT and lab sources) have set their source options.
+    ctrport_plain_s_speed(ctrport)
+endif()

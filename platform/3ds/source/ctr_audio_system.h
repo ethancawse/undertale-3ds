@@ -17,9 +17,25 @@
 //
 // The caller casts the result to AudioSystem* and hands it to Runner_create.
 
+#include <stdbool.h>
 #include <stdint.h>
 
 typedef struct CtrAudioSystem CtrAudioSystem;
+
+// undmusic (UNDERTALE Old with Tremor; ctr_undyne_music.inc): the transformation songs before Undyne the Undying opened
+// ahead. main.c binds the data check's result at each game load and reports the visit once a frame after the audio
+// update, on the game thread.
+#if defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS) && defined(CTRPORT_HAVE_TREMOR)
+#define CTR_UNDYNE_MUSIC 1
+struct Runner;
+void CtrAudioSystem_undyneData(bool known, const char* digest);
+void CtrAudioSystem_undyneFrame(struct Runner* runner);
+#define CTR_UNDYNE_MUSIC_DATA(known, digest) CtrAudioSystem_undyneData(known, digest)
+#define CTR_UNDYNE_MUSIC_FRAME(runner) CtrAudioSystem_undyneFrame(runner)
+#else
+#define CTR_UNDYNE_MUSIC_DATA(known, digest) ((void) 0)
+#define CTR_UNDYNE_MUSIC_FRAME(runner) ((void) 0)
+#endif
 
 CtrAudioSystem* CtrAudioSystem_create(void);
 
@@ -60,14 +76,15 @@ void CtrOfLoader_wait(LightEvent* event);
 #define CTR_LOADER_CLOSE_ONCE close
 #define CTR_LOADER_WAIT LightEvent_Wait
 #endif
-// stopLoaderThread's join (dofl, c26rev R150 F1; DELTARUNE only): once the loader has ended, its kept-open files and
+// stopLoaderThread's join (DELTARUNE only): once the loader has ended, its kept-open files and
 // their keeper are retired there, so none outlives it (the next chapter's loader may never start). UNDERTALE joins as
 // before.
+Result CtrAudio_exitJoin(Thread thread, u64 timeout);
 #if defined(__3DS__) && !defined(ENABLE_WAD16)
 Result CtrOfLoader_join(Thread thread, u64 timeoutNs);
 #define CTR_LOADER_JOIN CtrOfLoader_join
 #else
-#define CTR_LOADER_JOIN threadJoin
+#define CTR_LOADER_JOIN CtrAudio_exitJoin
 #endif
 
 #endif

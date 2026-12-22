@@ -1,7 +1,7 @@
 # Checks after the link that the heap / linear memory split (source/ctr_memory.c, __system_allocateHeaps) is not near
 # one of its cliffs for this ELF. The split is worked out from what remains of the system's grant once the program's
 # load image is committed. Some of its rules switch at a threshold (LARGE_MEMORY, the AOT module region), and a few KB
-# of code growth can move a build across one: in integrate16 (2026-10-25) UNDERTALE New's image passed 12 MB, left
+# of code growth can move a build across one: when UNDERTALE New's image passed 12 MB, it left
 # 112 MB minus 32 KB of the 124 MB grant, under the then 112 MB LARGE_MEMORY, and its linear memory went from 56 to
 # 32 MB (half the tile budget) with no warning.
 #
@@ -46,7 +46,7 @@ elseif(WAD17)
 endif()
 math(EXPR region_kb "${AOT_REGION_MB} * 1024")
 # libctru's default rule's heap floor and linear cap (DEFAULT_HEAP_MIN_MB / DEFAULT_LINEAR_MAX_MB): 24 / 32 MB, and for
-# UNDERTALE on the Old 3DS the first definitions in the source (20 / 38 MB, change utflowey's 1a and option 1).
+# UNDERTALE on the Old 3DS the first definitions in the source (20 / 38 MB).
 set(default_heap_kb 24576)
 set(default_linear_kb 32768)
 if(NOT WAD17 AND CONSOLE STREQUAL "o3ds")

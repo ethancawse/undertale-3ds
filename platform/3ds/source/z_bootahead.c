@@ -1,4 +1,4 @@
-// bootahead (first update, change bootmask, review decision 11-07; UNDERTALE only): the menu's song and the menu's picture
+// bootahead (first update; UNDERTALE only): the menu's song and the menu's picture
 // behind the loading bar.
 //
 // After the loading bar, every boot walks the story, the title and the menu. The menu shows how far the save got: a

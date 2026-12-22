@@ -38,7 +38,6 @@
 
 #ifndef ROOMPLAN_HOST_TEST
 #include "ctr_array.h"
-#line 40
 #include <3ds.h>
 
 #include "common.h"
@@ -48,6 +47,7 @@
 #include "ctr_tile_reader.h"
 #include "data_win.h"
 #include "log.h"
+#include "silentaudit.h"
 #include "stb_ds.h"
 #ifndef ENABLE_WAD16
 #include "ctr_memory.h"
@@ -76,7 +76,6 @@ int hexNibble(char c);
 #else
 #define ROOMPLAN_NIBBLE_LINKAGE static
 #endif
-#line 72
 ROOMPLAN_TEXT ROOMPLAN_NIBBLE_LINKAGE int hexNibble(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -111,7 +110,20 @@ ROOMPLAN_TEXT RoomPlanStatus RoomPlan_check(const uint8_t* data, size_t size, co
         if (scene.room >= roomCount || scene.tileCount > ROOMPLAN_TILES_MAX || need > size - at) return ROOMPLAN_BAD_FILE;
         at += need;
     }
-    return at == size ? ROOMPLAN_OK : ROOMPLAN_BAD_FILE;
+    // Then the door edges, sorted by room, and their count: exactly what is left.
+    uint32_t doors;
+    if (sizeof(doors) > size - at) return ROOMPLAN_BAD_FILE;
+    memcpy(&doors, data + size - sizeof(doors), sizeof(doors));
+    if ((size - at - sizeof(doors)) / sizeof(RoomPlanDoor) != doors || (size - at - sizeof(doors)) % sizeof(RoomPlanDoor) != 0)
+        return ROOMPLAN_BAD_FILE;
+    for (uint32_t d = 0, last = 0; doors > d; d++, at += sizeof(RoomPlanDoor)) {
+        RoomPlanDoor door;
+        memcpy(&door, data + at, sizeof(door));
+        if (door.room >= roomCount || door.dest >= roomCount || door.room < last || door.alarm >= ROOMPLAN_DOOR_ALARMS
+            || door.test >= ROOMPLAN_DOOR_TESTS || door.element >= ROOMPLAN_DOOR_ELEMENTS) return ROOMPLAN_BAD_FILE;
+        last = door.room;
+    }
+    return ROOMPLAN_OK;
 }
 
 // Calls take(context, room, tiles, count) for each room-level scene (sub-key ROOMPLAN_NO_SUB) of a checked plan.
@@ -226,7 +238,7 @@ static const char rpPathFormat[] ROOMPLAN_CONST = "romfs:/roomplan/%s.dtp";
 #endif
 static const char rpRomfs[] ROOMPLAN_CONST = "romfs";
 #if defined(ENABLE_WAD16) && !defined(ROOMPLAN_HOST_TEST)
-// UNDERTALE: two of these strings are global; z_utsfx.c uses the same words (freebytes 2026-10-31).
+// UNDERTALE: two of these strings are global; z_utsfx.c uses the same words.
 #define rpRead RoomPlan_strRead
 #define rpBattleVar RoomPlan_strBattleVar
 #define RP_SHARED(name) extern const char name[]; const char name[]
@@ -294,7 +306,6 @@ ROOMPLAN_TEXT static const char* reasonText(RoomPlanStatus status) {
     }
 }
 
-#line 288
 
 // The plan's tiles of a room, or count 0.
 typedef struct {
@@ -318,17 +329,7 @@ ROOMPLAN_TEXT static bool samePlanned(void* context, uint32_t room, const uint32
     return find.count == count && count > 0 && memcmp(find.tiles, tiles, (size_t) count * 4) == 0;
 }
 
-static void oomSeedRoom(void* context, uint32_t room, const uint32_t* tiles, uint32_t count);
-// Load-only callback: retain its 176 B slot and tail-call the checked body in
-// oomport's section. All four Release baselines have this same extent.
-ROOMPLAN_TEXT __attribute__((naked, noipa)) static void seedRoom(
-    void* context __attribute__((unused)), uint32_t room __attribute__((unused)),
-    const uint32_t* tiles __attribute__((unused)), uint32_t count __attribute__((unused))) {
-    __asm__("b oomSeedRoom\n"
-            "oomport_tail_seedRoom:\n"
-            ".org seedRoom+176\n");
-}
-#line 310
+static void seedRoom(void* context, uint32_t room, const uint32_t* tiles, uint32_t count);
 
 ROOMPLAN_TEXT static void seedFromPlan(CtrTextureCache* cache) {
     uint64_t start = svcGetSystemTick();
@@ -460,9 +461,22 @@ ROOMPLAN_TEXT static int32_t battleGroup(Runner* runner) {
     return -1;
 }
 
+#if defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS) && !defined(CTRPORT_ROOMPLAN_RECORDER)
+int32_t CtrStoryEntry_roomGroup(const Runner* runner);
+int32_t RoomPlan_roomLoadGroup(void* context);
+__attribute__((noipa, section(".text_storyhitch"))) static int32_t storyRoomGroup(Runner* runner, VMContext* ctx) {
+    int32_t story = CtrStoryEntry_roomGroup(runner);
+    return story >= 0 ? story : (ctx != nullptr ? battleGroup(runner) : -1);
+}
+// Keep the callback's field load and tail branch in its existing two-instruction slot.
+ROOMPLAN_TEXT static int32_t battleGroupOf(void* runner) {
+    return storyRoomGroup(runner, ((Runner*) runner)->vmContext);
+}
+#else
 ROOMPLAN_TEXT static int32_t battleGroupOf(void* runner) {
     return battleGroup(runner);
 }
+#endif
 
 #if !defined(CTRPORT_ROOMPLAN_RECORDER) && (!defined(ROOMPLAN_OWN_CODE_READ) || ROOMPLAN_OWN_CODE_READ)
 static const char rpCodeRead[] ROOMPLAN_CONST = "Room plan: room %ld scene %ld read %u code groups ahead (%u KB, %u of %u entries) in %.1f ms%s\n";
@@ -529,14 +543,32 @@ ROOMPLAN_TEXT uint32_t RoomPlan_roomCode(Runner* runner, int32_t* out, uint32_t 
 #define ROOMPLAN_OWN_CODE_READ 1
 #endif
 
+#if defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS) && !defined(CTRPORT_ROOMPLAN_RECORDER)
+__asm__(".global RoomPlan_roomLoadGroup\n\t.type RoomPlan_roomLoadGroup, %function\n\t.set RoomPlan_roomLoadGroup, battleGroupOf");
+#endif
+
 void __real_CtrRenderer_prefetchRoom(Renderer* renderer);
 void __wrap_CtrRenderer_prefetchRoom(Renderer* renderer);
 
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+#include "ctr_fpsbox.h"
+#endif
 ROOMPLAN_TEXT void __wrap_CtrRenderer_prefetchRoom(Renderer* renderer) {
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+    // This is a separate load slice: the preceding GPU drain and the next frame's work stay measured.
+    CtrGpu_fpsLoading(true);
+#endif
 #if !defined(CTRPORT_ROOMPLAN_RECORDER) && ROOMPLAN_OWN_CODE_READ
     readPlannedCode(renderer->runner);
 #endif
+#ifdef ENABLE_WAD16
+    Sa_finishRoomPrefetch(renderer);
+#else
     CTR_PREFETCHROOM_AFTER_ROOMPLAN(renderer);
+#endif
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+    CtrGpu_fpsLoading(false);
+#endif
 }
 
 #ifdef CTRPORT_ROOMPLAN_RECORDER
@@ -544,7 +576,7 @@ ROOMPLAN_TEXT void __wrap_CtrRenderer_prefetchRoom(Renderer* renderer) {
 #endif
 
 __attribute__((noipa, used, section(".text.late.oomport")))
-static void oomSeedRoom(void* context, uint32_t room, const uint32_t* tiles, uint32_t count) {
+static void seedRoom(void* context, uint32_t room, const uint32_t* tiles, uint32_t count) {
     CtrTextureCache* cache = context;
     rp.plannedRooms++;
     if (room >= cache->roomCount || arrlen(cache->roomTiles[room]) > 0) return;

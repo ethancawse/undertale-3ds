@@ -86,7 +86,18 @@ static bool noopRenameFile(FileSystem* fs, const char* oldRelativePath, const ch
     if (0 > idx)
         return false;
 
-    nfs->files[idx].key = safeStrdup(newRelativePath);
+    ptrdiff_t dest = shgeti(nfs->files, newRelativePath);
+    if (dest == idx)
+        return true;
+
+    char* value = nfs->files[idx].value;
+    if (dest >= 0) {
+        free(nfs->files[dest].value);
+        nfs->files[dest].value = value;
+    }
+    shdel(nfs->files, oldRelativePath);
+    if (0 > dest)
+        shput(nfs->files, newRelativePath, value);
     return true;
 }
 

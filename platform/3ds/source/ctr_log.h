@@ -32,6 +32,8 @@ void CtrLog_setFrameTimed(bool frameTimed);
 // log bottom mode, not the magnifier, whose screen the renderer owns).
 void CtrLog_setConsoleEnabled(bool enabled);
 bool CtrLog_consoleEnabled(void);
+// Ordinary diagnostic for the file/link only, without printing or draining the display console.
+void CtrLog_infoFile(const char* format, ...) __attribute__((format(printf, 1, 2)));
 // Prints to console through the writer, behind the log lines before it, and not
 // to the file (the bottom screen's stats). Arguments are copied, strings too.
 void CtrLog_printTo(PrintConsole* console, const char* format, ...) __attribute__((format(printf, 2, 3)));
@@ -44,6 +46,11 @@ void CtrLog_selectConsole(PrintConsole* console);
 // logged meanwhile go to the file only. Main thread only; they nest.
 void CtrLog_beginConsole(void);
 void CtrLog_endConsole(void);
+// The quit, fatal and out-of-memory pages: waits as CtrLog_beginConsole does, then no log line paints on the consoles
+// again (they go to the file and link alone) and nobody keeps the lock: the caller paints its page directly.
+void CtrLog_sealConsole(void);
+// Under CtrLog_beginConsole: true once sealed (ctr_rosalina.c's bottom clear stops: gfxExit may free the buffers).
+bool CtrLog_consoleSealed(void);
 
 // When the Homebrew Launcher's network loader started the app (3dslink sets __3dslink_host), also sends every log
 // line to that PC on port 17491 (tools/remote/run3ds.sh listens there). Returns false, and does nothing, otherwise.
@@ -77,7 +84,7 @@ void CtrLog_emergencyKeepLink(const char* text, int waitMs);
 uint32_t CtrLog_warningCount(void);
 const char* CtrLog_lastWarning(void);
 
-// freebytes H1 (change freebytes, 2026-10-31): on UNDERTALE Old 3DS only, late code that never runs in a played frame is
+// freebytes: on UNDERTALE Old 3DS only, late code that never runs in a played frame is
 // compiled for size (CTR_COLD_OS, as ctr_display.h's), and whole cold functions of the loading screen move into the
 // holes that leaves (CTR_H1_SEC(own section, hole section); late_reserve.ld places each hole's section). Every other
 // target keeps each function's own section and compiles it as before. At the header's end, so no line number moves.

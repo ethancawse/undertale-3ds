@@ -12,7 +12,6 @@
 #define RValue_toRealOther Alarm14_toRealOther
 #define RValue_toInt32Other Alarm14_toInt32Other
 #endif
-#line 9
 #include "rvalue.h"
 #define ALARM_GM14_DEFINE
 #include "alarm_gm14.h"

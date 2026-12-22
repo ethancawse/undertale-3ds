@@ -1,4 +1,4 @@
-// overlayread (change auditfixe3, SCOURSOL3-002 + R195b + R195c + R195d, both games): a whole-file read returns the
+// overlayread (both games): a whole-file read returns the
 // whole file, says the file isn't there only when the card's open of it says so, or stops the game; it never hands the
 // game part of a file, nor a file that is there as missing.
 //
@@ -9,38 +9,38 @@
 // every read of ctr_file_system.c goes to the overlay (ctrReadFileText and ctrReadFileBinary), and so does a read of
 // any name that isn't a plain file of the save folder. main.c's bundle overlay reads go there as well.
 //
-// Reporting a failed read as failure is no answer either (R195, c26rev6 NO-GO): the callers take nullptr / false as
+// Reporting a failed read as failure is no answer either: the callers take nullptr / false as
 // "no such file". ctrReadFile* cache it as missing (cfs->exists, knownMissing), file_exists then says false, ini_open
 // parses an empty INI whose next changed ini_close writes over the real one (and the update after that drops the
 // .bak), file_text_open_read gives an empty handle, and file_bin_open(name, 2) and its close write 0 bytes over it. The
-// same held for ctr_file_system.c's own readWhole (R195c): a save the index lists but the writer hadn't preloaded is
+// same held for ctr_file_system.c's own readWhole: a save the index lists but the writer hadn't preloaded is
 // read there, and any failure, an fopen refused with EIO or a crowded card's FS OutOfResource among them, came back as
 // "missing". So every whole-file read goes through overlayreadPath: the overlay's, and those two of ctr_file_system.c
-// (readSaveFile and readIndexed's bundle read, through CtrFileSystem_readWhole, from their first open: R195d).
+// (readSaveFile and readIndexed's bundle read, through CtrFileSystem_readWhole, from their first open).
 //
-// - "Missing" is decided at the source (R195d, c26rev R195c): only the operation's own fopen of the file says it, by the
+// - "Missing" is decided at the source: only the operation's own fopen of the file says it, by the
 //   errno taken right after that fopen returns null, before anything else can set errno. A not-found errno is ENOENT
 //   or ENOTDIR (libctru's archive_dev.c maps the SD card's two not-found results to ENOENT), EISDIR, or one that says no
 //   such name can exist (EINVAL, ENAMETOOLONG, EILSEQ: libctru's invalid-path answers). libctru passes every result it
 //   doesn't know through as errno, so an I/O error, a card gone from its slot or the FS service's OutOfResource
 //   (0xD860466C, docs/3ds-hardware.md) is never one of those; EEXIST isn't either (a read-only open has no business
 //   giving it). Nothing is inferred after the fact: a failure of any step after a successful open (seek, ftell, fread,
-//   fclose) is a failed read whatever errno it leaves (finding 2: readWhole's errno after a whole read said nothing about
-//   its fopen), and a failed stat proves nothing (finding 1: libctru's archive_stat tries a file open, then on any
+//   fclose) is a failed read whatever errno it leaves (readWhole's errno after a whole read said nothing about
+//   its fopen), and a failed stat proves nothing (libctru's archive_stat tries a file open, then on any
 //   failure a folder open, and reports only the folder open's answer, so a refused file open can come back as
 //   "not found"). A stat is believed only when it finds something: after an fopen fails for another reason, a folder
 //   there means no file (the FS service's answer for that isn't one libctru maps).
 // - The overlay's choice of copy is made the same way: the save folder's copy is opened first, and only that open's
 //   not-found answer, on the operation's first attempt, sends it to the bundle folder's copy (a folder in the save
 //   folder doesn't, as the overlay's stat-based choice didn't). overlay_file_system.c's resolveForRead chose with a stat.
-// - "Missing" is believed only as the first answer (c26rev R195b finding 1): once an attempt has failed, a missing
+// - "Missing" is believed only as the first answer: once an attempt has failed, a missing
 //   answer is one more failed attempt, and the path being tried is the one tried again, so a short read followed by a
 //   reopen that says ENOENT can't come back as "missing" (nor read the bundle folder's copy instead).
 // - A complete read (both seeks, a size from 0 to INT32_MAX, fread returned every byte) is the file, whatever ferror or
-//   fclose say after it: the bytes are all there, as the base overlay took them (R195b (a)).
+//   fclose say after it: the bytes are all there, as the base overlay took them.
 // - Anything else is tried again, and if it still fails the game stops on main.c's error screen (CtrMain_fatalScreen,
 //   the non-returning screen "Saving failed" uses), which writes the saves already queued and exits: the caller never
-//   gets to save defaults over the file (R195b (b)). A file that opened but couldn't be read whole gets
+//   gets to save defaults over the file. A file that opened but couldn't be read whole gets
 //   OVERLAYREAD_TRIES tries OVERLAYREAD_GAP_NS apart (a card hiccup). A file that couldn't be opened gets
 //   OVERLAYREAD_OPEN_TRIES tries OVERLAYREAD_OPEN_GAP_NS apart, about 1 s of sleeps (sleeps and attempts are bounded,
 //   not the SD service's own time): a crowded card frees up as the other threads' kept-open files close.
@@ -104,8 +104,8 @@ static const char overlayreadOpenVerb[] OVERLAYREAD_RO = "open";
 static const char overlayreadReadVerb[] OVERLAYREAD_RO = "read";
 static const char overlayreadMode[] OVERLAYREAD_RO = "rb"; // a literal would be a mergeable string
 // The error screen's text (3DS-only wording; the log console is 40 columns).
-static const char overlayreadUnreadable[] OVERLAYREAD_RO =
-    "Couldn't read %s\nfrom the SD card. It wasn't changed.\nTurn the system off, check the card,\nand try again.\n";
+static const char overlayreadUnreadable[107] OVERLAYREAD_RO =
+    "%s could not be read from the SD card.\nThe file was not changed.\nTurn off the console. Check the card.\n";
 
 OVERLAYREAD_CODE static void* overlayreadAlloc(size_t size) {
     void* data = malloc(size);
@@ -116,7 +116,7 @@ OVERLAYREAD_CODE static void* overlayreadAlloc(size_t size) {
     return data;
 }
 
-// Whether a failed fopen says nothing is there (see the top). EEXIST isn't one (c26rev R195c finding 3): a read-only
+// Whether a failed fopen says nothing is there (see the top). EEXIST isn't one: a read-only
 // open has no business giving it, so it is a failure like any other answer this list doesn't name.
 OVERLAYREAD_CODE static bool overlayreadAbsent(int err) {
     return err == ENOENT || err == ENOTDIR || err == EISDIR || err == EINVAL || err == ENAMETOOLONG || err == EILSEQ;
@@ -152,7 +152,7 @@ OVERLAYREAD_CODE static char* overlayreadResolve(OverlayFileSystem* ofs, const c
 // OVERLAYREAD_ABSENT only from this attempt's own fopen: its errno, taken before anything else runs, is a not-found one
 // (*outErr), or the open failed and a stat then succeeds on a folder (*outErr EISDIR; a stat is believed only when it
 // finds something). Every other failure of the open is OVERLAYREAD_NO_OPEN, and any failure after a successful open is
-// OVERLAYREAD_NO_READ, whatever errno the seek, read or close leave (c26rev R195c finding 2).
+// OVERLAYREAD_NO_READ, whatever errno the seek, read or close leave.
 OVERLAYREAD_CODE static int overlayreadOnce(const char* fullPath, int32_t maxSize, uint8_t** outData, int32_t* outSize,
                                             int* outErr) {
     errno = 0;
@@ -187,7 +187,7 @@ OVERLAYREAD_CODE static int overlayreadOnce(const char* fullPath, int32_t maxSiz
 
 // One look for something at fullPath (the overlay's fileExists: files and folders alike): OVERLAYREAD_READ when a stat
 // finds it or, the stat having failed, an fopen opens it; OVERLAYREAD_ABSENT only when that fopen's own errno is a
-// not-found one; else OVERLAYREAD_NO_OPEN. A failed stat proves nothing (c26rev R195c finding 1: libctru's
+// not-found one; else OVERLAYREAD_NO_OPEN. A failed stat proves nothing (libctru's
 // archive_stat answers with its folder open after a refused file open).
 OVERLAYREAD_CODE static int overlayreadLook(const char* fullPath, int* outErr) {
     struct stat st;
@@ -220,7 +220,7 @@ OVERLAYREAD_CODE static void overlayreadAgain(const char* path, int got, int err
 // the game. ofs null: path is a full path already (ctr_file_system.c); otherwise a relative one, resolved in ofs.
 // The save folder's copy is opened first; only that open's own not-found answer, on the operation's first attempt, sends
 // it to the bundle folder's copy (and a folder there doesn't, as the overlay's stat-based choice didn't). A failure is
-// sticky for the rest of the operation (c26rev R195b finding 1): after one, a not-found answer is one more failure, and
+// sticky for the rest of the operation: after one, a not-found answer is one more failure, and
 // the path being tried is the one tried again.
 OVERLAYREAD_CODE static bool overlayreadPath(OverlayFileSystem* ofs, const char* path, bool look, int32_t maxSize,
                                              uint8_t** outData, int32_t* outSize) {
@@ -252,11 +252,23 @@ OVERLAYREAD_CODE static bool overlayreadPath(OverlayFileSystem* ofs, const char*
     }
 }
 
-// ctr_file_system.c's readSaveFile and readIndexed's bundle read: the guarded read from the first open (c26rev R195c
-// finding 2: no readWhole first, whose errno can't say which of its steps failed).
+// ctr_file_system.c's readSaveFile and readIndexed's bundle read: the guarded read from the first open
+// (no readWhole first, whose errno can't say which of its steps failed).
 OVERLAYREAD_CODE bool CtrFileSystem_readWhole(const char* fullPath, int32_t maxSize, uint8_t** outData,
                                               int32_t* outSize) {
     return overlayreadPath(nullptr, fullPath, false, maxSize, outData, outSize);
+}
+
+// ctr_file_system.c's ctrDeleteFile (delerr1348 r2): whether no file is at fullPath, asked after a remove of it failed.
+// By the reads' rule: a not-found errno from a read-only open of it, or a stat that finds a folder. The remove's own errno
+// proves nothing, and neither does a failed stat (finding 1 above: archive_stat can answer a refused file with the folder
+// open's not-found), so a refusal is never waived by one.
+OVERLAYREAD_CODE bool CtrFileSystem_nothingAt(const char* fullPath) {
+    FILE* f = fopen(fullPath, "rb");
+    if (f == nullptr && overlayreadAbsent(errno)) return true;
+    if (f != nullptr) fclose(f);
+    struct stat st;
+    return stat(fullPath, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
 OVERLAYREAD_CODE static bool overlayreadBinary(FileSystem* fs, const char* relativePath, uint8_t** outData,
@@ -270,7 +282,7 @@ OVERLAYREAD_CODE static char* overlayreadText(FileSystem* fs, const char* relati
     return overlayreadBinary(fs, relativePath, &data, &size) ? (char*) data : nullptr;
 }
 
-// The overlay's fileExists, answered as the reads are (c26rev R195c finding 1: the same rule, no negative answer from a
+// The overlay's fileExists, answered as the reads are (the same rule, no negative answer from a
 // stat).
 OVERLAYREAD_CODE static bool overlayreadExists(FileSystem* fs, const char* relativePath) {
     return overlayreadPath((OverlayFileSystem*) fs, relativePath, true, 0, nullptr, nullptr);

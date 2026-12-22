@@ -2,8 +2,8 @@
 
     py -3 -I tools/aot/test_textcase.py
 
-The synthetic bytecode names no game identifiers. The last test checks the real table against the player's UNDERTALE
-data when it is installed (CTRPORT_UNDERTALE_DATA or Steam), and is skipped otherwise.
+The synthetic bytecode names no game identifiers. The last test checks the real table only with
+explicit UNDERTALE data (CTRPORT_UNDERTALE_DATA).
 """
 import contextlib
 import importlib.util
@@ -24,7 +24,8 @@ def aot_prepare(directory):
     tool, tools/audio/prepare.py can already be sys.modules['prepare'] or come first on sys.path, so a bare import may
     not be this file. sys.modules and sys.path are put back afterwards."""
     missing = object()
-    old, path = sys.modules.get('prepare', missing), sys.path[:]
+    old = sys.modules.get('prepare', missing)
+    saved_path = tuple(sys.path)  # stored once, as a tuple: import_closure accepts its write-back below
     spec = importlib.util.spec_from_file_location('prepare', os.path.join(directory, 'prepare.py'))
     module = importlib.util.module_from_spec(spec)
     sys.modules['prepare'] = module
@@ -32,7 +33,7 @@ def aot_prepare(directory):
         spec.loader.exec_module(module)
         yield module
     finally:
-        sys.path[:] = path
+        sys.path[:] = saved_path
         if old is missing:
             sys.modules.pop('prepare', None)
         else:
@@ -151,15 +152,16 @@ class TestTable(unittest.TestCase):
 
 class TestRealData(unittest.TestCase):
     def test_undertale(self):
+        if not os.environ.get('CTRPORT_UNDERTALE_DATA'):
+            self.skipTest('Set CTRPORT_UNDERTALE_DATA to run the real textcase data test')
         with aot_prepare(HERE) as prepare:
             self.undertale(prepare)
 
     def undertale(self, prepare):
         import corpus
         found = prepare.find_data('undertale', None)
-        parts = [p for _, p, _ in corpus.parts('undertale', found)] if found else []
-        if not parts:
-            self.skipTest('no UNDERTALE data')
+        self.assertTrue(found, 'CTRPORT_UNDERTALE_DATA does not contain UNDERTALE data')
+        parts = [p for _, p, _ in corpus.parts('undertale', found)]
         blob, line = textcase.from_data_win(parts[0])
         self.assertTrue(blob, line)
         head, rows = entries(blob)

@@ -33,7 +33,7 @@ CFLAGS = ['-std=c11', '-O3', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror',
 
 def _mingw_folders():
     """MinGW ucrt64 folders for a host-built library: MSYS2's own, and devkitPro's only where DEVKITPRO names it
-    in Windows form (never a fixed devkitPro folder: 11-17, devkitPro can live anywhere)."""
+    in Windows form (never a fixed devkitPro folder: devkitPro can live anywhere)."""
     folders = [Path('C:/msys64/ucrt64/bin')]
     root = os.environ.get('DEVKITPRO', '')
     if root and not root.startswith('/'):
@@ -58,9 +58,15 @@ def native(build=None, library=None):
             compiler = next((str(p / 'gcc.exe') for p in _mingw_folders() if (p / 'gcc.exe').is_file()), None)
         if not compiler:
             raise RuntimeError('A host C compiler is required for experimental ADPCM conversion')
+        env = None
+        if os.name == 'nt':
+            # devkitPro's login shell can find the native compiler by absolute
+            # path while omitting the DLLs used by its compiler subprocesses.
+            env = dict(os.environ)
+            env['PATH'] = str(Path(compiler).resolve().parent) + os.pathsep + env.get('PATH', '')
         subprocess.run([compiler] + CFLAGS + (['-static-libgcc'] if os.name == 'nt' else [])
                        + ['-o', str(library), str(source), '-lm'],
-                       stdin=subprocess.DEVNULL, check=True, timeout=60)
+                       env=env, stdin=subprocess.DEVNULL, check=True, timeout=60)
     try:
         loaded = _load(library)
     except Exception:

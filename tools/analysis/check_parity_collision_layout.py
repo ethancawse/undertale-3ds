@@ -5,7 +5,7 @@ does not move; its zero tail has no direct control-flow target or fallthrough.
 Three named traversal helpers are appended after all base late text. Every
 other existing text body is byte-identical. Numeric local renames require
 identical storage, bytes and input-object ownership. The unchanged full layout
-gate checks every other symbol and data section. The selected comparison base may omit the separate R409
+gate checks every other symbol and data section. The selected comparison base may omit the separate
 motion adapter; its existing motion body must stay byte-identical like every
 other body outside the named collision dispatcher. This is a layout proof, not a behavioural collision oracle.
 """

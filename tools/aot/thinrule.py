@@ -1,4 +1,4 @@
-"""Whole rows for shrunken fine sprites (change thinrule, first update): per texture page item, the texel rows and columns
+"""Whole rows for shrunken fine sprites: per texture page item, the texel rows and columns
 that hold bright detail their neighbours lack, and the neighbour that gives such a row its sample when a shrink would
 skip it.
 

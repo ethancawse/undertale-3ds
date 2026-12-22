@@ -1,0 +1,8091 @@
+{
+ "format": 2,
+ "game": "undertale",
+ "scenes": [
+  {
+   "room": "room_battle",
+   "group": 128,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 51,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 79,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 129,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 67,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 83,
+   "compose": {
+    "arena": {
+     "space": "layer",
+     "lift": 40
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 19,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 27,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 77,
+   "compose": {
+    "probes": [
+     {
+      "name": "box_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    },
+    "resolvers": [
+     {
+      "id": "UT.G77.approach-green",
+      "objects": [
+       "obj_vertplanegreen"
+      ],
+      "sprite": "spr_vertplanegreen",
+      "kind": "fixed",
+      "place": "arena",
+      "bounds": "actual",
+      "class": "effect",
+      "top_copy": "never",
+      "case": "UT.G77.approach-green",
+      "ruling": "Declared change a7d572d4ebb020fd"
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 42,
+   "compose": {
+    "probes": [
+     {
+      "name": "box_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 58,
+   "compose": {
+    "probes": [
+     {
+      "name": "box_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": 40
+    },
+    "resolvers": [
+     {
+      "id": "UT.G58.fake-hit-fill",
+      "objects": [
+       "obj_npc_marker"
+      ],
+      "sprite": "spr_pixwht",
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": "next"
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 40,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 125,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 64,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 32,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 134,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 127,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 65,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 91,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    },
+    "planes": {
+     "siner_top": {
+      "panel": "top",
+      "dy": "top_row",
+      "rows": [
+       null,
+       "band"
+      ]
+     }
+    },
+    "observers": [
+     {
+      "id": "UT.G91.siner",
+      "reader": "obj_generalsiner",
+      "plane": "siner_top",
+      "contributors": [
+       "obj_mkid_b_body"
+      ],
+      "rows": [
+       0,
+       125
+      ]
+     }
+    ],
+    "resolvers": [
+     {
+      "id": "UT.G91.fill",
+      "objects": [
+       "obj_npc_marker"
+      ],
+      "sprite": "spr_pixwht",
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": "band"
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 92,
+   "compose": {
+    "hazards": {
+     "add": [
+      "obj_blockbullet"
+     ]
+    },
+    "classes": [
+     {
+      "objects": [
+       "obj_blockbullet"
+      ],
+      "class": "hazard",
+      "top_copy": "never",
+      "case": "UT.G92.arrows-bottom-only",
+      "ruling": "Declared change 74f29f382db54d78"
+     }
+    ],
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    },
+    "resolvers": [
+     {
+      "id": "UT.G92.fill",
+      "objects": [
+       "obj_npc_marker"
+      ],
+      "sprite": "spr_pixwht",
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": "band"
+     },
+     {
+      "id": "UT.G92.smear",
+      "objects": [
+       "obj_npc_marker"
+      ],
+      "sprite": "spr_undyneb_smear",
+      "kind": "fixed",
+      "place": [
+       {
+        "place": "band",
+        "rows": [
+         null,
+         "band"
+        ]
+       },
+       {
+        "place": "arena",
+        "rows": [
+         "band",
+         null
+        ]
+       }
+      ]
+     },
+     {
+      "id": "UT.G92.homing-spear",
+      "event": "any",
+      "objects": [
+       "obj_spearbullet_follow"
+      ],
+      "kind": "fixed",
+      "place": "arena",
+      "class": "hazard",
+      "top_copy": "stream",
+      "case": "UT.G92.homing-spear-exit",
+      "ruling": "Declared change 3c92ab723123216a"
+     },
+     {
+      "id": "UT.G92.spears",
+      "event": "any",
+      "objects": [
+       "obj_blockbullet",
+       "obj_blockbullet2",
+       "obj_risespearbullet",
+       "obj_rotspear",
+       "obj_followspear_2"
+      ],
+      "kind": "fixed",
+      "place": "arena",
+      "class": "hazard",
+      "top_copy": "never",
+      "case": "UT.G92.spears-bottom-only",
+      "ruling": "Declared change 04ca880364c90d14"
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 123,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 8,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 22,
+   "compose": {
+    "probes": [
+     {
+      "name": "tor_hard_con",
+      "object": "obj_torboss_2ndtime",
+      "var": "con",
+      "sample": "after_step"
+     },
+     {
+      "name": "tor_late_dialogue",
+      "test": [
+       "tor_hard_con",
+       ">=",
+       39
+      ]
+     },
+     {
+      "name": "box_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "box_bottom",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "box_lift",
+      "rows": {
+       "centre": [
+        "box_top",
+        "box_bottom"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 121,
+       "missing": {
+        "last": 0
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "box_lift"
+     }
+    },
+    "planes": {
+     "title": {
+      "panel": "top",
+      "dy": 16
+     }
+    },
+    "resolvers": [
+     {
+      "id": "UT.G22.battlebg",
+      "objects": [
+       "obj_battlebg"
+      ],
+      "kind": "fixed",
+      "place": [
+       {
+        "place": "band",
+        "rows": [
+         null,
+         "band"
+        ]
+       },
+       {
+        "place": "floor",
+        "rows": [
+         "band",
+         null
+        ]
+       }
+      ]
+     },
+     {
+      "id": "UT.G22.title-lines",
+      "objects": [
+       "obj_torboss_2ndtime"
+      ],
+      "call": "text",
+      "site": {
+       "function": "draw_text_transformed"
+      },
+      "kind": "fixed",
+      "place": "title",
+      "ruling": "Declared change 0deb85e4fbdb5057"
+     },
+     {
+      "id": "UT.G22.title-logo",
+      "objects": [
+       "obj_torboss_2ndtime"
+      ],
+      "call": "sprite",
+      "site": {
+       "function": "draw_sprite_ext",
+       "nth": 4
+      },
+      "kind": "fixed",
+      "place": {
+       "place": "title",
+       "rows": [
+        null,
+        "band"
+       ]
+      }
+     },
+     {
+      "id": "UT.G22.late-backdrop",
+      "objects": [
+       "obj_torboss_2ndtime"
+      ],
+      "call": "rect",
+      "site": {
+       "function": "ossafe_fill_rectangle",
+       "nth": 1
+      },
+      "when": "tor_late_dialogue",
+      "kind": "fixed",
+      "place": [
+       "band",
+       "floor"
+      ],
+      "ruling": "Declared change 9db26ef08c7b1fb7"
+     },
+     {
+      "id": "UT.G22.portrait-in",
+      "objects": [
+       "obj_torboss_2ndtime"
+      ],
+      "call": "sprite",
+      "site": {
+       "function": "draw_sprite_ext",
+       "nth": 5
+      },
+      "kind": "fixed",
+      "place": "floor"
+     },
+     {
+      "id": "UT.G22.portrait-held",
+      "objects": [
+       "obj_torboss_2ndtime"
+      ],
+      "call": "sprite",
+      "site": {
+       "function": "draw_sprite_ext",
+       "nth": 6
+      },
+      "kind": "fixed",
+      "place": "floor"
+     },
+     {
+      "id": "UT.G22.portrait-expression",
+      "objects": [
+       "obj_torboss_2ndtime"
+      ],
+      "call": "sprite",
+      "site": {
+       "function": "draw_sprite_ext",
+       "nth": 7
+      },
+      "kind": "fixed",
+      "place": "floor"
+     },
+     {
+      "id": "UT.G22.portrait-out",
+      "objects": [
+       "obj_torboss_2ndtime"
+      ],
+      "call": "sprite",
+      "site": {
+       "function": "draw_sprite_ext",
+       "nth": 8
+      },
+      "kind": "fixed",
+      "place": "floor"
+     },
+     {
+      "id": "UT.G22.late-speech",
+      "objects": [
+       "obj_blconwideslave",
+       "OBJ_WRITER"
+      ],
+      "created_by": "obj_torboss_2ndtime",
+      "event": "any",
+      "when": "tor_late_dialogue",
+      "kind": "fixed",
+      "place": "floor"
+     },
+     {
+      "id": "UT.G22.early-speech",
+      "objects": [
+       "obj_blconwideslave",
+       "OBJ_WRITER"
+      ],
+      "created_by": "obj_torboss_2ndtime",
+      "event": "any",
+      "kind": "fixed",
+      "place": "band",
+      "ruling": "Declared change 1a6d801cde9b2a03"
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 53,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 10,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 54,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 63,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 50,
+   "compose": {
+    "probes": [
+     {
+      "name": "box_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    },
+    "resolvers": [
+     {
+      "id": "UT.G50.approach-green",
+      "objects": [
+       "obj_vertplanegreen"
+      ],
+      "sprite": "spr_vertplanegreen",
+      "kind": "fixed",
+      "place": "arena",
+      "bounds": "actual",
+      "class": "effect",
+      "top_copy": "never",
+      "case": "UT.G50.approach-green",
+      "ruling": "Declared change 6f4f2efb0a38c223"
+     },
+     {
+      "id": "UT.G50.fill",
+      "objects": [
+       "obj_flasher"
+      ],
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": "band"
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 133,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 130,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 1,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 15,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 9,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 121,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 124,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 11,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 55,
+   "compose": {
+    "probes": [
+     {
+      "name": "box_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 132,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 7,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 16,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 12,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 44,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 14,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 59,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 36,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 31,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 28,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 120,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 122,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 49,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "live": [
+          "blt_parent"
+         ]
+        }
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 43,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 17,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 126,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 6,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 86,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 35,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 131,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 5,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 23,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 76,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 21,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 61,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 26,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 62,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 4,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 33,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 18,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 25,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 30,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 13,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 41,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 85,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 66,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 84,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 2,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 3,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 34,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 46,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 93,
+   "compose": {
+    "probes": [
+     {
+      "name": "trk_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "trk_top",
+        "trk_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "trk_mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "trk_mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "trk_mn",
+         "==",
+         2
+        ]
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    }
+   }
+  }
+ ]
+}

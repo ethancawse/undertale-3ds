@@ -1,4 +1,4 @@
-// Round 18, DR Old only. Packed copies are a load-speed cache: an unused
+// DR Old only. Packed copies are a load-speed cache: an unused
 // copy may go even while its already-decoded tiles remain resident. Their
 // texels do not point into the packed allocation. Never cancel a read or
 // discard a queued/current-room source to admit another page.
@@ -79,7 +79,7 @@ void FvgPromotion_collect(CtrTextureCache* cache, bool drop);
 FVG_PROMO_CODE void FvgPromotion_collect(CtrTextureCache* cache, bool drop) {
     __real_RoomLoad_collect(cache, drop);
 #ifndef CTRPORT_DR_OLD_CIA80_TILES
-    // review decision, round19: ordinary 80 MB admission changes palette timing.
+    // Admission at the ordinary 80 MB grant changes palette timing.
     // Ordinary builds enable reclaim only at the accepted 64 MB HBL grant.
     // Query the same OS grant used by the console log, not heap/image size.
     // CIA80 retains the already-gated collector byte for byte.

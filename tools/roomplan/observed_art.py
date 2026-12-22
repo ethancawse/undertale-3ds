@@ -1,6 +1,5 @@
 """Reviewed numeric own-art supplements. New pairs require a receipt, two-store prices and scene identities.
 
-Dates are review dates: these archived diagnostics carry app-relative time, not a wall-clock date.
 Only the named data files are qualified; each object's constant stores are resolved through that store's atlas.
 """
 DATA_SHA256 = frozenset((
@@ -8,18 +7,14 @@ DATA_SHA256 = frozenset((
     '946c738c6d6182f683431320a0e32470bc3deb50f3e8887e61998df0c4e3abc8',
 ))
 
-# (room, directly placed object): public diagnostic/review provenance, never game text or asset names.
+# (room, directly placed object): how the pair was seen, never game text or asset names.
 OBSERVED_OWN_ART = {
     (53, 951): {
         'evidence': 'observed exact',
-        'review_date': '2026-11-09',
-        'build': 'd3aeb325f+aot4n',
-        'receipt': 'playtest 2 console log, lines 7659-7666',
+        'receipt': 'a play log: the tiles were read from the card in play',
     },
     (96, 951): {
         'evidence': 'static + likely historical',
-        'review_date': '2026-11-09',
-        'build': 'cfc178dfd (static audit); historical build not recorded in case 11',
-        'receipt': 'tile-miss and plan-gap review notes (same object and missing tiles)',
+        'receipt': 'read from the data: the same object, whose tiles were also missed in play',
     },
 }

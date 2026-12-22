@@ -1,15 +1,15 @@
-// stalecarry (change battlesplit, 11-13; UNDERTALE development builds only): what a Game screen change carries, and how
+// stalecarry (UNDERTALE development builds only): what a Game screen change carries, and how
 // long the carried frame shows (an estimate).
 //
 // Never in a release build: CMake compiles this file, and points the calls below here, only without
-// CTRPORT_RELEASE_SOURCE_URL. At the move up into a battle the top screen showed a picture from before the battle (b8hand
-// snow top_00249: the frame the move down at frame 92 had carried, 156 frames old) until the game's first frame there.
+// CTRPORT_RELEASE_SOURCE_URL. At the move up into a battle the top screen showed a picture from before the battle (in
+// Snowdin: the frame the move down at frame 92 had carried, 156 frames old) until the game's first frame there.
 // Each move now adds to the bench's screen-move line (z_screenmovestamp.c):
 // - "carry shown about N vblanks (estimate)": from the vblank that showed the carried frame on the game's new screen to
 //   the one after the game's first present there (bottomflip's counts, ctr_frame_pacer.c; -1 if another present came
 //   between or none was counted), and how many presents came between. An estimate, not a measurement: it is computed
 //   just before that present is submitted, and the line is logged before it too, so the replacement can show later
-//   than the next refresh (c26rev6 STALECARRY-1). Never a timing gate: the hashes and buffers answer which picture was
+//   than the next refresh. Never a timing gate: the hashes and buffers answer which picture was
 //   carried;
 // - the screen the game leaves: the buffer CtrPacer_shownFramebuffer answers (the carry's source) and libctru's other
 //   one, their physical addresses and a hash of the 320 columns a carry copies, each marked when it equals the last
@@ -179,13 +179,13 @@ SC_CODE void CtrStale_log(const char* fmt, ...) {
 }
 
 // ===[ Death flash watch (battle_probe 32) ]===
-// maintainer's 11-12 report (play1 o3ds, Muffet): at his death, as the SOUL splits or just before, the screens flicker
+// On an Old 3DS, at the player's death in the Muffet battle, as the SOUL splits or just before, the screens flicker
 // black. No Game screen move happens there (the game-over room keeps the game where it is), so the probe above sees nothing.
 // With battle_probe 32 in a bench run (CtrBattlesplit_flashProbe, z_battlesplit.c), two more paths log, each only on a
 // change, one "flash:" line each with a number n counted across both (taken before the line is queued, so sort a
 // capture by n first; the log writer logs its own count of the lines it dropped):
 // - every present, on both screens (bottomflip's real present calls, its kept bottom ones on the GSP event thread with
-//   pace's lock held too). Only a GPU frame is sampled (c26rev6 FLASHW-1): the present must be of the very buffer the
+//   pace's lock held too). Only a GPU frame is sampled: the present must be of the very buffer the
 //   GPU queue's flip named (ctr_gpu_queue.c's gfxScreenSwapBuffers calls come to CtrStale_gpuSwap; they run once the
 //   queue has finished, its display transfers into that buffer done), the first present on that screen since, with no
 //   Game screen move between, in RGBA8 or BGR8: no console or painter draws those (libctru's consoles, the bottom
@@ -205,14 +205,14 @@ SC_CODE void CtrStale_log(const char* fmt, ...) {
 //   select bit, the fill register or either read's result changes; a failed read logs as "read failed" with its
 //   result, never its zeros. It reuses the last present's sample: a picture changed in place, or black never
 //   presented nor set by a register, shows in neither path.
-// The presents' records (c26rev6 FLASHW-2): a buffer and its state are written and copied together, under a one-byte
+// The presents' records: a buffer and its state are written and copied together, under a one-byte
 // flag taken without waiting (no spinning, no pace lock). A present that finds it taken counts a miss (on its screen's
 // next line) and marks the record lost; a vblank that finds it taken, or lost, reports "unknown". INVARIANT: one
 // serialized publisher per screen. The lost mark is not a multi-publisher protocol: if one present held the flag while
 // a second failed and marked the record lost, the first one's success would clear that mark. UNDERTALE's gameplay
 // presents (bottomflip's kept one included) are serialized by pace's lock, and the vblank reader never clears lost;
 // loading and setup paths that bypass that lock do not overlap a bench's gameplay. A new presenter that bypasses
-// pace's lock during play breaks this: revisit it then (c26rev6 r2).
+// pace's lock during play breaks this: revisit it then.
 // Gate off: a call, a load and a branch per present, per GPU flip and per bottom vblank. Gate on: a cache invalidate
 // and up to 3,000 samples per GPU frame present, four register reads per vblank: its rows are not timing evidence.
 void __real_CtrBottomPaint_vblank1Lock(LightLock* gate);

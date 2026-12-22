@@ -17,4 +17,10 @@ void StateHash_begin(const char* path, struct Renderer* renderer);
 void StateHash_endFrame(struct Runner* runner);
 void StateHash_end(void);
 
+#ifdef ENABLE_M0REC
+#include <stdint.h>
+// The state and draw hashes of the frame StateHash_endFrame last wrote (the M0a recorder's STEP_END, src/cli/m0rec.c).
+void StateHash_lastHashes(uint64_t* stateHash, uint64_t* drawHash);
+#endif
+
 #endif /* _BS_STATE_HASH_H_ */

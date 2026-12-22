@@ -1,4 +1,4 @@
-// No thread gets a stack under 8 KiB (change stackfloor, 11-07; UNDERTALE only; docs/3ds-hardware.md, "The main stack is
+// No thread gets a stack under 8 KiB (UNDERTALE only; docs/3ds-hardware.md, "The main stack is
 // libctru's 32 KB and has room; the input sampler's 4 KB stack has 208 B left when it logs").
 //
 // A log line from a thread other than main costs about 3.5 KB of stack (platformLog's 1 KB frame, postLine's 2 KB record),

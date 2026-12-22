@@ -16,8 +16,9 @@ DLGTOP_RETIRE_CODE static void dlgtopDrain(void) {
         CtrDlgtop_bindConsoles(CtrPacer_backFramebuffer(GFX_TOP, GFX_LEFT));
         CtrLog_endConsole();
     }
-    dlgtopLease.target = nullptr;
+    dlgtopForget();
     dlgtopLease.parked = 0;
+    dlgtopSuspended = false;
 }
 #define dlgtopReturn dlgtopDrain
 
@@ -27,9 +28,9 @@ DLGTOP_RETIRE_CODE static void dlgtopClose(void) {
         dlgtopReturn(); // settings/yield boundary, not an ordinary close
         return;
     }
-    if (dlgtopLease.target == nullptr ||
-        !CtrLayout_dialogueLease((Renderer*) r, dlgtopLease.target, 0)) {
-        dlgtopLease.target = nullptr; // revoked: never touch the old pages
+    if (dlgtopLease.target == nullptr) return;
+    if (!CtrLayout_dialogueLease((Renderer*) r, dlgtopLease.target, 0)) {
+        dlgtopForget(); // revoked: never touch the old pages
         return;
     }
     // prepare() may notice destruction before any black was submitted (or
@@ -45,7 +46,7 @@ DLGTOP_RETIRE_CODE static C3D_RenderTarget* dlgtopWake(CtrRenderer* r) {
     // waking Other screen Off. Only a reopened box reclaims the light.
     bool wake = dlgtopLease.parked && dlgtopBoxOpen(r);
     if (!CtrLayout_dialogueLease((Renderer*) r, target, wake ? 1 : -1)) {
-        dlgtopLease.target = nullptr;
+        dlgtopForget();
         return nullptr;
     }
     if (wake) dlgtopLease.parked = false;

@@ -1,4 +1,4 @@
-// Preserve 08ed45db GCC 16.1.0 Release video input-section order and slots.
+// Preserve 08ed45db GCC 16.1.0 Release video input-section order.
 // New decoder implementations live after warm text; Old objects are untouched.
 #if defined(CTRPORT_TARGET_N3DS) && defined(__3DS__) && defined(NDEBUG)
 #define VIDFIX_LATE __attribute__((section(".vidfix")))
@@ -84,17 +84,11 @@ __asm__(
     ".popsection\n"
     ".pushsection .text.swBenchMain,\"ax\",%progbits\n.balign 8\n"
     ".popsection\n"
-    ".pushsection .text.renderInto,\"axR\",%progbits\n.balign 8\n"
-    ".space 376\n"
-    ".popsection\n"
     ".pushsection .text.onVideoAptEvent,\"ax\",%progbits\n.balign 4\n"
     ".popsection\n"
     ".pushsection .text.swOpenCopy,\"ax\",%progbits\n.balign 8\n"
     ".popsection\n"
     ".pushsection .text.readUe,\"ax\",%progbits\n.balign 4\n"
-    ".popsection\n"
-    ".pushsection .text.decodeMain,\"axR\",%progbits\n.balign 8\n"
-    ".space 3748\n"
     ".popsection\n"
     ".pushsection .text.swPlayMain,\"ax\",%progbits\n.balign 8\n"
     ".popsection\n"
@@ -167,15 +161,9 @@ __asm__(
     ".popsection\n"
     ".pushsection .text.ctrVideoSetLoop,\"ax\",%progbits\n.balign 4\n"
     ".popsection\n"
-    ".pushsection .text.renderInto,\"axR\",%progbits\n.balign 8\n"
-    ".space 376\n"
-    ".popsection\n"
     ".pushsection .text.onVideoAptEvent,\"ax\",%progbits\n.balign 4\n"
     ".popsection\n"
     ".pushsection .text.readUe,\"ax\",%progbits\n.balign 4\n"
-    ".popsection\n"
-    ".pushsection .text.decodeMain,\"axR\",%progbits\n.balign 8\n"
-    ".space 4032\n"
     ".popsection\n"
     ".pushsection .text.ctrVideoOpen,\"ax\",%progbits\n.balign 8\n"
     ".popsection\n"

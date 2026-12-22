@@ -1,12 +1,12 @@
-// writerfirst (change codeclose, lever 2; UNDERTALE Old 3DS writerfront builds only): a text writer's first Draw takes
-// writerfront's hand front instead of the generated function.
+// HANDPORT: hand-written game logic
+// writerfirst (UNDERTALE Old 3DS writerfront builds only): admits the first Draw to the dialogue writer fast path.
 //
-// Why: writerfront (z_writerfront.c) runs the dialogue writer's Draw as hand code, but only when every variable it
-// reads is there. Two of them, the pen's x and y, are made by the Draw itself: its first instructions store them, and
+// Why: writerfront (z_writerfront.c) needs every variable it reads to exist. Two of them, the pen's x and y, are
+// made by the Draw itself: its first instructions store them, and
 // nothing before the first Draw does (the writer's Create and setup scripts write neither). So every writer's first
 // Draw, in the frame its text box opens, went to the fallback: the 100 KB generated function, which looks up the
-// font script and builds a one-letter string for every character (the SAVE Alphys frame 21891 drew two writers that
-// way: about 25 ms of the frame's 30 ms draw on the o3DS; codeclose's results, "Lever 2").
+// font script and builds a one-letter string for every character (one frame of a battle's text scene drew two
+// writers that way: about 25 ms of the frame's 30 ms draw on the Old 3DS).
 //
 // What: a wrapper bound over the Draw in writerfront's place, which then runs writerfront's front as before. When the
 // pen's x and y are both missing and the vertical-text flag is plainly false (a real 0 or an int32 0: the game only
@@ -68,7 +68,7 @@ bool WriterFront_bind(VMContext* ctx);
 #define W1_LENGTH 9404u
 #define W1_NAME 0xC36C3191u
 // FNV-1a 32 of the words 0x00-0x4C with the variable operands' low 27 bits zeroed (words 1, 5, 7, 10, 13, 15, 17, 19:
-// W1_OPERANDS), UNDERTALE 1.08 Steam and GOG (pinned by a script).
+// W1_OPERANDS), UNDERTALE 1.08 Steam and GOG (scratch/cc/l2/pin.py).
 #define W1_PIN 0xC796BDC6u
 #define W1_OPERANDS 0x000AA4A2u
 // The pen variables first: once a writer has drawn they exist, and the wrapper's one lookup ends there.

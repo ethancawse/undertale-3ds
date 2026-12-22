@@ -1,11 +1,11 @@
 """GOG-only Smart compatibility metadata; no pixels, strings or game code.
 
-Content SHA-256 plus stable sprite/frame identity was approved (10-23). The 49 entries all need
+Entries are matched by content SHA-256 plus stable sprite/frame identity. The 49 entries all need
 Steam's coarse verdict. Validate the complete profile against the measured GOG container before emitting
 an optional 257-byte DTFV trailer. Any mismatch omits the entire trailer; ordinary GOG analysis remains.
 Atlas coordinates are used only to read a decoded crop, never to select its verdict.
 
-The profile's item_entries (gogqa, 11-05) give the item-verdict table (itemverdict.py's .dtiv) Steam's 10-byte entry
+The profile's item_entries give the item-verdict table (itemverdict.py's .dtiv) Steam's 10-byte entry
 for 59 GOG items whose art is Steam's, decoded texel for texel, but which GOG's repacked atlas puts in tiles of other
 formats, so the analysis of the stored texels ends elsewhere (two battle sprites on Azahar: smoothed on GOG, sharp on
 Steam). Each takes Steam's entry only where it is safe on GOG's stored texels: the same stored texels, or Steam's

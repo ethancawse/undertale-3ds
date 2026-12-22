@@ -1,13 +1,13 @@
-// credclip (change auditfixe, CREDPOP-001; change creddodge, CREDCLIP-002, UNDERTALE): the options menu's Credits roll
+// credclip (UNDERTALE): the options menu's Credits roll
 // slides its lines in and out at the screen's own top and bottom edges.
 //
 // ctr_legal.c's luiDrawCredits draws a line only while the whole line is on the page (y from 0 to 226; a glyph is 12
 // rows, and the menu font's painter has no clipping: past the page's top or bottom it would write into the next
 // column). As the roll moves up half a pixel a frame (3 px with Up/Down), each line therefore appeared all at once 14
-// rows above the bottom edge and vanished all at once at the top (CREDPOP-001). The first fix kept the page's rows
+// rows above the bottom edge and vanished all at once at the top. The first fix kept the page's rows
 // outside 12..225 black, so a line's pop happened where none of its rows show; that left a black band 12 rows tall at
 // the top and 14 at the bottom that the names vanished into and came out of, short of the screen's edges, and the
-// roll's last line (the port's own credit, its end at y 226) sat wholly inside the bottom band (maintainer, 11-06).
+// roll's last line (the port's own credit, its end at y 226) sat wholly inside the bottom band.
 //
 // Now (CREDCLIP-002) the Credits roll is drawn here, whole, with every line that has any row on the page: lines with
 // all 12 rows on it (y 0 to 228) through the painter as before, and the one line across the top edge and the one
@@ -67,7 +67,7 @@ void __real_CtrOptmenu_text(uint16_t* fb, int32_t x, int32_t y, const char* s, u
 void __wrap_CtrOptmenu_text(uint16_t* fb, int32_t x, int32_t y, const char* s, uint32_t col);
 extern char* CtrLegalui_credits; // lui.credits (ctr_legal.c's alias): set only while the Credits roll is open
 
-// CREDPOP-001's wrap, kept byte for byte in its slot so no late address moves (RULES 3adf7ac34); nothing calls it.
+// The first fix's wrap, kept byte for byte in its slot so no late address moves; nothing calls it.
 void credclipRetired_text(uint16_t* fb, int32_t x, int32_t y, const char* s, uint32_t col);
 CREDCLIP_CODE __attribute__((used)) void credclipRetired_text(uint16_t* fb, int32_t x, int32_t y, const char* s, uint32_t col) {
     __real_CtrOptmenu_text(fb, x, y, s, col);
@@ -80,7 +80,7 @@ CREDCLIP_CODE __attribute__((used)) void credclipRetired_text(uint16_t* fb, int3
             uint16_t* p = fb + (239u - r);
             for (uint32_t n = 319;; n--) {
                 *p = 0;
-                if (n == 0) break; // no step after the last column: p + 240 there would point past the page (R208)
+                if (n == 0) break; // no step after the last column: p + 240 there would point past the page
                 CREDCLIP_NEXT(p, fb);
             }
         }
@@ -188,14 +188,14 @@ CREDROLL_CODE void __wrap_CtrOptmenu_text(uint16_t* fb, int32_t x, int32_t y, co
     credrollDraw(fb, lui->credits, lui->top);
 }
 
-// credwait (change crispgap, maintainer 11-06: holding Down on the Credits page, its left letters look torn). The page is
+// credwait (holding Down on the Credits page made its left letters look torn). The page is
 // composed off screen, then optFlush copies it onto the buffer being scanned, column 0 first, with nothing tying the
 // copy to the scan: a copy that starts after the scan has begun leaves the columns the scan already passed showing the
 // last position, 3 px off while a key is held. So when the page has moved, wait here for the menu's screen's next
 // vblank: this returns to the menu's update, whose next work is that copy, which then runs ahead of the scan. Only a
 // moved page waits, and a paused frame's slot is two vblanks, so the roll keeps its speed. nextEvent true: the pacer's
 // own wait passes false, and handles the event being left signalled (it reads the count again).
-// Reached from ctr_legal.c's wrap of CtrLegalui_update, a call retargeted so that neither moves (RULES 3adf7ac34).
+// Reached from ctr_legal.c's wrap of CtrLegalui_update, a call retargeted so that neither moves.
 struct CtrMenu;
 void __real_CtrLegalui_update(struct CtrMenu* menu, uint32_t down);
 void CtrCredroll_update(struct CtrMenu* menu, uint32_t down);

@@ -46,7 +46,7 @@ def damaged(image, how):
 
 
 def retabled(image, how):
-    """c26rev F3: damage in the table, every payload intact: the first row's sound ID one bit lower (3 -> 2, still
+    """Damage in the table, every payload intact: the first row's sound ID one bit lower (3 -> 2, still
     sorted), or the first two rows' payload pointers swapped (offset, length, frames, rate, seam and check)."""
     image = bytearray(image)
     at, size = sfxpack.HEADER_BYTES, sfxpack.ROW.size

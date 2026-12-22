@@ -38,12 +38,12 @@ class LegalPagesTests(unittest.TestCase):
     def test_pinned_decoded_text_and_pack_golden(self):
         documents = self.legal_documents()
         self.assertEqual(hashlib.sha256(b''.join(documents)).hexdigest(),
-                         '9bdd49e899450ee0a88e7a91047e487b1463806ef8b6de7ed8eb7026d965a060')
+                         '028db245542f586ccbceef55391d7f8c7f900228c58b1cf74553df069902448a')
         packed = pack_records(documents)
-        self.assertEqual(len(packed), 161829)
+        self.assertEqual(len(packed), 157095)
         self.assertLessEqual(len(packed), 262144)  # The unchanged console reader's hard bound.
         self.assertEqual(hashlib.sha256(packed).hexdigest(),
-                         '1e5a8d14ae973e8fd06418b4629b3783f6ce83372b3ae0995e8d080bb80783ea')
+                         '2ddfc66ee1ecc47fff9ebea42b87b74dee1415fd594cbc7695a2607897776e3d')
 
     def test_no_host_compressor_import_or_compression(self):
         original_import = builtins.__import__
@@ -70,7 +70,7 @@ class LegalPagesTests(unittest.TestCase):
             exec(compile(source, legal_module.__file__, 'exec'), namespace)
             packed = namespace['pack_records'](documents)
         self.assertEqual(hashlib.sha256(packed).hexdigest(),
-                         '1e5a8d14ae973e8fd06418b4629b3783f6ce83372b3ae0995e8d080bb80783ea')
+                         '2ddfc66ee1ecc47fff9ebea42b87b74dee1415fd594cbc7695a2607897776e3d')
 
     def test_encoder_round_trips_literals_overlaps_and_window_boundaries(self):
         noise = random.Random(192).randbytes(8192)
@@ -111,7 +111,7 @@ class LegalPagesTests(unittest.TestCase):
                                    capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20)
             self.assertEqual(child.returncode, 0, child.stderr)
             self.assertEqual(child.stdout.strip(),
-                             '1e5a8d14ae973e8fd06418b4629b3783f6ce83372b3ae0995e8d080bb80783ea')
+                             '2ddfc66ee1ecc47fff9ebea42b87b74dee1415fd594cbc7695a2607897776e3d')
 
     def test_pack_preserves_every_original_record_and_all_jump_targets(self):
         # Real public texts, including the selected UNDERTALE notices. Never game data.

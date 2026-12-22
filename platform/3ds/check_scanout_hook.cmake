@@ -1,19 +1,55 @@
 # scanout (UNDERTALE): __wrap_CtrTextures_releaseMirrors (ctr_renderer.c's end) moves the game between the screens
 # only when it was called from screensConfigureKeepBottom, which it tells by the return address alone: within
 # SCANOUT_KEEP_CALL_WITHIN bytes of keepBottom's start. That holds only while the compiled code agrees, so this
-# post-link check proves it on every UNDERTALE link and deletes the ELF otherwise (c26rev6 R428-1):
+# post-link check proves it on every UNDERTALE link and deletes the ELF otherwise:
 #   1. one screensConfigureKeepBottom and one __wrap_CtrTextures_releaseMirrors;
 #   2. keepBottom is at least SCANOUT_KEEP_CALL_WITHIN bytes long, so no other function's call can fall in the window;
 #   3. keepBottom calls the wrapper exactly CALLS times (-O2 copies its one source call into each branch), each a bl
 #      whose return address is inside the window; no other reference to the wrapper or to the real releaseMirrors.
 # A displaced or missing call would silently leave the Game screen change on screensMoveGame (or, with a short
 # keepBottom, let a foreign caller in), so the build stops instead.
-#   cmake -DELF=... -DNM=...-nm -DOBJDUMP=...-objdump -DSOURCE=.../ctr_renderer.c -DCALLS=3 -P check_scanout_hook.cmake
+# Before it, with -DONE_CALLER=<symbol>:<source stem>: a wrapped symbol meant for one caller (CtrLayout_originalTwin, whose
+# wrapper admits the Split sprite client). Of the linked objects (-DOBJECTS=<build>/<one quoted path a line>) only that
+# source's may have the symbol undefined; every other caller is compiled with <symbol>=__real_<symbol>. nm gets the paths
+# from the build folder on: devkitPro's msys cmake writes /c/... paths, which the native nm can't open from a file.
+#   cmake -DELF=... -DNM=...-nm -DOBJDUMP=...-objdump -DSOURCE=.../ctr_renderer.c -DCALLS=3
+#         [-DONE_CALLER=symbol:stem -DOBJECTS=.../link-objects.rsp] -P check_scanout_hook.cmake
 foreach(var ELF NM OBJDUMP SOURCE CALLS)
     if(NOT DEFINED ${var})
         message(FATAL_ERROR "check_scanout_hook.cmake: -D${var}= is required")
     endif()
 endforeach()
+
+if(ONE_CALLER)
+    if(NOT ONE_CALLER MATCHES "^([A-Za-z_][A-Za-z0-9_]*):([A-Za-z0-9_]+)$")
+        message(FATAL_ERROR "check_scanout_hook.cmake: ONE_CALLER '${ONE_CALLER}' is not symbol:stem")
+    endif()
+    set(symbol "${CMAKE_MATCH_1}")
+    set(stem "${CMAKE_MATCH_2}")
+    get_filename_component(build "${OBJECTS}" DIRECTORY)
+    file(READ "${OBJECTS}" objects)
+    string(REPLACE "\"${build}/" "\"" objects "${objects}")
+    file(WRITE "${OBJECTS}.nm" "${objects}")
+    get_filename_component(response "${OBJECTS}.nm" NAME)
+    execute_process(COMMAND "${NM}" -A -u "@${response}" WORKING_DIRECTORY "${build}"
+                    OUTPUT_VARIABLE undefined ERROR_VARIABLE unread RESULT_VARIABLE rc)
+    if(NOT rc EQUAL 0)
+        file(REMOVE "${ELF}")
+        string(SUBSTRING "${unread}" 0 400 unread)
+        message(FATAL_ERROR "one caller check: nm could not read the objects of ${OBJECTS} (${rc}): ${unread}\n"
+                            "${ELF} deleted: who reaches __wrap_${symbol} is unknown.")
+    endif()
+    string(REPLACE "\r" "" undefined "${undefined}")
+    string(REGEX MATCHALL "[^\n]*:[ ]+[Uw] ${symbol}\n" callers "${undefined}")
+    string(REGEX REPLACE ":[ ]+[Uw] ${symbol}\n" "" callers "${callers}")
+    if(NOT callers MATCHES "^[^;]*/${stem}(\\.c)?\\.o(bj)?$")
+        file(REMOVE "${ELF}")
+        message(FATAL_ERROR "one caller check: ${symbol} is wrapped for ${stem} alone, and the linked objects that reach "
+                            "the wrapper are: '${callers}'. ${ELF} deleted: compile every other caller with "
+                            "${symbol}=__real_${symbol} (CMakeLists.txt, at the wrap).")
+    endif()
+    message(STATUS "one caller check: only ${stem} reaches __wrap_${symbol}")
+endif()
 
 function(scanout_fail why)
     file(REMOVE "${ELF}")

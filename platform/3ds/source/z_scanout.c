@@ -1,4 +1,4 @@
-// scanout (change scanout, 11-07; UNDERTALE only): a setup notice's page painted off the LCD, then copied at its vblank.
+// scanout (UNDERTALE only): a setup notice's page painted off the LCD, then copied at its vblank.
 //
 // main.c's setupNotices paints its page again every frame (after HOME or sleep the renderer may have cleared that
 // screen): a clear of the whole page (libctru's consoleClear draws a space in all 1,200 cells), then the text. The
@@ -25,6 +25,7 @@
 #include <string.h>
 
 #include "log.h"
+#include "ctr_bottomrgb8.h"
 
 #define SCANOUT_CODE __attribute__((noinline, noipa, optimize("Os"), section(".text_scanout")))
 
@@ -89,7 +90,7 @@ SCANOUT_CODE void CtrScanout_noticeClear(void) {
                 (unsigned long) r[1], (unsigned long) r[4]);
     }
 #endif
-    if (menu != NULL && gfxGetScreenFormat(screen) == GSP_RGB565_OES && menu->windowX == 1 && menu->windowY == 1 &&
+    if (menu != NULL && CtrRgb8_consoleBpp(screen) && menu->windowX == 1 && menu->windowY == 1 &&
         menu->windowWidth == menu->consoleWidth && menu->windowHeight == menu->consoleHeight) {
         u32 scanned = scanoutScanned(screen);
         u16* spare = scanoutPair(screen, menu->frameBuffer);
@@ -124,7 +125,7 @@ SCANOUT_CODE void CtrScanout_noticeScan(void) {
         GSPGPU_ReadHWRegs(screen == GFX_TOP ? 0x400454u : 0x400554u, &first, sizeof(first));
 #endif
         memcpy(shown, page, bytes);
-        GSPGPU_FlushDataCache(shown, bytes);
+        CtrRgb8_flushMenu(shown, bytes);
 #ifdef CTRPORT_PLAYER_SHOTS
         GSPGPU_ReadHWRegs(screen == GFX_TOP ? 0x400454u : 0x400554u, &last, sizeof(last));
 #endif
@@ -133,8 +134,21 @@ SCANOUT_CODE void CtrScanout_noticeScan(void) {
     if (60u > scanoutPaints || scanoutPaints % 300u == 0) {
         u16* lcd = moved ? shown : page;
         u32 pixels = menu != NULL ? (u32) menu->consoleWidth * 8u * 240u : 0u, lit = 0;
-        bool same = moved && memcmp(shown, page, pixels * 2u) == 0;
-        for (u32 i = 0; lcd != NULL && pixels > i; i++) lit += lcd[i] != 0;
+        bool same = moved;
+        if (lcd != NULL && gfxGetScreenFormat(screen) == GSP_BGR8_OES) {
+            const u8* p = (const u8*)lcd;
+            for (u32 i = 0; i < pixels; i++, p += 3) {
+                lit += (p[0] | p[1] | p[2]) != 0;
+                if (same) {
+                    u8 expected[3];
+                    rgb8MenuPixel(expected, page[i]);
+                    same = memcmp(p, expected, sizeof(expected)) == 0;
+                }
+            }
+        } else {
+            same = moved && memcmp(shown, page, pixels * 2u) == 0;
+            for (u32 i = 0; lcd != NULL && pixels > i; i++) lit += lcd[i] != 0;
+        }
         logInfo(scanoutLog, (unsigned) screen, moved ? "off the LCD" : "on the LCD", (unsigned long) painted,
                 (unsigned long) first, (unsigned long) last, same ? "holds" : "does not hold", (unsigned long) lit,
                 (unsigned long) pixels);
@@ -151,7 +165,7 @@ SCANOUT_CODE void CtrScanout_noticeScan(void) {
 // its framebuffer registers select, with the format they give: what that refresh reads (Azahar draws a screen from
 // memory at its vblank). A picture the same as that screen's last one (address, format, bytes) is recorded without its
 // bytes. The screens before and after the move are taken too. All of it goes to CTRPORT_GAME_DIR/scanout_move_NN.bin
-// for a host decoder to compare byte for byte.
+// for scratch/so/lcdtrace.py to decode and compare byte for byte.
 #include <stdio.h>
 #include <stdlib.h>
 

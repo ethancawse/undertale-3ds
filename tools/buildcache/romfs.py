@@ -166,11 +166,19 @@ def write_ivfc(raw, stream):
         stream.write(bytes(align(stream.tell(), BLOCK) - stream.tell()))
 
 
-def build(source, raw_path, ivfc_path):
+def build(source, raw_path, ivfc_path, empty=()):
+    """empty: root file names that must be present and empty (build.sh publish: the two bench lists)."""
     source = Path(source)
     if source.is_symlink():
         raise ValueError('RomFS input contains a symlink: ' + str(source))
     source = source.resolve()
+    for name in empty:
+        path = source / name
+        if '/' in name or '\\' in name or not path.is_file() or path.is_symlink():
+            raise ValueError('RomFS input lacks %s, which this build packs empty' % name)
+        if path.stat().st_size:
+            raise ValueError('RomFS input %s is not empty (%d bytes): this build packs it empty'
+                             % (name, path.stat().st_size))
     outputs = [Path(raw_path).absolute(), Path(ivfc_path).absolute()]
     if outputs[0].resolve() == outputs[1].resolve():
         raise ValueError('RomFS output paths must differ')
@@ -202,8 +210,13 @@ def main():
     parser.add_argument('--source', required=True)
     parser.add_argument('--raw', required=True)
     parser.add_argument('--ivfc', required=True)
+    parser.add_argument('--empty', action='append', default=[], metavar='NAME',
+                        help='a root file that must be present and empty (repeatable)')
     args = parser.parse_args()
-    build(args.source, args.raw, args.ivfc)
+    try:
+        build(args.source, args.raw, args.ivfc, args.empty)
+    except ValueError as error:
+        parser.exit(1, 'romfs.py: %s\n' % error)
 
 
 if __name__ == '__main__':

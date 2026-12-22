@@ -255,7 +255,7 @@ static inline int32_t TextUtils_skipNewline(const char* text, int32_t lineEnd, i
     return next;
 }
 
-// Port of yyFontManager.prototype.Split_TextBlock from GameMaker-HTML5 to C.
+// Port of yyFontManager.prototype.Split_TextBlock from GameMaker-HTML5 (Apache-2.0; THIRD_PARTY_NOTICES) to C, changed 2026.
 // Pass "0 > maxWidth" to disable wrapping (returns the original pointer non-owning).
 static inline PreprocessedText TextUtils_wrapText(Font* font, const char* text, int32_t maxWidth) {
     PreprocessedText ret = {0};

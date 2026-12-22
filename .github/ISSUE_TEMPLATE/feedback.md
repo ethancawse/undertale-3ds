@@ -1,6 +1,6 @@
 ---
 name: Feedback or question
-about: Anything else, such as how it plays on your console, the builder, the guide, or a question
+about: Anything else, such as how it plays on your console, or a question
 labels: question
 ---
 

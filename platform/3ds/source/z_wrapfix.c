@@ -1,4 +1,4 @@
-// wrapfix (change auditfixe, SCOURT2-001, UNDERTALE): draw_text_ext keeps every letter of a word wider than its wrap
+// wrapfix (UNDERTALE): draw_text_ext keeps every letter of a word wider than its wrap
 // width, and lets that word run past the width on its own line, as GameMaker 1.4 does on PC.
 //
 // TextUtils_wrapText (engine/src/text_utils.h) breaks a line at its last space. When the line holds no space before
@@ -7,8 +7,8 @@
 // "DE". UNDERTALE reaches it in Mettaton EX's essay (the essay's Draw event, the answer typed on the software keyboard,
 // z_swkbd.c): a long word with no spaces lost a letter at every line break.
 //
-// The PC game (change auditfixe's pcref runs of the owner's UNDERTALE 1.08, the essay's own draw with its answer set,
-// runs auditfixe-essaywrap-2..4) never breaks inside a word. A word with no space before it on
+// The PC game (UNDERTALE 1.08, the essay's own draw with its answer set)
+// never breaks inside a word. A word with no space before it on
 // the line takes the line up to the next space, or to the end of the text, and runs past the width:
 //   100 letters                    one line, running off the screen
 //   "HELLO <40 letters> KL ..."    "HELLO" / the 40 letters / "KL WORDS FIT HERE"
@@ -23,10 +23,10 @@
 // left out the same way: the renderer breaks on it too (TextUtils_isNewlineChar), though the PC wasn't run with one,
 // and the essay can't take it (Enter confirms; z_swkbd.c takes printable characters only).
 //
-// Runs of spaces (change auditfixe, the space-run crash; pcref runs auditfixe-essaywrap-5..7): the PC doesn't count a
+// Runs of spaces (the space-run crash): the PC doesn't count a
 // line's leading spaces against the width ("A", 88 spaces, "B" draws "A" over 87 spaces and "B": 522 px of spaces in
 // a width of 450), and when a line breaks in a run of spaces, the next line starts one past the run's first space, so
-// the run's other spaces come before it:
+// the run's other spaces lead it:
 //   "A", 74 spaces, "B"               "A" / 73 spaces and "B"
 //   "AB CD", 70 spaces, "EF GH"       "AB CD" / 69 spaces and "EF GH" (wider than 450 with them, not broken)
 //   "AB", 3 spaces, a 30-letter word  "AB" / 2 spaces and the word
@@ -36,7 +36,7 @@
 // (in the essay: a letter, about 150 spaces and a letter). Here leading spaces aren't counted, the trim stops at the
 // line's start, and the next line starts where the PC's does. One layout still differs: "AB", 5 spaces and a 40-letter
 // word draws "AB" / a space and the word here; the PC draws "AB", an empty line, 2 spaces and the word, then the word
-// again on a fourth line (run 7), which no rule above explains. No letter is lost either way.
+// again on a fourth line, which no rule above explains. No letter is lost either way.
 //
 // Every other line comes out as before: Wrapfix_wrapText is TextUtils_wrapText with only those changes (marked
 // "wrapfix"), and without its no-wrap path (a width below zero goes on to the builtin it replaced, unchanged). Prose
@@ -202,7 +202,7 @@ static PreprocessedText Wrapfix_wrapText(Font* font, const char* text, int32_t m
                 wroteAny = true;
             }
             // wrapfix: the next line starts one past the first space of the gap that ends this one (as on PC); the
-            // gap's other spaces come before it.
+            // gap's other spaces lead it.
             if (len > end) end = _end;
         }
         start = ++end;

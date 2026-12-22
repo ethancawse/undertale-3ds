@@ -1,4 +1,4 @@
-// The element layout model (change layout; the dual-screen plan, Part E). Each element (the Game, the Text, the
+// The element layout model. Each element (the Game, the Text, the
 // battle Box) has a place: the Game is on the Top or Bottom screen, and the Text and the Box are "with the game" (drawn
 // as on PC) or on the "other screen". A preset names one set of places; the three places are the truth and the preset is
 // only a label (dsplan E4).
@@ -15,6 +15,7 @@
 #define CTR_LAYOUT_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "ctr_display.h"
@@ -50,7 +51,7 @@ int32_t CtrLayout_presetOf(const CtrLayoutPlaces* places);
 //
 // True while both screens' targets are held for the session (a two-target layout, L2-L6: a 400x240 target for the top
 // screen and a 320x240 one for the bottom), so moving the game between the screens for one scene is a swap of the two
-// and never allocates. False in Classic and Handheld (one target). A change that links without z_layout.c may define a
+// and never allocates. False in Classic and Handheld (one target). A build that links without z_layout.c may define a
 // weak copy that returns false.
 //
 // The targets are taken at the first screen set-up in a two-target layout (boot), or at the set-up after the player
@@ -68,24 +69,36 @@ int32_t CtrLayout_presetOf(const CtrLayoutPlaces* places);
 //   place of making its own) and gives it back through CtrLayout_returnBottom (in place of deleting it), which deletes
 //   only a target layout no longer holds. Between the two it may link it (C3D_RenderTargetSetOutput) and keep it in
 //   the renderer's bottomTarget.
-// - Layout never makes a target for a borrower: CtrLayout_lendBottom gives nullptr without the held pair (Classic,
-//   Handheld, a refused pair) or with the game on the bottom screen, and the borrower then does without (the battle
-//   stays Original).
+// - A Split borrower needs the held pair. Original's explicit pad claim can make a dedicated Bottom target when
+//   there is no held pair. A game already on Bottom cannot lend that screen.
 bool CtrLayout_targetsHeld(void);
+#ifdef CTRPORT_M0B
+// The last pair request was refused while Split was selected, and the pair is still missing.
+bool CtrLayout_splitPairRefused(void);
+#endif
 // C3D_RenderTargetCreate's arguments (240, 320, GPU_RB_RGBA8, -1): the held 320x240 target, lent, while the game is on
-// the top screen (in the bottom dialogue's role or unlinked); nullptr otherwise.
+// the top screen (in the bottom dialogue's role or unlinked). The Original pad may allocate the same size if absent.
 struct C3D_RenderTarget_tag* CtrLayout_lendBottom(int width, int height, int colorFmt, int depthFmt);
+struct C3D_RenderTarget_tag* CtrLayout_lendOriginalBottom(int width, int height, int colorFmt, int depthFmt);
 // Gives back what CtrLayout_lendBottom lent (nullptr is fine): a held target stays layout's; any other is deleted.
 void CtrLayout_returnBottom(struct C3D_RenderTarget_tag* target);
-// A per-scene move of the game (battlesplit's step 3b, the stylus moving an Original battle to the bottom screen), in
-// place of CtrRenderer_bsMoveGame with its arguments and result. Going below needs the held pair: without it
-// CtrScreens_game goes back to 0 (the game stays on top, the caller's next frame drops the move) and nothing changes.
-// With it the player's places stay theirs through the move, so the pair is kept and the move is a swap.
+// A per-scene move of the game (battlesplit's quick fights in 3DS mode with the stylus on, moving the game below for the
+// fight), in place of CtrRenderer_bsMoveGame with its arguments and result. The player's places stay theirs through the
+// move. A held pair swaps roles. A single target is resized through the normal screen configuration path.
 struct Renderer;
 uint32_t CtrLayout_moveGame(struct Renderer* renderer, bool below, uint32_t saved);
+// That move is in force: false again once a Game screen pick in a menu ended it.
+bool CtrLayout_autoDown(void);
+// What that move carries to the game's new screen in place of the game's last frame (the
+// scanout move's copy, CtrLayout_carry18, asks battlesplit's CtrBattlesplit_quickCarryTake once): KEEP, into the fight
+// after its SOUL crossed onto the Bottom, the Bottom's own shown picture; BLACK, out of the fight straight from its room,
+// black. 0: the game's last frame, as every other move.
+enum { CTR_LAYOUT_QUICK_KEEP = 1, CTR_LAYOUT_QUICK_BLACK = 2 };
+uint32_t CtrLayout_takeQuickCarry(void);
+void* CtrLayout_quickCarry18(void* out, size_t n, uint32_t quick, bool toBottom);
 // battle_layout's Top screen value (ctr_battlesplit.h's CTR_BATTLE_LAYOUT_TOP): the whole battle on the top screen.
 enum { CTR_LAYOUT_BATTLE_TOP = 3 };
-// The move up (maintainer 11-10: every screen everywhere): with the player's game below and the pair held,
+// Move to the top screen for battle with any arrangement of elements: with the game below and the pair held,
 // the game goes to the top screen for a battle (battlesplit calls it at a battle's first room when Battle layout is
 // Split or Top screen) and comes back below after it (up false). A swap of the held targets, as the Game screen row's:
 // the display settings are the player's throughout, so the battle looks as it does with the game on top in the
@@ -121,6 +134,9 @@ enum { CTR_LAYOUT_ROW_GAME = 1, CTR_LAYOUT_ROW_TEXT = 2 };
 const char* CtrLayout_menuNoteFor(int32_t row);
 void CtrLayout_optRow(const void* menu, uint32_t page, uint32_t i, void* row);
 void CtrLayout_menuRefused(bool dialogueBottom);
+// The 3DS Options page's Dialogue step (z_battletouch.c's o3Dialogue): the Text place is the player's, which the menu's
+// saves write (CtrLayout_chainSaveEdits).
+void CtrLayout_textChosen(void);
 
 // ===[ The held top target's lend (layout D, dv8t): the SOUL flight (battlesplit T1) and the top dialogue (dlgtop S4) ]===
 // With the game on the bottom screen and both targets held (CtrLayout_targetsHeld), the 400x240 top target is in no
@@ -184,6 +200,23 @@ bool CtrLayout_canMoveUp(int32_t group);
 // while the top is lent with light.
 bool CtrLayout_keepLit(uint32_t screen);
 
+// Original uses the existing game target on Bottom. The adapter owns the other screen's visibility.
+struct Runner;
+bool CtrLayout_originalBottom(const struct Renderer* renderer);
+bool CtrLayout_setOriginalBottom(struct Renderer* renderer, bool encounter, bool borrowed);
+bool CtrLayout_setOriginalPad(struct Renderer* renderer, bool claim, bool live, bool outline, bool twin, bool proof, bool borrowed);
+bool CtrLayout_originalPadClaim(void);
+// The pad's VRAM refusal, latched until the claim ends: no further target attempt.
+bool CtrLayout_originalPadRefused(void);
+// This scene's outline requires the app-texture loan. Steering can still use an invisible pad.
+bool CtrLayout_originalPadProof(void);
+bool CtrLayout_originalPad(const struct Renderer* renderer);
+bool CtrLayout_originalTwin(const struct Renderer* renderer);
+bool CtrLayout_originalPadView(const struct Runner* runner);
+bool CtrLayout_prepareOriginalPad(struct Renderer* renderer);
+void CtrLayout_beginOriginalPad(struct Renderer* renderer);
+void CtrLayout_resetOriginalPadClaim(void);
+
 // ===[ The scene table (S3; dsplan B5, E5) ]===
 // romfs:/layout/undertale.lst (written by tools/layout/build_scenes.py at build time from the names-only spec
 // tools/layout/undertale-scenes.json and the player's data.win). Numbers only: room and object indices, classes and
@@ -203,6 +236,9 @@ bool CtrLayout_keepLit(uint32_t screen);
 #define CTR_LAYOUT_ANY 0xFFFFu
 // CtrLayoutScene.flags.
 enum { CTR_LAYOUT_SCENE_SPLIT = 1 }; // admitted: the scene splits (else only its entries, for a bench run's probe)
+// CtrLayoutEntry.flags. FLOOR (class bottom or by_row): the screen's floor, drawn at its PC rows where the Split draws
+// the arena higher on its layer (z_battlesplit.c's tall frames, asgfloor); its class everywhere else.
+enum { CTR_LAYOUT_ENTRY_FLOOR = 1 };
 // CtrLayoutScene.band 0: the standard band; .lift CTR_LAYOUT_LIFT_DEFAULT: the preset's standard lift.
 #define CTR_LAYOUT_LIFT_DEFAULT 0xFFu
 typedef struct {
@@ -226,7 +262,7 @@ typedef struct {
 typedef struct {
     uint16_t object;
     uint8_t cls;            // battlesplit's class byte
-    uint8_t flags;          // 0 (reserved)
+    uint8_t flags;          // CTR_LAYOUT_ENTRY_*; the other bits 0 (reserved)
 } CtrLayoutEntry;
 _Static_assert(sizeof(CtrLayoutTableHeader) == 48, "layout table header");
 _Static_assert(sizeof(CtrLayoutScene) == 12, "layout scene");
@@ -239,6 +275,16 @@ const CtrLayoutScene* CtrLayout_scene(struct DataWin* dataWin, int32_t room, int
 const CtrLayoutEntry* CtrLayout_entries(const CtrLayoutScene* scene);
 
 // ===[ The renderer's side (internal: ctr_renderer.c fills it, z_layout.c reads it) ]===
+// A single configure owns this receipt. Only the successful held automatic move down can fill it.
+typedef struct CtrTopOffProof {
+    const void* page;
+    unsigned fpsSize;
+} CtrTopOffProof;
+void CtrLayout_preConfigure(void* renderer, CtrTopOffProof* prepared);
+bool CtrRenderer_scanoutFpsTop(void* renderer, CtrTopOffProof* prepared);
+// The main thread's bound stats page, only while those consoles own physical Top.
+const void* CtrScreens_topStatsPage(void);
+
 typedef struct {
     // Offsets into CtrRenderer.
     uint32_t bottomYielded, topTarget, bottomTarget, topW, inFrame, displayDirty, textures, display;

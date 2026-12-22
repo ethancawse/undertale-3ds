@@ -1,4 +1,4 @@
-// bakkeep (change auditfixe, SCOURSOL2-001, both games): a game file_rename or file_delete never removes the only copy
+// bakkeep (both games): a game file_rename or file_delete never removes the only copy
 // of a save that a failed write left in its .bak.
 //
 // CtrSafeSave_write moves the live save to <name>.bak before it puts the new bytes in place; if both that and the

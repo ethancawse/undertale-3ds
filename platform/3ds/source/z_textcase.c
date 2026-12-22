@@ -1,10 +1,10 @@
-// textcase (change codeclose, lever 1; UNDERTALE Old 3DS only): the dialogue script's switch jumps straight to its case.
+// textcase (UNDERTALE Old 3DS only): the dialogue script's switch jumps straight to its case.
 //
 // Why: every text box runs UNDERTALE's dialogue script (146 KB of bytecode, interpreted on the Old 3DS) to fill in
 // its lines, often several times in the frame it opens. The script is one switch on a self variable, compiled as a
 // chain of about 480 compares (Dup.v 0, PushI.e K, Cmp.i.v EQ, Bt case) that the interpreter walks from the top on
-// every call: about 2,000 instructions, 0.6 ms on Azahar, several ms on the console (the SAVE Alphys frame 21891 ran
-// it three times; codeclose's results, "CAUSE").
+// every call: about 2,000 instructions, 0.6 ms on Azahar, several ms on the console (one frame of the SAVE Alphys
+// scene ran it three times).
 //
 // What: the builder lists the chain's cases sorted by constant in romfs:/textcase.bin (tools/aot/textcase.py). The
 // switch is on the script's argument0: its first instruction is PushBltn.v self.argument0, which vm.c's executeLoop

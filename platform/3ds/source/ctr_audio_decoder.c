@@ -14,7 +14,17 @@
 #else
 #define AACOUT_RETAIN_CALL
 #endif
-#line 10
+#if defined(ENABLE_WAD16) && defined(CTRPORT_HAVE_TREMOR)
+// musopen (z_musopen.c says why): a decoder's FILE reads through its own byte source, and goes to a ring with what
+// it holds.
+int CtrMusopen_setvbuf(FILE* f, char* buffer, int mode, size_t size);
+CtrReadAhead* CtrMusopen_attach(FILE* file, void* fileBuffer, long pos);
+#define MUSOPEN_SETVBUF CtrMusopen_setvbuf
+#define MUSOPEN_ATTACH CtrMusopen_attach
+#else
+#define MUSOPEN_SETVBUF setvbuf
+#define MUSOPEN_ATTACH CtrReadAhead_attachLate
+#endif
 
 #ifndef CTRPORT_HAVE_TREMOR
 // Fallback when the devkitPro 3ds-libvorbisidec package is not installed. It
@@ -112,7 +122,7 @@ static FILE* openSource(const char* spec, char* buffer, bool* sectioned, long* b
     if (section && (sscanf(spec + prefix, "%lu:%lu:%d:%n", &offset, &length, &before, &consumed) != 3 || consumed == 0)) return NULL;
     FILE* f = fopen(section ? spec + prefix + consumed : spec, "rb");
     if (f == NULL) return NULL;
-    if (buffer != NULL) setvbuf(f, buffer, _IOFBF, FILE_BUFFER_SIZE);
+    if (buffer != NULL) MUSOPEN_SETVBUF(f, buffer, _IOFBF, FILE_BUFFER_SIZE);
     if (!section) return f;
     if (before) {
         uint8_t word[4];
@@ -182,17 +192,21 @@ static int32_t wavRead(CtrDecoder* d, int16_t* out, uint32_t maxFrames) {
     if (frames == 0) return 0;
     uint32_t samples = frames * d->channels;
 
-    uint32_t got;
+    uint32_t gotBytes;
     if (d->wavBits == 16) {
-        got = (uint32_t) srcRead(d, out, samples * 2u) / 2u;
+        gotBytes = (uint32_t) srcRead(d, out, samples * 2u);
     } else {
         // Read the unsigned bytes into the top half of the output and widen in
         // place; walking forward never overwrites a byte that is still unread.
         uint8_t* bytes = (uint8_t*) out + samples;
-        got = (uint32_t) srcRead(d, bytes, samples);
-        for (uint32_t i = 0; i < got; i++) out[i] = (int16_t) (((int) bytes[i] - 128) << 8);
+        gotBytes = (uint32_t) srcRead(d, bytes, samples);
+        for (uint32_t i = 0; i < gotBytes; i++) out[i] = (int16_t) (((int) bytes[i] - 128) << 8);
     }
-    uint32_t gotFrames = got / d->channels;
+    uint32_t frameBytes = d->channels * (d->wavBits / 8u);
+    uint32_t gotFrames = gotBytes / frameBytes;
+    // The source advanced by even the bytes we rounded away. A subsequent read can run off the end of data and
+    // still return the declared frame count, but that PCM is not safe to publish.
+    if (gotBytes != gotFrames * frameBytes) d->concealed = true;
     d->positionFrames += gotFrames;
     return (int32_t) gotFrames;
 }
@@ -250,7 +264,10 @@ static int32_t vorbisRead(CtrDecoder* d, int16_t* out, uint32_t maxFrames) {
     for (int attempt = 0; attempt < 8; attempt++) {
         int bitstream = 0;
         long got = ov_read(&d->vf, (char*) out, bytesWanted, &bitstream);
-        if (got == OV_HOLE) continue; // Gap in the data; decoding resumes after it.
+        if (got == OV_HOLE) { // Gap in the data; decoding resumes after it.
+            d->concealed = true;
+            continue;
+        }
         if (got < 0) return -1;
         int32_t frames = (int32_t) (got / (long) (d->channels * sizeof(int16_t)));
         d->positionFrames += (uint64_t) frames;
@@ -298,12 +315,15 @@ static bool vorbisOpen(CtrDecoder* d, const uint8_t* initial, size_t initialByte
     d->channels = (uint32_t) info.channels;
     d->sampleRate = info.sample_rate;
     d->totalFrames = stb_vorbis_stream_length_in_samples(d->stb);
+    (void) stb_vorbis_get_error(d->stb);
     return true;
 }
 
 static int32_t vorbisRead(CtrDecoder* d, int16_t* out, uint32_t maxFrames) {
     int frames = stb_vorbis_get_samples_short_interleaved(d->stb, (int) d->channels, out, (int) (maxFrames * d->channels));
     if (frames < 0) return -1;
+    // stb ends at a decode error as at the end of the data: its error says which (open clears the length scan's).
+    if (frames == 0 && stb_vorbis_get_error(d->stb) != VORBIS__no_error) d->concealed = true;
     d->positionFrames += (uint64_t) frames;
     return frames;
 }
@@ -343,7 +363,6 @@ static bool mp4Open(CtrDecoder* d, const char* path) { (void) d; (void) path; re
 static int32_t mp4Read(CtrDecoder* d, int16_t* out, uint32_t n) { (void) d; (void) out; (void) n; return -1; }
 static bool mp4Seek(CtrDecoder* d, uint64_t frame) { (void) d; (void) frame; return false; }
 #endif
-#line 451
 // ===[ Probing ]===
 
 // Ogg page header: "OggS", version, flags, granule (8), serial (4), sequence
@@ -525,7 +544,7 @@ bool CtrDecoder_startReadAhead(CtrDecoder* d) {
 #ifndef CTRPORT_HAVE_TREMOR
     if (d->kind == CTR_DECODER_VORBIS) return false; // stb_vorbis reads the FILE itself
 #endif
-    CtrReadAhead* ra = CtrReadAhead_attachLate(d->file, d->fileBuffer, ftell(d->file));
+    CtrReadAhead* ra = MUSOPEN_ATTACH(d->file, d->fileBuffer, ftell(d->file));
     if (ra == NULL) return false;
     d->readAhead = ra;
     d->file = NULL;

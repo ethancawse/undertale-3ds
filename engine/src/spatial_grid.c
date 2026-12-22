@@ -5,7 +5,6 @@
 #define CTRPORT_COLEXACT_GRID_BBOX
 #define Collision_computeBBox Colexact_sharedBBox
 #endif
-#line 4
 #include "instance.h"
 #include "runner.h"
 #include "utils.h"
@@ -101,9 +100,9 @@ void SpatialGrid_syncGrid(Runner* runner, SpatialGrid* grid) {
         int32_t instanceId = grid->dirtyInstances[i];
         Instance* instance = RUNNER_INSTANCE_BY_ID(runner, instanceId);
 
-        // We do not care about removed/inactive/destroyed instances, because they would've been already been removed from the grid on the "SpatialGrid_markInstanceAsDirty" call
-        // We also do not care if the spatial grid is not dirty
-        if (instance == nullptr || !instance->active || instance->destroyed || !instance->spatialGridDirty)
+        // Removed and destroyed instances already left the grid in "SpatialGrid_markInstanceAsDirty". An inactive one takes its cells
+        // (queries skip it until it wakes); another room's saved one never enters this grid. We also skip one not dirty
+        if (instance == nullptr || instance->roomIndex != runner->currentRoomIndex || instance->destroyed || !instance->spatialGridDirty)
             continue;
 
         instance->spatialGridDirty = false;
@@ -138,7 +137,7 @@ void SpatialGrid_markInstanceAsDirty(SpatialGrid* grid, Instance* dirtyInstance)
     if (dirtyInstance->objectIndex == STRUCT_OBJECT_INDEX)
         return;
 
-    if (!dirtyInstance->active || dirtyInstance->destroyed) {
+    if (dirtyInstance->destroyed) {
         // Destroyed instances are updated instantly because, if we didn't, we would need to track the ID + all grids that the instance is in
         // Guard against stale entries left behind by room transitions or earlier clears of collisionCells.
         SpatialGrid_removeInstance(grid, dirtyInstance);
@@ -150,8 +149,8 @@ void SpatialGrid_markInstanceAsDirty(SpatialGrid* grid, Instance* dirtyInstance)
 
     dirtyInstance->spatialGridDirty = true;
 
-    // You may be thinking "why don't we store the Instance pointer?"
-    // Well, it is because the Instance* may not be valid when SpatialGrid_syncGrid is ran
+    // An inactive one is queued too: the sync gives it its current cells, so it wakes where it is.
+    // You may be thinking "why don't we store the Instance pointer?" It may not be valid when SpatialGrid_syncGrid runs
     arrput(grid->dirtyInstances, dirtyInstance->instanceId);
 }
 
@@ -172,14 +171,10 @@ SpatialGridQuery SpatialGrid_prepareQuery(Runner* runner, GMLReal x1, GMLReal y1
     return ret;
 }
 
-// colexact: the grid's bbox is now out of line in own late text. Keep the
-// original 2,384 B warm input slot, with a zero tail outside the function.
 #if defined(CTRPORT_COLEXACT_GRID_BBOX) && defined(CTRPORT_LAYERFIX_RELEASE_LAYOUT)
-// File asm is emitted first. Declare the preceding inputs in their original order
-// before entering the retained section, as runner_layerfix_layout.inc does.
+// File asm is emitted first: it declares these inputs in their order, as runner_layerfix_layout.inc does.
 __asm__(".pushsection .text.requireMessageFormatted.constprop.0,\"ax\",%progbits\n.balign 4\n.popsection\n"
         ".pushsection .text.SpatialGrid_create,\"ax\",%progbits\n.balign 4\n.popsection\n"
         ".pushsection .text.SpatialGrid_free,\"ax\",%progbits\n.balign 4\n.popsection\n"
         ".pushsection .text.SpatialGrid_removeInstance,\"ax\",%progbits\n.balign 4\n.popsection\n");
-__asm__(".pushsection .text.SpatialGrid_syncGrid,\"ax\",%progbits\n.subsection 1\n.org 2384, 0\n.popsection\n");
 #endif

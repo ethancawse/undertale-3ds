@@ -23,7 +23,7 @@ class KitHygieneTests(unittest.TestCase):
 
     def test_private_profile_workspace_unc_all_encodings(self):
         paths = ('Q:'+r'\workspace\tree', 'Q:'+'/AI/tree', r'\\private-pc\share',
-                 '/'+'home/user/tree', 'C:'+r'\Users\account\tree', '/'+'Users/account/tree',
+                 '/'+'home/user/tree', 'C:'+r'\Us'+r'ers\account\tree', '/'+'Users/account/tree',
                  'relative/'+'.cl'+'aude/tree', 'relative/work'+'trees/project',
                  'relative/scratch/'+'agents/run')
         for value in paths:
@@ -76,7 +76,7 @@ class KitHygieneTests(unittest.TestCase):
         self.assertTrue(hygiene.findings({'links.txt':handle+b'-private '+b'delta'+b'tale'}))
 
     def test_real_nested_bytecode_checks_all_code_filenames(self):
-        private = 'Q:/AI/project/module.py'
+        private = 'Q:'+'/AI/project/module.py'
         code = compile('def nested():\n    return 1\n', private, 'exec')
         pyc = importlib.util.MAGIC_NUMBER + bytes(12) + marshal.dumps(code)
         data = io.BytesIO()

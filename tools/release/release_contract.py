@@ -8,6 +8,9 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[2]
 LABEL = re.compile(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(alpha|beta|rc)\.([1-9][0-9]*))?')
 
+# Match build_id.cmake's per-call budget. On a busy host even an index refresh can take minutes.
+GIT_TIMEOUT_SECONDS = 600
+
 
 def components(value):
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', value):
@@ -116,7 +119,7 @@ def record_public_source(files, public_tree, game, version, digest, revision='HE
         return subprocess.run(['git', '-C', str(root), *args], input=input,
                               stdin=subprocess.DEVNULL if input is None else None,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              check=True, timeout=30).stdout
+                              check=True, timeout=GIT_TIMEOUT_SECONDS).stdout
     try:
         top = Path(git('rev-parse', '--show-toplevel').decode().strip()).resolve()
         if top != root:
@@ -128,9 +131,6 @@ def record_public_source(files, public_tree, game, version, digest, revision='HE
         blobs = {}
         for entry in filter(None, entries):
             header, name = entry.split(b'\t', 1)
-            # Repository administration is not part of the builder's source payload.
-            if name.startswith(b'.github/'):
-                continue
             mode, kind, oid = header.split()
             if mode not in (b'100644', b'100755') or kind != b'blob':
                 raise ValueError('Public export contains a nonregular file.')
@@ -218,6 +218,9 @@ def candidate_main(argv=None):
         env = build_environment(o.game, o.public_commit)
     except ValueError as exc:
         p.error(str(exc))
+    # Candidate links run in a Git checkout. The player builder, which also
+    # uses build_environment(), builds from a source mirror without Git.
+    env['CTRPORT_BUILD_RECEIPT'] = '1'
     # Never inherit interactive input into a release build.
     return subprocess.run(command, env=env, stdin=subprocess.DEVNULL, timeout=o.timeout).returncode
 

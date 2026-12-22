@@ -48,11 +48,11 @@ NN_BIND bool Nn_sample(const CtrTouchExtIn* in, uint32_t* pulse, uint32_t* hold)
         live = calloc(1, sizeof(*live));
         if (live) { nnLive = live; Nn_reset(&live->gesture, in->pen); }
     }
-    bool shown = false, cut = in->reset;
+    bool shown = false, occupied = false, cut = in->reset;
     if (live) {
         cut |= live->runner != runner || (runner && live->room != runner->currentRoom)
             || (eligible && live->reader.data != runner->dataWin);
-        shown = eligible && Nn_read(runner, &live->reader, &menu, &layout, &view);
+        shown = eligible && Nn_read(runner, &live->reader, &menu, &layout, &view, &occupied);
         cut |= live->physical != 0 || shown != live->shown
             || memcmp(&layout, &live->layout, sizeof(layout)) != 0
             || view.roomX0 != live->view.roomX0 || view.roomY0 != live->view.roomY0
@@ -61,9 +61,9 @@ NN_BIND bool Nn_sample(const CtrTouchExtIn* in, uint32_t* pulse, uint32_t* hold)
         live->layout = layout; live->view = view; live->shown = shown;
     }
     // Retained chain still runs once, clearing prior input/audio provenance.
-    // A visible naming screen disarms all background tap handlers.
+    // An active naming screen disarms all background tap handlers.
     CtrTouchExtIn ordinary = *in;
-    ordinary.reset |= shown;
+    ordinary.reset |= occupied;
     bool claimed = To_sample(&ordinary, pulse, hold);
 #if defined(CTRPORT_TOUCH_TEST) && defined(CTRPORT_TOUCH_NAME_TRACE)
     if (runner && !shown)
@@ -72,8 +72,9 @@ NN_BIND bool Nn_sample(const CtrTouchExtIn* in, uint32_t* pulse, uint32_t* hold)
 #endif
     if (!shown) {
         if (live) Nn_reset(&live->gesture, in->pen);
-        if (in->reset) { *pulse = *hold = 0; return false; }
-        return claimed;
+        if (ordinary.reset) { *pulse = *hold = 0; return occupied && !in->reset; }
+        // No memory to read the naming screen: never let a tap become ordinary Confirm.
+        return claimed || (eligible && !live);
     }
     int x = (int) (view.roomX0 + ((float) in->px + .5f) * view.roomPerPx);
     int y = (int) (view.roomY0 + ((float) in->py + .5f) * view.roomPerPx);

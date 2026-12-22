@@ -2,7 +2,7 @@
 # 10 bench scenes, 315 rooms and 104 encounters; it fills 16 MB at 85 bytes an instruction. Names only: the
 # code is generated from your own data.win at build time (gmlaot.py --selection, platform/3ds/build.sh aot).
 # Gain is GML instructions a frame (select.py --weigh ops, each profile counted up to 33000 a frame).
-# Hand-edited for UT Old (change aotprof, 2026-10-28): exactly the UT Old set, in
+# Hand-edited for UT Old: exactly the UT Old set, in
 # order. 16 entries hot on the board's worst frames (credits dodger, Photoshop Flowey, the opera) came in for
 # 23 cold everywhere, so the code, its constants and the string pool all end at or before the base build's
 # (tools/aot/selection/undertale-o3ds-pad.txt pads them back, and nothing after the AOT block moves). Not re-ranked
@@ -384,13 +384,13 @@ root gml_Object_obj_blueswitch_1_Step_1
 root gml_Object_obj_creditbullet_Create_0
 root gml_Object_obj_creditboss_Other_10
 root gml_Object_obj_creditbullet_Alarm_0
-# Save and credits epilogue (change auditfixe, R281 ruling 2026-11-05): the SAVE menu runs scr_save -> scr_saveprocess
+# Save and credits epilogue: the SAVE menu runs scr_save -> scr_saveprocess
 # (obj_overworldcontroller_Draw_0, every save point; 14.3-14.9 ms on the Old 3DS save frame on Azahar) and the
 # credits epilogue draws obj_mhd_Draw_0. They came in for obj_mkid_actor_Step_1 (Waterfall Monster Kid, 83-89
 # interpreted ops a frame in the rooms it runs in) and, so the string pool ends where the base build's does, seven
 # entries that run at most 13 interpreted ops a frame, each in its own few rooms or battles: blt_vegbullet_Step_2,
 # obj_umbrellamask_Step_2, blt_icicle_Step_2, obj_bouncetilecontoller_Step_0, obj_handbullet_new_Step_2,
-# obj_asrielb_Draw_0 and obj_genericfire_Create_0 (aotsave's results). The two adds'
+# obj_asrielb_Draw_0 and obj_genericfire_Create_0. The two adds'
 # reference arrays are padrefs (undertale-o3ds-padrefs.txt).
 root gml_Object_obj_mhd_Draw_0
 root gml_Script_scr_saveprocess
@@ -398,7 +398,7 @@ root gml_Script_scr_saveprocess
 # Append only; original entry indexes and native wrappers keep their bindings.
 # The padded-AOT layout gate must prove every non-AOT symbol stays fixed.
 root gml_Object_obj_snowfloor_Create_0
-# aotmore (2026-11-16): worst-frame functions that ran interpreted, compiled into part of the unit's hole as hot units
+# aotmore: worst-frame functions that ran interpreted, compiled into part of the unit's hole as hot units
 # (undertale-o3ds-hot.txt). Append only, after snowfloor_Create_0: every earlier entry keeps its index and binding.
 root gml_Object_blt_dummymissle_Step_0 extra
 root gml_Object_blt_dummymissle_Draw_0 extra
@@ -415,3 +415,8 @@ root gml_Object_blt_avoidfire_Step_2 extra
 root gml_Object_obj_afinal_body_Draw_0 extra
 root gml_Object_obj_ultimabullet_Other_11 extra
 root gml_Object_obj_maddum_drawer_Draw_0 extra
+# hgaot: Hyper Goner's two interpreted scripts on its held plateau (ut_asriel df5698..df6016): the
+# body's Draw (20 random-ended lines a frame, the soul pull) and the debris Step (up to 148 instances a frame).
+# Hot units, append only, after maddum_drawer_Draw_0: every earlier entry keeps its index and binding.
+root gml_Object_obj_hg_body_Draw_0 extra
+root gml_Object_obj_hg_debris_Step_0 extra

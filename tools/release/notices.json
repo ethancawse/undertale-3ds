@@ -169,6 +169,52 @@
       ]
     },
     {
+      "name": "GameMaker QOI texture decoding, from UndertaleModTool",
+      "license": "GPL-3.0; earlier parts MIT",
+      "paths": [
+        "engine/src/image/image_decoder.c",
+        "platform/3ds/source/ctr_qoi.c",
+        "tools/aot/fontverdict.py",
+        "tools/aot/loadscreen_art.py",
+        "tools/release/art_pixels.py",
+        "tools/analysis/uisharp_derive.py"
+      ],
+      "provenance": "Ported to C and Python from UnderminersTeam/UndertaleModTool revision 3d667c289ed85cbcef34142a2df0682d0ff1035f, UndertaleModLib/Util/QoiConverter.cs (GPL-3.0, whose section 13 allows the combination with our AGPL-3.0 work), and changed, 2026. That file was ported from colinator27/dog-scepter revision 9a7c743fe53d0ee078c69ec14f6ea356080fb713, DogScepterLib/Project/Util/QoiConverter.cs (MIT), which was derived from phoboslab/qoi and NUlliiON/QoiSharp (both MIT).",
+      "texts": [
+        {
+          "file": "tools/release/licenses/gcc-COPYING3"
+        },
+        {
+          "file": "tools/release/licenses/dogscepter-LICENSE"
+        },
+        {
+          "file": "tools/release/licenses/qoi-LICENSE"
+        },
+        {
+          "file": "tools/release/licenses/qoisharp-LICENSE"
+        }
+      ]
+    },
+    {
+      "name": "GameMaker-HTML5 runtime (algorithms)",
+      "license": "Apache-2.0",
+      "paths": [
+        "engine/src/text_utils.h",
+        "engine/src/collision.h",
+        "engine/src/data_win.c",
+        "engine/src/runner.c"
+      ],
+      "provenance": "YoYoGames/GameMaker-HTML5, licence as of revision 12f166c97542b614b42d5788ad541e34256a36d2. TextUtils_wrapText in text_utils.h ports yyFontManager.prototype.Split_TextBlock; the ellipse test in collision.h and the path code in data_win.c and runner.c follow the same project's yyInstance.js and yyPath.js. Rewritten in C and changed, 2026.",
+      "texts": [
+        {
+          "file": "tools/release/licenses/gamemaker-html5-licence.txt"
+        },
+        {
+          "file": "tools/release/licenses/apache-2.0.txt"
+        }
+      ]
+    },
+    {
       "name": "Tremor (libvorbisidec 1.2.1)",
       "license": "BSD-3-Clause",
       "paths": [

@@ -1,4 +1,4 @@
-// SCOURS3-004: a save can provide a negative or out-of-range room number.
+// A save can provide a negative or out-of-range room number.
 // Keep the helper separate so compiling it cannot reorder vm_builtins' pool.
 #include "data_win.h"
 

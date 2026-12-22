@@ -1,19 +1,20 @@
-// storyentry (change storyentry, 11-15; UNDERTALE Old): a New Home story battle reads its own monsters ahead.
+// storyentry (UNDERTALE Old): a New Home story battle reads its own monsters ahead.
 //
 // One room (the story battle room) holds 18 story battles. The corridor's trigger sets global.flag[450] and starts the
 // encounter animation; the object placed in the battle room then makes the monsters `if flag[450] == K`. The room's plan
 // scene has one encounter's monsters, so btlentry's read-ahead (z_btlentry.c's btTarget) read the rest of the room's set
 // during the soul's flight and left the others' art to the room change frame, read from the SD card while the last
-// flight picture stayed on screen: the hitch maintainer saw on the New Home walk (11-08, 11-15; ethanlog4.md section 2). The
+// flight picture stayed on screen: a visible hitch on the New Home walk. The
 // room plan now has a scene per encounter (build_plan.py story_encounters: sub STORY_SUB + K, the room scene's tiles and
 // code and that encounter's art), and btTarget asks CtrStoryEntry_scene which one to read: flag[450]'s, as the game
-// will pick it two frames later, else the room's own as before.
+// will pick it two frames later, else the room's own as before. On the corridor walk, the next trigger can
+// stage private reads while the player approaches. The game's encounter confirmation hands off completed reads.
 // CtrStoryEntry_makeRoom: at the battle room's load (z_btlentry.c's CtrStoryEntry_roomLoad, before bthand), room in the
 // texture budget and linear memory for the tiles btlentry read, evicting as the room load's whole set does a moment later
 // (usWholeMakeRoom): the scene's resident tiles count as used in the old room's last frame, then the least recently used
 // tiles not drawn in it go. bthand left a tile without room to the room load, which read it again from the SD card.
-// Reads the VM's state only (never writes it); textures only: which tiles are resident, never their texels, the game's
-// state, its timing or its RNG. Its own AAC inputs (aacout.cmake, the last ones): no late text, data or bss.
+// Reads VM state to select the scene and manage assets. Instance state, encounter timing and RNG stay with the VM.
+// The original scene and eviction helpers use their AAC inputs. The walk predictor uses appended late inputs.
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -37,7 +38,6 @@
 // another section and takes no type conflict with the code): the AAC rodata slot ends in N8a release-only inputs.
 #define ST_CONST __attribute__((aligned(4), section(".aacout.text.storyentry,\"ax\",%progbits @")))
 #endif
-#line 36
 #define ST_FLAG 450      // build_plan.py STORY_FLAG: the element the story battle generator's Create tests
 #define ST_SUB 0x8100u   // build_plan.py STORY_SUB: an encounter's scene is sub ST_SUB + K
 #define ST_KEYS 256u     // build_plan.py STORY_KEYS
@@ -137,4 +137,187 @@ ST_TEXT bool CtrStoryEntry_makeRoom(CtrTextureCache* cache, const uint8_t* scene
     }
     return true;
 }
+void walkStage(CtrTextureCache* cache, int32_t encounter);
+void walkProbe(CtrTextureCache* cache, bool battle, int32_t group, bool drop);
+#include "log.h"
+
+#ifdef CTRPORT_K6_HEAP_PEAK
+#include <malloc.h>
+
+#define K6_PEAK_TEXT __attribute__((noipa, section(".text_storyhitch_tail")))
+static __attribute__((section(".bss_k6_peak"))) bool peakArmed;
+static __attribute__((section(".bss_k6_peak"))) unsigned peakBytes;
+
+extern void __malloc_lock(struct _reent* r);
+extern void __malloc_unlock(struct _reent* r);
+void CtrK6Peak_begin(void);
+void CtrK6Peak_finish(void);
+bool CtrK6Peak_lock(struct _reent* r);
+void CtrK6Peak_sampleUnlock(struct _reent* r);
+uint64_t CtrK6Trace_now(void);
+void CtrK6Trace_event(char kind, uint64_t start, uint32_t arg);
+
+// Measure the newlib heap while its recursive lock still excludes other threads.
+// This diagnostic leaves the production audio arena in service.
+K6_PEAK_TEXT void CtrK6Peak_begin(void) {
+    __malloc_lock(_REENT);
+    peakBytes = (unsigned) mallinfo().uordblks;
+    __atomic_store_n(&peakArmed, true, __ATOMIC_RELEASE);
+    __malloc_unlock(_REENT);
+}
+
+K6_PEAK_TEXT void CtrK6Peak_finish(void) {
+    if (!__atomic_load_n(&peakArmed, __ATOMIC_ACQUIRE)) return;
+    __malloc_lock(_REENT);
+    __atomic_store_n(&peakArmed, false, __ATOMIC_RELEASE);
+    unsigned bytes = peakBytes;
+    __malloc_unlock(_REENT);
+    logInfo("K6 heap live peak: %u B through approach and handoff\n", bytes);
+}
+
+K6_PEAK_TEXT bool CtrK6Peak_lock(struct _reent* r) {
+    if (!__atomic_load_n(&peakArmed, __ATOMIC_ACQUIRE)) return false;
+    __malloc_lock(r);
+    return true;
+}
+
+K6_PEAK_TEXT void CtrK6Peak_sampleUnlock(struct _reent* r) {
+    if (__atomic_load_n(&peakArmed, __ATOMIC_RELAXED)) {
+        unsigned used = (unsigned) mallinfo().uordblks;
+        if (used > peakBytes) peakBytes = used;
+    }
+    __malloc_unlock(r);
+}
+#endif
+
+/* Stage encounter assets during the corridor approach. The game confirms the actual trigger. */
+#define WALK_PROBE __attribute__((noinline, section(".text_storyhitch_tail")))
+
+static const char stThresholdName[] __attribute__((section(".rodata_storyhitch_tail"))) = "threshold";
+static const char stPlayerName[] __attribute__((section(".rodata_storyhitch_tail"))) = "obj_mainchara";
+static const char stEngagerName[] __attribute__((section(".rodata_storyhitch_tail"))) = "obj_story_engager";
+static const char stProbeConfirmText[] __attribute__((section(".rodata_storyhitch_tail"))) = "K6 walk probe confirm: prediction %ld group %ld frame %u after %u frames\n";
+#ifdef CTRPORT_STORYHITCH_WALK_LOG
+static const char stProbeCancelText[] __attribute__((section(".rodata_storyhitch_tail"))) = "K6 walk probe cancel: prediction %ld frame %u after %u frames\n";
+static const char stProbeStartText[] __attribute__((section(".rodata_storyhitch_tail"))) = "K6 walk probe start: prediction %ld frame %u x %.0f target x %.0f\n";
+#endif
+
+static WALK_PROBE int32_t walkThreshold(const Instance* instance, int32_t key) {
+    const IntRValueHashMap* vars = &instance->selfVars;
+    uint32_t at = ((uint32_t) key * 0x9E3779B9u) & vars->mask;
+    for (uint32_t i = 0; i < vars->capacity; i++, at = (at + 1u) & vars->mask) {
+        if (vars->entries[at].key == INT_RVALUE_HASHMAP_EMPTY_KEY) break;
+        if (vars->entries[at].key != key) continue;
+        const RValue* value = &vars->entries[at].value;
+        if (value->type == RVALUE_INT32) return value->int32;
+        if (value->type == RVALUE_REAL && value->real >= 0 && value->real < 256) {
+            int32_t whole = (int32_t) value->real;
+            if (value->real == (GMLReal) whole) return whole;
+        }
+        break;
+    }
+    return -1;
+}
+
+static WALK_PROBE const Instance* walkTrigger(Runner* runner, Instance** triggers, int32_t* encounter) {
+    *encounter = -1;
+    if (arrlen(triggers) == 0) return nullptr;
+    int32_t flag = stEncounter(runner);
+    ptrdiff_t slot = shgeti(runner->vmContext->varNameMap, stThresholdName);
+    if (flag < 0 || slot < 0) return nullptr;
+    int32_t key = (int32_t) runner->vmContext->varNameMap[slot].value;
+    const Instance* next = nullptr;
+    for (ptrdiff_t i = 0; i < arrlen(triggers); i++) {
+        const Instance* trigger = triggers[i];
+        if (trigger->destroyed || !trigger->active) continue;
+        int32_t threshold = walkThreshold(trigger, key);
+        if (threshold > flag && (*encounter < 0 || threshold < *encounter)) {
+            *encounter = threshold;
+            next = trigger;
+        }
+    }
+    return next;
+}
+
+#define WALK_BSS __attribute__((section(".bss_storyhitch,\"aw\",%nobits @")))
+#define WALK_DATA __attribute__((section(".data_storyhitch")))
+static WALK_BSS const DataWin* walkNamesOf;
+static WALK_DATA int32_t walkPlayer = -1, walkEngager = -1;
+static WALK_BSS uint32_t walkTarget;
+static WALK_BSS uint32_t walkFirst, walkVisit;
+static WALK_DATA int32_t walkKey = -1;
+
+WALK_PROBE void walkProbe(CtrTextureCache* cache, bool battle, int32_t group, bool drop) {
+    Runner* runner = cache->runner;
+    if (walkNamesOf != runner->dataWin) {
+        walkNamesOf = runner->dataWin;
+        walkKey = -1;
+        walkPlayer = walkEngager = -1;
+        for (uint32_t i = 0; i < runner->dataWin->objt.count; i++) {
+            const char* name = runner->dataWin->objt.objects[i].name;
+            if (name == nullptr) continue;
+            if (strcmp(name, stPlayerName) == 0) walkPlayer = (int32_t) i;
+            if (strcmp(name, stEngagerName) == 0) walkEngager = (int32_t) i;
+        }
+    }
+    if (battle && walkKey >= 0 && walkVisit == cache->roomStartFrame) {
+        logInfo(stProbeConfirmText,
+            (long) walkKey, (long) group, (unsigned) cache->frame, (unsigned) (cache->frame - walkFirst));
+        walkKey = -1;
+    }
+    if (walkVisit != cache->roomStartFrame || drop || battle) walkKey = -1;
+    walkVisit = cache->roomStartFrame;
+    if (battle || drop || walkEngager < 0 || walkPlayer < 0 || runner->instancesByExactObject == nullptr ||
+        runner->vmContext == nullptr || runner->pendingRoom >= 0) {
+        walkStage(cache, -1);
+        return;
+    }
+    Instance*** by = runner->instancesByExactObject;
+    Instance** players = by[walkPlayer];
+    if (arrlen(players) != 1 || players[0]->destroyed || !players[0]->active) {
+        walkKey = -1;
+        walkStage(cache, -1);
+        return;
+    }
+    int32_t encounter;
+    const Instance* target = walkTrigger(runner, by[walkEngager], &encounter);
+    if (target == nullptr) {
+        walkKey = -1;
+        walkStage(cache, -1);
+        return;
+    }
+    const Instance* player = players[0];
+    float dx = target->x - player->x, dy = target->y - player->y;
+    float px = target->x - player->xprevious, py = target->y - player->yprevious;
+    float distance = dx * dx + dy * dy, previous = px * px + py * py;
+    // A pause can last indefinitely. Keep private reads only while the player approaches this trigger.
+    if (walkKey >= 0 && (encounter != walkKey || target->instanceId != walkTarget || distance >= previous)) {
+#ifdef CTRPORT_K6_HEAP_PEAK
+        CtrK6Trace_event('Y', CtrK6Trace_now(), cache->frame);
+#endif
+#ifdef CTRPORT_STORYHITCH_WALK_LOG
+        logInfo(stProbeCancelText,
+            (long) walkKey, (unsigned) cache->frame, (unsigned) (cache->frame - walkFirst));
+#endif
+        walkKey = -1;
+        walkStage(cache, -1);
+#ifdef CTRPORT_K6_HEAP_PEAK
+        CtrK6Peak_finish();
+#endif
+    }
+    if (walkKey < 0 && distance < previous) {
+        walkKey = encounter;
+        walkTarget = target->instanceId;
+        walkFirst = cache->frame;
+#ifdef CTRPORT_K6_HEAP_PEAK
+        CtrK6Peak_begin();
+#endif
+#ifdef CTRPORT_STORYHITCH_WALK_LOG
+        logInfo(stProbeStartText,
+            (long) walkKey, (unsigned) cache->frame, (double) player->x, (double) target->x);
+#endif
+    }
+    walkStage(cache, walkKey);
+}
+
 #endif

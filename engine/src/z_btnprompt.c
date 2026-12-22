@@ -63,8 +63,8 @@ static const char btnpromptLogSkip[] BTN_CONST = "Buttons: code entry %u is not 
 static const char btnpromptLogNone[] BTN_CONST = "Buttons: no prompt table, PC prompts\n";
 static const char btnpromptYes[] BTN_CONST = "on";
 static const char btnpromptNo[] BTN_CONST = "off";
-// btnpromptRetained (184 B that kept the late code after the prompts in place) went in argcheck's UT late-text
-// reclaim (a ruled layout event: the late code after it moved down, tools/analysis/check_shrink_layout.py).
+// btnpromptRetained (184 B that kept the late code after the prompts in place) is gone from UT's late text: the
+// late code after it moved down (tools/analysis/check_shrink_layout.py).
 
 
 // Private STRG indices and FNV guards, generated from the player's own data.
@@ -73,7 +73,6 @@ static const uint32_t btnpromptStringGuards[BTNPROMPT_SLOTS][2]
 #include "btnprompt_guards.inc"
 };
 
-#line 70
 // The strings found at VM_create (nullptr: not found) and their lengths.
 static char* btnpromptSlot[BTNPROMPT_SLOTS] BTN_BSS;
 static uint32_t btnpromptSlotLength[BTNPROMPT_SLOTS] BTN_BSS;
@@ -123,15 +122,8 @@ static BTN_LATE uint32_t btnpromptPatch(VMContext* ctx, const BtnpromptCode* row
     return count;
 }
 
-static bool btnpromptFindStringPrivate(VMContext* ctx, const BtnpromptString* row);
-static BTN_LATE bool btnpromptFindString(VMContext* ctx, const BtnpromptString* row) {
-    // Retain the earlier 260 B slot and GCC's original call-graph emission order.
-    __asm__ volatile("b 1f\n\t.space 252\n1:");
-    return btnpromptFindStringPrivate(ctx, row);
-}
-
 static __attribute__((noipa, section(".text.late.exportclean")))
-bool btnpromptFindStringPrivate(VMContext* ctx, const BtnpromptString* row) {
+bool btnpromptFindString(VMContext* ctx, const BtnpromptString* row) {
     if (row->slot >= BTNPROMPT_SLOTS) return false;
     CodeEntry* code = btnpromptEntry(ctx, row->code, row->length);
     const uint8_t* bytes = code != nullptr ? DataWin_codeBytes(ctx->dataWin, code) : nullptr;
@@ -148,7 +140,6 @@ bool btnpromptFindStringPrivate(VMContext* ctx, const BtnpromptString* row) {
     btnpromptSlotLength[row->slot] = length;
     return true;
 }
-#line 133
 
 static BTN_LATE RValue btnpromptGetButtonSprite(VMContext* ctx, RValue* args, int32_t argCount) {
     int32_t sprite = -4;
@@ -202,7 +193,7 @@ static BTN_LATE void btnpromptLoad(VMContext* ctx) {
 }
 
 // ds_map_add copies the letter replacements. The two title values borrow their live STRG labels, so a Controls
-// remap updates both language maps too (UT-037). After change freewins' other late code (late_reserve.ld).
+// remap updates both language maps too. Placed after the other late code (late_reserve.ld).
 __attribute__((noinline, section(".text.freewins_r3_late"))) bool Btnprompt_isSlot(const char* s) {
     // Retain the 56 B loop: GCC otherwise expands three tests into 60 B.
 #pragma GCC unroll 0

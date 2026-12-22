@@ -1,4 +1,7 @@
 #include "ctr_dialogue.h"
+#ifdef ENABLE_WAD16
+#include "ctr_battlesplit.h"
+#endif
 
 #include <stdlib.h>
 #include <string.h>
@@ -84,11 +87,26 @@ static int32_t findAll(const DataWin* dataWin, const char* const* names, size_t 
 
 #define COUNT_OF(a) (sizeof(a) / sizeof((a)[0]))
 
+#ifdef ENABLE_WAD16
+// The active renderer owns the resolved object, without changing the recorder's fixed layout.
+#ifdef __3DS__
+__attribute__((section(".bss_quizblackout,\"aw\",%nobits @")))
+#endif
+static struct {
+    const CtrDialoguePolicy* owner;
+    int32_t object;
+} quizBlackout;
+#endif
+
 void CtrDialogue_init(CtrDialoguePolicy* policy, const DataWin* dataWin) {
     memset(policy, 0, sizeof(*policy));
     int32_t count = (int32_t) dataWin->objt.count;
     policy->gateCount = findAll(dataWin, gateObjects, COUNT_OF(gateObjects), policy->gateObjects, CTR_DIALOGUE_GATE_OBJECTS);
     policy->blockCount = findAll(dataWin, blockObjects, COUNT_OF(blockObjects), policy->blockObjects, CTR_DIALOGUE_BLOCK_OBJECTS);
+#ifdef ENABLE_WAD16
+    quizBlackout.owner = policy;
+    quizBlackout.object = findObject(dataWin, "obj_tempblack");
+#endif
     policy->redirect = calloc(count > 0 ? (size_t) count : 1u, 1);
     if (policy->redirect == nullptr || policy->gateCount == 0) {
         free(policy->redirect);
@@ -115,6 +133,9 @@ void CtrDialogue_init(CtrDialoguePolicy* policy, const DataWin* dataWin) {
 }
 
 void CtrDialogue_free(CtrDialoguePolicy* policy) {
+#ifdef ENABLE_WAD16
+    if (quizBlackout.owner == policy) quizBlackout.owner = nullptr;
+#endif
     free(policy->redirect);
     memset(policy, 0, sizeof(*policy));
 }
@@ -129,8 +150,31 @@ static bool anyExists(Runner* runner, const int32_t* objects, int32_t count) {
     return false;
 }
 
+#ifdef ENABLE_WAD16
+bool CtrScreens_gameBelow(void);
+bool CtrLayout_otherText(void);
+
+// The quiz entry's opaque cover draws in front of the closing dialogue box.
+static __attribute__((noinline, section(".post_hot.text.quizblackout"))) bool quizCoverDraws(const CtrDialoguePolicy* policy, Runner* runner) {
+    if (quizBlackout.owner != policy || quizBlackout.object < 0) return false;
+    Instance** covers = runner->instancesByObject[quizBlackout.object];
+    for (ptrdiff_t i = 0; i < arrlen(covers); i++) {
+        const Instance* cover = covers[i];
+        if (cover->active && cover->visible && !cover->destroyed && cover->roomIndex == 141 &&
+            cover->objectIndex == quizBlackout.object)
+            return CtrBattlesplit_setting() == CTR_BATTLE_LAYOUT_A ||
+                   (!CtrScreens_gameBelow() && CtrLayout_otherText());
+    }
+    return false;
+}
+#endif
+
 bool CtrDialogue_allowed(const CtrDialoguePolicy* policy, Runner* runner) {
     if (runner->instancesByObject == nullptr) return false;
+#ifdef ENABLE_WAD16
+    // Keep both on the application surface for the covered Draw in Alphys's lab.
+    if (runner->currentRoomIndex == 141 && quizCoverDraws(policy, runner)) return false;
+#endif
     return anyExists(runner, policy->gateObjects, policy->gateCount) && !anyExists(runner, policy->blockObjects, policy->blockCount);
 }
 

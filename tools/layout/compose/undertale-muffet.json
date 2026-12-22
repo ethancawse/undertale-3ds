@@ -1,0 +1,207 @@
+{
+ "format": 2,
+ "game": "undertale",
+ "scenes": [
+  {
+   "room": "room_battle",
+   "group": 56,
+   "compose": {
+    "replaces_mode": 5,
+    "opaque_read_sprites": [
+     "spr_border"
+    ],
+    "top_row": 57,
+    "probes": [
+     {
+      "name": "box_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "pour_floor",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "cup_row",
+      "object": "obj_spiderpour",
+      "anchor": "ystart",
+      "sample": "after_step"
+     },
+     {
+      "name": "pet_box_top",
+      "rows": {
+       "row": "box_top",
+       "against": "view",
+       "less": 0.5,
+       "least": 0,
+       "under": 0,
+       "most": 240,
+       "missing": 122
+      }
+     },
+     {
+      "name": "pet_portrait_moves",
+      "test": [
+       "box_top",
+       "<",
+       240
+      ]
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": 40
+    },
+    "planes": {
+     "portrait": {
+      "panel": "top",
+      "dy": 57
+     },
+     "pour_impact": {
+      "panel": "bottom",
+      "dy": -30
+     },
+     "pet_portrait": {
+      "panel": "top",
+      "dy": {
+       "rows": "pet_box_top",
+       "plus": 179
+      }
+     }
+    },
+    "classes": [
+     {
+      "objects": [
+       "obj_uborder",
+       "obj_dborder",
+       "obj_lborder",
+       "obj_rborder",
+       "obj_grosscupcake2",
+       "obj_hideouscupcake",
+       "obj_fakeborderdraw"
+      ],
+      "class": "effect",
+      "top_copy": "stream",
+      "case": "UT.G56.pet-copy",
+      "ruling": "Declared change aa5bee327b25cf29"
+     }
+    ],
+    "resolvers": [
+     {
+      "id": "UT.G56.fill",
+      "objects": [
+       "obj_spiderb_body"
+      ],
+      "call": "rect",
+      "kind": "fixed",
+      "place": "arena"
+     },
+     {
+      "id": "UT.G56.pet-portrait",
+      "objects": [
+       "obj_spiderb_body"
+      ],
+      "call": "sprite",
+      "when": "pet_portrait_moves",
+      "kind": "fixed",
+      "place": "pet_portrait",
+      "class": "actor",
+      "case": "UT.G56.pet-portrait",
+      "ruling": "Declared change 967acddd640b36c9"
+     },
+     {
+      "id": "UT.G56.portrait",
+      "objects": [
+       "obj_spiderb_body"
+      ],
+      "call": "sprite",
+      "kind": "fixed",
+      "place": "portrait",
+      "class": "actor",
+      "case": "UT.G56.portrait"
+     },
+     {
+      "id": "UT.G56.balloon",
+      "event": "any",
+      "objects": [
+       "obj_blconsm",
+       "obj_blconwdflowey",
+       "obj_blconwideslave"
+      ],
+      "kind": "fixed",
+      "place": "portrait",
+      "class": "actor",
+      "case": "UT.G56.balloon"
+     },
+     {
+      "id": "UT.G56.balloon-text",
+      "event": "any",
+      "objects": [
+       "OBJ_NOMSCWRITER"
+      ],
+      "created_by": "obj_spiderb",
+      "kind": "fixed",
+      "place": "portrait",
+      "class": "actor",
+      "case": "UT.G56.balloon"
+     },
+     {
+      "id": "UT.G56.pour",
+      "objects": [
+       "obj_spiderpour"
+      ],
+      "call": "sprite",
+      "kind": "two_endpoint",
+      "from": {
+       "probe": "cup_row",
+       "as": "portrait"
+      },
+      "to": {
+       "probe": "pour_floor",
+       "as": "pour_impact"
+      },
+      "before": "portrait",
+      "class": "effect",
+      "case": "UT.G56.pour",
+      "ruling": "Declared change b4aadc13415d3f77"
+     }
+    ],
+    "observers": [
+     {
+      "id": "UT.G56.pet-copy",
+      "reader": "obj_fakeborderdraw",
+      "plane": "arena",
+      "rows": [
+       45,
+       197
+      ],
+      "runtime_contributors": true,
+      "contributors": [
+       "obj_uborder",
+       "obj_dborder",
+       "obj_lborder",
+       "obj_rborder",
+       "obj_battlecontroller",
+       "obj_heart",
+       "obj_purpleheart",
+       "obj_signspider",
+       "obj_telegramspider",
+       "obj_highspider",
+       "obj_spiderbullet",
+       "obj_vertspider",
+       "obj_grosscupcake2",
+       "obj_hideouscupcake",
+       "obj_spiderb_body",
+       "obj_purplegradienter",
+       "OBJ_INSTAWRITER",
+       "OBJ_WRITER"
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

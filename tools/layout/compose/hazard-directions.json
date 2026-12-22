@@ -1,0 +1,320 @@
+{
+ "rows": [
+  {
+   "group": 45,
+   "object": "blt_dummyshot",
+   "criterion": "continue",
+   "motion": {
+    "kind": "instance",
+    "sample": "step"
+   },
+   "stream_play": "UT.G45.flight"
+  },
+  {
+   "group": 49,
+   "object": "obj_carrotshot",
+   "criterion": "continue",
+   "motion": {
+    "kind": "sprite",
+    "sample": "step"
+   }
+  },
+  {
+   "group": 49,
+   "object": "obj_stardrop",
+   "criterion": "continue",
+   "motion": {
+    "kind": "sprite",
+    "sample": "step"
+   }
+  },
+  {
+   "group": 60,
+   "object": "obj_meteorbullet",
+   "criterion": "incoming",
+   "motion": null
+  },
+  {
+   "group": 60,
+   "object": "obj_sunbullet",
+   "criterion": "fixed",
+   "motion": null
+  },
+  {
+   "group": 68,
+   "object": "obj_meteorbullet",
+   "criterion": "incoming",
+   "motion": null
+  },
+  {
+   "group": 68,
+   "object": "obj_sunbullet",
+   "criterion": "fixed",
+   "motion": null
+  },
+  {
+   "group": 76,
+   "object": "obj_warplinebullet",
+   "criterion": "line",
+   "motion": {
+    "kind": "line",
+    "sample": "draw"
+   }
+  },
+  {
+   "group": 80,
+   "object": "obj_blackbox_pl",
+   "criterion": "stream",
+   "motion": null,
+   "phase_scope": "EX"
+  },
+  {
+   "group": 80,
+   "object": "obj_blackbox_pl",
+   "criterion": "pre_ex",
+   "motion": null,
+   "phase_scope": "pre-EX"
+  },
+  {
+   "group": 80,
+   "object": "obj_bulletblocker",
+   "criterion": "stream",
+   "motion": null
+  },
+  {
+   "group": 80,
+   "object": "obj_kissybullet_pl",
+   "criterion": "stream",
+   "motion": null
+  },
+  {
+   "group": 80,
+   "object": "obj_mettfodder",
+   "criterion": "stream",
+   "motion": null
+  },
+  {
+   "group": 80,
+   "object": "obj_metthand_l",
+   "criterion": "stream",
+   "motion": null,
+   "phase_scope": "EX"
+  },
+  {
+   "group": 80,
+   "object": "obj_metthand_l",
+   "criterion": "pre_ex",
+   "motion": null,
+   "phase_scope": "pre-EX"
+  },
+  {
+   "group": 80,
+   "object": "obj_metthand_r",
+   "criterion": "stream",
+   "motion": null,
+   "phase_scope": "EX"
+  },
+  {
+   "group": 80,
+   "object": "obj_metthand_r",
+   "criterion": "pre_ex",
+   "motion": null,
+   "phase_scope": "pre-EX"
+  },
+  {
+   "group": 80,
+   "object": "obj_mettleg_l",
+   "criterion": "stream",
+   "motion": null
+  },
+  {
+   "group": 80,
+   "object": "obj_mettleg_r",
+   "criterion": "stream",
+   "motion": null
+  },
+  {
+   "group": 80,
+   "object": "obj_mettlightning_pl",
+   "criterion": "stream",
+   "motion": null
+  },
+  {
+   "group": 80,
+   "object": "obj_plusbomb",
+   "criterion": "stream",
+   "motion": null,
+   "phase_scope": "EX"
+  },
+  {
+   "group": 80,
+   "object": "obj_plusbomb",
+   "criterion": "pre_ex",
+   "motion": null,
+   "phase_scope": "pre-EX"
+  },
+  {
+   "group": 81,
+   "object": "obj_blackbox_pl",
+   "criterion": "stream",
+   "motion": null
+  },
+  {
+   "group": 81,
+   "object": "obj_bulletblocker",
+   "criterion": "stream",
+   "motion": null
+  },
+  {
+   "group": 81,
+   "object": "obj_kissybullet_pl",
+   "criterion": "stream",
+   "motion": null
+  },
+  {
+   "group": 81,
+   "object": "obj_mettfodder",
+   "criterion": "stream",
+   "motion": null
+  },
+  {
+   "group": 81,
+   "object": "obj_metthand_l",
+   "criterion": "stream",
+   "motion": null
+  },
+  {
+   "group": 81,
+   "object": "obj_metthand_r",
+   "criterion": "stream",
+   "motion": null
+  },
+  {
+   "group": 81,
+   "object": "obj_mettleg_l",
+   "criterion": "stream",
+   "motion": null
+  },
+  {
+   "group": 81,
+   "object": "obj_mettleg_r",
+   "criterion": "stream",
+   "motion": null
+  },
+  {
+   "group": 81,
+   "object": "obj_mettlightning_pl",
+   "criterion": "stream",
+   "motion": null
+  },
+  {
+   "group": 81,
+   "object": "obj_plusbomb",
+   "criterion": "stream",
+   "motion": null
+  },
+  {
+   "group": 92,
+   "object": "obj_spearbullet_follow",
+   "criterion": "continue",
+   "motion": {
+    "kind": "instance",
+    "sample": "draw"
+   },
+   "resolver": "UT.G92.homing-spear",
+   "incoming_top": "never"
+  },
+  {
+   "group": 95,
+   "object": "obj_bonewall_normal",
+   "criterion": "fixed",
+   "motion": null
+  },
+  {
+   "group": 95,
+   "object": "obj_gasterblaster",
+   "criterion": "blaster",
+   "motion": null
+  },
+  {
+   "group": 255,
+   "object": "obj_asriel_swordarm",
+   "criterion": "arena_only",
+   "motion": null
+  },
+  {
+   "group": 255,
+   "object": "obj_hg_debris",
+   "criterion": "hg",
+   "motion": null
+  },
+  {
+   "group": 255,
+   "object": "obj_rainbowbolt",
+   "criterion": "arena_only",
+   "motion": null
+  },
+  {
+   "group": 255,
+   "object": "obj_regstar_blt",
+   "criterion": "star",
+   "motion": null,
+   "resolver": "UT.G255.star-blazing"
+  },
+  {
+   "group": 255,
+   "object": "obj_regstar_blt",
+   "criterion": "ring",
+   "motion": null,
+   "created_by": "obj_gunarm_firepattern"
+  },
+  {
+   "group": 255,
+   "object": "obj_stormstar",
+   "criterion": "star",
+   "motion": null
+  }
+ ],
+ "fixed_geometry": [
+  {
+   "group": 80,
+   "object": "obj_plusbomb_explosion",
+   "criterion": "fixed",
+   "motion": null,
+   "phase_scope": "EX"
+  },
+  {
+   "group": 80,
+   "object": "obj_plusbomb_explosion",
+   "criterion": "column",
+   "motion": null,
+   "phase_scope": "pre-EX"
+  },
+  {
+   "group": 81,
+   "object": "obj_plusbomb_explosion",
+   "criterion": "column",
+   "motion": null
+  },
+  {
+   "group": 255,
+   "object": "obj_explodestar",
+   "criterion": "star",
+   "motion": null
+  },
+  {
+   "group": 255,
+   "object": "obj_hg_body",
+   "criterion": "hg",
+   "motion": null,
+   "resolver": "UT.G255.fill"
+  },
+  {
+   "group": 255,
+   "object": "obj_hg_body",
+   "criterion": "hg",
+   "motion": null,
+   "resolver": "UT.G255.hg-frame"
+  }
+ ]
+}

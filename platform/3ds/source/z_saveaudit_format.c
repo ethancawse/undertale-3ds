@@ -14,6 +14,9 @@
 #include "utils.h"
 #include "vm.h"
 #include "stb_ds.h"
+#if defined(__3DS__) || defined(CTRPORT_SAVERESULT_HOST)
+#include "z_saveresult.h"
+#endif
 
 #define SF_CODE __attribute__((noinline, section(".text.late.saveaudit_format")))
 #define SF_RO __attribute__((section(".rodata.late.saveaudit_format")))
@@ -115,7 +118,12 @@ SF_CODE static RValue sfIniClose(VMContext* ctx, RValue* args, int32_t count) {
     char* serialized = sfSerialize(runner->currentIni);
     if (runner->currentIniDirty && runner->currentIniPath != NULL) {
         FileSystem* fs = runner->fileSystem;
+#ifdef CTRPORT_SAVERESULT
+        // The registered formatter replaces the engine's dirty-close path.
+        CtrSaveresult_write(ctx, fs, runner->currentIniPath, serialized);
+#else
         fs->vtable->writeFileText(fs, runner->currentIniPath, serialized);
+#endif
     }
     if (runner->cachedIni != NULL) Ini_free(runner->cachedIni);
     free(runner->cachedIniPath);

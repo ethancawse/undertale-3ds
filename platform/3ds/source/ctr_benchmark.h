@@ -113,10 +113,17 @@ bool CtrBench_returnedToGame(void);
 // True from starting a test until its results are dismissed.
 bool CtrBench_running(void);
 
+// Timestamp the start after the slot wait, omitting any screenshot time, and snapshot bench scanout.
+uint64_t CtrBench_frameStart(Renderer* renderer);
+
 // Every frame, after input is read and before the game would step: drives the
 // picker, the scenes and the results screen. down is this frame's new presses,
 // frameMs the time since the previous frame started.
 CtrBenchFrame CtrBench_beginFrame(u32 down, double frameMs);
+
+// UNDERTALE: right after each Step (main.c's after-Step point, cold/ctr_midfight.c): the battle sweep's pins, written
+// again after the game's own pick in that Step, before the frame's Draw.
+void CtrBench_afterStep(void);
 
 // After the frame (step, draw, room change) while a test is running.
 void CtrBench_endFrame(double stepMs, double drawMs, bool skipped);
@@ -125,7 +132,8 @@ void CtrBench_endFrame(double stepMs, double drawMs, bool skipped);
 bool CtrBench_wantsBottomScreen(void);
 
 // utpolish (late code, z_utpolish_bench.c): CtrBench_sessionStarted, CtrBench_beginFrame and CtrBench_endFrame,
-// and a log line for each frame over two vblanks (33.4 ms) while a test runs, with its Step, Draw, GPU and texture time.
+// and a log line for each frame at or above 41.8 ms (2.5 vblanks) while a test runs, with its Step, Draw, GPU and texture time.
+// The legacy "Frame over 33.4 ms" prefix remains for parsers.
 void CtrBench_sessionStartedLate(const CtrBenchSession* session);
 CtrBenchFrame CtrBench_beginFrameTimed(u32 down, double frameMs);
 void CtrBench_endFrameTimed(double stepMs, double drawMs, bool skipped);
@@ -139,7 +147,7 @@ void CtrBench_handleRoomChange(Runner* runner);
 #else
 #define ROOMLOAD_TRACE_FRAME(runner, renderer, frameStart, stepMs, drawMs) ((void) 0)
 #endif
-// change freewins (diagnostic builds only, build.sh ... freewins; source/z_freewins.c): main-loop segment timers and
+// freewins (diagnostic builds only, build.sh ... freewins; source/z_freewins.c): main-loop segment timers and
 // off switches. Elsewhere FW_MARK and FW_NOTE are empty and FW_SKIP is 0, so main.c compiles to the release code.
 #ifdef CTRPORT_FREEWINS
 void FreeWins_mark(int point);
@@ -154,7 +162,12 @@ bool FreeWins_skip(unsigned bit);
 #define FW_SKIP(bit) 0
 #endif
 
-// pacealign (change auditfixe, Option A, 2026-11-05; UNDERTALE only, CMakeLists.txt defines CTRPORT_PACEALIGN): a
+#ifdef CTRPORT_ASG_PROBE
+// Probe builds measure the seven Draw stages in one late call from the frozen main loop.
+void CtrAsgprobe_draw(Runner* runner, Renderer* renderer, int32_t appW, int32_t appH, int32_t windowW, int32_t windowH);
+#endif
+
+// pacealign (UNDERTALE only, CMakeLists.txt defines CTRPORT_PACEALIGN): a
 // measured window's opening and end, and a battle sweep's end, log the pacer's numbers for the frames up to there
 // (source/z_pacealign.c). Three calls in ctr_benchmark.c go there instead of CtrLog_beginConsole and logInfo, with the
 // same arguments; elsewhere they are those calls, so every other build compiles to the same code.
@@ -177,14 +190,29 @@ void CtrBench_paceFrames(int32_t* now, int32_t* first);
 #define CTRPORT_BENCH_STATUS_ROWS 12
 #endif
 
-// Keep dev base 6029d6789's 1064 B drawStatus slot. Emit after its code and literal
-// pool via the existing benchRomfsSlot helper; no new helper or late bytes.
-// Release expands this to nothing, preserving its existing C tokens and lines.
-#if defined(__3DS__) && defined(NDEBUG) && CTRPORT_BENCH_STATUS_ROWS == 1
-#define CTRPORT_BENCH_STATUS_RETAIN_SLOT \
-    __asm__(".pushsection .text.drawStatus, 1\n.space 1064-(.-drawStatus),0\n.size drawStatus,1064\n.popsection");
+#endif
+
+// Keep the benchmark's physical and logical lines fixed in the no-word build.
+#ifndef CTRPORT_BENCH_FALLBACK_MACROS
+#define CTRPORT_BENCH_FALLBACK_MACROS
+#ifdef CTRPORT_FALLSCAN
+#include "ctr_fallback.h"
+#define BENCH_FALLBACK_OPEN CtrFallback_beginWindow();
+#define BENCH_FALLBACK_REPORT(id) CtrFallback_report(id);
+#define BENCH_FALLBACK_SAVE(file) CtrFallback_writeResults(file);
 #else
-#define CTRPORT_BENCH_STATUS_RETAIN_SLOT
+#define BENCH_FALLBACK_OPEN
+#define BENCH_FALLBACK_REPORT(id)
+#define BENCH_FALLBACK_SAVE(file)
+#endif
+// Two cameras (CTRPORT_TWOCAM only): finish() opens the console through CtrM0b_twocamBenchEnd
+// (diag/ctr_m0b_twocam.inc, the two-camera area), which first reports the battle's camera counts, so finish stays the
+// camera-off build's code: one external call, as CtrLog_beginConsole is.
+#ifdef CTRPORT_TWOCAM
+void CtrM0b_twocamBenchEnd(void);
+#define BENCH_BEGIN_CONSOLE CtrM0b_twocamBenchEnd
+#else
+#define BENCH_BEGIN_CONSOLE CtrLog_beginConsole
 #endif
 
 #endif

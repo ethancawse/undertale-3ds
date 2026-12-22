@@ -1,7 +1,6 @@
 """Operand-only routing and fail-closed caller inventories; no hardware I/O."""
 from pathlib import Path
 import importlib.util
-import itertools
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -50,27 +49,6 @@ class DimlightCompile(unittest.TestCase):
             self.assertEqual(len(calls), 2)
             self.assertTrue(output.with_suffix('.dimlight.json').is_file())
 
-    def test_backlight_complete_chunks_keep_original_order(self):
-        prefix, suffix = '.file "unchanged"\n', '\n.section .rodata\n.word 0x1234\n'
-        chunks = {name: (f'\n.section .text.late.menupause,"ax",%progbits\n'
-                        f'{name}:\n\tmov r0, #{i}\n\tbl target_{i}\n\t.word local_{i}\n'
-                        f'\t.size {name}, .-{name}\n')
-                  for i, name in enumerate(adapter.BACKLIGHT_ORDER)}
-        for order in itertools.permutations(adapter.BACKLIGHT_ORDER):
-            original = prefix + ''.join(chunks[n] for n in order) + suffix
-            restored, receipt = adapter.order_backlights(original)
-            self.assertEqual(receipt['original_order'], list(order))
-            self.assertTrue(restored.startswith(prefix) and restored.endswith(suffix))
-            for name, chunk in chunks.items():
-                self.assertEqual(restored.count(chunk.strip()), 1)
-            positions = [restored.index(n+':') for n in adapter.BACKLIGHT_ORDER]
-            self.assertEqual(positions, sorted(positions))
-        for broken in (original.replace(adapter.BACKLIGHT_ORDER[0]+':', 'missing:'),
-                       original + chunks[adapter.BACKLIGHT_ORDER[0]],
-                       original.replace('.text.late.menupause', '.text.wrong', 1)):
-            with self.assertRaises(AssertionError):
-                adapter.order_backlights(broken)
-
     def test_outer_adapter_preserves_renderer_entry(self):
         command = ['gcc', '-DENABLE_WAD16', '-c', 'source/ctr_renderer.c', '-o', 'renderer.o']
         with patch.object(adapter, 'run', return_value=0) as run:
@@ -82,10 +60,12 @@ class DimlightCompile(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('utwindow_compile', path)
         window = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(window)
-        picture = ('CtrRenderer_endFrame.part.0:\n' + '\tbl blitApp\n'*6 +
+        source = '#line 10\nstatic void present(CtrRenderer* r) {\n' + '    blitApp(r);\n'*5 + '}\n'
+        picture = ('\t.file 1 "ctr_renderer.c"\nCtrRenderer_endFrame.part.0:\n' +
+                   ''.join(f'\t.loc 1 {line} 9\n\tbl blitApp\n' for line in (11, 12, 13, 14, 15, 13)) +
                    '\t.size CtrRenderer_endFrame.part.0, .-CtrRenderer_endFrame.part.0\n')
         original = picture + fixture('ctr_renderer.c')
-        first, count = window.route(original)
+        first, count = window.route(original, source)
         self.assertEqual(count, 6)
         final, receipt = window.route_lcd(first)
         self.assertEqual(receipt['changed_operands'], 4)

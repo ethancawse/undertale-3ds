@@ -98,7 +98,7 @@ def rewrite(text, allow_missing=False):
 
 
 def run(command):
-    return subprocess.run(command, stdin=subprocess.DEVNULL, timeout=1800).returncode
+    return subprocess.run(command, stdin=subprocess.DEVNULL, timeout=14400).returncode
 
 
 def rewrite_cache(text):

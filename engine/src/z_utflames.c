@@ -35,7 +35,7 @@
 #else
 #define UTF_LATE __attribute__((noinline))
 #endif
-// Code added since round 17 (and its constants and statics), in sections only explicit late_reserve.ld lines at the end
+// Later code (and its constants and statics), in sections only explicit late_reserve.ld lines at the end
 // take, so nothing linked before it moves; no jump tables or literals in this file's plain .rodata.
 #if defined(__arm__) && defined(__3DS__)
 #define UTF_LAST __attribute__((noinline, section(".text_utfnative_late")))
@@ -44,7 +44,7 @@
 #define UTF_LAST __attribute__((noinline))
 #define UTF_LAST_BSS
 #endif
-// The sine shape's step since round 17 (the helix): its own sections, after the ones above (late_reserve.ld).
+// The sine shape's step (the helix): its own sections, after the ones above (late_reserve.ld).
 #if defined(__arm__) && defined(__3DS__)
 #define UTF_HELIX __attribute__((noinline, section(".text_utfhelix_late")))
 #define UTF_HELIX_BSS __attribute__((section(".bss.utfhelix_late")))
@@ -783,14 +783,14 @@ RValue UtFlames_helixStep(VMContext* ctx, uint32_t k, AotFn generated, const int
     return aotx_scriptFallthroughReturnValue(ctx);
 }
 
-// ===[ change pacer: the helix's rectangle test, skipped for a bullet nowhere near the soul (2026-10-28) ]===
+// ===[ pacer: the helix's rectangle test, skipped for a bullet nowhere near the soul ]===
 //
 // Turn 2's helix keeps some 256 bullets on screen, and each Step's rectangle test (utfRectFast) first works out the
 // bullet's whole box (utfBox: Collision_computeBBox with four banker's roundings) before the soul's cached box says no.
 // Almost every bullet is far from the soul. This works out the same box's sides unrounded, exactly as
 // Collision_computeBBox does for an unrotated bullet, and answers false when the box after rounding cannot reach the
 // soul's: rounding moves a side by at most 0.5 and compatibility mode's right/bottom less one by 1.5 in all, so a gap
-// of more than 2 on one axis is a miss for both modes (a host oracle program checks it). It answers
+// of more than 2 on one axis is a miss for both modes (a separate oracle program checks this). It answers
 // only when every candidate is the one utfSoul already holds (so nothing would refresh it); anything else (a rotated
 // or sprite-less bullet, another operand, a stale cache, NaN sides, a box within 2) goes to utfRectFast as before.
 // Its calls pass the helix's 0xC0 as the call site did, so utfRectFast's ipConv stays a constant GCC folds in.
@@ -843,10 +843,9 @@ bool UtFlames_rectPre(VMContext* ctx, int32_t B, Instance* inst, BuiltinFunc rec
     }
     return false;
 }
-#line 786
 #endif
 
-// ===[ change utgapfix: string_char_at's walk to the position, 16 plain ASCII bytes at a time ]===
+// ===[ string_char_at's walk to the position, 16 plain ASCII bytes at a time ]===
 //
 // builtin_string_char_at (vm_builtins.c) walks from the string's start on every call. Code that reads a long string
 // one character at a time pays for every character before the one it reads: the vaporize object's Alarm 0 reads its
@@ -868,6 +867,10 @@ bool UtFlames_rectPre(VMContext* ctx, int32_t B, Instance* inst, BuiltinFunc rec
 typedef uint32_t __attribute__((may_alias)) UtgWord;
 static BuiltinFunc utgCharAtPrevious UTG_BSS;
 static const char utgCharAtName[] UTG_RODATA = "string_char_at";
+#if defined(__3DS__) || defined(TEST_SUBSTRCURSOR)
+#include "string_cursor.h"
+extern BuiltinFunc StringCursor_legacyCharAt __attribute__((alias("utgCharAtPrevious")));
+#endif
 
 // string_char_at(str, pos) for a string and a real. builtin_string_char_at takes pos - 1 (clamped at 0) and steps one
 // character at a time; over plain ASCII each character is one byte, so it lands on the byte pos - 1 bytes in, or on the
@@ -903,14 +906,22 @@ static UTG_LATE RValue utgCharAt(VMContext* ctx, RValue* args, int32_t argCount)
         }
         if (0x80 > ch) return RValue_makeString(RValue_asciiStrings[ch]); // the terminator gives ""
     }
+#if defined(__3DS__) || defined(TEST_SUBSTRCURSOR)
+    return StringCursor_charAtTarget(ctx, args, argCount);
+#else
     return utgCharAtPrevious(ctx, args, argCount);
+#endif
 }
 
 // What VM_create calls through COLFLIP_REGISTER_ALL (vm_builtins.h): UtFlames_registerCircle, then the walk over
 // string_char_at's builtin.
 void Utgap_registerAll(VMContext* ctx) UTG_LATE;
 void Utgap_registerAll(VMContext* ctx) {
+#if defined(__3DS__) || defined(TEST_SUBSTRCURSOR)
+    StringCursor_registerAfterCircle(ctx);
+#else
     UtFlames_registerCircle(ctx);
+#endif
     ptrdiff_t idx = shgeti(ctx->builtinMap, (char*) utgCharAtName);
     if (0 > idx || ctx->builtinMap[idx].value == nullptr) return;
     utgCharAtPrevious = ctx->builtinMap[idx].value;

@@ -280,7 +280,11 @@ void __real_CtrTextures_beginFrame(CtrTextureCache* cache, uint32_t frame);
 void __wrap_CtrTextures_beginFrame(CtrTextureCache* cache, uint32_t frame);
 
 ROOMPLAN_TEXT void __wrap_CtrTextures_beginFrame(CtrTextureCache* cache, uint32_t frame) {
+#ifdef ENABLE_WAD16
+    CtrPerf_beginTextureFrame(cache, frame);
+#else
     __real_CtrTextures_beginFrame(cache, frame);
+#endif
     rec.frame = frame;
     Runner* runner = cache->runner;
     if (runner == nullptr) return;

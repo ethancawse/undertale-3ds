@@ -6,6 +6,7 @@
 // Reuses ctr_input.c's existing 12 B lastTaken record. Only main accesses it.
 // The high pending bit marks a preceding live frame; mapped keys use bits 1..10.
 typedef struct { uint32_t held, frameMs, pending; } CtrInputStallTap;
+#define CTR_INPUT_STALLTAP_ARMED (1u << 31)
 
 #ifdef __3DS__
 // Keep the delivery record indirect: a global-specialized copy would access
@@ -17,7 +18,7 @@ typedef struct { uint32_t held, frameMs, pending; } CtrInputStallTap;
 
 STALLTAP_CODE CtrInputEdges CtrInputStallTap_frame(CtrInputStallTap* state,
         CtrInputEdges input, uint32_t nowMs, bool live) {
-    const uint32_t armed = 1u << 31;
+    const uint32_t armed = CTR_INPUT_STALLTAP_ARMED;
     uint32_t tap = 0;
     if (live) {
         if ((state->pending & armed) && (uint32_t) (nowMs - state->frameMs) > 50)

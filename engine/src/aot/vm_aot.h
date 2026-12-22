@@ -74,7 +74,6 @@ extern uint32_t aotCensus[AOTC_COUNT];
 #else
 #define AOT_LATE_HELPER AOT_HELPER
 #endif
-#line 67
 
 typedef RValue (*AotFn)(VMContext* ctx);
 
@@ -239,7 +238,7 @@ void aotx_handlePopEnv(VMContext* ctx, uint32_t instr, uint32_t instrAddr);
 // when there is one, and the interpreter's handler. Spelled out at every site (the sync, the constant's sixteen
 // bytes, the handler's operands, and after a compare the read of its bool), a slow half was 6 to 15 ARM instructions;
 // as a call it is 4 to 6. None of it runs unless an operand isn't a plain number, so the code that does run is the
-// same instructions, closer together (change codeshrink-aot: 9% of UNDERTALE Old's generated code).
+// same instructions, closer together (9% of UNDERTALE Old's generated code).
 // They are defined below (AOT_SLOW_HALVES_DEFINE), once, in aot_table.c: with the generated code and not in vm.c, so
 // that in a 3DS build they are part of the generated code's block and nothing outside it moves.
 void aotAddSlow(VMContext* ctx, int32_t top, uint32_t resultType);
@@ -470,13 +469,11 @@ AOT_HELPER bool aotPopVarFast(VMContext* ctx, RValue* src, int32_t instanceType,
 #ifdef AOT_LATE_SHARED_EXTERN
 void aotStoreSlow(RValue* dst, RValue* src);
 #else
-#line 379
 AOT_LATE_HELPER void aotStoreSlow(RValue* dst, RValue* src) {
     AOTC(120);
     storeStackValueIntoSlot(dst, src);
 }
 #endif
-#line 383
 
 // storeStackValueIntoSlot, with only its common case inline: a value that is no string, array, struct or method
 // going over one that owns nothing is a plain copy there too. Inlined whole, each store was some 60 ARM
@@ -548,20 +545,10 @@ RValue* aotSlotWrite(VMContext* ctx, int32_t instanceType, int32_t varID);
 // index, as GMLArray_slot's own fast path. Everything else is GMLArray_getOnArrayRef's: a non-array slot, a negative
 // index, a row past rowCount or a column past the row's length read undefined; no copy-on-write or ownership changes
 // (a read takes a weak view: ownsReference false); a modern array (an array of arrays' inner ones in a WAD 17 game)
-// is flat. aotArrayGetSplit keeps GMLArray_getOnArrayRef's shape (an inline call returning the RValue): written
-// flat in aotArrayReadFull, the body was 24 B shorter but GCC emitted it earlier in each unit, which moved the hot
-// helpers before it (aotPushVarFast, aotPopVarFast, ...) by 0x210 B.
-// Set-neutral placement (dec-1031-setphase): aotArrayReadFull's section stays the 0x16C bytes of the divide version
-// in every AOT unit, so no later function moves and no 4 KiB L1 set phase changes. The pad is subsection 1 of the
-// function's own section, which the assembler puts after the code: the section keeps its place among the unit's
-// sections and exists only where the function does. check_layout and setphase.py catch a body whose size changes
-// (another compiler): the pad is then 0x16C minus the new size.
+// is flat. aotArrayGetSplit keeps GMLArray_getOnArrayRef's shape (an inline call returning the RValue).
 // Only a build that can load a GameMaker 1 game (WAD 14/16) has legacy arrays. A WAD 17-only build (DELTARUNE, whose
 // chapter modules compile the units with other flags, so the body sizes vary) keeps the old body and its exact bytes.
 #if defined(ENABLE_WAD14) || defined(ENABLE_WAD16)
-#if defined(__3DS__) && !defined(AOT_ARRAYREADFULL_PAD)
-#define AOT_ARRAYREADFULL_PAD "0x28" // 0x16C - 0x144, the body with devkitARM's GCC and the 3DS flags
-#endif
 // GMLArray_getOnArrayRef with the legacy split as a multiply (see aotArrayReadFull).
 static inline __attribute__((unused)) RValue aotArrayGetSplit(RValue* arrayRef, int32_t index) {
     if (arrayRef->type != RVALUE_ARRAY || arrayRef->array == nullptr || 0 > index) return RValue_makeUndefined();
@@ -581,9 +568,6 @@ static inline __attribute__((unused)) RValue aotArrayGetSplit(RValue* arrayRef, 
     return result;
 }
 static NOINLINE __attribute__((unused, cold)) void aotArrayReadFull(RValue* dst, RValue* slot, const RValue* index) {
-#ifdef AOT_ARRAYREADFULL_PAD
-    __asm__ volatile(".subsection 1\n\t.space " AOT_ARRAYREADFULL_PAD "\n\t.subsection 0");
-#endif
     RValue v = aotArrayGetSplit(slot, vmToInt32Fast(index));
     *dst = v;
     dst->gmlStackType = GML_TYPE_VARIABLE;
@@ -595,7 +579,6 @@ static NOINLINE __attribute__((unused, cold)) void aotArrayReadFull(RValue* dst,
     dst->gmlStackType = GML_TYPE_VARIABLE;
 }
 #endif
-#line 439
 
 // The cell at index in the array in slot, when that is aotArrayRead's common case: an int32 index within the length of
 // an array of the kind the game makes (a GameMaker 2.3 array in a WAD 17 game, else a GameMaker 1 array's first row).
@@ -928,12 +911,10 @@ AOT_INLINE int aotCmpFast(RValue* a, RValue* b, uint8_t kind) {
 #ifdef AOT_LATE_SHARED_EXTERN
 int32_t aotToInt32Slow(const RValue* v);
 #else
-#line 735
 AOT_LATE_HELPER int32_t aotToInt32Slow(const RValue* v) {
     return RValue_toInt32(*v);
 }
 #endif
-#line 738
 
 // stackPopInt32 != 0 on S[d - 1], without changing ctx->stack.top: vmToInt32Fast, its conversion out of line.
 AOT_INLINE bool aotTruth(RValue* v) {
@@ -1240,7 +1221,7 @@ AOT_INLINE GMLReal aotMathPointDistance(GMLReal x1, GMLReal y1, GMLReal x2, GMLR
 #define AOT_BLOCK(d, addr) do { } while (0)
 #endif
 
-// ---[ gmlaot.py's GMLAOT_SHRINK passes (change aotshrink2) ]---
+// ---[ gmlaot.py's GMLAOT_SHRINK passes ]---
 //
 // Each is used only by code generated with its pass on. They are at the end of the header so that no line above
 // moves (the stress build's AOT_CVERIFY passes __LINE__).
@@ -1370,12 +1351,12 @@ NOINLINE RValue* aotStoreMiss(VMContext* ctx, int32_t top, uint32_t site, uint32
 }
 #endif
 
-// ---[ The slow halves as they were before the codeshrink-aot unit (astrarev2 ASHR-3, 2026-11-16) ]---
+// ---[ The slow halves in their longer, original forms ]---
 //
-// The unit's forms above are qualified for UNDERTALE only. gmlaot.py writes AOT_SHRINK_FORMS into every file it
+// The shorter forms above are qualified for UNDERTALE only. gmlaot.py writes AOT_SHRINK_FORMS into every file it
 // generates for a run whose games are all WAD 16 (FORMS_LINE), and AOT_SLOW_HALVES_DEFINE into that run's
-// aot_table.c. A file with neither (DELTARUNE's) gets these, 09ad2939b's text of each macro the unit changed, and
-// compiles as it did before the unit. They are at the end so that no line above moves.
+// aot_table.c. A file with neither (DELTARUNE's) gets these, the original text of each macro that has a shorter
+// form, and compiles as it did without the shorter forms. They are at the end so that no line above moves.
 #if defined(AOT_SLOW_HALVES_DEFINE) && !defined(AOT_SHRINK_FORMS)
 #define AOT_SHRINK_FORMS 1
 #endif

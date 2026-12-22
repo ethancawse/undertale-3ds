@@ -1,9 +1,9 @@
-"""The frozen release source the game-over tests compare against (commit ecbcd6e1a), as committed excerpts.
+"""The frozen release source the game-over tests compare against, as committed excerpts.
 
-test_gameoverscreen_handover (BASE) and test_gameoverscreen_nooptions (FREEZE) used to read it with
-`git show ecbcd6e1a:platform/3ds/source/<name>`. That commit is private, so a public clone failed with git exit 128.
-fixtures/gameover_ecbcd6e1a/<name>.excerpt now holds exactly the parts they take: the function bodies (body())
-and the main.c spans, cut from that commit by excerpt() below. Our own source text, never game data.
+test_gameoverscreen_handover (BASE) and test_gameoverscreen_nooptions (FREEZE) read it from these excerpts, so they
+need no git history and also run in a public clone, where `git show` of a private commit fails with exit 128.
+fixtures/gameover_*/<name>.excerpt holds exactly the parts they take: the function bodies (body()) and the main.c
+spans, cut from the frozen platform/3ds/source/<name> by excerpt() below. Our own source text, never game data.
 
 frozen(name) checks each file against SHA256 below in every clone. Where the commit is present,
 test_gameoverscreen_frozen re-cuts every file from git show and requires the same bytes, and every body() or span the

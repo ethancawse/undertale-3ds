@@ -28,7 +28,7 @@ import re
 # they live here so that the lists in tools/aot/selection stay names-only.
 MADE_FROM = {
     "typed-priority-deltarune-n3ds.txt": {
-        # DELTARUNE (Steam) chapter3_windows/data.win: the Knight scenes' tyv runs of 2026-10-29.
+        # DELTARUNE (Steam) chapter3_windows/data.win: the Knight scenes' tyv runs.
         "chapter3_windows": "c1a0925343694ec9b9adcbf2f916a720b02fd1b999286cfe8fe6a52f3320f714",
     },
 }

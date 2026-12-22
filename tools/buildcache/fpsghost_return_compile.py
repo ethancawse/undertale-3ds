@@ -41,7 +41,7 @@ def rewrite(text):
 
 
 def run(command):
-    return subprocess.run(command, stdin=subprocess.DEVNULL, timeout=1800).returncode
+    return subprocess.run(command, stdin=subprocess.DEVNULL, timeout=14400).returncode
 
 
 def main(args):

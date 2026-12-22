@@ -1,7 +1,7 @@
-// Approved Crisp art (crispart). Build-time coordinates/derivation only; no game pixels in source.
+// Crisp art (crispart). Build-time coordinates/derivation only; no game pixels in source.
 // The pack is read once per chapter with crisp_art=1, before its first room. The texture is made at the first
 // matching native draw. The texture is private: it never reserves game sprite, TPAG or surface indices.
-// Only the build tool's approved records are emitted; this loader has no fixed frame-count limit in the format.
+// Only the build tool's own records are emitted; this loader has no fixed frame-count limit in the format.
 // Key off: no pack allocation and no renderer hook. All new text/constants/state are in this file's late sections.
 #include <stdint.h>
 #include <stdio.h>
@@ -9,7 +9,8 @@
 #include <string.h>
 #include "ctr_crispart.h"
 
-#if defined(ENABLE_WAD17) || defined(CRISPART_HOST_TEST)
+// UNDERTALE compiles only Crispart_check: z_smalltext.c's battle-button pack (hudart) is a DTCA too.
+#if defined(ENABLE_WAD17) || defined(ENABLE_WAD16) || defined(CRISPART_HOST_TEST)
 #define CA_TEXT __attribute__((noinline, section(".text.late.crispart")))
 #define CA_CONST __attribute__((aligned(4), section(".rodata.late.crispart")))
 #define CA_BSS __attribute__((section(".bss.late.crispart")))
@@ -50,6 +51,44 @@ CA_TEXT bool Crispart_check(const uint8_t* data, uint32_t size, const char* dige
     return at == size;
 }
 
+#if defined(ENABLE_WAD16) || defined(CRISPART_HOST_TEST)
+#include "data_win.h"
+
+CA_TEXT bool Crispart_checkHud(const uint8_t* data, uint32_t size, const char* part, uint32_t dataBytes,
+                               uint32_t gameId, uint64_t timestamp, const DataWin* dw) {
+    if (data == NULL || size < sizeof(CaHeader)) return false;
+    const CaHeader* h = (const CaHeader*) data;
+    if (h->count != CA_HUD_COUNT) return false;
+    // UT has no boot digest at this point; the release hashes the entire pack. Bind its key and records here.
+    char digest[65];
+    for (uint32_t i = 0; i < 32u; i++) {
+        digest[2 * i] = caHex[h->digest[i] >> 4];
+        digest[2 * i + 1] = caHex[h->digest[i] & 15u];
+    }
+    digest[64] = '\0';
+    if (!Crispart_check(data, size, digest, part, dataBytes, gameId, timestamp)) return false;
+    const CaFrame* frames = (const CaFrame*) (data + sizeof(CaHeader));
+    for (uint32_t i = 0; i < h->count; i++) {
+        const CaFrame* f = &frames[i];
+        if (f->flags != 0 || f->tpag > INT32_MAX || f->tpag >= dw->tpag.count ||
+            f->w != (f->sourceW + 1u) / 2u || f->h != (f->sourceH + 1u) / 2u) return false;
+        const Sprite* sp = NULL;
+        for (uint32_t s = 0; s < dw->sprt.count; s++) {
+            const Sprite* candidate = &dw->sprt.sprites[s];
+            if (candidate->name != NULL && strcmp(candidate->name, f->name) == 0) {
+                sp = candidate;
+                break;
+            }
+        }
+        if (sp == NULL || sp->tpagIndices == NULL || f->frame >= sp->textureCount ||
+            sp->tpagIndices[f->frame] != (int32_t) f->tpag || sp->width != f->sourceW || sp->height != f->sourceH ||
+            sp->originX != f->originX || sp->originY != f->originY) return false;
+    }
+    return true;
+}
+#endif
+
+#if defined(ENABLE_WAD17) || defined(CRISPART_HOST_TEST)
 CA_TEXT void Crispart_writeAtlas(uint32_t* texels, const uint8_t* data) {
     const CaHeader* h = (const CaHeader*) data;
     const CaFrame* frames = (const CaFrame*) (data + sizeof(CaHeader));
@@ -68,10 +107,12 @@ CA_TEXT void Crispart_writeAtlas(uint32_t* texels, const uint8_t* data) {
         }
     }
 }
+#endif
 
-#ifndef CRISPART_HOST_TEST
+#if !defined(CRISPART_HOST_TEST) && defined(ENABLE_WAD17)
 #include <3ds.h>
 #include <citro3d.h>
+#include "ctr_gpu_queue.h"
 #include "common.h"
 #include "ctr_benchromfs.h"
 #include "ctr_display.h"
@@ -95,7 +136,6 @@ void Crispart_drawTexture(Renderer* renderer, C3D_Tex* tex, const CaFrame* frame
 extern __typeof__(Crispart_drawTexture) CtrFpsbox_crispVeneer;
 #define Crispart_drawTexture CtrFpsbox_crispVeneer
 #endif
-#line 93
 
 static const char caIni[] CA_CONST = CTRPORT_GAME_DIR "/settings.ini";
 static const char caKey[] CA_CONST = " crisp_art = %d";
@@ -296,7 +336,7 @@ uint32_t Crispart_smoothBegin(Renderer* renderer, int32_t tpag);
 void Crispart_smoothEnd(Renderer* renderer, uint32_t keep);
 
 // Asset-based fallback: the named face frames and all font draws retain Smart's normal classification.
-// A future approved glyph hook can still draw its pack; no room or font-index constants are baked in here.
+// A future glyph hook can still draw its pack; no room or font-index constants are baked in here.
 CA_TEXT uint32_t Crispart_smoothBegin(Renderer* renderer, int32_t tpag) {
     if (!Crispart_isCrisp(renderer)) return 0;
     if (tpag >= 0) {
@@ -337,7 +377,7 @@ static CA_TEXT void caDraw(Renderer* renderer, const CaFrame* f, float x, float 
 static CA_TEXT void caDestroy(Renderer* renderer) {
     void (*destroy)(Renderer*) = Crispart_savedHooks.destroy;
     if (ca.atlas > 0) {
-        C3D_FrameSync(); // queued GPU draws must finish before this private texture is released
+        CtrGpu_waitCrispartTeardown();
         C3D_TexDelete(&ca.texture);
     }
     ca.atlas = 0;
@@ -348,7 +388,7 @@ static CA_TEXT void caDestroy(Renderer* renderer) {
 
 static CA_TEXT void caDrawPart(Renderer* renderer, int32_t tpag, float sx, float sy, float w, float h, float x, float y,
                                float xs, float ys, float angle, float px, float py, uint32_t color, float alpha) {
-    // Only the box draw made by cmdlabel for a full approved command sprite. Its separate label draw uses scale 2
+    // Only the box draw made by cmdlabel for a full command sprite. Its separate label draw uses scale 2
     // and cannot match this condition. Arbitrary draw_sprite_part calls keep their original clipping semantics.
     const CaFrame* f = ca.inCommand ? caFind(tpag) : nullptr;
     if (f != nullptr && f->flags == CA_COMMAND && xs == 1.0f && ys == 1.0f && angle == 0.0f && sx == 0.0f && sy == 0.0f &&
@@ -509,5 +549,5 @@ CA_TEXT void CTR_FONTVERDICTS_CRISPART(Renderer* renderer) {
     }
     logInfo(caLoadLog, ca.part, (unsigned) ca.count, (unsigned) ca.bytes);
 }
-#endif // !CRISPART_HOST_TEST
-#endif // ENABLE_WAD17 || CRISPART_HOST_TEST
+#endif // !CRISPART_HOST_TEST && ENABLE_WAD17
+#endif // ENABLE_WAD17 || ENABLE_WAD16 || CRISPART_HOST_TEST

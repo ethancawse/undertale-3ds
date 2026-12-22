@@ -2,6 +2,7 @@
 // waits for its transfers; then retire both LCD buffers without writing the
 // one currently scanned out. The temporary black flip is on the other screen,
 // never a game frame, and does not change the game's pacer or recorder holds.
+#include "ctr_argui_paint.h"
 DLGTOP_COLD static void dlgtopRetireBuffers(void) {
     void CtrScreens_pacerShow(gfxScreen_t);
     void CtrScreens_pacerWaitShown(gfxScreen_t, bool);
@@ -14,12 +15,14 @@ DLGTOP_COLD static void dlgtopRetireBuffers(void) {
     u8* back = CtrPacer_backFramebuffer(GFX_TOP, GFX_LEFT);
     if (back != nullptr) {
         memset(back, 0, bytes);
+        CtrArgui_paintPrepared(back, GFX_TOP, true);
         GSPGPU_FlushDataCache(back, bytes);
         CtrScreens_pacerShow(GFX_TOP);
         while (!CtrPacer_screenReady(GFX_TOP)) CtrScreens_pacerWaitShown(GFX_TOP, true);
         back = CtrPacer_backFramebuffer(GFX_TOP, GFX_LEFT);
         if (back != nullptr) {
             memset(back, 0, bytes);
+            CtrArgui_paintPrepared(back, GFX_TOP, true);
             GSPGPU_FlushDataCache(back, bytes);
         }
     }

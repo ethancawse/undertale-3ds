@@ -11,6 +11,7 @@
 // log reader never takes file data for a log line; tools/remote/linkserver.py takes the data lines out of the log it
 // writes and saves the files.
 //   [link] files v1: <count> files, <bytes> bytes                  what follows (after every log line)
+//   [link] file snapshot <name> <size>: <reason>                    optional notice before a file's begin line
 //   [link] file begin <name> <size> <crc32>                         size in bytes (decimal), CRC-32 as 8 hex digits
 //   [link] data <base64>                                            up to CTR_LINK_FILES_CHUNK bytes of the file each
 //   [link] file end <name> <size> <crc32>                           the size and CRC-32 of the data actually sent
@@ -40,8 +41,8 @@ void CtrLinkFiles_note(const char* path);
 
 // Main thread, at the exit, while the log is open: picks what will be sent and reports one line per decision through
 // report (warning: a file stays behind). state_hash.log goes first, then the top screen's shots, the application
-// surface's, the bottom screen's and anything else, each in the order written, while they fit in the cap. Returns how
-// many files will be sent.
+// surface's, the bottom screen's, then other files in note order, while they fit in the cap. The size taken
+// here is the byte limit for both send passes. Returns how many files will be sent.
 int CtrLinkFiles_prepare(void (*report)(void* ctx, bool warning, const char* line), void* ctx);
 // Whether prepared files are waiting for CtrLinkFiles_send.
 bool CtrLinkFiles_pending(void);
@@ -55,7 +56,7 @@ typedef struct {
 // The log stream's thread, after the last log line: sends the prepared files in the format above. Returns false when
 // a send failed (the connection is gone; the PC sees the file cut off). Sends nothing the second time.
 bool CtrLinkFiles_send(const CtrLinkFilesSink* sink);
-// File bytes sent so far: moves while CtrLinkFiles_send makes progress (read from another thread).
+// Bytes checksum-read plus bytes successfully sent so far (read from another thread).
 uint32_t CtrLinkFiles_progress(void);
 // Whether CtrLinkFiles_send is between its first line and its last.
 bool CtrLinkFiles_sending(void);

@@ -21,6 +21,7 @@
 #include <stdint.h>
 #include <3ds.h>
 #include <citro3d.h>
+#include "ctr_vertex_ring.h"
 
 // C3D_FrameBegin without waiting for the GPU: the frame's commands follow the
 // last frame's in the command buffer, or start it over (after waiting) when
@@ -38,6 +39,13 @@ bool CtrGpu_busy(void);
 // How many times the GPU has finished the work handed to it; anything
 // handed over before a count was read is done once the count has moved on.
 uint32_t CtrGpu_completions(void);
+// Main recording thread only. An intersecting previous queue may stop
+// reading vertices before its screen transfers finish.
+#ifdef CTR_VERTEX_RING_LIMIT
+unsigned CtrGpu_vertexSlot(void);
+void CtrGpu_vertexFallback(CtrVertexSite site, bool inFrame);
+unsigned CtrGpu_vertexReaders(unsigned waitMask, CtrVertexSite site);
+#endif
 // The count at which everything handed over so far is done: one more than
 // now, or two with a frame waiting behind the one on the GPU
 // (CtrGpu_frameEndBehind). Memory freed now is reusable from then on.
@@ -87,11 +95,11 @@ bool CtrGpu_canWrapCommandBuffer(uint32_t minWords);
 // only when CtrGpu_canWrapCommandBuffer said so.
 void CtrGpu_wrapCommandBuffer(void);
 
-// A GX command added to the queue of the frame being recorded, which the GPU
-// is handed when the frame ends (or is ended early).
+// A GX command added to the queue of the frame being recorded (epoch: the recording's, CtrGpu_cancelCopy), which
+// the GPU is handed when the frame ends, it is ended early or its commands so far are handed over mid-frame.
 typedef struct {
     void* queue;
-    uint32_t runs;
+    uint32_t epoch;
     uint16_t index;
 } CtrGpuQueued;
 
@@ -113,7 +121,7 @@ bool CtrGpu_queuedCopyInto(const void* start, uint32_t size);
 // allows only VRAM). Used by the FCRAM self-test and cached source patches.
 C3D_RenderTarget* CtrGpu_renderTargetAnywhere(C3D_Tex* tex);
 
-// System ticks the main thread waited in CtrGpu_waitIdle since the last call.
+// System ticks the main thread waited for idle, vertex overlap or spare draws since the last call.
 uint64_t CtrGpu_takeWaitTicks(void);
 // The same, since the start (CtrGpu_takeWaitTicks doesn't reset it).
 uint64_t CtrGpu_waitTotalTicks(void);
@@ -192,9 +200,102 @@ uint32_t CtrGpu_traceTake(CtrGpuTraceOp* ops, gxCmdEntry_s* entries, uint32_t* e
 // Waits until the GPU has run the draws handed to it; a held-back frame's screen transfers may
 // still wait for their vblank (ctr_gpu_queue.c).
 void CtrGpu_waitDraws(void);
+// Record after the last user was submitted. The CPU spare wait returns and accounts the ticks if it slept.
+uint32_t CtrGpu_submittedDrawFence(void);
+uint64_t CtrGpu_waitSpareDrawFence(uint32_t due);
+
+typedef enum {
+    CTR_GPU_ATLAS_CRISPART, CTR_GPU_ATLAS_SMALLTEXT, CTR_GPU_ATLAS_COUNT
+} CtrGpuAtlas;
+// Expected waits during teardown between frames, outside gameplay wait accounting.
+void CtrGpu_waitAtlasTeardown(CtrGpuAtlas atlas);
+#ifdef ENABLE_WAD17
+void CtrGpu_waitCrispartTeardown(void);
+void CtrGpu_waitSmalltextTeardown(void);
+#endif
 #if defined(ENABLE_WAD17) && defined(CTRPORT_TARGET_N3DS)
 // CtrGpu_completions with the queue on the GPU counted once its draws are done, its screen transfers aside.
 uint32_t CtrGpu_drawCompletions(void);
 #endif
+#ifdef CTRPORT_PRESENTPUB
+// presentpub (ctr_presentpub.h; every m0b + drawpath build, CMake's CTRPORT_DRAWPATH): composed Split and Original
+// Trackpad use libctru's spare Bottom page. Builds without the draw path compile out these hooks. With it, an
+// ordinary frame with no spare generation or hand-back has just the hook tests, no owner call or lock.
+// - CTR_PP_DRAWN: CtrDrawpath_present's verdict (the draw path drew this frame whole), main thread.
+// - CTR_PP_FRAME_END: C3D_FrameEnd, the gate lock held, before the frame's transfers are admitted: binds the verdict to
+//   the GX generation (ctrPpBind).
+// - CTR_PP_BOTTOM_READY: dlgblank's first question (CtrBlank_bottomReady), the gate lock held.
+// - CTR_PP_VBLANK: the vblank callbacks, the gate lock held: the spare given back once a generation that is not
+//   composed (or a borrower) has drained, with or without a bottom transfer of its own.
+// - CTR_PP_SAY / CTR_PP_SAY_END: the main thread's lines, after the frame end's lock and at the session's end; the end's
+//   call is bare (main() is a frozen loadgame slot), so Say(true) tests ppRan first and returns before its lock.
+// - CTR_PP_YIELD: main.c's borrower (the menu, a test's page, the save-failure page), published under the gate lock;
+//   the menu's own placement lends first (ctr_frame_pacer.h's CTR_PP_LEND).
+// - CTR_PP_HANDOFF: the renderer's Split exit (bsLeave8): its reconfiguration may set the bottom's buffering next.
+// - CTR_PP_RECONFIGURE: the renderer's Off clear (its configureScreens branches, the GPU idle): the spare given back,
+//   the last composed bottom shown, before both pages are cleared and the bottom made single.
+// - CTR_PP_LIFECYCLE: HOME and sleep (the pacer's APT hook): drained and given back before the renderer's restore.
+// - CTR_PP_SWAP_BOTTOM: the queue's finish swap of the bottom (onQueueFinishFlips, the gate lock held): with
+//   CtrGpu_ppPublish set (only inside CtrGpu_presentpubBottomReady) the bottom's swap was asked with the top's, as its
+//   transfer started (ctr_frame_pacer.h's CTR_PP_DEST), so it is not asked again (CtrGpu_presentpubPublished).
+extern volatile uint8_t CtrGpu_ppDrawn, CtrGpu_ppLive, CtrGpu_ppLent, CtrGpu_ppSay, CtrGpu_ppOff, CtrGpu_ppRan, CtrGpu_ppPublish;
+void CtrGpu_presentpubFrameEnd(bool transfers);
+int CtrGpu_presentpubBottomReady(void);
+bool CtrGpu_presentpubHint(uint32_t front);
+void CtrGpu_presentpubSettle(void);
+void CtrGpu_presentpubSay(bool end);
+void CtrGpu_presentpubYield(bool yield);
+void CtrGpu_presentpubHandoff(void);
+void CtrGpu_presentpubLifecycle(void);
+void CtrGpu_presentpubRetire(void);
+bool CtrGpu_presentpubIni(const char* line);
+void CtrGpu_presentpubPublished(void);
+// Main thread: a rendered Trackpad target, not yet a transfer. C3D_FrameEnd consumes the mark.
+extern const C3D_RenderTarget* CtrGpu_trackpadTarget;
+extern uint8_t CtrGpu_ppConsoleReturn;
+int CtrGpu_presentpubConsoleReturn(void);
+enum { CTR_PP_SPLIT_KIND = 1, CTR_PP_TRACKPAD_KIND = 2 };
+#define CTR_PP_TRACKPAD(target) do { if ((target) != nullptr) CtrGpu_trackpadTarget = (target); } while (0)
+#define CTR_PP_SWAP_BOTTOM() do { if (CtrGpu_ppPublish == 0) gfxScreenSwapBuffers(GFX_BOTTOM, false); else CtrGpu_presentpubPublished(); } while (0)
+#define CTR_PP_DRAWN() (CtrGpu_ppDrawn = CtrGpu_ppOff ? 0 : CTR_PP_SPLIT_KIND)
+#define CTR_PP_FRAME_END(transfers) do { if ((CtrGpu_ppDrawn | CtrGpu_ppLive) != 0) CtrGpu_presentpubFrameEnd(transfers); } while (0)
+#define CTR_PP_BOTTOM_READY() do { if (CtrGpu_ppLive != 0) { int pp_ = CtrGpu_presentpubBottomReady(); if (pp_ >= 0) return pp_ != 0; } } while (0)
+#define CTR_PP_HINT_READY(front) (CtrGpu_ppLive != 0 && CtrGpu_presentpubHint(front))
+#define CTR_PP_VBLANK() do { if (CtrGpu_ppLive != 0) CtrGpu_presentpubSettle(); } while (0)
+#define CTR_PP_SAY() do { if (CtrGpu_ppSay != 0) CtrGpu_presentpubSay(false); } while (0)
+#define CTR_PP_SAY_END() CtrGpu_presentpubSay(true)
+#define CTR_PP_YIELD(yield) do { if (CtrGpu_ppLive == 0) CtrGpu_ppLent = (uint8_t) (yield); else if ((uint8_t) (yield) != CtrGpu_ppLent) CtrGpu_presentpubYield(yield); } while (0)
+#define CTR_PP_HANDOFF(on) do { if (!(on) && CtrGpu_ppLive != 0) CtrGpu_presentpubHandoff(); } while (0)
+#define CTR_PP_RECONFIGURE() do { if (CtrGpu_ppLive != 0) CtrGpu_presentpubRetire(); } while (0)
+#define CTR_PP_LIFECYCLE() do { if (CtrGpu_ppLive != 0) CtrGpu_presentpubLifecycle(); } while (0)
+#else
+#define CTR_PP_DRAWN() ((void) 0)
+#define CTR_PP_FRAME_END(transfers) ((void) 0)
+#define CTR_PP_BOTTOM_READY() ((void) 0)
+#define CTR_PP_HINT_READY(front) false
+#define CTR_PP_VBLANK() ((void) 0)
+#define CTR_PP_SAY() ((void) 0)
+#define CTR_PP_SAY_END() ((void) 0)
+#define CTR_PP_YIELD(yield) ((void) 0)
+#define CTR_PP_HANDOFF(on) ((void) 0)
+#define CTR_PP_RECONFIGURE() ((void) 0)
+#define CTR_PP_LIFECYCLE() ((void) 0)
+#define CTR_PP_SWAP_BOTTOM() gfxScreenSwapBuffers(GFX_BOTTOM, false)
+#endif
+
+// The Bottom's screenshot owner. A capture runs outside frames, after the frame it
+// shows (CtrRenderer_beginFrame's, before its frame begins), while that frame's Bottom flip may still be held, so the
+// Bottom's shown page can be the frame before. It copies the Bottom's render target instead only when that target owns
+// the frame's Bottom picture: C3D_FrameEnd records a Bottom queued for transfer (CtrGpu_shotBottomSent), and the
+// recording thread cancels it if an idle/vertex wait drops the held Bottom transfer. An end without a Bottom transfer
+// (held tap, discarded pass, split or behind end, no Bottom drawn) records nothing. Every frame begin forgets the
+// record, so it can only describe the last frame. Deleting the recorded target forgets it too, so a target at a reused
+// address is never taken for it. A screen target's colour buffer is written only by draws and clears inside frames, so
+// a target still recorded, still owning the same buffer, holds that frame's picture.
+void CtrGpu_shotBottomForget(const C3D_RenderTarget* target); // NULL: whatever is recorded
+void CtrGpu_shotBottomSent(const C3D_RenderTarget* target);
+// NULL: the last frame end transferred `target` to the Bottom and the GPU has finished; the flip need not have landed.
+// `target` must still own the same colour buffer, size and format. Otherwise returns the reason for a page read.
+const char* CtrGpu_shotBottomUnowned(const C3D_RenderTarget* target);
 
 #endif

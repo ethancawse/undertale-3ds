@@ -41,6 +41,10 @@ typedef struct {
     uint32_t memSize;
     uint32_t memPos;
     bool sectioned;
+    // A read stood in for data it lost (an MP4 frame read or decoded as silence, a Vorbis gap skipped, a decode
+    // error that ended stb early) and played on: what this decoder gave is not the whole sound. (In sectioned's
+    // padding: the struct's size and offsets are unchanged.)
+    bool concealed;
     long secBase;
     uint32_t secSize;
     uint32_t secPos;

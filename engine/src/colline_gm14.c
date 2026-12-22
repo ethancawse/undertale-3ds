@@ -13,7 +13,6 @@
 #define RValue_toRealOther Colflip14_toRealOther // freebytes: collision_gm14.c's copies (identical; one per build)
 #define RValue_toInt32Other Colflip14_toInt32Other
 #define RVALUE_OTHER_EXTERN
-#line 15
 #define COLLINE14_DEFINE
 #include "colline_gm14.h"
 
@@ -59,7 +58,6 @@ static COLLINE14_LATE float colline14Float(const RValue* v) {
 
 static __attribute__((noinline, flatten, section(".text_hitcheck_readers_late")))
 bool Hitcheck_readerEllipse(Runner*, Instance*, float, float, float, float, bool);
-#line 60
 // The first instance of objArg that the line (circle false) or the circle's box (circle true) hits, in the order the
 // other collision builtins take (collision_gm14.c); prec and notme are the two arguments after objArg.
 static COLLINE14_LATE RValue colline14FirstHit(VMContext* ctx, RValue* args, int32_t objArg, bool circle, float x1, float y1, float x2, float y2) {
@@ -154,7 +152,7 @@ COLLINE14_LATE void Colline14_registerAll(VMContext* ctx) {
 }
 
 #if defined(__3DS__)
-// ===[ selfVars presize (change creddodge, 10-31) ]===
+// ===[ selfVars presize ]===
 // A credits-dodger bullet's Create event makes 11 stores, and its selfVars map grows from nothing to 8 entries and then
 // to 16 under them: two allocations, two fills, a 6-entry rehash and a free per bullet, 20-24 bullets per spawn.
 // Each object's map size when its last instance was freed is kept here (log2 of the capacity, 4 bits per object, the
@@ -164,11 +162,11 @@ COLLINE14_LATE void Colline14_registerAll(VMContext* ctx) {
 // size picks it), which changes nothing UNDERTALE can see. Nothing in UNDERTALE walks an instance's variables in slot
 // order: it calls none of instance_copy, variable_instance_get_names, struct_get_names or instance_create_layer, the
 // runner's reference clears give the same result in any order, the identity state hash sums its entries, and the
-// state dumps are F12 debug only (change creddodge, lever 3 proof). A map that would pass a load of 0.75 still grows as
+// state dumps are F12 debug only. A map that would pass a load of 0.75 still grows as
 // before. A failed allocation leaves the map empty, as without this.
 #define CD_CAP_OBJECTS 2048
 static uint8_t cdCapLog2[CD_CAP_OBJECTS / 2] __attribute__((section(".bss.cdcap_late")));
-// selfVars table reuse (change creddodge p23 lever 1, 11-01): a freed instance's table of 8, 16 or 32 entries is kept
+// selfVars table reuse: a freed instance's table of 8, 16 or 32 entries is kept
 // (up to CD_POOL_DEPTH a size) instead of freed, its values freed as IntRValueHashMap_freeAllValues frees them, and the
 // next new instance of an object whose last map had that size takes it, filled with the empty key as a fresh one is.
 // The tables are malloc's own blocks of the same size, so nothing but which block an instance gets changes; at most
@@ -230,6 +228,184 @@ __attribute__((noinline, noipa, optimize("Os"), section(".cdcap_late"))) void cd
     }
     IntRValueHashMap_freeAllValues(map);
 }
+#ifdef CTRPORT_CDTOPUP
+// ===[ cdtopup: the instance pools topped up between creation bursts (UNDERTALE) ]===
+// After a Step that made no instance, the Instance block list (platform/3ds/source/z_instpool.c) and the selfVars
+// table pools above are filled ahead toward one volley's worth, while the frame has time to spare.
+//
+// Why: both fill only from freed instances, and a creation burst outruns that. Asriel's Chaos Buster makes 24 bullets
+// every other frame while only 2-6 die a frame, so the volleys that overrun on the Old 3DS found 5-7
+// blocks on the list and the pools as short; each miss is a calloc (about 480 instructions and
+// 45 model I-misses) and a table malloc (about 770 instructions, the allocator's lock included). The Step between two
+// volleys makes nothing, and its frame finishes early: what it makes here, the volley doesn't.
+//
+// When: after a Step that made no instance (runner->nextInstanceId unchanged) and stayed in its room, for a pool a
+// creation has drawn on: the list below INSTPOOL_TOPUP (24) once a creation took from it or found it empty, a table
+// pool below CD_POOL_DEPTH (24) once a creation took from it or found it empty. At most CD_TOPUP_BLOCKS blocks and
+// CD_TOPUP_TABLES tables a Step, alternating, so a guard's stop leaves both part-filled.
+// The slack guard: a light Step can sit in a heavy frame. Before each block or table the time left to
+// this frame's due vblank (the pacer's: UNDERTALE Old's vblank stamps, else its slot's start plus its length, with no
+// top-up in a slot that began late) less the last frame's time from its Step's end to its work's end (its Draw, the
+// prediction of this one's) must be at least CD_TOPUP_MARGIN_TICKS. The 4 ms covers a 2 ms guard band, the present after the
+// work's end (0.9-1.2 ms measured), and the block about to be made. The next Step reads how close
+// each topped frame's end came to its due vblank and whether its next slot began late; [pool] reports both.
+//
+// Exact: a block or table made here is calloc's or malloc's block of the size a creation would have asked for, and a
+// taker clears it as it clears every kept one (Instpool_calloc zeroes it; cdInstanceCreate fills it with the empty
+// key). Only which block an instance gets changes, and nothing reads an instance's or a table's address for anything
+// that decides game state. Nothing here reads or writes game state.
+// RAM: within the pools' existing bounds: the list's cap (64 x 312 B) and CD_POOL_DEPTH x (8 + 16 + 32) entries.
+// Visible: [pool] in the [perf] block (z_cdtopup.c) counts what was made, refused and missed; a failed malloc stops that
+// pool until a creation draws on it again and is logged once (unexpected).
+#include <3ds/types.h>
+#include <3ds/svc.h>
+#define CD_TOPUP_BLOCKS 24u
+#define CD_TOPUP_TABLES 24u
+#define CD_TOPUP_TICKS_PER_MS 268112u
+#define CD_TOPUP_MARGIN_TICKS (4u * CD_TOPUP_TICKS_PER_MS)
+#define CD_TOPUP_TIGHT_TICKS (2u * CD_TOPUP_TICKS_PER_MS)
+#define CD_TOPUP_REST_MAX_TICKS (200u * CD_TOPUP_TICKS_PER_MS) // past this, the last frame's end is not this one's
+#define CD_TOPUP_CODE __attribute__((noinline, section(".text_cdtopup")))
+#define CD_TOPUP_BSS __attribute__((section(".bss_cdtopup,\"aw\",%nobits @")))
+#define CD_TOPUP_RO __attribute__((section(".rodata_cdtopup_in_text"), aligned(4)))
+#define CD_POOLS (CD_POOL_MAX - CD_POOL_MIN + 1)
+
+static struct {
+    uint8_t wanted[CD_POOLS]; // a creation drew on this pool since it was last full
+    uint8_t next;             // the pool the next table goes to first
+    uint8_t valid;            // lastFrame and lastExit are the last Step's
+    uint8_t topped;           // the last Step made something: measure its frame's end
+    uint8_t failedLogged;
+    int32_t lastFrame;        // runner->frameCount before the last Step
+    uint32_t lastExit;        // when the last Step (and its top-up) returned
+    uint32_t lastLate;        // the pacer's late count then
+    uint32_t toppedDue;       // the topped frame's due vblank
+    int32_t toppedFrame;
+    const char* toppedRoom;
+} cdt CD_TOPUP_BSS;
+static const char cdTopupFailedMessage[] CD_TOPUP_RO =
+    "cdtopup: malloc could not make a selfVars table ahead; that pool waits for the next creation (unexpected)\n";
+
+void* cdRawMalloc(size_t size) __asm__("malloc"); // malloc itself: this file's other malloc counts (z_cdtopup_redirect.h)
+void __real_Runner_step(Runner* runner);
+void cdTopupStep(Runner* runner) CD_TOPUP_CODE;
+void cdTopupStep(Runner* runner) {
+    CdtopupStats* s = &cdtopupStats;
+    CdtopupClock clock;
+    CtrPacer_cdtopupClock(&clock);
+    int32_t frame = runner->frameCount;
+    // The last frame: its time from its Step's end to its work's end, and, if it topped up, its margin.
+    int32_t rest = -1;
+    if (cdt.valid && frame == cdt.lastFrame + 1) {
+        uint32_t r = clock.end - cdt.lastExit;
+        if (CD_TOPUP_REST_MAX_TICKS > r) rest = (int32_t) r;
+    }
+    if (cdt.topped) {
+        cdt.topped = 0;
+        if (rest >= 0) {
+            int32_t margin = (int32_t) (cdt.toppedDue - clock.end);
+            if (s->marginRoom == NULL || s->marginLeast > margin) {
+                s->marginLeast = margin;
+                s->marginFrame = cdt.toppedFrame;
+                s->marginRoom = cdt.toppedRoom;
+            }
+            if ((int32_t) CD_TOPUP_TIGHT_TICKS > margin) s->tight++;
+        }
+        if (clock.late != cdt.lastLate) s->lateAfter++;
+    }
+
+    uint8_t before[CD_POOLS];
+    uint32_t selfBefore[CD_POOLS];
+    memcpy(before, cdPoolCount, sizeof(before));
+    memcpy(selfBefore, s->selfvarsEmpty, sizeof(selfBefore));
+    uint32_t instBefore = instpoolEmpty, id = runner->nextInstanceId;
+    const Room* room = runner->currentRoom;
+    __real_Runner_step(runner);
+    const char* roomName = runner->currentRoom != nullptr ? runner->currentRoom->name : nullptr;
+    s->frame = runner->frameCount;
+
+    uint32_t instMiss = instpoolEmpty - instBefore, selfMiss = 0;
+    bool want = instpoolWanted != 0;
+    for (uint32_t i = 0; CD_POOLS > i; i++) {
+        uint32_t miss = s->selfvarsEmpty[i] - selfBefore[i];
+        selfMiss += miss;
+        if (before[i] > cdPoolCount[i] || miss != 0) cdt.wanted[i] = 1;
+        if (cdPoolCount[i] >= CD_POOL_DEPTH) cdt.wanted[i] = 0;
+        if (cdt.wanted[i] != 0) want = true;
+    }
+    if (instMiss > s->instMost) {
+        s->instMost = instMiss;
+        s->instMostFrame = s->frame;
+        s->instMostRoom = roomName;
+    }
+    if (selfMiss > s->selfMost) {
+        s->selfMost = selfMiss;
+        s->selfMostFrame = s->frame;
+        s->selfMostRoom = roomName;
+    }
+
+    if (want && runner->nextInstanceId == id && runner->currentRoom == room) {
+        if (rest < 0 || (!clock.exact && clock.late != cdt.lastLate)) {
+            s->unknown++;
+        } else {
+            uint32_t blocks = 0, tables = 0;
+            for (;;) {
+                uint32_t now = (uint32_t) svcGetSystemTick();
+                if ((int32_t) CD_TOPUP_MARGIN_TICKS > (int32_t) (clock.due - now - (uint32_t) rest)) break;
+                bool any = false;
+                if (CD_TOPUP_BLOCKS > blocks && Instpool_topupOne()) {
+                    blocks++;
+                    any = true;
+                }
+                for (uint32_t j = 0; CD_TOPUP_TABLES > tables && CD_POOLS > j; j++) {
+                    uint32_t i = (cdt.next + j) % CD_POOLS;
+                    if (cdt.wanted[i] == 0) continue;
+                    if (cdPoolCount[i] >= CD_POOL_DEPTH) {
+                        cdt.wanted[i] = 0;
+                        continue;
+                    }
+                    IntRValueEntry* entries = (IntRValueEntry*) cdRawMalloc((1u << (i + CD_POOL_MIN)) * sizeof(IntRValueEntry));
+                    if (entries == nullptr) {
+                        s->failed++;
+                        if (cdt.failedLogged == 0) logWarn(cdTopupFailedMessage);
+                        cdt.failedLogged = 1;
+                        cdt.wanted[i] = 0;
+                        continue;
+                    }
+                    cdPool[i][cdPoolCount[i]++] = entries;
+                    if (cdPoolCount[i] >= CD_POOL_DEPTH) cdt.wanted[i] = 0;
+                    tables++;
+                    cdt.next = (uint8_t) ((i + 1) % CD_POOLS);
+                    any = true;
+                    break;
+                }
+                if (!any) break;
+            }
+            uint32_t made = blocks + tables;
+            if (made == 0 && (instpoolWanted != 0 || cdt.wanted[0] || cdt.wanted[1] || cdt.wanted[2])) {
+                s->refused++;
+            } else if (made != 0) {
+                s->blocks += blocks;
+                s->tables += tables;
+                s->steps++;
+                if (made > s->stepMost) {
+                    s->stepMost = made;
+                    s->stepMostFrame = s->frame;
+                    s->stepMostRoom = roomName;
+                }
+                cdt.topped = 1;
+                cdt.toppedDue = clock.due;
+                cdt.toppedFrame = s->frame;
+                cdt.toppedRoom = roomName;
+            }
+        }
+    }
+    cdt.lastFrame = frame;
+    cdt.lastLate = clock.late;
+    cdt.valid = 1;
+    cdt.lastExit = (uint32_t) svcGetSystemTick();
+}
+#endif
 #endif
 
 // PC Precise_Ellipse 0x48bd80, independently transcribed in
@@ -323,4 +499,12 @@ Runner* Hitcheck_createRunner(DataWin* dataWin, VMContext* vm, Renderer* rendere
     return runner;
 }
 
+// cdpool (UNDERTALE Old: CMakeLists.txt's CTRPORT_CDPOOL): platform/3ds/source/z_cdpool.c's
+// copies of cdInstanceCreate, cdFreeSelfVars and cdTopupStep, 80 tables a size, use the per-object sizes and the pool
+// counts above in place, by these global names. Names only: no code or data above changes, and no line moves.
+#if defined(__3DS__) && defined(CTRPORT_CDPOOL)
+_Static_assert(sizeof(cdCapLog2) == CD_CAP_OBJECTS / 2 && sizeof(cdPoolCount) == CD_POOL_MAX - CD_POOL_MIN + 1,
+               "z_cdpool.c declares these sizes");
+__asm__(".global CdPool_capLog2\n.set CdPool_capLog2, cdCapLog2\n.global CdPool_counts\n.set CdPool_counts, cdPoolCount\n");
+#endif
 #endif /* ENABLE_WAD16 */

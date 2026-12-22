@@ -1,5 +1,5 @@
 #include "ctr_qoi.h"
-
+// The QOI steps are ported from UndertaleModTool (GPL-3.0; THIRD_PARTY_NOTICES) and changed to stream, 2026.
 #include <3ds.h>
 #include <stdint.h>
 #include <stdlib.h>

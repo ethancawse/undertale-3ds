@@ -38,7 +38,7 @@ static struct __attribute__((packed, aligned(4))) {
     int32_t previousSkipped;
     uint32_t hiddenExcluded, workExcluded;
     BenchWorkTail routeWork, visitWork;
-    bool hiddenPending;
+    bool loadWork; // work/cadence accounting for the CPU frame that executed the load
     bool active, battleOnly, invalid, overflow, departurePending, errorPending;
 } benchRooms __attribute__((section(".bss.late.coverage.rooms")));
 
@@ -117,13 +117,26 @@ static const char* ROOMS_LATE benchWorkVerdict(const BenchWorkResult* r) {
     return !r->valid ? roomsUnavailable : r->pass ? roomsPass : roomsFail;
 }
 
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+#include "ctr_fpsbox.h"
+#endif
 // This replaces only the frontend's existing call target. Record the hidden
 // load BEFORE the runner clears pendingRoom; same-room restarts count too.
 // No timing state enters Runner, StateHash or any game data.
 void ROOMS_LATE CtrBench_handleRoomChange(Runner* runner) {
-    if (benchRooms.active && bench.phase == PHASE_MEASURE && runner->pendingRoom != -1)
-        benchRooms.hiddenPending = true;
+    if (runner->pendingRoom != -1 && !sweep.on) {
+        if (bench.phase == PHASE_WARMUP || (benchRooms.active && bench.phase == PHASE_MEASURE))
+            CtrPacer_benchRoomChange((uint32_t) runner->frameCount - 1);
+        if (benchRooms.active && bench.phase == PHASE_MEASURE) benchRooms.loadWork = true;
+    }
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+    bool loading = runner->pendingRoom != -1;
+    if (loading) CtrGpu_fpsLoading(true);
+#endif
     Runner_handlePendingRoomChange(runner);
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+    if (loading) CtrGpu_fpsLoading(false);
+#endif
 }
 
 static const char* ROOMS_LATE benchRoomsName(Runner* runner) {
@@ -213,13 +226,13 @@ static void ROOMS_LATE benchRoomsCollect(Runner* runner) {
     benchRooms.previousSkipped = bench.skippedFrames;
     // Cadence/route totals remain unchanged. Only the new work contract
     // excludes hidden load frames, captures and deliberately skipped frames.
-    if (benchRooms.hiddenPending) benchRooms.hiddenExcluded++;
+    if (benchRooms.loadWork) benchRooms.hiddenExcluded++;
     else if (CtrRenderer_screenshotTimingAffected(bench.session.renderer) || skipped) benchRooms.workExcluded++;
     else {
         benchWorkAdd(&benchRooms.routeWork, cpu, gpu);
         if (!benchRooms.overflow) benchWorkAdd(&benchRooms.visitWork, cpu, gpu);
     }
-    benchRooms.hiddenPending = false;
+    benchRooms.loadWork = false;
     if (!benchRooms.overflow) {
         v->drawSum += draw;
         if (draw > v->drawMax) v->drawMax = draw;

@@ -1,0 +1,550 @@
+{
+ "format": 2,
+ "game": "undertale",
+ "scenes": [
+  {
+   "room": "room_battle",
+   "group": 95,
+   "split": true,
+   "band": 125,
+   "lift": 40,
+   "compose": {
+    "play": "UT.G95.escape",
+    "probes": [
+     {
+      "name": "mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "sans_escape",
+      "count": [
+       "obj_emptyborder_s"
+      ]
+     },
+     {
+      "name": "box_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "box_bottom",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     "sans_home_rows",
+     {
+      "name": "sans_lift",
+      "rows": {
+       "centre": [
+        "box_top",
+        "box_bottom"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": "sans_escape",
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "falls_whole_while": [
+         "mn",
+         "==",
+         2
+        ],
+        "no_rise_while": {
+         "any": [
+          [
+           "mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "obj_sansbullet_parent",
+            "obj_gasterblaster"
+           ]
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "name": "menu",
+      "global": "bmenuno",
+      "sample": "after_step"
+     },
+     {
+      "name": "fight_x",
+      "object": "obj_fightbt",
+      "anchor": "x",
+      "sample": "after_step"
+     },
+     {
+      "name": "fight_y",
+      "object": "obj_fightbt",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "soul_x",
+      "object": "obj_heart",
+      "anchor": "x",
+      "sample": "after_step"
+     },
+     {
+      "name": "soul_y",
+      "object": "obj_heart",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "my",
+      "global": "myfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "act_x",
+      "object": "obj_talkbt",
+      "anchor": "x",
+      "sample": "after_step"
+     },
+     {
+      "name": "act_y",
+      "object": "obj_talkbt",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "item_x",
+      "object": "obj_itembt",
+      "anchor": "x",
+      "sample": "after_step"
+     },
+     {
+      "name": "item_y",
+      "object": "obj_itembt",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "mercy_x",
+      "object": "obj_sparebt",
+      "anchor": "x",
+      "sample": "after_step"
+     },
+     {
+      "name": "mercy_y",
+      "object": "obj_sparebt",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "soul_at_buttons",
+      "test": {
+       "any": [
+        {
+         "all": [
+          [
+           "menu",
+           "==",
+           0
+          ],
+          {
+           "any": [
+            [
+             "mn",
+             "==",
+             0
+            ],
+            {
+             "all": [
+              [
+               "mn",
+               "==",
+               3
+              ],
+              [
+               "soul_x",
+               "==",
+               "fight_x",
+               8
+              ],
+              [
+               "soul_y",
+               "==",
+               "fight_y",
+               14
+              ]
+             ]
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "all": [
+          [
+           "mn",
+           "==",
+           0
+          ],
+          [
+           "my",
+           "==",
+           0
+          ],
+          [
+           "menu",
+           "in",
+           [
+            1,
+            2,
+            3,
+            4
+           ]
+          ],
+          {
+           "any": [
+            {
+             "all": [
+              [
+               "soul_x",
+               "==",
+               "fight_x",
+               8
+              ],
+              [
+               "soul_y",
+               "==",
+               "fight_y",
+               14
+              ]
+             ]
+            },
+            {
+             "all": [
+              [
+               "soul_x",
+               "==",
+               "act_x",
+               8
+              ],
+              [
+               "soul_y",
+               "==",
+               "act_y",
+               14
+              ]
+             ]
+            },
+            {
+             "all": [
+              [
+               "soul_x",
+               "==",
+               "item_x",
+               8
+              ],
+              [
+               "soul_y",
+               "==",
+               "item_y",
+               14
+              ]
+             ]
+            },
+            {
+             "all": [
+              [
+               "soul_x",
+               "==",
+               "mercy_x",
+               8
+              ],
+              [
+               "soul_y",
+               "==",
+               "mercy_y",
+               14
+              ]
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     }
+    ],
+    "top_row": 57,
+    "line": 125,
+    "seam": 196,
+    "arena": {
+     "space": "tall",
+     "lift": {
+      "probe": "sans_lift"
+     },
+     "top_clip": "game",
+     "hazard_top": "column"
+    },
+    "switches": {
+     "bone_rows": "bottom_only"
+    },
+    "planes": {
+     "portrait": {
+      "panel": "top",
+      "dy": 57,
+      "rows": [
+       0,
+       183
+      ]
+     },
+     "sans_home": {
+      "panel": "top",
+      "dy": {
+       "probe": "sans_home_rows",
+       "plus": 99
+      }
+     }
+    },
+    "default": "portrait",
+    "classes": [
+     {
+      "objects": [
+       "obj_boneplat"
+      ],
+      "class": "actor",
+      "case": "UT.G95.boneplat-actor Declared placement 5333b147a5e545ca"
+     }
+    ],
+    "resolvers": [
+     {
+      "id": "UT.G95.box-border",
+      "objects": [
+       "obj_sansb_body"
+      ],
+      "call": "rect",
+      "bounds": "actual",
+      "kind": "fixed",
+      "place": "arena"
+     },
+     {
+      "id": "UT.G95.portrait-body",
+      "objects": [
+       "obj_sansb_body"
+      ],
+      "call": "sprite",
+      "kind": "fixed",
+      "place": "sans_home"
+     },
+     {
+      "id": "UT.G95.portrait-attached",
+      "objects": [
+       "OBJ_WRITER",
+       "obj_blconwideslave",
+       "obj_sans_z_battle",
+       "obj_strike_temp",
+       "obj_dmgwriter"
+      ],
+      "event": "any",
+      "created_by": "obj_sansb_body",
+      "kind": "fixed",
+      "place": "sans_home"
+     },
+     {
+      "id": "UT.G95.portrait-opening-speech",
+      "objects": [
+       "obj_blconwdflowey",
+       "OBJ_NOMSCWRITER"
+      ],
+      "event": "any",
+      "created_by": "obj_sansb",
+      "exact_objects": true,
+      "kind": "fixed",
+      "place": "sans_home"
+     },
+     {
+      "id": "UT.G95.portrait-miss",
+      "objects": [
+       "obj_dmgwriter"
+      ],
+      "created_by": "obj_sansb",
+      "kind": "fixed",
+      "place": "sans_home"
+     },
+     {
+      "id": "UT.G95.portrait-other",
+      "objects": [
+       "obj_sansb_body",
+       "obj_sansb",
+       "obj_sans_z_battle",
+       "obj_strike_temp",
+       "obj_sans_shaker",
+       "obj_menubone_maker",
+       "obj_vplatgen",
+       "obj_3platgen",
+       "obj_gasterbl_gen"
+      ],
+      "kind": "fixed",
+      "place": "portrait"
+     },
+     {
+      "id": "UT.G95.footer",
+      "objects": [
+       "obj_hpname",
+       "obj_btparent",
+       "obj_menubone_bottom",
+       "obj_s_fakefightbt"
+      ],
+      "kind": "fixed",
+      "place": "hud"
+     },
+     {
+      "id": "UT.G95.soul-buttons",
+      "objects": [
+       "obj_heart"
+      ],
+      "when": "soul_at_buttons",
+      "kind": "fixed",
+      "place": "hud"
+     },
+     {
+      "id": "UT.G95.controller-hp",
+      "objects": [
+       "obj_battlecontroller"
+      ],
+      "call": "rect",
+      "bounds": "actual",
+      "kind": "call_bounds",
+      "at": 188,
+      "then": "hud",
+      "else": "arena",
+      "unknown": "hud",
+      "case": "Declared placement ace5be9ff1483407"
+     },
+     {
+      "id": "UT.G95.controller",
+      "objects": [
+       "obj_battlecontroller"
+      ],
+      "bounds": "actual",
+      "kind": "call_bounds",
+      "at": "seam",
+      "then": "hud",
+      "else": "arena",
+      "unknown": "hud"
+     },
+     {
+      "id": "UT.G95.blaster",
+      "objects": [
+       "obj_gasterblaster"
+      ],
+      "bounds": "unknown",
+      "kind": "fixed",
+      "place": "arena"
+     },
+     {
+      "id": "UT.G95.bone-rows",
+      "objects": [
+       "obj_bonewall_normal",
+       "obj_bonewall"
+      ],
+      "switch": {
+       "bone_rows": "both_screens"
+      },
+      "bounds": "actual",
+      "kind": "fixed",
+      "place": "arena",
+      "class": "hazard",
+      "top_copy": "stream",
+      "case": "UT.G95.bone-rows",
+      "ruling": "Declared change 6d9d674b7cb1edfa"
+     },
+     {
+      "id": "UT.G95.bone-rows-bottom",
+      "objects": [
+       "obj_bonewall_normal",
+       "obj_bonewall"
+      ],
+      "switch": {
+       "bone_rows": "bottom_only"
+      },
+      "bounds": "actual",
+      "kind": "fixed",
+      "place": "arena",
+      "class": "hazard",
+      "top_copy": "never",
+      "case": "UT.G95.bone-rows",
+      "ruling": "Declared change 5757cec150610406"
+     },
+     {
+      "id": "UT.G95.arena-hazards",
+      "objects": [
+       "obj_sansbullet_parent",
+       "blt_roachbullet",
+       "blt_superbone",
+       "obj_boneplat",
+       "obj_heart_sansbattle",
+       "obj_emptyborder_s",
+       "obj_heart"
+      ],
+      "bounds": "actual",
+      "kind": "fixed",
+      "place": "arena"
+     },
+     {
+      "id": "UT.G95.writer",
+      "objects": [
+       "obj_base_writer"
+      ],
+      "kind": "call_bounds",
+      "at": "line",
+      "then": "arena",
+      "else": "portrait",
+      "unknown": "portrait"
+     },
+     {
+      "id": "UT.G95.scope-fill",
+      "objects": [
+       "obj_sansshadowgen",
+       "obj_fader",
+       "obj_unfader",
+       "obj_persistentfader",
+       "obj_whitefader",
+       "obj_battlefader",
+       "obj_screenwhiter"
+      ],
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": [
+       "portrait",
+       "floor"
+      ]
+     },
+     {
+      "id": "UT.G95.blackout-fill",
+      "objects": [
+       "obj_npc_marker"
+      ],
+      "sprite": "spr_pixblk",
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": "next"
+     }
+    ]
+   }
+  }
+ ]
+}

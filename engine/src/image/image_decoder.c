@@ -1,5 +1,5 @@
 #include "image_decoder.h"
-
+// decodeQoi is ported from UndertaleModTool (GPL-3.0; THIRD_PARTY_NOTICES) and changed, 2026.
 #include "stdio_compat.h"
 #include <stdlib.h>
 #include "string_compat.h"

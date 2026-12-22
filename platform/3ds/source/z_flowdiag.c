@@ -1,8 +1,8 @@
-// LAB ONLY (build.sh undertale <o3ds|n3ds> flowdiag): flowstream round 3's diag. Never a release input; without the
+// LAB ONLY (build.sh undertale <o3ds|n3ds> flowdiag): flowstream's diag. Never a release input; without the
 // word this file is not compiled and its define reaches no object.
 //
-// What tilecensus's diag (change tilecensus) does not log, for planning first-draw prefetch (flowstream round 3,
-// firstuse's schedule): at every draw that loads tiles (the renderer's CtrTextures_ensureTiles/-But calls, wrapped),
+// What tilecensus's diag does not log, for planning first-draw prefetch (firstuse's schedule):
+// at every draw that loads tiles (the renderer's CtrTextures_ensureTiles/-But calls, wrapped),
 // one line per tile loaded, with
 //   - frame, room, frames since the room change, page, tile, where it came from (ram/read/sd/image), the call's ms,
 //   - its texture bytes (tex.size) and its compressed bytes (tile->size),
@@ -11,8 +11,8 @@
 //     before the draw, and whether the floor guard evicted it earlier in this room visit (ev),
 //   - free linear memory, free heap (the reader's own measure; it carries tile bytes only above 8 MiB of it), packed
 //     bytes in RAM, and whether a fill was in progress.
-// CtrFlowdiag_guard logged fs3-fs4's floor guard decisions (PCM flush that met the floor, tile evict) with the same memory
-// figures and the evicted tile's plan bucket; fs5 keeps the stock eviction, so nothing calls it now.
+// CtrFlowdiag_guard logs floor guard decisions (PCM flush that met the floor, tile evict) with the same memory
+// figures and the evicted tile's plan bucket; the stock eviction is kept, so nothing calls it now.
 // Nothing here changes state the game or the cache reads: it reads flags before and after the original call.
 
 #if defined(CTRPORT_FLOWSTREAM_DIAG) && defined(ENABLE_WAD16)

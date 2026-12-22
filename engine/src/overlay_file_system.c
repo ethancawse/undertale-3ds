@@ -1,4 +1,5 @@
 #include "overlay_file_system.h"
+#include "silentaudit.h"
 #include "utils.h"
 #include "stb_ds.h"
 
@@ -175,15 +176,15 @@ static bool overlayWriteFileText(FileSystem* fs, const char* relativePath, const
 
 static bool overlayDeleteFile(FileSystem* fs, const char* relativePath) {
     char* fullPath = resolveForWrite((OverlayFileSystem*) fs, relativePath);
-    int result = remove(fullPath);
-    free(fullPath);
+    int result = SA_PICK(Sa_remove, remove)(fullPath), err = errno;
+    free(fullPath); errno = err; // ctrDeleteFile reports remove's errno; free may change it
     return result == 0;
 }
 
 static bool overlayRenameFile(FileSystem* fs, const char* oldRelativePath, const char* newRelativePath) {
     char* oldFullPath = resolveForWrite((OverlayFileSystem*) fs, oldRelativePath);
     char* newFullPath = resolveForWrite((OverlayFileSystem*) fs, newRelativePath);
-    int result = rename(oldFullPath, newFullPath);
+    int result = SA_PICK(Sa_rename, rename)(oldFullPath, newFullPath);
     free(oldFullPath);
     free(newFullPath);
     return result == 0;

@@ -26,6 +26,10 @@ typedef struct {
     // to look there. Set once some instance's collisionCells were cleared while it stayed in the grid (persistent
     // instances leaving the room, until this grid is freed): removals then also scan every cell.
     bool mayHoldUntracked;
+#if defined(CTRPORT_TARGET_O3DS) && defined(ENABLE_WAD16)
+    // Uses padding in the Old grid. A fresh grid starts a fresh Opera fallback notice scope.
+    uint8_t operaPetalFallbackLogged;
+#endif
 } SpatialGrid;
 
 static inline int32_t SpatialGrid_cellIndex(SpatialGrid* grid, int32_t x, int32_t y) {

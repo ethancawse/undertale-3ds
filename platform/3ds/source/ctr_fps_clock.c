@@ -12,13 +12,22 @@ static char fpsClockFormat[384] __attribute__((section(".data.late.pacer_vc"))) 
 
 // Exact aliases of argui's existing painter and its fps_size byte. No UI state
 // layout, function body or existing constant changes to expose those two seams.
+#ifdef ENABLE_WAD16
+// UNDERTALE: the counter's paint passes its own context (ctr_argui_paint.h) down to the
+// digits and the VC label.
+#include "ctr_argui_paint.h"
+void CtrFps_drawText(ArguiPaint* p, int32_t x, int32_t y, const char* text, uint32_t colour);
+void CtrMenuborder_fps(ArguiPaint* p, int32_t x, int32_t y, const char* text, uint32_t colour);
+extern const unsigned char CtrFps_counterSize;
+void __wrap_arguiDrawText(ArguiPaint* p, int32_t x, int32_t y, const char* text, uint32_t colour);
+FPS_CODE void __wrap_arguiDrawText(ArguiPaint* p, int32_t x, int32_t y, const char* text, uint32_t colour) {
+    CtrMenuborder_fps(p, x, y, text, colour); // where a menu on the counter's screen leaves room (ctr_optmenu.c)
+    if (GetTime_virtualClockOn())
+        CtrFps_drawText(p, x, y + 12 * ((int32_t) CtrFps_counterSize + 1), fpsClockLabel, colour);
+}
+#else
 void CtrFps_drawText(int32_t x, int32_t y, const char* text, uint32_t colour);
 void CtrFpsbox_drawPlaced(int32_t x, int32_t y, const char* text, uint32_t colour);
-#ifdef ENABLE_WAD16
-#define CtrFpsbox_drawPlaced CtrMenuborder_fps
-void CtrMenuborder_fps(int32_t x, int32_t y, const char* text, uint32_t colour);
-#endif
-#line 16
 extern const unsigned char CtrFps_counterSize;
 
 FPS_CODE void __wrap_arguiDrawText(int32_t x, int32_t y, const char* text, uint32_t colour) {
@@ -26,7 +35,7 @@ FPS_CODE void __wrap_arguiDrawText(int32_t x, int32_t y, const char* text, uint3
     if (GetTime_virtualClockOn())
         CtrFps_drawText(x, y + 12 * ((int32_t) CtrFps_counterSize + 1), fpsClockLabel, colour);
 }
-
+#endif
 FPS_CODE const char* CtrFps_statsFormat(const char* format) {
     if (format != ctrReleaseStatsFormat || !GetTime_virtualClockOn()) return format;
     // postLine immediately copies the format into its record. Cache this fixed

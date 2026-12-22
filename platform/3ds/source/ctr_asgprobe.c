@@ -1,18 +1,18 @@
-// asgprobe (build argument asgprobe, default off, test only, change utasgore): hardware attribution of the step and draw
+// asgprobe (build argument asgprobe, default off, test only): hardware attribution of the step and draw
 // time of busy frames (UNDERTALE's Asgore flame helix) with the ARM11 performance counters, read through Luma3DS's
-// svcControlPerformanceCounter (SVC 0x3E; the stub is change icsim's). Nothing in the normal text changes: the link sends
-// main.c's Runner_step and Runner_drawViews calls to the wrappers here (late text), and the drawSprite entry of the
-// renderer's own vtable (the bottom of every table chain) is wrapped at the first draw.
+// svcControlPerformanceCounter (SVC 0x3E). The link sends Runner_step and Runner_drawViews
+// to the wrappers here, and the drawSprite entry of the renderer's own vtable is wrapped at the first draw.
 //
 // Each frame counts one of six event pairs (frame number mod 6) on PMN0/PMN1, plus the cycle counter, around the step
 // and around Runner_drawViews. Every other round of six frames also reads the counters around every 4th drawSprite
 // call, which splits the draw into the sprite calls and the rest (those frames are summed apart: the reads cost time).
 // Frames are grouped by how many drawSprite calls they made (bucket edges 64, 192, 320, 448). Every 300 frames each
-// (bucket, set, sampled) group with frames logs its running sums as an "[asgprobe]" line; change utasgore's
-// host probe reads them.
+// (bucket, set, sampled) group with frames logs its running sums as an "[asgprobe]" line.
+//
 //
 // Without counters (Azahar, or a refusal) it still counts frames and sprites and logs zeros for the events.
 #ifdef CTRPORT_ASG_PROBE
+#include "ctr_benchmark.h"
 #include "log.h"
 #include "renderer.h"
 #include "runner.h"
@@ -288,7 +288,7 @@ static APL void apTimeLog(void) {
 #define apTimeLog() ((void) 0)
 #endif
 
-// asgsmart (c26rev6 ASGS1-2): the gate's counters, every 300-frame window, in every probe build (AP_LEAN included, which
+// asgsmart: the gate's counters, every 300-frame window, in every probe build (AP_LEAN included, which
 // drops [asgtime]). Zeros are printed: a Split run's window shows switch43 above 0 (layer switches,
 // CtrRenderer_bsLayer), an Original run's 0. The line ends in " end", so a cut line is told from a whole one.
 static uint32_t apGateLast[3] APB;
@@ -312,7 +312,12 @@ static APL void apSprite(Renderer* renderer, int32_t tpagIndex, float x, float y
                 inst != nullptr ? (unsigned long) inst->instanceId : 0UL, ctx != nullptr ? (long) ctx->currentEventType : -1L,
                 apRunner != nullptr ? (long) apRunner->drawDepth : 0L);
     }
-    if (apFrameLog > 0) {
+    // With counters, the tick pair goes round every sprite only on the sampled rounds of six frames
+    // (k=1 in the [asgprobe] lines): two kernel calls a sprite run kernel code inside the frame's counts (an Old 3DS
+    // read 48 instruction-cache misses a flame against the model's 17; the calls' share was not known).
+    // The other rounds (k=0) stay clean, their [asgframe] lines read sprt=0 and an empty top=, and k=1 less k=0 is
+    // the tick pairs' own cost. Without counters (Azahar) every frame is ticked as before.
+    if (apFrameLog > 0 && (apSampling || 0 >= apState)) {
         uint64_t t0 = svcGetSystemTick();
         apDrawSprite(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
         uint32_t dt = (uint32_t) (svcGetSystemTick() - t0);
@@ -365,6 +370,27 @@ static APL void apPart(Renderer* renderer, int32_t tpagIndex, float srcOffX, flo
     if (srcW > 0.0f && srcH > 0.0f) apPartPix += (uint32_t) (srcW * srcH);
 }
 
+// (firebreak P1) Where entry is apPart, the entry it forwards to: the border script's link wrap (ctr_renderer.c,
+// __wrap_UtFlames_borderDraw) puts its part path there for one call of the script, so this build times it too.
+ApDrawPart* CtrAsgprobe_partSlot(ApDrawPart entry);
+APL ApDrawPart* CtrAsgprobe_partSlot(ApDrawPart entry) {
+    return entry == apPart ? &apDrawPart : nullptr;
+}
+
+// CTRPORT_STRIPFRONT is defined on the strip/renderer sources, not on this translation unit.
+#if defined(CTRPORT_TWOCAM) && !defined(CTRPORT_DRAWCHECK)
+static bool apStripInvalid APB;
+void CtrAsgprobe_stripPreempted(int32_t frame);
+APL void CtrAsgprobe_stripPreempted(int32_t frame) {
+    if (apStripInvalid) return;
+    apStripInvalid = true;
+    logError("[asgprobe] UNEXPECTED PMU INVALID f=%ld: drawSpritePart probe preempted the camera strip fast path (L6/L6b); attribution stopped\n",
+             (long) frame);
+}
+#else
+#define apStripInvalid false
+#endif
+
 static APL void apRect(Renderer* renderer, float x1, float y1, float x2, float y2, uint32_t color, float alpha, bool outline) {
     uint64_t t0 = svcGetSystemTick();
     apDrawRect(renderer, x1, y1, x2, y2, color, alpha, outline);
@@ -374,16 +400,16 @@ static APL void apRect(Renderer* renderer, float x1, float y1, float x2, float y
     apRectN++;
 }
 
-static APL void apLog(void) {
+static APL void apLog(int32_t gameFrame) {
     for (int b = 0; AP_BUCKETS > b; b++) {
         for (int s = 0; AP_SETS > s; s++) {
             for (int k = 0; 2 > k; k++) {
                 const ApSum* m = &apSums[b][s][k];
                 if (m->frames == 0) continue;
                 logInfo("[asgprobe] f=%lu b=%d s=%d k=%d n=%llu spr=%llu dc=%llu dm=%llu d0=%llu d1=%llu sc=%llu sm=%llu s0=%llu "
-                        "s1=%llu in=%llu ic=%llu i0=%llu i1=%llu\n",
+                        "s1=%llu in=%llu ic=%llu i0=%llu i1=%llu gf=%ld\n",
                         (unsigned long) apFrames, b, s, k, m->frames, m->sprites, m->drawCycles, m->drawMax, m->draw0, m->draw1,
-                        m->stepCycles, m->stepMax, m->step0, m->step1, m->sampled, m->inCycles, m->in0, m->in1);
+                        m->stepCycles, m->stepMax, m->step0, m->step1, m->sampled, m->inCycles, m->in0, m->in1, (long) gameFrame);
             }
         }
     }
@@ -609,6 +635,11 @@ void __wrap_Runner_drawViews(Runner* runner, int32_t gameW, int32_t gameH, bool 
         apSeqFrame = 0;
         apSeqWrite(seqFrame);
     }
+    // Don't publish this Draw or further samples from an invalid run. Keep the probe's frame cadence as rendering continues.
+    if (apStripInvalid) {
+        ++apFrames;
+        return;
+    }
     if (apFrameLog > 0) apFrameLine(runner, (uint32_t) (svcGetSystemTick() - drawT0));
     if (apTimeBusy) {
         apTimeDraw += svcGetSystemTick() - drawT0;
@@ -636,10 +667,64 @@ void __wrap_Runner_drawViews(Runner* runner, int32_t gameW, int32_t gameH, bool 
     s->in1 += apIn1;
     apPhAdd(bucket);
     if (++apFrames % 300 == 0) {
-        apLog();
+        apLog(runner->frameCount);
         apPhLog();
         apGateLog();
         if (apTime > 0) apTimeLog();
     }
+}
+
+// Read the frame's counter pair and tick at each boundary of the seven Draw calls. The views span includes
+// the probe wrapper and its per-frame log. The wrapper measures Runner_drawViews itself for [asgframe].
+#define AP_SPAN __attribute__((noinline, noclone, section(".text_asgprobefix")))
+static ApSnap apSpan[8] APB;
+static uint32_t apSpanTick[8] APB;
+static bool apSpanReady APB;
+
+static AP_SPAN void apDrawBoundary(unsigned boundary) {
+    apSpanTick[boundary] = (uint32_t) svcGetSystemTick();
+    apPhRead(&apSpan[boundary]);
+}
+
+AP_SPAN void CtrAsgprobe_draw(Runner* runner, Renderer* renderer, int32_t appW, int32_t appH, int32_t windowW, int32_t windowH) {
+    apDrawBoundary(0);
+    Runner_drawPre(runner, windowW, windowH);
+    apDrawBoundary(1);
+    Runner_beginFrame(runner, appW, appH, windowW, windowH, appW, appH);
+    apDrawBoundary(2);
+    __wrap_Runner_drawViews(runner, appW, appH, false);
+    apDrawBoundary(3);
+    renderer->vtable->endFrameInit(renderer);
+    apDrawBoundary(4);
+    Runner_drawPost(runner, windowW, windowH);
+    apDrawBoundary(5);
+    renderer->vtable->endFrameEnd(renderer);
+    apDrawBoundary(6);
+    Runner_drawGUI(runner, windowW, windowH, appW, appH);
+    apDrawBoundary(7);
+    apSpanReady = apFrameLog > 0 && !apStripInvalid;
+}
+
+static const char apSpanHeader[] __attribute__((section(".rodata_asgprobefix"))) = "[asgspan] f=%d s=%d";
+static const char apSpanPart[] __attribute__((section(".rodata_asgprobefix"))) = " %lu/%lu/%lu/%lu";
+
+static AP_SPAN void apDrawSpanLog(void) {
+    char text[420];
+    int n = snprintf(text, sizeof(text), apSpanHeader, apRunner->frameCount, (int) apSet);
+    for (int k = 0; 7 > k && (int) sizeof(text) - 50 > n; k++) {
+        n += snprintf(text + n, sizeof(text) - (size_t) n, apSpanPart, (unsigned long) (apSpanTick[k + 1] - apSpanTick[k]),
+                      (unsigned long) (apSpan[k + 1].cycles - apSpan[k].cycles),
+                      (unsigned long) (apSpan[k + 1].e0 - apSpan[k].e0), (unsigned long) (apSpan[k + 1].e1 - apSpan[k].e1));
+    }
+    logInfo("%s\n", text);
+}
+
+// main.c's existing input-edge reset runs after Draw's timer. Print there so the log stays outside that timer.
+AP_SPAN void Asgprobe_keyboardBeginFrame(RunnerKeyboardState* keyboard) {
+    if (apSpanReady) {
+        apSpanReady = false;
+        apDrawSpanLog();
+    }
+    RunnerKeyboard_beginFrame(keyboard);
 }
 #endif

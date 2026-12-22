@@ -12,20 +12,50 @@ import promonotice_compile
 import vine_extract
 
 ROOT = Path(__file__).resolve().parents[2]
+RENDERER = (ROOT/'platform/3ds/source/ctr_renderer.c').read_text(encoding='utf-8')
+REQUEST_LINE, EXPIRY_LINE = promonotice_compile.notice_store_lines(RENDERER)
 
 
-def fixture():
-    return ('other:\n\tstrb r9, [r7, #540]\n\tbl configureScreens\n\t.size other, .-other\n'
-            'CtrRenderer_beginFrame:\n\tadd r7, r5, #12288\n\tldrb r3, [r7, #540]\n' +
-            ''.join(f'\t.loc 2 {line} 25\n\tstrb {reg}, [r7, #540]\n'
-                    for line, reg in ((18228, 'r9'), (18232, 'r3'), (18228, 'r9'))) +
-            '\tbl CtrGameover_configure\n\t.size CtrRenderer_beginFrame, .-CtrRenderer_beginFrame\n')
+def fixture(request=REQUEST_LINE, expiry=EXPIRY_LINE):
+    return ('\t.file 1 "./platform/3ds/source/ctr_renderer.c"\n\t.file 2 "./platform/3ds/source/ctr_renderer.c"\n'
+            '\t.file 3 "./platform/3ds/source/ctr_promonotice.inc"\n'
+            'other:\n\tstrb r9, [r5, #540]\n\tbl configureScreens\n\t.size other, .-other\n'
+            'CtrRenderer_beginFrame:\n\taddeq r5, r6, #12288\n\tbeq .L1\n\tadd r5, r6, #12288\n'
+            f'\t.loc 2 {expiry} 25\n\tstrb r3, [r5, #540]\n.L2:\n\tmov r0, r6\n\tbl CtrGameover_configure\n'
+            '.L3:\n\tbx lr\n'
+            '.L1:\n\tldrb r3, [r5, #540]\n\tcmp r3, #0\n\tbeq .L3\n\tb .L2\n' +
+            (f'\tadd r5, r6, #12288\n\t.loc 2 {request} 25\n\tstrb r9, [r5, #540]\n') * 2 +
+            '\t.size CtrRenderer_beginFrame, .-CtrRenderer_beginFrame\n')
 
 
 class NoticeTests(unittest.TestCase):
+    def test_notice_stores_follow_inserted_source_lines(self):
+        request = '        r->screenshotNoticeUntil = saved ? osGetTime() + 1000 : 0;\n'
+        expiry = '        r->screenshotNoticeUntil = 0;\n'
+        self.assertEqual(RENDERER.count(request), 1)
+        self.assertEqual(RENDERER.count(expiry), 1)
+        source = RENDERER.replace(request, request + '        // request probe\n' * 9)
+        source = source.replace(expiry, expiry + '        // expiry probe\n' * 2)
+        request_line, expiry_line = REQUEST_LINE + 9, EXPIRY_LINE + 11
+        shifted = fixture(request=request_line, expiry=expiry_line)
+        routed, receipt = promonotice_compile.route(shifted, source)
+        self.assertEqual(routed.count('nop\t@ promonotice'), 3)
+        self.assertEqual(receipt['source_lines'], [expiry_line, request_line, request_line])
+
+    def test_removed_or_changed_notice_store_is_rejected(self):
+        assignment = '        r->displayDirty = true;'
+        begin = RENDERER.index('void CtrRenderer_beginFrame(Renderer* renderer) {')
+        at = RENDERER.index(assignment, begin)
+        for replacement in ('', '        r->displayDirty = false;'):
+            with self.subTest(replacement=replacement), self.assertRaisesRegex(AssertionError, 'C notice store'):
+                promonotice_compile.route(fixture(), RENDERER[:at] + replacement + RENDERER[at + len(assignment):])
+        for replacement in ('', '\tstrb r9, [r5, #540]\n'):
+            with self.subTest(replacement=replacement), self.assertRaises(AssertionError):
+                promonotice_compile.route(fixture().replace('\tstrb r3, [r5, #540]\n', replacement), RENDERER)
+
     def test_router_changes_only_three_stores_and_preserves_gameover_call(self):
         before = fixture()
-        after, receipt = promonotice_compile.route(before)
+        after, receipt = promonotice_compile.route(before, RENDERER)
         self.assertEqual(receipt['stores'], 3)
         self.assertEqual(receipt['warm_calls_changed'], 0)
         self.assertEqual(receipt['gameover_guard_calls'], 1)
@@ -34,12 +64,48 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual(len(after.splitlines()), len(before.splitlines()))
         self.assertEqual(after.count('bl configureScreens'), 1)
         self.assertEqual(after.count('bl CtrGameover_configure'), 1)
-        for bad in (before+before, before.replace('18232', '19235'),
-                    before.replace('strb r3', 'strb r0'), before.replace('add r7', 'add r6'),
+        for bad in (before+before, before.replace(f'.loc 2 {EXPIRY_LINE}', f'.loc 2 {EXPIRY_LINE + 500}'),
+                    before.replace('.loc 2', '.loc 3', 1),
+                    before.replace('strb r3', 'strb r0'), before.replace('add r5', 'add r6'),
                     before.replace('ldrb r3', 'ldrb r0'), after,
                     before.replace('\tbl CtrGameover_configure\n', '\tb CtrGameover_configure\n')):
             with self.assertRaises(AssertionError):
-                promonotice_compile.route(bad)
+                promonotice_compile.route(bad, RENDERER)
+
+    def test_the_file_number_comes_from_the_file_table(self):
+        # Without -ffile-prefix-map GCC numbers the renderer 1 alone, and 2 is an included header.
+        one = fixture().replace('.file 2 "./platform/3ds/source/ctr_renderer.c"', '.file 2 "./engine/src/text_utils.h"')
+        with self.assertRaisesRegex(AssertionError, 'non-notice dirty store'):
+            promonotice_compile.route(one, RENDERER)
+        for before in (fixture(), one.replace('.loc 2', '.loc 1')):
+            self.assertEqual(promonotice_compile.route(before, RENDERER)[1]['stores'], 3)
+
+    def test_qualify_each_notice_address_and_the_conditional_read(self):
+        before = fixture()
+        for timing in (False, True):
+            after, receipt = promonotice_compile.route(before, RENDERER, timing=timing)
+            self.assertEqual(receipt.get('shape'), 'render-timing' if timing else None)
+            self.assertEqual(receipt['source_lines'], [EXPIRY_LINE, REQUEST_LINE, REQUEST_LINE])
+            self.assertEqual(after, before.split('CtrRenderer_beginFrame:')[0] + 'CtrRenderer_beginFrame:' +
+                             re.sub(r'strb r[39], \[r5, #540\]', 'nop\t@ promonotice: keep real displayDirty',
+                                    before.split('CtrRenderer_beginFrame:')[1]))
+            for old, new in (('add r5, r6', 'add r5, r4'), ('addeq', 'addne'), ('cmp r3, #0', 'cmp r3, #1'),
+                             ('beq .L3', 'bne .L3'), ('beq .L3', 'beq .L2'), ('b .L2', 'b .L3'),
+                             ('beq .L1', 'beq .L3'), ('ldrb r3', 'ldrb r0'), ('strb r3', 'strb r9'),
+                             ('strb r9, [r5', 'strb r8, [r5'), ('strb r9, [r5', 'strb r9, [r7'),
+                             ('strb r3, [r5, #540]', 'strb r3, [r5, #540]!')):
+                with self.subTest(timing=timing, mutant=new), self.assertRaises(AssertionError):
+                    promonotice_compile.route(new.join(before.rsplit(old, 1)), RENDERER, timing=timing)
+
+    def test_compile_wrapper_selects_the_shape_for_instrumented_builds(self):
+        source = (ROOT/'tools/analysis/utwindow_compile.py').read_text(encoding='utf-8')
+        self.assertEqual(source.count('promonotice_compile.route('), 1)
+        self.assertIn("timing = '-DCTRPORT_RENDER_TIMING' in command", source)
+        self.assertIn("freewins = '-DCTRPORT_FREEWINS' in command", source)
+        self.assertIn("promonotice_compile.route(text, renderer_source, timing=timing or freewins)", source)
+        cmake = (ROOT/'platform/3ds/CMakeLists.txt').read_text(encoding='utf-8')
+        self.assertIn('target_compile_definitions(ctrport PRIVATE ENABLE_VM_GML_PROFILER CTRPORT_RENDER_TIMING)',
+                      cmake)
 
     def test_guarded_terminal_delegation_is_the_only_call_change(self):
         before=('other:\n\tb configureScreens\n\t.size other, .-other\n'

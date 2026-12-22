@@ -1,11 +1,9 @@
 // Preserve main a2faa5e2 GCC 16.1.0 Release input-section order, as fatalflush does.
-// Mutation implementations live in .text.late.layerfix; their former slots remain.
+// Mutation implementations live in .text.late.layerfix.
 // Empty declarations emit no bytes. These are engine symbols, not generated AOT.
 #if defined(CTRPORT_LAYERFIX_RELEASE_LAYOUT) && defined(__3DS__) && defined(__GNUC__)
 #define LAYERFIX_INPUT(name, alignment) \
     ".pushsection " name ",\"ax\",%progbits\n.balign " #alignment "\n.popsection\n"
-#define LAYERFIX_SLOT(name, alignment, bytes) \
-    ".pushsection " name ",\"axR\",%progbits\n.balign " #alignment "\n.space " #bytes "\n.popsection\n"
 __asm__(
     LAYERFIX_INPUT(".text.RValue_makeOwnedString", 4)
     LAYERFIX_INPUT(".text.RValue_makeUndefined", 4)
@@ -556,7 +554,6 @@ __asm__(
     LAYERFIX_INPUT(".text.builtin_gpu_set_alphatestenable", 8)
 #endif
     LAYERFIX_INPUT(".text.builtin_draw_line_width", 4)
-    LAYERFIX_SLOT(".text.builtin_layer_element_move", 4, 404)
     LAYERFIX_INPUT(".text.builtin_shader_set_uniformI", 4)
     LAYERFIX_INPUT(".text.builtin_window_has_focus", 4)
     LAYERFIX_INPUT(".text.builtin_physics_test_overlap", 4)
@@ -688,7 +685,6 @@ __asm__(
     LAYERFIX_INPUT(".text.builtin_gamepad_button_check_pressed", 4)
     LAYERFIX_INPUT(".text.builtin_layer_tile_alpha", 4)
     LAYERFIX_INPUT(".text.builtin_part_emitter_exists", 8)
-    LAYERFIX_SLOT(".text.builtin_layer_sprite_destroy", 4, 316)
     LAYERFIX_INPUT(".text.builtin_file_find_next", 4)
 #if defined(ENABLE_WAD17)
     LAYERFIX_INPUT(".text.builtin_mp_potential_settings", 8)
@@ -780,17 +776,10 @@ __asm__(
     LAYERFIX_INPUT(".text.builtin_game_set_speed", 8)
 #else
     LAYERFIX_INPUT(".text.builtin_buffer_delete", 4)
-    LAYERFIX_SLOT(".text.builtin_layer_background_destroy", 4, 316)
 #endif
     LAYERFIX_INPUT(".text.vertexBufferOffsetIsAligned", 4)
-#if defined(ENABLE_WAD17)
-    LAYERFIX_SLOT(".text.builtin_layer_background_destroy", 4, 316)
-#else
-    LAYERFIX_SLOT(".text.builtin_layer_tile_destroy", 4, 332)
-#endif
     LAYERFIX_INPUT(".text.builtin_ds_list_size", 8)
 #if defined(ENABLE_WAD17)
-    LAYERFIX_SLOT(".text.builtin_layer_tile_destroy", 4, 332)
 #else
     LAYERFIX_INPUT(".text.builtin_draw_circle", 8)
 #endif
@@ -2176,7 +2165,7 @@ __asm__(
     LAYERFIX_INPUT(".text.Video_executePendingAsyncEvents", 4)
     LAYERFIX_INPUT(".text.Video_closeAll", 4)
     LAYERFIX_INPUT(".text.VMBuiltins_registerAll", 4)
+    LAYERFIX_INPUT(".text.stringFormatWide", 4)
 );
 #undef LAYERFIX_INPUT
-#undef LAYERFIX_SLOT
 #endif

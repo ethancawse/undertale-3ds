@@ -4,7 +4,7 @@
 // ctr_screens wrappers retain power tracking and the Rosalina hold. Keep-lit's
 // pure predicate and renderer conversation hold are unchanged. Raw requests
 // reuse libctru's reference-counted LCD session, including error/exit cleanup.
-// One approved 4 B late-BSS root owns a process-lifetime heap allocation.
+// One 4 B late-BSS root owns a process-lifetime heap allocation.
 // Allocation failure leaves the original screen policy and player brightness
 // untouched; no raw request or dimlight APT hook can run without this state.
 #include <3ds.h>
@@ -64,6 +64,7 @@ typedef struct {
         bool retrying, restorePending;
         uintptr_t gameThread;
         uint8_t menu; // 0 idle, 1 Rosalina hold, 2 returned: capture on game thread
+        bool bootNoticeDim; // restore the boot notice's borrowed Bottom light
     } policy;
     // libctru publishes its reference count before a cold open completes.
     // Serialize the entire public scope; nesting on its owning thread is safe.
@@ -630,7 +631,7 @@ __attribute__((noinline, section(".paintchg_lcdscope_code"))) bool CtrDimlight_l
     return dlReady() && __atomic_load_n(&dlLcd.owner, __ATOMIC_ACQUIRE) != 0;
 }
 
-// battlesplit-rework (change battlesplit, 11-10, 4(i); c26rev5 F3): dev builds only (CTRPORT_BSR_LOG: no release
+// battlesplit: LCD power request log, dev builds only (CTRPORT_BSR_LOG: no release
 // source URL), so a release build carries none of it. Up to four backlight requests made inside each outermost LCD
 // scope this thread owns, printed once that scope is closed (no log inside an LCD scope): the screen (1 top, 2 bottom,
 // 3 both), what was asked, the LCD call's result and its caller (a return address in the ELF). Plus a renderer LCD open
@@ -717,3 +718,30 @@ DL_DEVBSR void CtrDimlight_openFailedBsr(Result result, uintptr_t caller) {
     logInfo(dlOpenLogBsr, (unsigned long) result, (unsigned long) caller);
 }
 #endif
+
+Result dlNoticeInit(u32 screen, bool on) __asm__("dlIntentInit");
+Result dlNoticeOn(u32 screen) __asm__("CtrDimlight_powerOn");
+Result dlNoticeOff(u32 screen) __asm__("CtrDimlight_powerOff");
+
+__attribute__((noinline, section(".text_uifix4"))) Result CtrDimlight_bottomOffInit(void) {
+    return dlNoticeInit(GSPLCD_SCREEN_BOTTOM, false);
+}
+
+// Boot notices borrow the light when prepare has marked Bottom empty under the
+// keep policy. Release the LCD scope after each change so HOME can use it.
+__attribute__((noinline, section(".text_uifix4"))) void CtrDimlight_bootNotice(bool show) {
+    DimlightHeap* root = __atomic_load_n(&dlRoot, __ATOMIC_ACQUIRE);
+    if ((uintptr_t) root <= 2u) return;
+    if (show) {
+        if (!root->policy.keep || !root->policy.empty) return;
+        root->policy.bootNoticeDim = true;
+    } else {
+        if (!root->policy.bootNoticeDim) return;
+        root->policy.bootNoticeDim = false;
+    }
+    if (R_SUCCEEDED(dlNoticeInit(GSPLCD_SCREEN_BOTTOM, show))) {
+        if (show) dlNoticeOn(GSPLCD_SCREEN_BOTTOM);
+        else dlNoticeOff(GSPLCD_SCREEN_BOTTOM);
+        gspLcdExit();
+    }
+}

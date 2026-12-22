@@ -22,7 +22,7 @@ CALLERS = {'__real_CtrInput_take': ('btRawTake', '.text_battletouchmenu'),
 BOUNDED = ('Battletouch_take2', 'btRawTake')
 
 
-def inventory(data):
+def inventory(data, rewrite_edges=None):
     assert data[:7] == b'\x7fELF\x01\x01\x01', 'expected little-endian ELF32'
     h = struct.unpack_from('<16sHHIIIIIHHHHHH', data)
     assert h[1:3] == (1, 40), 'expected relocatable ARM object'
@@ -32,6 +32,7 @@ def inventory(data):
     def name(pool, offset):
         return pool[offset:].split(b'\0', 1)[0].decode()
     allocated, edges, bounds = {}, [], []
+    pending = dict(rewrite_edges or {})
     for sec in sections:
         secname = name(names, sec[0])
         if sec[2] & 2:
@@ -54,7 +55,15 @@ def inventory(data):
         for offset in range(sec[4], sec[4]+sec[5], sec[9]):
             address, info = struct.unpack_from('<II', data, offset)
             s = struct.unpack_from('<IIIBBH', data, syms[4]+(info >> 8)*syms[9])
-            edges.append((caller, address, info & 255, name(pool, s[0])))
+            edge = (caller, address, info & 255, name(pool, s[0]))
+            edges.append(edge)
+            if edge in pending:
+                target = pending.pop(edge)
+                indices = [index for index in range(syms[5] // syms[9])
+                           if name(pool, struct.unpack_from('<I', data, syms[4] + index * syms[9])[0]) == target]
+                assert len(indices) == 1 and indices[0] != 0, target
+                struct.pack_into('<I', data, offset + 4, (indices[0] << 8) | edge[2])
+    assert not pending, pending
     return allocated, sorted(edges), sorted(bounds)
 
 
@@ -73,7 +82,7 @@ def selected_edges(allocated, edges, bounds):
 
 
 def run(args):
-    return subprocess.run(args, stdin=subprocess.DEVNULL, timeout=1800).returncode
+    return subprocess.run(args, stdin=subprocess.DEVNULL, timeout=14400).returncode
 
 
 def main(args):

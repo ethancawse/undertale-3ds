@@ -13,7 +13,7 @@
      constants  __attribute__((section(".rodata.late.<name>")))      (log formats: static const char arrays)
      data       __attribute__((section(".data.late.<name>")))        (initialised and writable; rarely needed)
      statics    __attribute__((section(".bss.late.<name>")))         (zero-initialised; after .bss, no reserve needed)
-   Then append one line per kind to the lists below, at the end, in merge order. Appending never moves what is
+   Then append one line per kind to the lists below, at the end. Appending never moves what is
    already there; the catch-all after each list (SORT_BY_NAME) only holds names not listed yet, which sort by name and
    so can move each other. This script is read before 3dsx.ld, so its patterns take these sections before 3dsx.ld's
    .text.*, .rodata.*, .data.* and .bss.* do.
@@ -25,7 +25,7 @@
 
    UNDERTALE's retired AAC slots (aacout.cmake) are also available, at 0 B extra RAM. New inputs use
    .aacout.text.<name> (code or constants, never writable) or .aacout.rodata.<name> (constants only).
-   Append the exact input name to aacout_text_inputs or aacout_rodata_inputs in aacout.cmake, in merge order;
+   Append the exact input name at the end of aacout_text_inputs or aacout_rodata_inputs in aacout.cmake;
    do not also add it to the ordinary lists below. Unlisted inputs and invalid flags fail the link. Slot ends
    stay fixed; the padding shrinks. Every earlier input keeps its address and size. Do not move existing late
    constants: a vacated fixed hole is not additional contiguous late-text tail. DELTARUNE keeps its AAC decoder
@@ -44,23 +44,23 @@ SECTIONS
   .late.text . :
   {
     __late_text_start = ABSOLUTE(.);
-    /* Features, in merge order (append only): */
+    /* Features (append only): */
     *(.text.late.minigames)
     *(.text.late.smartbatch)
     *(.text.late.benchromfs)
     *(.text.late.pmengine)
     *(.text.late.sandbox)
     /* relprep's code (the Legal page viewer, ctr_legal.c's drawViewer and updateLegal, and CtrLegal_mountSelf) is
-       cold and its size follows the release source URL (the builder's release profile, ruling 2026-10-29), so it
+       cold and its size follows the release source URL (set by the builder's release profile), so it
        sits at the end of late text (after cdbox, below): a URL change then moves no other code. In its old place, the
-       smallest pad (0-31 B) that keeps every later late function on its stage72 / cand26 cache-line phase: CMake
-       substitutes RELPREP_TEXT_PHASE, the address mod 32 that followed relprep in stage72 for this game and model. */
+       smallest pad (0-31 B) that keeps every later late function on its reference-layout cache-line phase: CMake
+       substitutes RELPREP_TEXT_PHASE, the address mod 32 that followed relprep there for this game and model. */
     __relprep_text_gap_start = ABSOLUTE(.);
     . += ((/* RELPREP_TEXT_PHASE */ 0 - __relprep_text_gap_start) & 31);
     __relprep_text_gap_end = ABSOLUTE(.);
     /* RELPREP_ROMFS_text */
     *(.text.late.loadtime)
-    /* freebytes H1 hole (freebytes, 2026-10-31; UNDERTALE Old only): the late code above that never runs in a
+    /* H1 hole (UNDERTALE Old only): the late code above that never runs in a
        played frame is compiled for size there (CTR_COLD_OS), and the bytes that frees stay a hole in place, so
        nothing after it moves. Whole cold loading-screen functions fill the hole (z_loadscreen.c names them
        .text.h1hole.<hole> with CTR_H1_SEC, outside .text.late.* so no catch-all takes them first); a pad ends it
@@ -247,42 +247,42 @@ SECTIONS
     /* rpfix (after o2crash): the rooms.dtm filter by a room index (z_roomplan.c's end), its constants after it. */
     *(.text.late.rpfix)
     *(.rodata.rpfix_in_text)
-    /* pillarchk (after rpfix, merge order): the fountain's per-cell second-sample transform (ctr_pillar_exact.inc), DELTARUNE
+    /* pillarchk (after rpfix): the fountain's per-cell second-sample transform (ctr_pillar_exact.inc), DELTARUNE
        only. */
     *(.text.late.pillarchk)
-    /* boxedge (after pillarchk, merge order): thin bars drawn whole texels across at half resolution (ctr_boxedge.c, then its
+    /* boxedge (after pillarchk): thin bars drawn whole texels across at half resolution (ctr_boxedge.c, then its
        layout table at the end of ctr_renderer.c). */
     *(.text.late.boxedge)
     *(.rodata.boxedge_in_text)
-    /* dogcheck (after boxedge, merge order; DELTARUNE only): the loading screen's dog on its rope (z_loadscreen.c). */
+    /* dogcheck (after boxedge; DELTARUNE only): the loading screen's dog on its rope (z_loadscreen.c). */
     *(.text.late.dogcheck)
-    /* drold (G9, after dogcheck's lines, merge order): escape elision's materializer (vm_aot_escape.c), DELTARUNE only. */
+    /* drold (after dogcheck's lines): escape elision's materializer (vm_aot_escape.c), DELTARUNE only. */
     *(.text.late.drold)
     /* drold: the out-of-line copies GCC makes of header inlines for those cold functions (.text.unlikely.*) and
        their strings, so that nothing in the main text or the string pools moves. */
     *vm_aot_escape.o(.text .text.* .rodata .rodata.*)
-    /* natsurf6 (after drold, merge order): native-scale game surfaces beyond the application surface's size (ctr_natsurf6.c). */
+    /* natsurf6 (after drold): native-scale game surfaces beyond the application surface's size (ctr_natsurf6.c). */
     *(.text.late.natsurf6)
     /* natsurf6: its constants (ctr_natsurf6.c, ctr_renderer.c's Natsurf6_refs/layout), here because the late constants'
        reserve is short on UNDERTALE Old (138 B left before natsurf6). */
     *(.rodata.natsurf6_in_text)
-    /* exportclean (after natsurf6, merge order): UNDERTALE's prompt string finder (z_btnprompt.c), its 260 B
+    /* exportclean (after natsurf6): UNDERTALE's prompt string finder (z_btnprompt.c), its 260 B
        slot kept in btnprompt's region. */
     *(.text.late.exportclean)
-    /* asgdraw (after exportclean, merge order): runs of fine draws held as one (ctr_renderer.c's tail). */
+    /* asgdraw (after exportclean): runs of fine draws held as one (ctr_renderer.c's tail). */
     *(.text.late.asgdraw)
-    /* hammer601 (after asgdraw, merge order): the never-called function that pads loadRequestedFrom's slot (ctr_textures.c); the pad
+    /* hammer601 (after asgdraw): the never-called function that pads loadRequestedFrom's slot (ctr_textures.c); the pad
        lands in loadRequestedFrom's own section, and --gc-sections drops this 4-byte function. */
     *(.text.late.hammer601)
-    /* flowergpu (after hammer601, merge order): DELTARUNE New's exact tower face retention (vine_new_retain.inc). */
+    /* flowergpu (after hammer601): DELTARUNE New's exact tower face retention (vine_new_retain.inc). */
     *(.text.late.flowergpu)
-    /* bggrid (after flowergpu, merge order; DELTARUNE only): the battle grid between output pixels, then its constants. */
+    /* bggrid (after flowergpu; DELTARUNE only): the battle grid between output pixels, then its constants. */
     *(.text.late.bggrid)
     *(.rodata.bggrid_in_text)
-    /* asgroom (after bggrid, merge order; both games): room for a whole fine sprite before it
+    /* asgroom (after bggrid; both games): room for a whole fine sprite before it
        starts (ctr_renderer.c's asgRoomSlow). */
     *(.text.late.asgroom)
-    /* utstall (after asgroom, merge order; UNDERTALE only): UNDERTALE's battle and later plan
+    /* utstall (after asgroom; UNDERTALE only): UNDERTALE's battle and later plan
        tiles in the hidden room load (z_utstall.c, z_roomplan.c's end), then its constants. */
     *(.text.late.utstall)
     *(.text.h1hole.utstall)
@@ -309,7 +309,7 @@ SECTIONS
     *(.text.late.benchfid.hidden)
     *(.text.late.benchfid.hidden.constants)
     /* crispart (after benchfid, so after the frozen host table; DELTARUNE
-       only): approved native art pack/runtime (z_crispart.c and ctr_renderer.c's accessors); constants follow
+       only): native art pack/runtime (z_crispart.c and ctr_renderer.c's accessors); constants follow
        its code in the text reserve, as cmdlabel. */
     *(.text.late.crispart)
     *(.rodata.late.crispart)
@@ -329,14 +329,14 @@ SECTIONS
        end, then that file's out-of-line copies of header functions. */
     *(.text.late.smalltext)
     *(.rodata.smalltext_in_text)
-    /* freebytes r5b phase pad (dec-1029-phase-pads, c26rev r5 F1): UNDERTALE reads settings.ini's path from z_loadscreen.c, so z_smalltext.o's constants are shorter;
-       this pad keeps its out-of-line header copies (TextUtils_decodeUtf8) on stage75zd's phase. CMake substitutes
-       SMALLTEXTRO_TEXT_PHASE (stage75zd's address mod 32 here; DELTARUNE: the pad's own start, 0 B). */
+    /* freebytes phase pad: UNDERTALE reads settings.ini's path from z_loadscreen.c, so z_smalltext.o's constants
+       are shorter; this pad keeps its out-of-line header copies (TextUtils_decodeUtf8) on the reference phase. CMake
+       substitutes SMALLTEXTRO_TEXT_PHASE (the reference address mod 32 here; DELTARUNE: the pad's own start, 0 B). */
     __smalltextro_text_gap_start = ABSOLUTE(.);
     . += ((/* SMALLTEXTRO_TEXT_PHASE */ 0 - __smalltextro_text_gap_start) & 31);
     __smalltextro_text_gap_end = ABSOLUTE(.);
     *z_smalltext.o(.text .text.* .rodata .rodata.*)
-    /* Phase pad (as utflames', below): SMALLTEXT_TEXT_PHASE, stage72's address mod 32 after smalltext's group, so
+    /* Phase pad (as utflames', below): SMALLTEXT_TEXT_PHASE, the fixed address mod 32 after smalltext's group, so
        growth there (flowend's atlas) does not re-phase pacer, oomport and the utflames group. */
     __smalltext_text_gap_start = ABSOLUTE(.);
     . += ((/* SMALLTEXT_TEXT_PHASE */ 0 - __smalltext_text_gap_start) & 31);
@@ -360,16 +360,16 @@ SECTIONS
        the generated functions' late copies that use them (gmlaot.py's aotu_<n>), then z_utflames.c's out-of-line
        copies of header functions (none expected). */
     *(EXCLUDE_FILE (*aot_table.o) .text.late.utflames)
-    /* Phase pad (as utflames', below): UTFAOT_TEXT_PHASE, stage72's address mod 32 after z_utflames.o's fast paths,
-       so their growth (UT-039) does not re-phase the generated aotu_<n> copies after them (same order as before). */
+    /* Phase pad (as utflames', below): UTFAOT_TEXT_PHASE, the fixed address mod 32 after z_utflames.o's fast paths,
+       so their growth does not re-phase the generated aotu_<n> copies after them (same order as before). */
     __utfaot_text_gap_start = ABSOLUTE(.);
     . += ((/* UTFAOT_TEXT_PHASE */ 0 - __utfaot_text_gap_start) & 31);
     __utfaot_text_gap_end = ABSOLUTE(.);
     *(.text.late.utflames)
     *z_utflames.o(.text .text.* .rodata .rodata.*)
-    /* Phase pad (integrate21 stage73, ruling 2026-10-29): the smallest pad (0-31 B) that puts the next late
-       function on its stage72 / cand26 cache-line phase, so growth of utflames above (UT-039) does not re-phase the
-       hot code after it. CMake substitutes UTFLAMES_TEXT_PHASE (stage72's address mod 32 here, per model; DELTARUNE:
+    /* Phase pad: the smallest pad (0-31 B) that puts the next late
+       function on its reference cache-line phase, so growth of utflames above does not re-phase the
+       hot code after it. CMake substitutes UTFLAMES_TEXT_PHASE (the reference address mod 32, per model; DELTARUNE:
        the start itself, a 0 B pad). See docs/3ds-hardware.md, "Late-code phase pads". */
     __utflames_text_gap_start = ABSOLUTE(.);
     . += ((/* UTFLAMES_TEXT_PHASE */ 0 - __utflames_text_gap_start) & 31);
@@ -378,24 +378,26 @@ SECTIONS
        (ctr_textures.c's end), then its constants. */
     *(.text.late.utflowey)
     *(.rodata.utflowey_in_text)
-    /* utflowey: UNDERTALE's late copies of generated functions (gmlaot.py's LATE_COPIES), the whole file with its
-       constants and any out-of-line copies of header functions; DELTARUNE's AOT has no aot_late.c. */
-    /* freebytes r5b phase pads inside aot_late.o: its conversion helpers first; then aotSlotFind,
-       requireMessageFormatted and the store helper, in stage75zd's order, on stage75zd's phase of its aotSlotFind
-       (AOTLHELP_TEXT_PHASE); then the generated copies (aotl_<n>) and the constants, aotl_31 on stage75zd's phase
+    /* utflowey: UNDERTALE's two Flowey copies, their constants and out-of-line helpers. The Old Opera copy and
+       its read helper link at .text_opera_petal. DELTARUNE's AOT has no aot_late.c. */
+    /* freebytes: phase pads inside aot_late.o: its conversion helpers first; then aotSlotFind,
+       requireMessageFormatted and the store helper, in a fixed order, on a fixed phase of its aotSlotFind
+       (AOTLHELP_TEXT_PHASE); then the generated copies (aotl_<n>) and the constants, aotl_31 on a fixed phase
        (AOTLGEN_TEXT_PHASE), the constants last. The same in the cold-only build, where aot_late.o keeps its own
        copies. DELTARUNE: 0 B. */
-    /* codeshrink-aot (2026-11-16): kept when nothing calls it. The generated slow halves became calls into the
-       main code (vm_aot.h, AOT_SLOW_HALVES_DEFINE), so aot_late.o's conversion helper lost its last caller and
-       the link dropped its 36 B, which moved the aotlhelp hole's code. KEEP holds its place; a later unit may
-       drop it together with a hole or phase change of its own. */
+    /* Kept when nothing calls it. The generated slow halves are calls into the
+       main code (vm_aot.h, AOT_SLOW_HALVES_DEFINE), so aot_late.o's conversion helper has no caller left and
+       the link would drop its 36 B, which moves the aotlhelp hole's code. KEEP holds its place; it may be
+       dropped together with a change of the hole or the phase. */
     KEEP(*aot_late.o(.text.RValue_* .text.aotToInt32Slow .text.AotLate_toInt32Slow))
     *(.text.h1hole.aotlhelp)
     __aotlhelp_text_gap_start = ABSOLUTE(.);
     . += __aotlhelp_text_gap_start <= /* AOTLHELP_TEXT_LIMIT */ __aotlhelp_text_gap_start
          ? ((/* AOTLHELP_TEXT_PHASE */ 0 - __aotlhelp_text_gap_start) & /* AOTLHELP_TEXT_MASK */ 31) : 0;
     __aotlhelp_text_gap_end = ABSOLUTE(.);
-    *aot_late.o(.text.aotSlotFind* .text.requireMessageFormatted* .text.aotStoreSlow .text.AotLate_storeSlow)
+    /* Opera changes GCC's input-section order in aot_late.o. Select aotSlotFind first to keep the order fixed. */
+    *aot_late.o(.text.aotSlotFind*)
+    *aot_late.o(.text.requireMessageFormatted* .text.aotStoreSlow .text.AotLate_storeSlow)
     *(.text.h1hole.aotlgen)
     __aotlgen_text_gap_start = ABSOLUTE(.);
     . += __aotlgen_text_gap_start <= /* AOTLGEN_TEXT_LIMIT */ __aotlgen_text_gap_start
@@ -403,9 +405,9 @@ SECTIONS
     __aotlgen_text_gap_end = ABSOLUTE(.);
     *aot_late.o(.text .text.*)
     *aot_late.o(.rodata .rodata.*)
-    /* freebytes r5b phase pad (dec-1029-phase-pads, c26rev r5 F1): aot_late.o now holds the one aotStoreSlow and drops its own conversion copies, so the
-       utflowey, krsharp and utsfx code after it (Smalltext_drawTexture) keeps stage75zd's phase. CMake substitutes
-       AOTLATE_TEXT_PHASE (stage75zd's address mod 32 here; DELTARUNE: 0 B). */
+    /* freebytes phase pad: aot_late.o now holds the one aotStoreSlow and drops its own conversion copies, so the
+       utflowey, krsharp and utsfx code after it (Smalltext_drawTexture) keeps the reference phase. CMake substitutes
+       AOTLATE_TEXT_PHASE (the reference address mod 32 here; DELTARUNE: 0 B). */
     *(.text.h1hole.aotlate)
     __aotlate_text_gap_start = ABSOLUTE(.);
     . += __aotlate_text_gap_start <= /* AOTLATE_TEXT_LIMIT */ __aotlate_text_gap_start
@@ -425,8 +427,8 @@ SECTIONS
        tail), its constants after it. */
     *(.text.late.utsfx)
     *(.rodata.utsfx_in_text)
-    /* freebytes r5b phase pad (dec-1029-phase-pads, c26rev r5 F1): z_utsfx.c uses z_roomplan.c's strings, so the shimmer, utkill and utdust code after it keeps
-       stage75zd's phase. CMake substitutes UTSFX_TEXT_PHASE (stage75zd's address mod 32 here; DELTARUNE: 0 B). */
+    /* freebytes phase pad: z_utsfx.c uses z_roomplan.c's strings, so shimmer, utkill and utdust code after it keeps
+       the reference phase. CMake substitutes UTSFX_TEXT_PHASE (the reference address mod 32 here; DELTARUNE: 0 B). */
     __utsfx_text_gap_start = ABSOLUTE(.);
     . += ((/* UTSFX_TEXT_PHASE */ 0 - __utsfx_text_gap_start) & 31);
     __utsfx_text_gap_end = ABSOLUTE(.);
@@ -438,26 +440,26 @@ SECTIONS
        tail, utkDrawSprite). Then utdust: destroyed instances leave the object lists in batches, and gravity keeps
        its cosine and sine (z_utdust.c; no constants, and anything else of the file lands here too). */
     *(.text.late.utkill)
-    /* freebytes round 4 phase pad (lead ruling 2026-10-29, as utflames'): UNDERTALE Old's StateHash_runDraw
+    /* freebytes phase pad (as utflames'): UNDERTALE Old's StateHash_runDraw
        (state_hash.c, the last input above) is smaller, so the smallest pad (0-31 B) keeps the late code after it on
-       its stage72 cache-line phase. CMake substitutes STATEHASH_TEXT_PHASE (stage72's address mod 32 here; other
+       its reference cache-line phase. CMake substitutes STATEHASH_TEXT_PHASE (the reference address mod 32 here; other
        targets: the pad's own start, a 0 B pad). */
     __statehash_text_gap_start = ABSOLUTE(.);
     . += ((/* STATEHASH_TEXT_PHASE */ 0 - __statehash_text_gap_start) & 31);
     __statehash_text_gap_end = ABSOLUTE(.);
     *(.text.late.utdust)
     *z_utdust*(.text .text.* .rodata .rodata.*)
-    /* utflames falling water (integrate round 16, the round's first late text; UNDERTALE only): the generated
+    /* utflames falling water (UNDERTALE only): the generated
        wrapper and the native body of the foreground strips' Draw (z_utflames_wfall.c), then its constants. */
     *(.text.late.utflames.wfall)
     *z_utflames_wfall.o(.text .text.* .rodata .rodata.*)
-    /* utold lava (integrate round 16, after utflames' falling water; UNDERTALE only): the lava2 script's fast path,
+    /* utold lava (after utflames' falling water; UNDERTALE only): the lava2 script's fast path,
        then the generated numeric caller and regions with their header copies and constants (aot_utold_*.c;
        DELTARUNE emits no such objects). */
     *(.text.late.utlava)
-    /* freebytes r5b phase pad (dec-1029-phase-pads, c26rev r5 F1): the lava waver's generated loop (aotul_<n>) first, on stage75zd's phase, then the rest of
-       aot_utold_loop.o (its own helper copies went to aot_late.o); then the regions file on its phase. CMake
-       substitutes UTLAVA_TEXT_PHASE and UTOLDREG_TEXT_PHASE (stage75zd's addresses mod 32 of aotul_11 and
+    /* freebytes phase pad: the lava waver's generated loop (aotul_<n>) first, on the reference phase, then the rest
+       of aot_utold_loop.o (its own helper copies went to aot_late.o); then the regions file on its phase. CMake
+       substitutes UTLAVA_TEXT_PHASE and UTOLDREG_TEXT_PHASE (the reference addresses mod 32 of aotul_11 and
        aotult_11_00B8; DELTARUNE emits neither file: 0 B). */
     *(.text.h1hole.utlava)
     __utlava_text_gap_start = ABSOLUTE(.);
@@ -465,8 +467,8 @@ SECTIONS
          ? ((/* UTLAVA_TEXT_PHASE */ 0 - __utlava_text_gap_start) & /* UTLAVA_TEXT_MASK */ 31) : 0;
     __utlava_text_gap_end = ABSOLUTE(.);
     *aot_utold_loop.o(.text.aotul_*)
-    /* freebytes r5b: aot_utold_loop.o's conversion helpers (cold-only build), then its own aotSlotFind copy and what
-       follows it on stage75zd's phase (UTLHELP_TEXT_PHASE; DELTARUNE: 0 B), the constants last. */
+    /* freebytes: aot_utold_loop.o's conversion helpers (cold-only build), then its own aotSlotFind copy and what
+       follows it on a fixed phase (UTLHELP_TEXT_PHASE; DELTARUNE: 0 B), the constants last. */
     *aot_utold_loop.o(.text.RValue_* .text.aotToInt32Slow)
     *(.text.h1hole.utlhelp)
     __utlhelp_text_gap_start = ABSOLUTE(.);
@@ -486,7 +488,7 @@ SECTIONS
          ? ((/* UTOLDREG_TEXT_PHASE */ 0 - __utoldreg_text_gap_start) & /* UTOLDREG_TEXT_MASK */ 31) : 0;
     __utoldreg_text_gap_end = ABSOLUTE(.);
     *aot_utold_*.o(.text .text.* .rodata .rodata.*)
-    /* utkill vapor (integrate round 16, after utold's lava; UNDERTALE only): the monster dust's native Draw and
+    /* utkill vapor (after utold's lava; UNDERTALE only): the monster dust's native Draw and
        pixel Create (z_utkill_vapor.c), with its strings and anything else of the file. */
     *(.text.late.utkill.vapor)
     *z_utkill_vapor*(.text .text.* .rodata .rodata.*)
@@ -503,22 +505,22 @@ SECTIONS
        screen is Stats and log (main.c's tail), then its constants. */
     *(.text.late.bootlog)
     *(.rodata.bootlog_in_text)
-    /* freebytes round 4 phase pad (as statehash's above): UNDERTALE Old compiles two once-a-run bootlog functions
-       for size, and the boot-log fix (10-29) changed the group on every target (four functions, for size everywhere). CMake substitutes BOOTLOG_TEXT_PHASE
-       (stage73's address mod 32 here, per game and model). */
+    /* freebytes phase pad (as statehash's above): four bootlog functions are compiled for size on every target,
+       which changes the group. CMake substitutes BOOTLOG_TEXT_PHASE
+       (the reference address mod 32 here, per game and model). */
     __bootlog_text_gap_start = ABSOLUTE(.);
     . += ((/* BOOTLOG_TEXT_PHASE */ 0 - __bootlog_text_gap_start) & 31);
     __bootlog_text_gap_end = ABSOLUTE(.);
-    /* utasgore (round 17, after bootlog, before the catch-all; UNDERTALE only): fine sprites outside the view and in
+    /* utasgore (after bootlog, before the catch-all; UNDERTALE only): fine sprites outside the view and in
        steady held runs (ctr_renderer.c's tail, utaFineSprite, which utkDrawSprite hands Smart's fine sprites to). */
-    /* codediet B (lead 11-09; rebased on E' 11-14; UNDERTALE): utasgore's originals (utaPlan, utaLinear, utaFineDraw,
-       utaFineSprite: 7,828 B at the section's end, unused since asgorelong's copies took their call) left the link
-       (.text.utasgore_unused, which gc-sections drops), and their place is an H1 hole counted from the section's own
+    /* codediet (UNDERTALE): utasgore's originals (utaPlan, utaLinear, utaFineDraw,
+       utaFineSprite: 7,828 B at the section's end, unused because other copies take their call) left the link
+       (.text.utasgore_unused, which gc-sections drops), and their place is a hole counted from the section's own
        start (__h1utasgore_sec_start: ALIGN(4), the input's own alignment, so it is the section's start and moves
-       nothing). CMake substitutes H1UTASGORE_TEXT_SIZE: on UNDERTALE Old the section's E' size less 4096 (5,624 B),
-       so every later late byte moves by exactly -4096 B (one I-cache set period: dec-1031-setphase), a 3,732 B hole;
-       on UNDERTALE New its E' size (9,720 B), so nothing moves (a 7,828 B hole); elsewhere 0, no pad. Relative, not an
-       absolute end: E' dev builds have 0x600 B more late code ahead of it than release builds, so one fixed end
+       nothing). CMake substitutes H1UTASGORE_TEXT_SIZE: on UNDERTALE Old the section's full size less 4096 (5,624 B),
+       so every later late byte moves by exactly -4096 B (one I-cache set period), a 3,732 B hole;
+       on UNDERTALE New its full size (9,720 B), so nothing moves (a 7,828 B hole); elsewhere 0, no pad. Relative, not
+       an absolute end: dev builds have 0x600 B more late code ahead of it than release builds, so one fixed end
        cannot give both the same move. A longer section (a test profile) pads nothing; release builds ASSERT it is
        not (H1UTASGORE_TEXT_CAP). The packscreen and battletouch holes below take the same form and put everything
        after them back where it was. */
@@ -528,9 +530,9 @@ SECTIONS
     __h1utasgore_text_gap_start = ABSOLUTE(.);
     . += (__h1utasgore_text_gap_start > __h1utasgore_sec_start && __h1utasgore_text_gap_start <= __h1utasgore_sec_start + /* H1UTASGORE_TEXT_SIZE */ 0) ? (__h1utasgore_sec_start + /* H1UTASGORE_TEXT_SIZE */ 0 - __h1utasgore_text_gap_start) : 0;
     __h1utasgore_text_gap_end = ABSOLUTE(.);
-    /* Any other late text (round 14 dropped the wildcard ahead of the host table: it placed nothing). Not
-       ctr_renderer.c's or z_itemverdict.c's, whose smartcut sections come last (round 17). */
-    *(SORT_BY_NAME(EXCLUDE_FILE (*z_bottomframe*.o *ctr_optmenu.o *z_bottompaint.o *z_boxcache.o *ctr_screens.o *ctr_rosalina.o *z_rosabl.o *z_dimlight.o *z_utlife.o *z_hitcheck.o *z_utlife_collision.o *z_utlife_collision_membership.o *z_roomload.o *z_upd1_options.o *z_upd1_audio.o *z_upd1_text.o *z_rngexact* *z_thinart.o *z_dlghold.o *z_redpix.o *z_labcut.o *ctr_fpsbox.o *ctr_legal.o *ctr_legal_romfs.o *z_colexact.o *z_utwindow.o *z_asrtext* *z_adpcm* *ctr_adpcm_probe.o *ctr_audio_system.o *z_knightnew_history.o *z_flowcode.o *ctr_data_version.o *z_gogut* *ctr_pixgrid* *z_builderx_review* *z_builderx_new* *z_builderx_old* *z_builderx_receipt* *runner.o *z_loadscreen.o *z_symverdict* *z_smalltext_dr* *z_utstall* *z_sdmigrate* *ctr_renderer.o *z_itemverdict.o *z_phaseplan* *z_utold_scalar* *ctr_benchmark.o *z_sdlat* *vm_builtins.o *z_gamedir* *ctr_flowervramg_promotion.o *ctr_memory.o *ctr_flowervramg_palette.o *ctr_textures.o *z_hashmenu.o *state_hash.o *random.o *z_saveaudit.o *z_saveaudit_format.o *z_saveaudit_scan.o *libswkbd_late.a:* *ctr_input.o *ctr_frame_pacer.o *z_shopsplit.o *z_vramtop.o) .text.late.*))
+    /* Catch other late text. Objects with later explicit placements are excluded, including z_argcrash.o
+       for DELTARUNE's graphics readiness guard. */
+    *(SORT_BY_NAME(EXCLUDE_FILE (*z_bottomframe*.o *ctr_optmenu.o *z_bottompaint.o *z_boxcache.o *ctr_screens.o *ctr_rosalina.o *z_rosabl.o *z_dimlight.o *z_utlife.o *z_hitcheck.o *z_utlife_collision.o *z_utlife_collision_membership.o *z_roomload.o *z_upd1_options.o *z_upd1_audio.o *z_upd1_text.o *z_rngexact* *z_thinart.o *z_dlghold.o *z_redpix.o *z_labcut.o *ctr_fpsbox.o *ctr_legal.o *ctr_legal_romfs.o *z_colexact.o *z_utwindow.o *z_asrtext* *z_adpcm* *ctr_adpcm_probe.o *ctr_audio_system.o *z_knightnew_history.o *z_flowcode.o *ctr_data_version.o *z_gogut* *ctr_pixgrid* *z_builderx_review* *z_builderx_new* *z_builderx_old* *z_builderx_receipt* *runner.o *z_loadscreen.o *z_argcrash.o *z_symverdict* *z_smalltext_dr* *z_utstall* *z_sdmigrate* *ctr_renderer.o *z_itemverdict.o *z_phaseplan* *z_utold_scalar* *ctr_benchmark.o *z_sdlat* *vm_builtins.o *z_gamedir* *ctr_flowervramg_promotion.o *ctr_memory.o *ctr_flowervramg_palette.o *ctr_textures.o *z_hashmenu.o *state_hash.o *random.o *z_saveaudit_format.o *z_saveaudit_scan.o *libswkbd_late.a:* *ctr_input.o *ctr_frame_pacer.o *z_shopsplit.o *z_vramtop.o) .text.late.*))
     /* builderx UT-only adapters, after every round-14 fixed section. DR excludes this object. */
     *z_builderx_review*(.text .text.* .rodata .rodata.*)
     *(.text.h1hole.bxreview)
@@ -540,11 +542,11 @@ SECTIONS
     __h1bxreview_text_gap_end = ABSOLUTE(.);
     *(.text.late.builderxnew)
     *(.text.late.builderxold)
-    /* drstep F1 (integrate round 16, after the builderx adapters; DELTARUNE only, empty in UNDERTALE builds): the
+    /* drstep (after the builderx adapters; DELTARUNE only, empty in UNDERTALE builds): the
        destroy-reference sweep's loop (runner.c's end). runner.o is out of the catch-all above: its other late
        sections (colflip, layerfix, utkill, utswarm) each have their own line. */
     *(.text.late.drstep)
-    /* packscreen (integrate round 16, after drstep, merge order; both games): the first time setup's texture
+    /* packscreen (after drstep; both games): the first time setup's texture
        preparation inside the loading screen (z_loadscreen.c's end), then its constants. z_loadscreen.o is out of
        the catch-all above (its other late sections have their own lines). */
     __h1packscreen_sec_start = ABSOLUTE(ALIGN(8));
@@ -558,24 +560,24 @@ SECTIONS
     __h1packscreen_text_gap_end = ABSOLUTE(.);
     *(.rodata.packscreen_in_text)
     /* symverdict (UNDERTALE only, DELTARUNE New's has its own lines last;
-       after packscreen, merge order): symmetric halving's first look from the build (z_symverdict.c, all late
+       after packscreen): symmetric halving's first look from the build (z_symverdict.c, all late
        code), then its constants and the table at ctr_renderer.c's end, then that file's out-of-line copies of
        header functions. z_symverdict.o is out of the catch-all above. */
     *(.text.late.symverdict)
     *(.rodata.symverdict_in_text)
     *z_symverdict.o(.text .text.* .rodata .rodata.*)
-    /* utstall item 7 (integrate round 16, after symverdict, merge order; UNDERTALE only): the plan scene's
+    /* utstall (after symverdict; UNDERTALE only): the plan scene's
        remaining code read after the tiles (z_utstall.c, its new roomLoadFinish wrap), then its constants.
        z_utstall.o is out of the catch-all above (its other late sections have their own lines). */
     *(.text.late.utstall7)
     *(.rodata.utstall7_in_text)
-    /* sdmigrate (after utstall item 7; both games): z_sdmigrate.c, the old SD folder move's stub and DELTARUNE's
-       chapter check line (change hashfix, 2026-10-27), then its constants. z_sdmigrate.o is out of the catch-all above. */
+    /* sdmigrate (after utstall; both games): z_sdmigrate.c, the old SD folder move's stub and DELTARUNE's
+       chapter check line, then its constants. z_sdmigrate.o is out of the catch-all above. */
     *(.text.late.sdmigrate)
     *(.rodata.sdmigrate_in_text)
     *z_sdmigrate.o(.text .text.* .rodata .rodata.*)
-    /* swkbd (UNDERTALE only): Mettaton's essay opens the software keyboard. Last in the block (after sdmigrate,
-       merge order), so that nothing linked before it moves; its sections are named outside .text.late.* so that the
+    /* swkbd (UNDERTALE only): Mettaton's essay opens the software keyboard. It sits after sdmigrate, so that
+       nothing linked before it moves; its sections are named outside .text.late.* so that the
        catch-all above leaves them here. z_swkbd.c (a library linked after libctru's original members) with its
        constants and anything else of that library, then the library code it brings in: libctru's keyboard applet and
        the applet launch functions apt.o had not linked. */
@@ -606,7 +608,7 @@ SECTIONS
     *(.text.late.symverdict_dr)
     *(.rodata.symverdict_dr_in_text)
     *z_symverdict_dr.o(.text .text.* .rodata .rodata.*)
-    /* smartcut D (round 17, after symverdict on DELTARUNE New, merge order; UNDERTALE only): Smart smoothing's tile
+    /* smartcut (after symverdict on DELTARUNE New; UNDERTALE only): Smart smoothing's tile
        quads straight into the batch (ctr_renderer.c's tail), then its test-build constants. */
     *(.text.late.smartdirect)
     *(.rodata.smartdirect_in_text)
@@ -617,7 +619,7 @@ SECTIONS
     *(.text.late.itemverdict)
     *(.rodata.itemverdict_in_text)
     /* dimlight: keep the renderer's existing sorted inputs here; its new helper
-       belongs to the appended late line, after every fixed hole. */
+       belongs to the appended line, after every fixed hole. */
     *ctr_renderer.o(.text.late.asgdraw)
     *ctr_renderer.o(.text.late.asgroom)
     *ctr_renderer.o(.text.late.chapterleak)
@@ -644,7 +646,7 @@ SECTIONS
     *ctr_renderer.o(.text.late.utpolish.line)
     *ctr_renderer.o(.text.late.utqa)
     *z_itemverdict.o(SORT_BY_NAME(.text.late.*))
-    /* rosalina2 (round 17, after smartcut's item verdicts, merge order; both games): the Rosalina watcher
+    /* rosalina2 (after smartcut's item verdicts; both games): the Rosalina watcher
        (ctr_rosalina.c and the accessor at ctr_screens.c's end), then its constants. Named outside .text.late.* so the
        catch-all above leaves them here. */
     *(.text.rosalina2_late)
@@ -652,86 +654,86 @@ SECTIONS
     /* dimlight helpers stay for the appended line. Existing watcher text
        is selected above; do not swallow new .text.late.* inputs here. */
     *ctr_rosalina.o(.text .text.rosalina2_late .rodata .rodata.*)
-    /* tilerun (round 17, after rosalina2, merge order; both games): drawRoom's and utkDrawRoom's runs of legacy
+    /* tilerun (after rosalina2; both games): drawRoom's and utkDrawRoom's runs of legacy
        tiles, one call per run (runner.c's end). */
     *(.text.late.tilerun)
-    /* utflames native answers (round 17, after tilerun; UNDERTALE only): collision_circle's no-hit answer
+    /* utflames native answers (after tilerun; UNDERTALE only): collision_circle's no-hit answer
        (z_utflames.c's end), then its constants. */
     *(.text_utfnative_late)
     *(.rodata_utfnative_late)
-    /* utflames helix (round 17, after the native answers; UNDERTALE only): the sine shape's step (z_utflames.c's end). */
+    /* utflames helix (after the native answers; UNDERTALE only): the sine shape's step (z_utflames.c's end). */
     *(.text_utfhelix_late)
-    /* Phase pad (as utflames' above): UTFHELIX_TEXT_PHASE, stage72's address mod 32 after the helix step. */
+    /* Phase pad (as utflames' above): UTFHELIX_TEXT_PHASE, the fixed address mod 32 after the helix step. */
     __utfhelix_text_gap_start = ABSOLUTE(.);
     . += ((/* UTFHELIX_TEXT_PHASE */ 0 - __utfhelix_text_gap_start) & 31);
     __utfhelix_text_gap_end = ABSOLUTE(.);
-    /* utflowey (round 17, after utflames helix, merge order; UNDERTALE only): a cut scene's copy-backed tiles look
+    /* utflowey (after utflames helix; UNDERTALE only): a cut scene's copy-backed tiles look
        older in play (z_utstall.c __wrap_RoomLoad_collect), then its constant. */
     *(.text.late.utflpin)
     *(.rodata.utflpin_in_text)
-    /* phaseplan (DELTARUNE only, last, after utflpin, merge order): a long room's later tiles readied a phase ahead
+    /* phaseplan (DELTARUNE only, after utflpin): a long room's later tiles readied a phase ahead
        (z_phaseplan.c), then its constants. z_phaseplan.o is out of the catch-all above. */
     *(.text.late.phaseplan)
     *(.rodata.phaseplan_in_text)
     *z_phaseplan.o(.text .text.* .rodata .rodata.*)
-    /* utold scalar3 (round 17, after phaseplan, merge order; UNDERTALE only): the lava's numeric draw_sprite_part call
+    /* utold scalar3 (after phaseplan; UNDERTALE only): the lava's numeric draw_sprite_part call
        (z_utold_scalar.c, all late code; z_utold_scalar.o is out of the catch-all above), then the registered builtin's
        address it compares against (vm_builtins.c's end). */
     *(.text.late.utoldscalar)
     *z_utold_scalar.o(.text .text.* .rodata .rodata.*)
     *(.rodata.utoldscalar_in_text)
-    /* pacer RAM spool (round 17, after utold scalar3, merge order; both games): the bench's result files kept in RAM
+    /* pacer RAM spool (after utold scalar3; both games): the bench's result files kept in RAM
        until an excluded boundary, the run's end or a normal quit (ctr_benchmark_rows.inc), then its constants. Then any
        other late text of ctr_benchmark.c, which is out of the catch-all above (its other late sections have their own
        lines before it). */
     *(.text.late.pacer_rows)
     *(.rodata.pacer_rows_in_text)
     *ctr_benchmark.o(SORT_BY_NAME(.text.late.*))
-    /* builderx receipt binding (last, merge order): archive timestamp lookup is cold too. */
+    /* builderx receipt binding: archive timestamp lookup is cold too. */
     *(.text.late.builderxreceipt)
     *libctru.a:archive_dev.o(.text.archive_getmtime)
     *libctru.a:fs.o(.text.FSUSER_ControlArchive)
-    /* gogut (round 17): GOG-only compatibility and lab root moved to the end of late text (zq44g, betasmoke R2-B2):
+    /* gogut: GOG-only compatibility and lab root moved to the end of late text:
        see the gogut lines after bakkeep. */
     /* sdlat (after symverdict_dr): profile-only Azahar SD elapsed floors. */
     *(.text.late.sdlat) *z_sdlat*(.text .text.*)
-    /* benchshown (utflames, round 18, after sdlat, merge order; both games): the bench's presentation v1 fields
+    /* benchshown (after sdlat; both games): the bench's presentation v1 fields
        (ctr_benchfid_rooms.inc's end), then their constants. Named outside .text.late.* so that the catch-all above
        leaves them here. */
     *(.text.benchshown_late .text.benchshown_late.*)
-    /* utstall item 8 step 1 (round 18, after benchshown, merge order; both games): the reader's game-thread reads on the game thread's open files
+    /* utstall (after benchshown; both games): the reader's game-thread reads on the game thread's open files
        (ctr_tile_reader.c and ctr_textures.c tails). Named apart from .text.late.* so the catch-all leaves it here. */
     *(.text.utstall8_late)
     /* utstall item 8 step 1b' (both games): a finished pack worker closes its data.win (ctr_texture_pack.c's tail). */
     *(.text.utstall8b_late)
     /* utstall item 8 step 1c (both games): the complete marker stands in for the worker's header checks. */
     *(.text.utstall8c_late)
-    /* utflowey packed tier (round 18, after utstall item 8, merge order; UNDERTALE only): a page is promoted only
+    /* utflowey packed tier (after utstall; UNDERTALE only): a page is promoted only
        on a repeat SD read, and the Old budget comes from the game's measured heap need (z_utstall.c utflPkCollect),
        then its constant. */
     *(.text.late.utflpk)
     *(.rodata.utflpk_in_text)
-    /* drresid (DELTARUNE New, last, merge order; empty in other builds): fights' later tiles streamed in ahead of
+    /* drresid (DELTARUNE New; empty in other builds): fights' later tiles streamed in ahead of
        their first draw (z_drresid.c). Its sections aren't named .text.late.*, so no catch-all above takes them. */
     *(.text.drresid_late)
     *(.rodata.drresid_late)
     *z_drresid.o(.text .text.* .rodata .rodata.*)
-    /* utold partial sprites (round 19, last, merge order; both games): draw_sprite_part's partial-tile path
+    /* utold partial sprites (both games): draw_sprite_part's partial-tile path
        (ctr_renderer_parts.inc). Named outside .text.late.* so ctr_renderer.o's own late line above leaves it here. */
     *(.text.utpart_late)
-    /* cheaplevers target FPS (round 19, after utold partial sprites, merge order; both games): the game-visible
+    /* cheaplevers target FPS (after utold partial sprites; both games): the game-visible
        simulation rate (vm_builtins.c, out of the catch-all above; its noports3 code has its own line). */
     *(.text.late.cheaplevers)
-    /* freebytes r5b phase pad (dec-1029-phase-pads, c26rev r5 F1): UNDERTALE 3DS aliases gameFpsRealTarget to gameFpsTarget, so the code after it
-       (utfldraw, Asgore's UtFlames_borderDraw) keeps stage75zd's phase. CMake substitutes CHEAPLEVERS_TEXT_PHASE
-       (stage75zd's address mod 32 here; DELTARUNE: 0 B). */
+    /* freebytes phase pad: UNDERTALE 3DS aliases gameFpsRealTarget to gameFpsTarget, so the code after it
+       (utfldraw, Asgore's UtFlames_borderDraw) keeps the reference phase. CMake substitutes CHEAPLEVERS_TEXT_PHASE
+       (the reference address mod 32 here; DELTARUNE: 0 B). */
     __cheaplevers_text_gap_start = ABSOLUTE(.);
     . += ((/* CHEAPLEVERS_TEXT_PHASE */ 0 - __cheaplevers_text_gap_start) & 31);
     __cheaplevers_text_gap_end = ABSOLUTE(.);
-    /* builderx chapter setup (round 19, after cheaplevers, merge order; DELTARUNE only in effect): the uncached
+    /* builderx chapter setup (after cheaplevers; DELTARUNE only in effect): the uncached
        chapter check's setup line (z_loadscreen.c, out of the catch-all above). */
     *(.text.late.builderxhash)
-    /* utflowey turned culls (round 19, after builderx, before flowhalf, merge order; UNDERTALE only): a turned
+    /* utflowey turned culls (after builderx, before flowhalf; UNDERTALE only): a turned
        run's petals outside the view tested against the kept pre-cull state (ctr_renderer.c's end). Named outside
        .text.late.* so ctr_renderer.c's catch-all above leaves it here. */
     *(.text.utfldraw_late)
@@ -739,30 +741,30 @@ SECTIONS
        half-resolution art patch's wraps (ctr_halfart.c) and the draw-scale census (ctr_halfcensus.c). Named outside
        .text.late.* so the catch-all above leaves it here and nothing before it moves. */
     *(.text_flowhalf_late)
-    /* spikerec (round 20, after flowhalf, merge order; playtest builds with build.sh's spikerec word only, both
+    /* spikerec (after flowhalf; playtest builds with build.sh's spikerec word only, both
        games, so no release build has these sections): the spike recorder
        (z_spikerec.c, ctr_audio_system.c's accessor), its constants, then that file's out-of-line copies (none
        expected). Named outside .text.late.* so the catch-all above leaves it here. */
     *(.text.spikerec_late)
     *(.rodata.spikerec_in_text)
     *z_spikerec.o(.text .text.* .rodata .rodata.*)
-    /* hintpos (round 20, after spikerec, merge order; both games): the first-boot hint ("SELECT: Options") drawn
+    /* hintpos (after spikerec; both games): the first-boot hint ("SELECT: Options") drawn
        off the game's picture (ctr_hintpos.c), then its constants, then that file's out-of-line copies (none
        expected). Named outside .text.late.* so the catch-alls above leave them here. */
     *(.text.hintpos_late)
     *(.rodata.hintpos_in_text)
     *ctr_hintpos.o(.text .text.* .rodata .rodata.*)
-    /* builderx exact cold verification (round 20, after hintpos, merge order; DELTARUNE in effect): the
+    /* builderx exact cold verification (after hintpos; DELTARUNE in effect): the
        cold chapter SHA checker (ctr_data_version_cold.inc) and its constants. */
     *(.text.late.builderxcold)
     *(.rodata.builderxcold_in_text)
-    /* soulshake (round 20, after builderx, merge order; UNDERTALE only): view_snap stands down while the view
+    /* soulshake (after builderx; UNDERTALE only): view_snap stands down while the view
        scrolls (ctr_uthud_snap.c's end). Named outside .text.late.* so the catch-all leaves it here. Then the Crisp
        soul's place allowance (z_smalltext.c's end), named outside .text.* so z_smalltext.o's line leaves it here too.
        Last so that nothing merged before it moves. */
     *(.text.soulshake_late)
     *(.text_soulshake_crisp)
-    /* gamedir (gamedir2, round 21, last, after soulshake, merge order; both games): the game folder's listing
+    /* gamedir (after soulshake; both games): the game folder's listing
        and settings.ini's copy (z_gamedir.c), then its constants on DELTARUNE Old 3DS only (late constants elsewhere,
        .rodata_gamedir2_late). z_gamedir.o is out of the catch-all above. */
     *(.text.late.gamedir)
@@ -770,183 +772,193 @@ SECTIONS
     *z_gamedir.o(.text .text.* .rodata .rodata.*)
     /* gamedir2's menu sounds (ctr_audio_system.c's CtrAudio_menuSound), named outside .text.late.*. */
     *(.text_gamedir2_late)
-    /* legalui (round 21, last, after soulshake, merge order; both games): the Legal notices and Credits pages
+    /* legalui (after soulshake; both games): the Legal notices and Credits pages
        (ctr_legal.c's end), then their constants (in late text: DELTARUNE Old's late constants had 505 B left).
        Named outside .text.late.* and .rodata.late.* so the catch-alls above leave them here. */
     *(.text.legalui_late)
     *(.rodata.legalui_in_text)
-    /* smalltext on DELTARUNE New (sansfont round 3, last, after soulshake, merge order; empty in other builds): the
+    /* smalltext on DELTARUNE New (after soulshake; empty in other builds): the
        same code as UNDERTALE's smalltext above, compiled through z_smalltext_dr.c with sections named smalltext_dr,
        then its constants and ctr_renderer.c's tables for it. z_smalltext_dr.o is out of the catch-all above. */
     *(.text.late.smalltext_dr)
     *(.rodata.smalltext_dr_in_text)
     *z_smalltext_dr.o(.text .text.* .rodata .rodata.*)
-    /* bubbleclip (round 21, after soulshake, merge order; UNDERTALE only): a writer's carried Crisp line gives pixels back at its
-       gaps to keep off its bubble's edge (z_smalltext.c's end), then its constants. Named outside .text.* and .rodata.* so z_smalltext.o's line
-       above leaves them here. */
+    /* bubbleclip (after soulshake; UNDERTALE only): a writer's carried Crisp line gives pixels back at its
+       gaps to keep off its bubble's edge (z_smalltext.c's end), then its constants. Named outside .text.* and
+       .rodata.* so z_smalltext.o's line above leaves them here. */
     *(.text_bubbleclip_late)
     /* asgorelong T1 pad (UNDERTALE only): 188 B in bubbleclip's slot, so T1's 188 B shorter stBubbleClip leaves every
        later late symbol where it was (z_smalltext.c, bcPad, ASL_BCPAD words; never read). */
     KEEP(*(.text_asgorelong_bcpad))
     *(.rodata_bubbleclip_late)
-    /* credfix (after flowhalf, merge order; both games): sound asset gain multiplies each instance's gain
+    /* credfix (after flowhalf; both games): sound asset gain multiplies each instance's gain
        (ctr_audio_system.c's end) and the start-up notice for a missing credits.txt / Chapter 1 lang_en.json
        (z_credfix.c). Named outside .text.late.* so the catch-all above leaves it here. */
     *(.text.credfix_late)
-    /* credfix (last, merge order): UNDERTALE's text lookup front that returns text without an escape before its
+    /* credfix: UNDERTALE's text lookup front that returns text without an escape before its
        letter loop (gmlaot.py's GETTEXT_FAST), the whole generated file with its constants. */
     *aot_gettext.o(.text .text.* .rodata .rodata.*)
     *(.text.late.flowervramg_cia80)
     *(.text.late.flowervramg_palette)
     *(.text.late.flowervramg_promotion)
-    /* flowfull code paging (round 21, last, merge order; DELTARUNE New flowcode=lazy builds only, default Off, so no
+    /* flowfull code paging (DELTARUNE New flowcode=lazy builds only, default Off, so no
        release build has these sections): z_flowcode.c. z_flowcode.o is out of the catch-all above. */
     *(.text.late.flowfullcode)
-    /* knightnew GPU-1 (round 21, last, merge order; DELTARUNE New only, empty elsewhere): z_knightnew_history.c and
+    /* knightnew (DELTARUNE New only, empty elsewhere): z_knightnew_history.c and
        ctr_renderer.c's KnightHistory_layout table. z_knightnew_history.o is out of the catch-all above. */
     *(.text.late.knightnew)
     *(.rodata.knightnew_in_text)
-    /* utflowey R4 (round 21f, last, after knightnew, merge order; UNDERTALE only): a whole set's room load gets the
-       time its big pages need on the Old models (z_utstall.c's __wrap_CtrTextures_roomLoadFinish; the round-16 wrap
+    /* utflowey (after knightnew; UNDERTALE only): a whole set's room load gets the
+       time its big pages need on the Old models (z_utstall.c's __wrap_CtrTextures_roomLoadFinish; the earlier wrap
        keeps its bytes as usFinish7), then its constant. z_utstall.o is out of the catch-all above. */
     *(.text.late.utflr4)
     *(.rodata.utflr4_in_text)
-    /* utflowey2 (option 4, round 21f, last, after utflowey R4, merge order; UNDERTALE Old only): packed copies in spare
+    /* utflowey2 (after utflowey; UNDERTALE Old only): packed copies in spare
        linear memory (z_utstall.c's end), then its constants. Named outside .text.late.* so the catch-all above leaves
        it here. */
     *(.text.utfl2_late)
     *(.rodata.utfl2_in_text)
-    /* dodgefront (credfix, charter rev 1 option 3; last, merge order; UNDERTALE Old only, empty elsewhere): the centred
-       text line's hand front and its binding (z_dodgefront.c, vm.c's VM_aotBindFront), then their constants. */
+    /* Room binding checks and generated descriptors. Retain the entry points
+       used by other objects and the next input's original address. */
+    __roomdraw_active = ABSOLUTE(DEFINED(CtrRenderer_chainDodgefront));
+    . = __roomdraw_active ? ALIGN(8) : .;
+    __roomdraw_check_start = .;
+    *(.text.roomdraw_check)
+    *(.text.roommap_defs)
+    . = __roomdraw_active ? __roomdraw_check_start + 0x64c : .;
+    *(.text.roomdraw_end)
+    . = __roomdraw_active ? __roomdraw_check_start + 0x720 : .;
     *(.text.dodgefront_late)
-    *(.rodata.dodgefront_in_text)
-    *z_dodgefront.o(.text .text.* .rodata .rodata.*)
-    /* credcap (credfix, charter rev 1 item 4; last, merge order; both games): the sound gain
+    *(.rodata.roomdraw_meta)
+    . = __roomdraw_active ? __roomdraw_check_start + 0x854 : .;
+    /* credcap (both games): the sound gain
        cap at 1 (ctr_audio_system.c's credcapSetSoundGain). */
     *(.text.credcap_late)
-    /* climbnoise (round 22, merge order; DELTARUNE New only, empty elsewhere): the tower textures' Azahar-only
+    /* climbnoise (DELTARUNE New only, empty elsewhere): the tower textures' Azahar-only
        linear-memory free (vine_new_retain.inc's cnTowerFree). Named outside .text.late.* so that ctr_renderer.o's
-       catch-all above leaves it here. Ahead of credfix's leavekeep, which came later, so cand22's place holds
-       (exittrail, between them in cand22, is empty in release builds). */
+       catch-all above leaves it here. Ahead of leavekeep, so its place holds (exittrail, between them, is empty in
+       release builds). */
     *(.text.climbnoise_late)
-    /* leavekeep (credfix, charter rev 1 item 1; last in release builds, merge order; both games): the lab leaves'
+    /* leavekeep (both games): the lab leaves'
        exit without the heap unmap and the delayed lab crash test (z_leavekeep.c), then their constants. */
     *(.text.leavekeep_late)
     *(.rodata.leavekeep_in_text)
     *z_leavekeep.o(.text .text.* .rodata .rodata.*)
-    /* exittrail (last, merge order; build.sh's exittrail word only, never a release): the exit trail
+    /* exittrail (build.sh's exittrail word only, never a release): the exit trail
        (z_exittrail.c) and its constants. */
     *(.text.exittrail_late)
     *z_exittrail.o(.text .text.* .rodata .rodata.*)
-    /* flowend (after soulshake, merge order; both games): queued sound reads between the pieces of a cache decode
+    /* flowend (after soulshake; both games): queued sound reads between the pieces of a cache decode
        (ctr_audio_system.c's end, the CtrDecoder_read wrap). Named outside .text.late.* so the catch-all leaves it here. */
     *(.text.flowend_late)
     /* flowend: the stream open-ahead's constants (in late text, named outside .rodata.late.*). */
     *(.rodata.flowend_in_text)
-    /* cullcrisp (credfix, charter rev 1; last, merge order: after flowend so its place holds; UNDERTALE, and
+    /* cullcrisp (after flowend so its place holds; UNDERTALE, and
        DELTARUNE New through z_smalltext_dr.c): Crisp text wholly out of view draws nothing (z_smalltext.c's end).
        Named outside .text.* so the smalltext lines above leave it here. */
     *(.text_cullcrisp_late)
     *(.text_cullcrisp_dr_late)
-    /* repack (round 20, last, merge order; DELTARUNE New only): per-room texture repack (ctr_repack.inc). */
+    /* repack (DELTARUNE New only): per-room texture repack (ctr_repack.inc). */
     *(.text.repack_late)
     *(.rodata.repack_in_text)
-    /* offkill (offdraw, last, merge order; UNDERTALE only, empty in DELTARUNE): the early destroy of bullets past
+    /* offkill (UNDERTALE only, empty in DELTARUNE): the early destroy of bullets past
        the view (z_offkill.c), then its constants (in late text: UNDERTALE Old's late constants are short), then that
        file's out-of-line copies of header functions (none expected). Named outside .text.late.* so the catch-all above
        leaves it here. */
     __offkill_text_start = ALIGN(4);
     *(.text.offkill_late)
-    /* offkillfast (pacer 10-31): OffKill_roomChange walks the listed objects' lists, 516 B where it was 520; its
+    /* offkillfast: OffKill_roomChange walks the listed objects' lists, 516 B where it was 520; its
        old 520 B stay its own, so its constants and everything after keep their addresses. DELTARUNE: empty, nothing. */
     . = . > __offkill_text_start ? MAX(., __offkill_text_start + 520) : .;
     *(.rodata.offkill_in_text)
     *z_offkill.o(.text .text.* .rodata .rodata.*)
-    /* freewins (round 2, last, merge order; both games): the draw-pass bounds and fireDrawSubtype's per-instance
+    /* freewins (both games): the draw-pass bounds and fireDrawSubtype's per-instance
        end (runner.c's end). runner.o is out of the catch-all above. */
     *(.text.late.freewins)
     /* freewins (after its runner.c line; both games): the stats block's heap figures (main.c's end). Named outside
        .text.late.* so the catch-all above leaves it here. */
     *(.text.freewins_late)
-    /* freewins (round 3, after its round 2 lines; both games): ds_map_add's borrowed strings (vm_builtins.c's end)
+    /* freewins (after its lines above; both games): ds_map_add's borrowed strings (vm_builtins.c's end)
        and the saved room states on first use (runner.c's end); runner.o and vm_builtins.o are out of the catch-all
        above. Then z_btnprompt.c's slot test for the borrowed strings (UNDERTALE only), named outside .text.late.* so
        the catch-all above leaves it here. */
     *(.text.late.freewins3)
     *(.text.freewins_r3_late)
-    /* stallfix rev 3 (last, merge order; UNDERTALE, and DELTARUNE New only: empty in DELTARUNE Old): the bench's held-frame lines (ctr_benchheld.inc, ctr_audio_system.c's
+    /* stallfix (UNDERTALE, and DELTARUNE New only: empty in DELTARUNE Old): the bench's held-frame lines
        CtrAudioSystem_heldLoadTicks), then their constants. Named outside .text.late.* so the catch-alls leave it here. */
     *(.text.stallfix_late)
     *(.text.stallfix_late.constants)
-    /* utorder (credfix, ruling 2026-10-27; last, merge order; UNDERTALE only, empty elsewhere): the draw order
+    /* utorder (UNDERTALE only, empty elsewhere): the draw order
        key's wraps (z_utorder.c), then the full rebuild by key (runner.c's end; runner.o is out of the catch-all). */
     *(.text.utorder_late)
     *(.text.late.utorder)
-    /* utgapfix (last, merge order; UNDERTALE only): string_char_at's ASCII walk and its binding (z_utflames.c's
+    /* utgapfix (UNDERTALE only): string_char_at's ASCII walk and its binding (z_utflames.c's
        end), then its constant. Named outside .text.* and .rodata.* so z_utflames.o's line above leaves them here. */
     *(.text_utgapfix_late)
     *(.rodata_utgapfix_in_text)
-    /* freewins (round 4, after its round 3 lines; UNDERTALE only): L2, the whole set's make-room in linear memory
+    /* freewins (after its lines above; UNDERTALE only): the whole set's make-room in linear memory
        (z_utstall_l2.c, usWholeEvict), named outside .text.late.* so the catch-all above leaves it here. */
     *(.text.freewins_r4_late)
-    /* textfront (simplefix, last, merge order; UNDERTALE Old only, empty elsewhere): the centred-text scripts' hand
-       fronts with the view cull and their binding (z_textfront.c), then their constants (in late text: UNDERTALE
-       Old's late constants are short), then that file's out-of-line copies of header functions (none expected).
-       Named outside .text.late.* so the catch-all above leaves it here. */
-    *(.text.textfront_late)
-    *(.rodata.textfront_in_text)
-    *z_textfront.o(.text .text.* .rodata .rodata.*)
+    /* Generated Draw loop, scalar helpers, existing room hook, literals. */
+    . = __roomdraw_active ? ALIGN(8) : .;
+    __roomdraw_body_start = .;
+    *(.text.roomdraw_body)
+    *(.text.roomdraw_math)
+    . = __roomdraw_active ? __roomdraw_body_start + 0xae0 : .;
+    *(.text.roomdraw_hook)
+    *(.rodata.roomdraw_literal)
+    . = __roomdraw_active ? __roomdraw_body_start + 0xc6c : .;
     /* writerfront (freebies, after textfront; UNDERTALE Old only, empty elsewhere and in nowriterfront builds): the
        dialogue writer's Draw front, its binding and vm.c's VM_aotSwapFront, then its constants and that file's
        out-of-line copies of header functions. Named outside .text.late.* so the catch-all above leaves it here. */
     *(.text.writerfront_late)
     *(.rodata.writerfront_in_text)
     *z_writerfront.o(.text .text.* .rodata .rodata.*)
-    /* noshots (credfix, ruling 2026-10-28; last, merge order; both games): the BenchScript_takeShot wrap that
+    /* noshots (both games): the BenchScript_takeShot wrap that
        skips scene shot steps in timing rows (z_noshots.c). Named outside .text.late.* so the catch-all leaves it here. */
     *(.text.noshots_late)
     *(.rodata.noshots_in_text)
     *z_noshots.o(.text .text.* .rodata .rodata.*)
-    /* benchfix (last, merge order; both games): a tour room's warm-up starts after a warp frame longer than the
+    /* benchfix (both games): a tour room's warm-up starts after a warp frame longer than the
        warm-up (ctr_benchmark.c's end, the benchfidBeginFrame wrap). Named outside .text.late.* so ctr_benchmark.o's
        line above leaves it here. */
     *(.text.benchfix_late)
-    /* benchfix (after it, merge order; both games): the sweep start's chapter-1 data.win answer (ctr_benchmark.c's
+    /* benchfix (after it; both games): the sweep start's chapter-1 data.win answer (ctr_benchmark.c's
        end, the _stat_r wrap). */
     *(.text.benchfix_stat_late)
-    /* benchfix (after it, merge order; both games): a bench window's own budget of utpolish's "Frame over" lines
+    /* benchfix (after it; both games): a bench window's own budget of utpolish's "Frame over" lines
        (ctr_benchmark.c's end). */
     *(.text.benchfix_lines_late)
-    /* freebies restart preload (last, merge order; UNDERTALE only, empty in DELTARUNE): restarting the room into another
+    /* freebies restart preload (UNDERTALE only, empty in DELTARUNE): restarting the room into another
        planned scene gets the room load (z_freebies.c), then its constants. Named outside .text.late.* so the
        catch-alls above leave them here. */
     *(.text.freebies_late)
     *(.rodata.freebies_in_text)
     *z_freebies.o(.text .text.* .rodata .rodata.*)
-    /* benchfix round 6 (last, merge order; both games): the bench's frame work, stat answer and fence timing moved out
+    /* benchfix (both games): the bench's frame work, stat answer and fence timing moved out
        of the wraps above (which keep their slots), the held lines' window boundary and report (ctr_benchmark.c's
        end). Named outside .text.late.* so ctr_benchmark.o's line above leaves it here. */
     *(.text.benchfix_r6_late)
-    /* sfxcopy (aotprof, last, merge order; both games): buildSfx's word-at-a-time dual-mono check and copy
+    /* sfxcopy (both games): buildSfx's word-at-a-time dual-mono check and copy
        (ctr_sfxcopy.inc, in ctr_audio_system.c). Named outside .text.late.* so the catch-all leaves it here. */
     *(.text.sfxcopy_late)
-    /* freewins (round 4c, after its round 4 line; UNDERTALE Old only): L1, the overflow allocator's linear piece
-       (z_utstall_l2.c), and the heap reliever's wrap that gives it the texture cache; then L1's log line constants. */
+    /* freewins (after its other line; UNDERTALE Old only): the overflow allocator's linear piece
+       (z_utstall_l2.c), and the heap reliever's wrap that gives it the texture cache; then its log line constants. */
     *(.text.freewins_r4b_late)
     *(.rodata.freewins_r4_in_text)
-    /* bboxround (simplefix, last, merge order; both games): Collision_computeBBox's edge rounding (z_bboxround.c:
+    /* bboxround (both games): Collision_computeBBox's edge rounding (z_bboxround.c:
        a VFP truncation front, the double's bits for the rest). Named outside .text.late.* so the catch-all above
        leaves it here. */
     *(.text.bboxround_late)
 
-    /* flowpitch (flowend, last, merge order; both games): every voice and ctr_video.c's wall clock at the game's
+    /* flowpitch (both games): every voice and ctr_video.c's wall clock at the game's
        frame clock (ctr_audio_system.c's end, ctr_music_clock.h) and its log line. */
     *(.text.flowpitch_late)
     *(.rodata.flowpitch_in_text)
     *(.text.late.adpcm .text.late.adpcm.*)
     /* ADPCM's newly linked libctru entry; absent from the frozen UT controls. */
     *(.text.ndspChnSetAdpcmCoefs)
-    /* codeclose F1/F6 (last, merge order; UNDERTALE Old only, empty elsewhere): the plan's code after the tiles through
+    /* codeclose (UNDERTALE Old only, empty elsewhere): the plan's code after the tiles through
        roomload's coalesced, non-aborting reader (z_roomload.c's end, the RoomPlan_roomCode wrap), then its constants.
        Named outside .text.late.* so the catch-all above leaves it here. */
     *(.text.codeclose_late)
@@ -955,42 +967,42 @@ SECTIONS
        its literal table and log text. Named outside .text.late.* so the catch-alls above leave them here. */
     *(.text.pcmwait_late)
     *(.rodata.pcmwait_in_text)
-    /* boardgrid (simplefix, last, merge order; DELTARUNE New only, empty elsewhere): Chapter 3's board grid rebuild
+    /* boardgrid (DELTARUNE New only, empty elsewhere): Chapter 3's board grid rebuild
        (z_boardgrid.c, bound by gmlaot.py's BOARD_NATIVE). Named outside .text.late.* so the catch-all above leaves it
        here. */
     *(.text.boardgrid_late)
-    /* benchfix round 7 (last, merge order; both games): the held lines' window boundary with argbenchr6's M1-M4
-       fixed (ctr_benchmark.c's end; round 6's two functions above keep their slots and call these); DELTARUNE Old,
+    /* benchfix (both games): the held lines' window boundary, corrected
+       (ctr_benchmark.c's end; benchfix's two functions above keep their slots and call these); DELTARUNE Old,
        which has no held lines, has only the tour warm-up's restart (bfTourBefore). Named outside .text.late.* so
        ctr_benchmark.o's line above leaves it here. */
     *(.text.benchfix_r7_late)
-    /* frametrace (benchfix, last, merge order; test builds with build.sh's frametrace word only, both games, so
+    /* frametrace (only in test builds with build.sh's frametrace word, both games, so
        no release build has these sections): the frame trace (z_frametrace.c, the accessors at ctr_benchmark.c's and
        ctr_frame_pacer.c's ends), its constants, then that file's out-of-line copies (none expected). Named outside
        .text.late.* so the catch-all above leaves it here. */
     *(.text.frametrace_late)
     *(.rodata.frametrace_in_text)
     *z_frametrace.o(.text .text.* .rodata .rodata.*)
-    /* utold Continue transition (utold, last, merge order; UNDERTALE only, empty in DELTARUNE): the title
+    /* utold Continue transition (UNDERTALE only, empty in DELTARUNE): the title
        menu's Continue hook (z_utold_contblack.c). Named outside .text.late.* so the catch-alls leave it here. */
     *(.text.utoldcontblack_late)
     *(.rodata.utoldcontblack_late)
-    /* lbind (aotprof, last, merge order; both games): aotBind's name test, offset and blob length first
+    /* lbind (both games): aotBind's name test, offset and blob length first
        (z_lbind.c). Named outside .text.late.* so the catch-all leaves it here. */
     *(.text.lbind_late)
     *z_lbind.o(.text .text.* .rodata .rodata.*)
-    /* nopromo (freebies r12 rev 2, last, merge order; UNDERTALE only, empty in DELTARUNE): once the packed budget is 0
+    /* nopromo (UNDERTALE only, empty in DELTARUNE): once the packed budget is 0
        with nothing packed, Draw asks no promotions (z_freebies.c, the CtrRenderer_endFrame chain's link after
        freebies), then its constants. Named outside .text and .rodata so z_freebies.o's line above leaves them here. */
     *(.late_nopromo)
     *(.late_nopromo_ro)
-    /* knightgpu L-A (last, merge order; DELTARUNE New only, empty elsewhere): the application surface's
+    /* knightgpu (DELTARUNE New only, empty elsewhere): the application surface's
        unused full-resolution memory lent to hot spilled surfaces (ctr_renderer.c's end). Named
        outside .text.late.* so ctr_renderer.o's own late line above leaves it here. */
     *(.text.knightgpu_late)
-    /* utold c112dtm rev 4 (merge order): rooms.dtm at the reader's stop (ctr_textures.c's tail), then its log
+    /* utolddtm: rooms.dtm at the reader's stop (ctr_textures.c's tail), then its log
        line. Named outside .text.late.* so the catch-alls above leave it here.
-       Padded to rev 3's span on UNDERTALE Old so nothing after it moves; empty elsewhere, no pad. The pad is a
+       Padded on UNDERTALE Old so nothing after it moves; empty elsewhere, no pad. The pad is a
        declared gap (__utolddtm_text_gap_*, zero fill, at most the 320 B slot) so check_smoothux_layout names it. */
     __utolddtm_late_start = .;
     *(.text.utolddtm_late)
@@ -998,43 +1010,43 @@ SECTIONS
     __utolddtm_text_gap_start = ABSOLUTE(.);
     . = . > __utolddtm_late_start ? __utolddtm_late_start + 320 : .;
     __utolddtm_text_gap_end = ABSOLUTE(.);
-    /* utext (credfix T1, ruling 2026-10-28; last, merge order; UNDERTALE only, empty elsewhere): steady text
+    /* utext (UNDERTALE only, empty elsewhere): steady text
        glyphs straight into the open batch (ctr_renderer.c's end, utxEmitPageRegion). Named outside .text.late.*. */
     *(.text.utext_late)
-    /* usstop (credfix, UT-002; last, merge order; UNDERTALE only, empty in DELTARUNE): the sound plan worker held idle
+    /* usstop (UNDERTALE only, empty in DELTARUNE): the sound plan worker held idle
        before shutdownAudio's frees (ctr_audio_system.c's end, the CtrReadAhead_shutdown wrap), then the exit trail
        build's provoke test constants. Named outside .text.late.* so the catch-alls leave it here. */
     *(.text.usstop_late)
-    /* usstop rev 5 pad (UNDERTALE only, empty in DELTARUNE): 4 B so rev 5's growth of the section above is 96 B, not
-       92, and every late symbol after it keeps its cand26 cache-line phase; then the svcExitProcess wrap, which comes
+    /* usstop pad (UNDERTALE only, empty in DELTARUNE): 4 B so the growth of the section above is 96 B, not
+       92, and every late symbol after it keeps its cache-line phase; then the svcExitProcess wrap, which comes
        from the same file but has its own section so the pad can sit before it. */
     KEEP(*(.text.usstop_pad))
     *(.text.usstop_exit)
     *(.usstop_keep_text) /* z_leavekeep.c's CtrLeavekeep_ownerKeep: named outside .text.* (its file's catch-all) */
     *(.rodata.usstop_in_text)
-    /* asrtext (last, merge order): exact-string PC-height glyph selection. */
+    /* asrtext: exact-string PC-height glyph selection. */
     *(.text.late.asrtext)
-    /* flowend burst (last, merge order; UNDERTALE only, empty in DELTARUNE): a step's plays past the first four
+    /* flowend burst (UNDERTALE only, empty in DELTARUNE): a step's plays past the first four
        start at the frame's audio update (ctr_audio_system.c's end, the vtable's playSound and update entries).
        Named outside .text.late.* so the catch-alls leave it here. */
     *(.text.flowburst_late)
     *(.rodata.flowburst_in_text)
-    /* creddodge (last, merge order): the glyph view test with integer compares. */
+    /* creddodge: the glyph view test with integer compares. */
     *(.text.creddodge_late)
-    /* cdid (creddodge lever 2, last, merge order; both games): the instance-by-id lookup's entry-index cache
+    /* cdid (both games): the instance-by-id lookup's entry-index cache
        (stb_ds.c's end, cdHmgetKey). Named outside .text.late.* so the catch-all above leaves it here. */
     *(.text.cdid_late)
-    /* cdbox (creddodge lever 3, last, merge order; UNDERTALE only, empty in DELTARUNE): colline_gm14.h's bbox
+    /* cdbox (UNDERTALE only, empty in DELTARUNE): colline_gm14.h's bbox
        reads from one Collision_computeBBox (vm_builtins.c's end, cdBoxSide). vm_builtins.o is out of the catch-all above, and
        layerfix's input check takes only .text.late.* names from it. */
     *(.text.late.cdbox)
     *(.text.late.colexact)
-    /* utbugs4 (last, merge order): virtual window position and final picture translation. */
+    /* utbugs4: virtual window position and final picture translation. */
     *(.text.late.utbugs4) *z_utwindow.o(.text .text.*)
-    /* tbox (creddodge; UNDERTALE only; before relprep): the string box fitted to the alignment
+    /* tbox (UNDERTALE only; before relprep): the string box fitted to the alignment
        (ctr_renderer.c's end, cdReachBoxLen and the cdReachBox thunk). Named outside .text.late.*. */
     *(.text.tbox_late)
-    /* pacebot (pacer, last before relprep, merge order; both games): with the game on the bottom screen, the
+    /* pacebot (both games): with the game on the bottom screen, the
        pacer keeps to the bottom screen's vblanks (ctr_frame_pacer.c's end: the C3D_FrameCounter, gspWaitForEvent,
        gspSetEventCallback, CtrPacer_setGameScreen and CtrPacer_frameEnding wraps). Named outside .text.late.* so the
        catch-alls leave it here. */
@@ -1046,107 +1058,120 @@ SECTIONS
     . += __h1relprep_text_gap_start <= /* H1RELPREP_TEXT_LIMIT */ __h1relprep_text_gap_start
          ? ((/* H1RELPREP_TEXT_PHASE */ 0 - __h1relprep_text_gap_start) & 4095) : 0;
     __h1relprep_text_gap_end = ABSOLUTE(.);
-    /* flowstream (after relprep, merge order: nothing before it moves; UNDERTALE Old only, empty
+    /* flowstream (after relprep, so nothing before it moves; UNDERTALE Old only, empty
        elsewhere): the background refill of plan tiles evicted in play, its reader and page file hooks
        (z_flowstream.c) and its install (ctr_textures.c's end). */
     *(.text.flowstream_late)
     *(.rodata.flowstream_in_text)
-    /* trailfront (asrfight, after flowstream and before fpsbox, merge order; UNDERTALE Old writerfront builds
-       only, empty elsewhere): the SAVE Asriel rainbow trail's Draw front and its binding (z_trailfront.c), then its
-       constants. */
-    *(.text.trailfront_late)
-    *(.rodata.trailfront_in_text)
-    *z_trailfront.o(.text .text.* .rodata .rodata.*)
-    /* fpsbox (last, merge order; tail replacement a39a00d2f, 2026-10-30): the once-per-second display reading and
+    /* Keep the string conversion and binding in their fixed positions. The retired Draw's bytes stay empty
+       until the separate layout reclaim so adjacent hot code keeps its phase. */
+    __strnum_active = ABSOLUTE(DEFINED(CtrRenderer_chainTrailfront));
+    . = __strnum_active ? ALIGN(8) : .;
+    __strnum_start = ABSOLUTE(.);
+    . += __strnum_active ? 0x2e8 : 0;
+    *(.text.strnum_body)
+    . += __strnum_active ? 0x354 : 0;
+    *(.text.strnum_bind)
+    . += __strnum_active ? 0x11b : 0;
+    *(.rodata.strnum_slot)
+    . += __strnum_active ? 0x1f : 0;
+    ASSERT(!__strnum_active || ABSOLUTE(.) == __strnum_start + 0x989, "reserved text slot changed size");
+    /* fpsbox: the once-per-second display reading and
        menu restore, and the tail-only flush wrappers (ctr_optmenu.c's fpsboxMenuFlush / fpsboxFlushConsoles), after
        every other late text input so no existing late address moves. */
     *(.text.late.fpsbox)
     *(.text.fpsbox_late)
-    /* asgborder (asgore30, after fpsbox, merge order; UNDERTALE only, empty elsewhere): the native body of
+    /* asgborder (after fpsbox; UNDERTALE only, empty elsewhere): the native body of
        draw_self_border_true, Asgore's sided fire clipped to the box, with its wrapper (z_asgborder.c, aot_table.c's
        aotu_<k>), then anything else of the file. Named outside .text.late.* so the catch-alls leave it here. */
     *(.text.asgborder_late)
     *z_asgborder.o(.text .text.* .rodata .rodata.*)
-    /* freebytes r5b phase pad (dec-1029-phase-pads, c26rev r5 F1): z_asgborder.o calls aot_late.c's aotStoreSlow, so exitpanic and the code after it keep
-       stage75zd's phase. CMake substitutes ASGBORDER_TEXT_PHASE (stage75zd's address mod 32 here; DELTARUNE: 0 B). */
+    /* freebytes phase pad: z_asgborder.o calls aot_late.c's aotStoreSlow, so this pad keeps exitpanic and the code after
+       it at their phase. CMake substitutes ASGBORDER_TEXT_PHASE (the wanted address mod 32 here; DELTARUNE: 0 B). */
     *(.text.h1hole.asgborder)
     __asgborder_text_gap_start = ABSOLUTE(.);
     . += __asgborder_text_gap_start <= /* ASGBORDER_TEXT_LIMIT */ __asgborder_text_gap_start
          ? ((/* ASGBORDER_TEXT_PHASE */ 0 - __asgborder_text_gap_start) & /* ASGBORDER_TEXT_MASK */ 31) : 0;
     __asgborder_text_gap_end = ABSOLUTE(.);
-    /* exitpanic (after asgborder, merge order; both games): the exit-wide heap keep (z_leavekeep.c's
+    /* exitpanic (after asgborder; both games): the exit-wide heap keep (z_leavekeep.c's
        CtrSvcControlMemory_exitpanic). Named outside .text.* so z_leavekeep.o's catch-all leaves it here. */
     *(.exitpanic_text)
-    /* itemfront phase pad (lead GO 2026-10-30 under dec-1029-phase-pads): UNDERTALE Old's itemfront keeps its
-       console-measured cache-line phase (asrfight frozen/if4: ifDigits at 0x66e398, phase 24), so the smallest pad
+    /* itemfront phase pad: UNDERTALE Old's itemfront keeps its
+       console-measured cache-line phase (ifDigits at 0x66e398, phase 24), so the smallest pad
        (0-31 B, zero-filled) puts it there after exitpanic. CMake substitutes ITEMFRONT_TEXT_PHASE (UNDERTALE Old 24;
        other targets, where itemfront is empty: the pad's own start, a 0 B pad). */
     __itemfront_text_gap_start = ABSOLUTE(.);
     . += ((/* ITEMFRONT_TEXT_PHASE */ 0 - __itemfront_text_gap_start) & 31);
     __itemfront_text_gap_end = ABSOLUTE(.);
-    /* itemfront (asrfight, after exitpanic, merge order; UNDERTALE Old writerfront builds only, empty elsewhere):
-       the item-name scripts' fronts and their binding (z_itemfront.c), its constants, then the file's other code. */
-    *(.text.itemfront_late)
-    *(.rodata.itemfront_in_text)
-    *z_itemfront.o(.text .text.* .rodata .rodata.*)
-    /* evguard phase pad (lead GO 2026-10-30 under dec-1029-phase-pads): UNDERTALE Old's evguard keeps the cache-line
-       phase its console rows and rev 2 identity build had (asgore30 frozen/evg1 and evg2: VM_beginEventRunGuard at
+    /* Preserve the measured room-hook address and the following input. */
+    __roommap_active = ABSOLUTE(DEFINED(CtrRenderer_chainItemfront));
+    __roommap_body_start = .;
+    *(.text.roommap_body)
+    *(.rodata.roommap_log)
+    . = __roommap_active ? __roommap_body_start + 0xa40 : .;
+    *(.text.roommap_hook)
+    *(.rodata.roommap_meta)
+    *z_room_array.o(.text .text.* .rodata .rodata.*)
+    *(.roommap_builtin)
+    . = __roommap_active ? __roommap_body_start + 0xc6c : .;
+    /* evguard phase pad: UNDERTALE Old's evguard keeps the cache-line
+       phase it was measured with on the console (VM_beginEventRunGuard at
        0x66f3b0, phase 16), so the smallest pad (0-31 B, zero-filled) puts it there after itemfront. CMake substitutes
        EVGUARD_TEXT_PHASE (UNDERTALE Old 16; other targets: the pad's own start, a 0 B pad). */
     __evguard_text_gap_start = ABSOLUTE(.);
     . += ((/* EVGUARD_TEXT_PHASE */ 0 - __evguard_text_gap_start) & 31);
     __evguard_text_gap_end = ABSOLUTE(.);
-    /* evguard (asgore30, after itemfront, merge order; UNDERTALE only, empty elsewhere): the runner's event runs
+    /* evguard (after itemfront; UNDERTALE only, empty elsewhere): the runner's event runs
        skipping the events of code that starts with a false test of a global (z_evguard.c), then anything else of
        the file. */
     *(.text.evguard_late)
     *z_evguard.o(.text .text.* .rodata .rodata.*)
-    /* pacerflt phase pad (lead GO 2026-10-30 under dec-1029-phase-pads): UNDERTALE Old's prefilter keeps the
-       cache-line phase of its console rows (pacer's prefstack rows, B: UtFlames_rectPre at 0x66f6e0,
+    /* pacerflt phase pad: UNDERTALE Old's prefilter keeps the
+       cache-line phase it was measured with on the console (UtFlames_rectPre at 0x66f6e0,
        phase 0), so the smallest pad (0-31 B, zero-filled) puts it there after evguard. CMake substitutes
        PACERFLT_TEXT_PHASE (UNDERTALE Old 0; other targets: the pad's own start, a 0 B pad). */
     __pacerflt_text_gap_start = ABSOLUTE(.);
     . += ((/* PACERFLT_TEXT_PHASE */ 0 - __pacerflt_text_gap_start) & 31);
     __pacerflt_text_gap_end = ABSOLUTE(.);
-    /* pacerflt (pacer 2026-10-28; after evguard, merge order): UtFlames_rectPre, the helix rectangle test's
+    /* pacerflt (after evguard): UtFlames_rectPre, the helix rectangle test's
        far-bullet answer (z_utflames.c). Named outside .text.* so neither the catch-all nor the early z_utflames.o
        line takes it. */
     *(.text_pacerflt_late)
-    /* flowhitch phase pad (lead GO 2026-10-31 under dec-1029-phase-pads): UNDERTALE Old's flowhitch keeps the
-       cache-line phase of its rev 3m console rows (measured phase 0x18), so the smallest pad (0-31 B, zero-filled)
+    /* flowhitch phase pad: UNDERTALE Old's flowhitch keeps the
+       cache-line phase measured on the console (0x18), so the smallest pad (0-31 B, zero-filled)
        puts it there after pacerflt. CMake substitutes FLOWHITCH_TEXT_PHASE (UNDERTALE Old 24; other targets: the
        pad's own start, a 0 B pad). */
     __flowhitch_text_gap_start = ABSOLUTE(.);
     . += ((/* FLOWHITCH_TEXT_PHASE */ 0 - __flowhitch_text_gap_start) & 31);
     __flowhitch_text_gap_end = ABSOLUTE(.);
-    /* flowhitch (flowend r22, after pacerflt, merge order; UNDERTALE only, empty in DELTARUNE): a sound
+    /* flowhitch (after pacerflt; UNDERTALE only, empty in DELTARUNE): a sound
        the linear guard shed plays as a stream until the next room change, and its replays start from a spare
        decoder (ctr_audio_system.c's chain links). Last, so every earlier late function keeps its address. */
     *(.text.flowhitch_late)
-    /* flowhitch rev 4 (flowend r25, after rev 3's, UNDERTALE only): the musical's first and repeated songs. */
+    /* flowhitch (after the part above, UNDERTALE only): the musical's first and repeated songs. */
     *(.text.flowhitch4_late)
     /* loadaudio: appended after rev 3m flowhitch; freeze excess load time. */
     *(.text.late.loadaudio)
-    /* exitpanic rosacore (last, after loadaudio, merge order; both games): the Rosalina watcher's thread create,
+    /* exitpanic rosacore (after loadaudio; both games): the Rosalina watcher's thread create,
        without the core-1 try the kernel refuses before the app's CPU time limit is set (z_leavekeep.c's
        CtrRosalina_threadCreate). */
     *(.exitpanic_rosa_text)
-    /* postkick phase pad (lead 2026-10-31 under dec-1029-phase-pads; postkick runs every frame): UNDERTALE Old's
-       postkick keeps the cache-line phase of its console rows (pacer's postkick rows, B:
-       __wrap_Utsw_handleRoomChange at 0x6703e8, phase 8), so the smallest pad (0-31 B, zero-filled) puts it there
+    /* postkick phase pad (postkick runs every frame): UNDERTALE Old's
+       postkick keeps the cache-line phase measured on the console
+       (__wrap_Utsw_handleRoomChange at phase 8), so the smallest pad (0-31 B, zero-filled) puts it there
        after rosacore. CMake substitutes POSTKICK_TEXT_PHASE (UNDERTALE Old 8; other targets: the pad's own start,
        a 0 B pad). */
     __postkick_text_gap_start = ABSOLUTE(.);
     . += ((/* POSTKICK_TEXT_PHASE */ 0 - __postkick_text_gap_start) & 31);
     __postkick_text_gap_end = ABSOLUTE(.);
-    /* postkick (pacer, after rosacore and before labcut, merge order; UNDERTALE only, empty elsewhere):
+    /* postkick (after rosacore and before labcut; UNDERTALE only, empty elsewhere):
        main.c's end-of-frame instance pass held until the GPU has the frame (z_postkick.c), then anything else
        of the file. */
     *(.text.postkick_late)
     *z_postkick.o(.text .text.* .rodata .rodata.*)
     /* labcut: append LAST, after all selected player-facing units. */
     *(.text.late.labcut)
-    /* utrect (uthunt, after labcut, merge order; UNDERTALE only, empty elsewhere): the filled-rectangle script's
+    /* utrect (after labcut; UNDERTALE only, empty elsewhere): the filled-rectangle script's
        builtin and Utgap_registerAll's wrap that registers it (z_utrect.c), then its constants and anything else of the
        file. Named outside .text.late.* so the catch-all above leaves it here. */
     *(.text.utrect_late)
@@ -1156,86 +1181,86 @@ SECTIONS
        the loading screen still gives at least 4096 B (its end pad, above, moves the code after it by -4096 B).
        Late code added after this line moves nothing hot. Empty elsewhere. */
     *(.text.h1hole.end)
-    /* uttc (uthunt T1, after freebytes H1's end pieces, merge order; UNDERTALE only, empty elsewhere): the tile pre-filter at
+    /* uttc (after freebytes' end pieces; UNDERTALE only, empty elsewhere): the tile pre-filter at
        runner.c's end (uttcDrawTileRun, uttcBuild) and its constants (runner.o is excluded
        from the catch-all above). Last, so no earlier late function moves. */
     *(.text.late.uttc)
     *(.rodata.uttc_in_text)
-    /* knightgpu d2 (last, merge order; DELTARUNE New only, empty elsewhere): tiled draws' tile quads out of view
+    /* knightgpu (DELTARUNE New only, empty elsewhere): tiled draws' tile quads out of view
        culled and held additive passes made a texture tile at a time (ctr_renderer.c's end). Named outside .text.late.*
        so ctr_renderer.o's own late line above leaves it here. */
     *(.text.knightgpu_tiled_late)
-    /* knightgpu O9 (after d2, merge order; DELTARUNE New only, empty elsewhere): blend and fog calls held while a batch
+    /* knightgpu (after the tiled draws; DELTARUNE New only, empty elsewhere): blend and fog calls held while a batch
        is open, their check stubs and the stubs' table (ctr_renderer.c's end). */
     *(.text.knightgpu_lazy_late)
     *(.rodata.knightgpu_lazy_in_text)
-    /* depthmove (last, merge order; DELTARUNE only, empty in UNDERTALE): automatic depth layers' element lists as
+    /* depthmove (DELTARUNE only, empty in UNDERTALE): automatic depth layers' element lists as
        deques: runner.o's Depthmove_free (z_depthmove.h; runner.o is out of the catch-all, and layerfix's input check
        needs its late name), then z_depthmove.c, its constants and out-of-line copies. z_depthmove.c's code is named
-       outside .text.late.* so the catch-all leaves it here. Its message string, then dmRegrowTail (added after the
-       first queued rows, so placed after them to keep their addresses). */
+       outside .text.late.* so the catch-all leaves it here. Its message string, then dmRegrowTail (placed after
+       the first rows to keep their addresses). */
     *(.text.late.depthmove)
     *(.text.depthmove_late)
     *(.rodata.depthmove_late)
     *(.text.depthmove_late_tail)
     *z_depthmove.o(.text .text.* .rodata .rodata.*)
-    /* knightgpu T1 (after depthmove, merge order; DELTARUNE New only, empty elsewhere): O9's eager blend and fog
+    /* knightgpu (DELTARUNE New only, empty elsewhere): the eager blend and fog
        setters with citro3d's state written straight into the command buffer, and their table (ctr_renderer.c's end).
-       Inside .late.text, never an output section of its own (docs/3ds-hardware.md, 75zg). */
+       Inside .late.text, never an output section of its own (docs/3ds-hardware.md). */
     *(.text.knightgpu_texenv_late)
     *(.rodata.knightgpu_texenv_in_text)
-    /* knsurf (last, merge order; DELTARUNE New only, empty elsewhere): strips appended to their live surface batch
+    /* knsurf (last; DELTARUNE New only, empty elsewhere): strips appended to their live surface batch
        (ctr_renderer_knsurf.inc). Inside .late.text, never in an output section of its own: a separate output section
        after .late.text left the 3dsx with an absolute relocation on an instruction word, and the loader refused the
-       ROM (docs/3ds-hardware.md, 75zg). Only ld's ARM-to-Thumb veneer (____wrap_Crispart_drawTexture_from_arm, one
-       caller, caDraw), which ld puts after the last code input, moves (lead 10-31 18:5x). fpsbox's
+       ROM (docs/3ds-hardware.md). Only ld's ARM-to-Thumb veneer (____wrap_Crispart_drawTexture_from_arm, one
+       caller, caDraw), which ld puts after the last code input, moves. fpsbox's
        .text.fpsbox75zm_veneer later retains that entry explicitly, as caDraw is reached during real drawing. */
     *(.text.knsurf_late)
-    /* exitpanic argbind (last, after knsurf, merge order; DELTARUNE only, empty in UNDERTALE): argui's per-load
+    /* exitpanic argbind (after knsurf; DELTARUNE only, empty in UNDERTALE): argui's per-load
        pointers emptied at a chapter's unload and set at its texture set-up and session start (z_argbind.c). Code
        only: ld puts its ARM-to-Thumb veneer after the block's last code, and the word 8 B after that veneer must stay
        reserve padding (3dsxtool writes a relocation there), so its names go to late rodata (.rodata.argbind_late). */
     *(.text.argbind_late)
-    /* creddodge pop (creddodge 10-31; last, merge order; UNDERTALE only, empty elsewhere): aotSitePop's builtin
+    /* creddodge pop (last; UNDERTALE only, empty elsewhere): aotSitePop's builtin
        write through an instance id (vm.c's end, cdPop). Named outside .text.late.* so the catch-all above leaves it
        here; last, so no other late function moves. */
     *(.text.cdstep_late)
-    /* knightgpu A (last, merge order; DELTARUNE New only, empty elsewhere): bank A compaction, its moves and the
+    /* knightgpu A (DELTARUNE New only, empty elsewhere): bank A compaction, its moves and the
        promotion after (ctr_renderer.c's end, ctr_memory.c's end). Last in .late.text, after argbind and cdPop, so
        no earlier late function moves; only ld's ARM-to-Thumb veneer, which follows the last code input, moves. */
     *(.text.knightgpu_compact_late)
-    /* dprank (uthunt; last, merge order; both games): drawPassFind, the draw pass's one responder read at its
+    /* dprank (last; both games): drawPassFind, the draw pass's one responder read at its
        recorded draw rank before the scan (runner.c's drawPassFirst calls it, padded to its old size). runner.o is
-       out of the catch-all above. Last in .late.text, after knightgpu A, so no earlier late function moves; only
+       out of the catch-all above. Last in .late.text, after knightgpu, so no earlier late function moves; only
        ld's ARM-to-Thumb veneer, which follows the last code input, moves. */
     *(.text.late.dprank)
-    /* creddodge presize (creddodge 10-31; last, after knightgpu A and dprank, merge order; UNDERTALE only, empty elsewhere):
+    /* creddodge presize (last, after knightgpu and dprank; UNDERTALE only, empty elsewhere):
        a new instance's selfVars capacity (colline_gm14.c's end). Named outside .text.* so colline_gm14.o's line above
        leaves it here. */
     *(.cdcap_late)
-    /* benchcut (flowend r30, last, after creddodge presize, merge order; both games; bench only): the sweep's alive test by its cached
+    /* benchcut (last, after creddodge presize; both games; bench only): the sweep's alive test by its cached
        object index, its attack label described only when a read changes (ctr_benchmark.c's end), and a kept set
        whose source has no instance failing without its error text (bench_script.c's end). Named outside
        .text.late.* so no catch-all above takes it; last, so no earlier late function moves. */
     *(.text.benchcut_late)
-    /* creddodge D2' (creddodge 11-01; last, after presize and benchcut, merge order; UNDERTALE only, empty elsewhere): Smart's
+    /* creddodge (placed last; UNDERTALE only, empty elsewhere): Smart's
        premultiplied text colour, out of utxEmitPageRegion so that its slot keeps 2504 B (ctr_renderer.c's end). */
     *(.text.cdtail_late)
-    /* codeclose textcase (lever 1, last, after creddodge D2', merge order; UNDERTALE Old only, empty elsewhere): the dialogue script's
+    /* codeclose textcase (after creddodge D2'; UNDERTALE Old only, empty elsewhere): the dialogue script's
        case-table front, its table read and its prefetchRoom link (z_textcase.c), then its constants (in late text:
        UNDERTALE Old's late constants are short). Named outside .text.late.* so the catch-all above leaves it here;
        last, so no earlier late function moves. */
     *(.text.codeclose_case_late)
     *(.rodata.codeclose_case_in_text)
     *z_textcase.o(.text .text.* .rodata .rodata.*)
-    /* codeclose writerfirst (lever 2, last, merge order; UNDERTALE Old writerfront builds only, empty elsewhere): the
+    /* codeclose writerfirst (UNDERTALE Old writerfront builds only, empty elsewhere): the
        wrapper that gives a writer's first Draw writerfront's front, its prefetchRoom link (z_writerfirst.c) and vm.c's
        VM_aotBoundFn, then its constants and that file's out-of-line copies of header functions. Named outside
        .text.late.* so the catch-all above leaves it here; last, so no earlier late function moves. */
     *(.text.codeclose_wf_late)
     *(.rodata.codeclose_wf_in_text)
     *z_writerfirst.o(.text .text.* .rodata .rodata.*)
-    /* sndcut (flowend r31; last, after codeclose writerfirst, merge order; UNDERTALE only, empty elsewhere): stopSound's late copy, a free
+    /* sndcut (placed last; UNDERTALE only, empty elsewhere): stopSound's late copy, a free
        voice skipped without voiceLive's call (ctr_audio_system.c's end). Named outside .text.late.* so no catch-all
        above takes it; last, so no earlier late function moves. */
     *(.text.sndcut_late)
@@ -1243,35 +1268,35 @@ SECTIONS
     /* drpix (last, Old DELTARUNE): resolve native colour geometry and guard compact surface sampling.
        Named outside .text.late.* so ctr_renderer.o's earlier catch-all leaves it here, inside .late.text. */
     *(.text.drpix_late)
-    /* inflight (flowend r35; last, after sndcut and drpix, merge order; UNDERTALE only, empty elsewhere): a
+    /* inflight (last, after sndcut and drpix; UNDERTALE only, empty elsewhere): a
        burst play missing a sound whose read is on its way leaves the deferred voices deferred (ctr_audio_system.c's
        end). */
     *(.text.inflight_late)
-    /* omegaflowey L2 (last, after inflight, merge order; UNDERTALE Old only, empty elsewhere): the sound plan's stream
+    /* omegaflowey L2 (after inflight; UNDERTALE Old only, empty elsewhere): the sound plan's stream
        scene, its sounds marked to stream for the room (z_utsfx.c's usPreloadOld, ctr_audio_system.c's end), then its
        log line. Named outside .text.late.* so no catch-all above takes it; last, so no earlier late function moves. */
     *(.text.omegaflowey_late)
     *(.rodata.omegaflowey_in_text)
-    /* utburst (flowend r37; last, after drpix, inflight and omegaflowey, merge order; UNDERTALE only, empty elsewhere):
+    /* utburst (last, after drpix, inflight and omegaflowey; UNDERTALE only, empty elsewhere):
        Omega Flowey's vine Create without its sound scripts' frames and the burst's held sound calls (z_utburst.c,
        bound by gmlaot.py's UTF_NATIVE through aot_table.c's wrappers), ctr_audio_system.c's CtrAudio_burstDeferAll,
        then z_utburst.o's constants and anything else of the file. Named outside .text.late.* so no catch-all above
        takes it; last, so no earlier late function moves. */
     *(.text.utburst_late)
     *z_utburst.o(.text .text.* .rodata .rodata.*)
-    /* flowerhw D'+E (last, after utburst, merge order; DELTARUNE New only, empty elsewhere in release):
+    /* flowerhw D'+E (after utburst; DELTARUNE New only, empty elsewhere in release):
        tower cuts 6, 7 and 7d (vine_new_retain.inc). Last in .late.text, so no earlier late function moves; only
        ld's ARM-to-Thumb veneer, which follows the last code input, moves. Code only: ld puts the veneer after the
        last code input, and a constant after it would sit on the 3dsxtool veneer + 8 relocation (argbind, above),
        so the strings go to late rodata (.rodata.flowerhw_late). */
     *(.text.flowerhw_late)
     *(.text_flowerhw_tail)
-    /* knightgpu SY (after flowerhw D'+E, before flowerhw tshare: drpix, FC, then the tower fix, 11-01; DELTARUNE
+    /* knightgpu (between the flowerhw parts, before flowerhw's tshare; DELTARUNE
        New only, empty elsewhere): tiles' copies in VRAM given up only when that makes room (ctr_renderer.c's end).
        Named outside .text.late.* so ctr_renderer.o's own late line above leaves it here. */
     *(.text.knightgpu_sy_late)
-    /* FC rev 2 grows SY (kgYieldMirrors gives FC's copies up first): the smallest pad (0-31 B) that puts FC's code
-       on stage dr75's cache-line phase (dec-1029-phase-pads, c26rev r103 F2). CMake substitutes KGSY_TEXT_PHASE. */
+    /* FC makes SY larger (kgYieldMirrors gives FC's copies up first): the smallest pad (0-31 B) that puts FC's code
+       on the cache-line phase it had before. CMake substitutes KGSY_TEXT_PHASE. */
     __kgsy_text_gap_start = ABSOLUTE(.);
     . += ((/* KGSY_TEXT_PHASE */ 0 - __kgsy_text_gap_start) & 31);
     __kgsy_text_gap_end = ABSOLUTE(.);
@@ -1281,46 +1306,46 @@ SECTIONS
     /* FC rev 2's own code (.text.knightgpu_fc_late_fc2), after kgfcBeginFrame, and its vramMemAlign links, a section
        each (dropped where nothing calls vramMemAlign). */
     *(.text.knightgpu_fc_late_*)
-    /* Then the smallest pad (0-31 B) that puts flowerhw tshare's code and ld's veneer after it on stage dr75's
-       cache-line phase (c26rev r103 F2). CMake substitutes KGFC_TEXT_PHASE. */
+    /* Then the smallest pad (0-31 B) that puts flowerhw tshare's code and ld's veneer after it on the
+       cache-line phase they had before. CMake substitutes KGFC_TEXT_PHASE. */
     __kgfc_text_gap_start = ABSOLUTE(.);
     . += ((/* KGFC_TEXT_PHASE */ 0 - __kgfc_text_gap_start) & 31);
     __kgfc_text_gap_end = ABSOLUTE(.);
-    /* flowerhw tshare (last, after knightgpu FC, merge order; DELTARUNE New only, empty elsewhere): cut 3's shared
+    /* flowerhw tshare (after knightgpu FC; DELTARUNE New only, empty elsewhere): cut 3's shared
        depth texture waits for VRAM at step 0 instead of backing off (vine_new_retain.inc's end; vrTowerDraw's call target
        only). Named outside .text.late.* so ctr_renderer.o's catch-all above leaves it here; last, so no earlier late
        function moves; only ld's ARM-to-Thumb veneer, which follows the last code input, moves. */
     *(.text.tshare_late)
-    /* restartexact (last, after flowerhw tshare, merge order; both games): game_restart as the PC runner does it (runner.c's end; runner.o
+    /* restartexact (after flowerhw tshare; both games): game_restart as the PC runner does it (runner.c's end; runner.o
        is out of the catch-alls above). */
     *(.text.late.restartexact)
-    /* racefix (last, after restartexact, merge order): the save writer's retry and the end of "Saving failed" once every
+    /* racefix (after restartexact): the save writer's retry and the end of "Saving failed" once every
        lost save file is saved again (ctr_file_system.c's end). */
     *(.text.racefix_late)
-    /* audofix (c26rev r90 + reviews B and C; last, after racefix, merge order; both games): the options menu's hold
-       unpauses its own sound (M1), time away (HOME, sleep, Rosalina) in a load window isn't load time (H1,
-       UNDERTALE, ctr_loadaudio_mix.inc's end), soundLength keeps a small WAV's blob while a stream reads it (F1), a
-       pending seek clears its stream's channel only while the stream still owns it (F2), and a played-out stream's
-       context is freed before a live stream is stopped for one (S2) (ctr_audio_system.c's end). Named outside
+    /* audofix (both games): the options menu's hold
+       unpauses its own sound, time away (HOME, sleep, Rosalina) in a load window isn't load time
+       (UNDERTALE, ctr_loadaudio_mix.inc's end), soundLength keeps a small WAV's blob while a stream reads it, a
+       pending seek clears its stream's channel only while the stream still owns it, and a played-out stream's
+       context is freed before a live stream is stopped for one (ctr_audio_system.c's end). Named outside
        .text.late.* so no catch-all above takes it; last, so no earlier late function moves. */
     /* audpar: split only the existing tail helpers to retain their original order and bytes. */
     *(.text.audofix_late .text.audofix_late_dsp .text.audofix_late_boundary)
-    /* hitbox (hitbox 11-01; last, after audofix, merge order; both games, UNDERTALE's path only does work): a
+    /* hitbox (last, after audofix; both games, UNDERTALE's path only does work): a
        non-precise sprite's stored collision mask kept at load (DataWin_sep0Masks) and GMS 1.4's sprite_collision_mask
        (collision_gm14.c's end), then its builtin name. Named outside .text.* so collision_gm14.o's line above leaves
        it here; last, so no earlier late function moves. */
     *(.hitbox_late)
     *(.rodata.hitbox_in_text)
-    /* utring (flowend r39; last, after hitbox, merge order; UNDERTALE Old only, empty elsewhere): Omega Flowey's ring boss's
+    /* utring (last, after hitbox; UNDERTALE Old only, empty elsewhere): Omega Flowey's ring boss's
        Create (z_utring.c, bound by gmlaot.py's UTF_NATIVE through aot_table.c's wrapper, which is here too), the
        wrapper's operand table, then z_utring.o's constants and anything else of the file. Last, so no earlier late function moves. */
     *(.text.utring_late)
     *(.text.utring_ops)
     *(.utring_sw)
     *z_utring.o(.text .text.* .rodata .rodata.*)
-    /* btlentry (last, after utring, merge order; UNDERTALE Old only, empty elsewhere): a battle group's planned tiles
+    /* btlentry (last, after utring; UNDERTALE Old only, empty elsewhere): a battle group's planned tiles
        read on the reader during the encounter animation (z_btlentry.c). Named outside .text.late.* so no catch-all
-       above takes it. A fixed 7,428 B slot (lead, 11-02, 75zo: r3 is 4,040 B here and r4 rev 2 + r5 add about 3 KB),
+       above takes it. A fixed 7,428 B slot (4,040 B used here, with room for about 3 KB more),
        so its in-place growth no longer moves the late code after it; on UNDERTALE Old only, empty elsewhere, no
        pad. The pad is a declared gap (__btlentry_text_gap_*, zero fill) so check_smoothux_layout names it
        (SLOT_PADS); outgrowing the slot fails the link (the location counter cannot move backwards). */
@@ -1330,289 +1355,291 @@ SECTIONS
     __btlentry_text_gap_start = ABSOLUTE(.);
     . = . > __btlentry_late_start ? __btlentry_late_start + 7428 : .;
     __btlentry_text_gap_end = ABSOLUTE(.);
-    /* titandiag (last, merge order; build.sh's titandiag word only, never a release): the Titan CPU recorder
+    /* titandiag (build.sh's titandiag word only, never a release): the Titan CPU recorder
        (z_titandiag.c) and its constants. */
     *(.text.titandiag_late)
     *(.rodata.titandiag_in_text)
     *z_titandiag.o(.text .text.* .rodata .rodata.*)
-    /* titancpu L1 (last, merge order; DELTARUNE New only, empty elsewhere): lazy surface hand-off splits
+    /* titancpu L1 (DELTARUNE New only, empty elsewhere): lazy surface hand-off splits
        (vine_titancpu.inc, through vine_old_parent.py's routing). Named outside .text.late.* so that ctr_renderer.o's
        catch-all above leaves it here. */
     *(.text.titancpu_late)
-    /* titancpu L4 (last, merge order; DELTARUNE New only, empty elsewhere): path_add_point growth
+    /* titancpu L4 (DELTARUNE New only, empty elsewhere): path_add_point growth
        (VMBuiltins_titanPathAddPoint, vm_builtins.c's end; vm_builtins.o is out of the catch-all above). */
     *(.text.late.titancpu)
-    /* titancpu lever 1 (last, merge order; DELTARUNE New only, empty elsewhere): typed regions' draw_surface_part
+    /* titancpu (last; DELTARUNE New only, empty elsewhere): typed regions' draw_surface_part
        draws (vine_titancpu.inc's Titan_stripDraw, ctr_natsurf6.c's Titan_ns6PassesDraw), after every other late
-       function so that none of them moves. KEEP: in knightgpu dspe session builds only Titan_stripDrawDspe (at the
+       function so that none of them moves. KEEP: in knightgpu dspe builds only Titan_stripDrawDspe (at the
        dspe tail) calls it, outside the Knight and Titan rooms (its room gate), and before that gate nothing did: kept,
-       every later late function stays where 75zq has it, whatever calls it (lead ruling, 11-03). */
+       every later late function stays at its address, whatever calls it. */
     KEEP(*(.text.titancpu_tail))
-    /* redpix (last, merge order): UT cold tile conversion only; original converter keeps its slot. */
+    /* redpix: UT cold tile conversion only; original converter keeps its slot. */
     *z_redpix.o(.text.late.redpix)
-    /* pacerflush (pacer gbot; last, after redpix, merge order; both games): main's consoles write-back, the top
+    /* pacerflush (last, after redpix; both games): main's consoles write-back, the top
        screen's at the frame's end with the game below (z_pacerflush.c). Named outside .text.late.* so no
        catch-all above takes it; last, so no earlier late function moves. */
     *(.text.pacerflush_late)
-    /* fpsbox75zm (after pacerflush, merge order; fpsrev: its block grows in place, so anything late after it (audofix_feed)
+    /* fpsbox (after pacerflush; its block grows in place, so anything late after it (audofix_feed)
        needs its exact layout re-run whenever fpsbox changes):
        final-pixel counter composition, after every existing input. */
     *(.text.fpsbox75zm_veneer)
     *(.text.fpsbox75zm_late)
-    *(.rodata.fpsbox75zm_late)
-    /* audofix drone (playtest 11-01, UNDERTALE): a looping stream of a sound whole in the SFX cache reads the cached copy
-       (ctr_audio_system.c's end); its own name, after audofix's, so none of those moves (75zo: last, after fpsbox). The load play-through (11-02,
+    /* KEEP (gspswap): UNDERTALE no longer reads fps75Morton, so --gc-sections dropped its 8 B and moved
+       audofix_feed and every later late input by -8 B. Kept for layout stability. */
+    KEEP(*(.rodata.fpsbox75zm_late))
+    /* audofix drone (UNDERTALE): a looping stream of a sound whole in the SFX cache reads the cached copy
+       (ctr_audio_system.c's end); its own name, after audofix's, so none of those moves. The load play-through (in
        ctr_loadaudio_mix.inc's end) is in the same section. Then its log line. */
     *(.text.audofix_feed)
     *(.rodata.audofix_in_text)
-    /* dlghold (last, after audofix_feed, merge order; both games): a menu handoff ends the dialogue hold
+    /* dlghold (after audofix_feed; both games): a menu handoff ends the dialogue hold
        (z_dlghold.c). On DELTARUNE New, Crisp art's ARM entry stays fpsbox's retained one
        (.text.fpsbox75zm_veneer, above; z_crispart.c names it): dlghold adds no entry of its own. */
     *(.text.late.dlghold)
-    /* flowerhw L2 (last, after dlghold, merge order (75zo; after flowerhw tshare on dr75); DELTARUNE New only, empty elsewhere): the phase plan's
+    /* flowerhw L2 (last, after dlghold; DELTARUNE New only, empty elsewhere): the phase plan's
        eviction, which drops the wanted marks of the tiles it took (z_phaseplan.c's ppEvict). Named outside .text.*
-       so z_phaseplan.o's catch-all above leaves it here; last, so no earlier late function moves. In 75zo Crisp art's
+       so z_phaseplan.o's catch-all above leaves it here; last, so no earlier late function moves. Crisp art's
        ARM entry is fpsbox's retained one (above), not an ld veneer after the last input, so nothing else moves. */
     *(.text_flowerhw_l2)
-    /* omegaflowey bubbleread (last, after flowerhw L2, merge order; UNDERTALE only, empty elsewhere): the font-verdict
+    /* omegaflowey bubbleread (after flowerhw L2; UNDERTALE only, empty elsewhere): the font-verdict
        chain's link that reads bubbleclip's bubble table in the room change (z_smalltext.c's end). Named outside .text.*
        so z_smalltext.o's line above leaves it here; last, so no earlier late function moves. */
     *(.omegaflowey_bubbleread)
-    /* omegaflowey ofloader (last, after bubbleread, merge order; UNDERTALE only, empty elsewhere): the audio loader's
+    /* omegaflowey ofloader (after bubbleread; UNDERTALE only, empty elsewhere): the audio loader's
        kept-open files (z_ofloader.c), then its log lines. Named outside .text.* and .rodata.*: no catch-all takes them. */
     *(.omegaflowey_ofloader)
     *(.omegaflowey_ofloader_ro)
-    /* ctrlui (last, after omegaflowey ofloader, merge order; both games): the options menu's Controls page
+    /* ctrlui (after omegaflowey ofloader; both games): the options menu's Controls page
        (ctr_ctrlui.c), then its constants. Named outside .text.late.* so no catch-all above takes them; last, so no
        earlier late code moves. */
     *(.text.ctrlui_late)
     *(.rodata.ctrlui_in_text)
     /* ctrlui open (last, after the Controls page's constants; both games): CtrCtrlui_openPage, the screens' open's end
-       (ctr_ctrlui.c). Its own section, so the page's code and constants above keep their 75zp addresses (R119). */
+       (ctr_ctrlui.c). Its own section, so the page's code and constants above keep their addresses. */
     *(.text.ctrlui_open)
-    /* GPU kick (pacer, from cheaplevers; rev3 gate; last, after ctrlui open (75zq), merge order; DELTARUNE New only, empty
+    /* GPU kick (last, after ctrlui open; DELTARUNE New only, empty
        elsewhere): every earlier late function keeps its address. */
     *(.text.cheaplevers_kick_late)
-    /* omegaflowey ifg (last, after the GPU kick (75zq), merge order; UNDERTALE only, empty elsewhere): the early destroy of
+    /* omegaflowey (last, after the GPU kick; UNDERTALE only, empty elsewhere): the early destroy of
        bullets inactive for good (z_offkill.c's OffKill_doomed), then its constants. Named outside .text.* and
        .rodata.* so z_offkill.o's line above leaves them here; last, so no earlier late code moves. */
     *(.omegaflowey_ifg)
     *(.omegaflowey_ifg_ro)
-    /* omegaflowey W1 (after omegaflowey ifg (75zq), merge order, before the repack test sections; UNDERTALE Old only, empty elsewhere): the preload link that asks
+    /* omegaflowey (UNDERTALE Old only, empty elsewhere; placed before the repack test sections): the preload link that asks
        for a planned compressed sound effect's decode at the room change (ctr_audio_system.c's end, flamePreload). Named
        outside .text.* so no catch-all above takes it; appended, so no earlier late code moves. */
     *(.omegaflowey_flame)
-    /* flowerhw sun (after omegaflowey W1 (75zq), merge order, before the repack test sections; DELTARUNE New only, empty elsewhere): the phase plan's detection
+    /* flowerhw sun (before the repack test sections; DELTARUNE New only, empty elsewhere): the phase plan's detection
        of its next phase and its readied set (z_phaseplan.c's ppNextDrawn, ppNoteReadied). A section of its own so that
-       L2's ppEvict keeps its address; appended, so no earlier late code moves. Crisp art's ARM entry is fpsbox's retained
-       one (above), not an ld veneer after the last input, so nothing else moves either (check_layout vs 75zq6: 0). */
+       ppEvict keeps its address; appended, so no earlier late code moves. Crisp art's ARM entry is fpsbox's retained
+       one (above), not an ld veneer after the last input, so nothing else moves either. */
     *(.text_flowerhw_sun)
-    /* gsfix (after flowerhw sun (75zq), merge order, before the repack test sections; both games, UNDERTALE's a stub):
+    /* gsfix (after flowerhw sun, before the repack test sections; both games, UNDERTALE's a stub):
        the game's screen target makes VRAM room instead of aborting (ctr_renderer.c's end, and main.c's
        CtrScreens_menuOnShown), then its constants. Named outside .text.late.* so no catch-all above takes them;
        appended, so no earlier late code moves. */
     *(.text.gsfix_late)
     *(.rodata.gsfix_in_text)
-    /* sharebuf (titancpu, after gsfix (75zq unit 16), merge order, before the repack test sections; DELTARUNE New
+    /* sharebuf (after gsfix, before the repack test sections; DELTARUNE New
        only, empty elsewhere): surfaces that share one buffer (ctr_renderer_sharebuf.inc). Named outside .text.late.*
        (ctr_renderer.o's catch-all); appended, so no earlier late code moves. */
     *(.text.sharebuf_late)
-    /* savefail (after gsfix and sharebuf (75zq unit 17), merge order, both games): ctr_optmenu.c's
-       CtrOptmenu_saveWarn, main.c's SAVE FAILED line kept off an open options menu (chg-savefail-optpage).
+    /* savefail (after gsfix and sharebuf, both games): ctr_optmenu.c's
+       CtrOptmenu_saveWarn, main.c's SAVE FAILED line kept off an open options menu.
        Appended, so no earlier late code moves. */
     *(.text.savewarn_late)
-    /* flowerhw cold (after savefail (75zq unit 19), merge order, before the repack test sections; DELTARUNE New only): the
+    /* flowerhw cold (after savefail, before the repack test sections; DELTARUNE New only): the
        first room after a save or chapter load finishes its seed (z_drresid.c's CtrRoomload_prefetchRoom wrap), then its
        constants. Named outside .text.* and .rodata.* so z_drresid.o's line above leaves them here; appended, so no
        earlier late code moves. */
     *(.text_flowerhw_cold)
     *(.flowerhw_cold_ro)
-    /* drhitbox (after flowerhw cold (75zq unit 20), merge order, before the repack test sections; DELTARUNE only):
+    /* drhitbox (after flowerhw cold, before the repack test sections; DELTARUNE only):
        the retained-bbox branch and the collision corrections. Own names bypass earlier catch-alls. */
     *(.text.late.drhitbox_bridge)
     *z_drhitbox.o(.text .text.*)
-    /* sharebuf G2 (titancpu, after drhitbox (75zq unit 21), merge order, before the repack test sections; DELTARUNE
+    /* sharebuf G2 (after drhitbox, before the repack test sections; DELTARUNE
        New only, empty elsewhere and in build.sh sharebuf=g1): the dirty-band clears (ctr_renderer_sharebuf_g2.inc).
        Appended, so G1 and everything before keep their addresses (check_sharebuf_layout.py --g2). */
     *(.text.sharebuf_g2_late)
-    /* flowerhw stfix (after sharebuf G2 (75zq unit 23), merge order, before the repack test sections; DELTARUNE New only,
+    /* flowerhw stfix (after sharebuf, before the repack test sections; DELTARUNE New only,
        empty elsewhere): smalltext's room-change wrapper, which puts its outer table on a renderer once
        (z_smalltext_dr.c). Named outside .text.* so z_smalltext_dr.o's line above leaves it here; appended, so no
        earlier late code moves. */
     *(.text_flowerhw_stfix)
-    /* knightgpu dspe (after flowerhw stfix (75zq21), merge order, before the repack test sections; DELTARUNE New only,
+    /* knightgpu dspe (after flowerhw stfix, before the repack test sections; DELTARUNE New only,
        empty elsewhere and in knightgpu-dspe=off builds): typed regions' draw_surface_part_ext calls
        (Knight_scalarSurfacePartExt and its bound test, vm_builtins.c's end; vm_builtins.o is out of the catch-all
        above), then their draw session (vine_titancpu.inc's Knight_stripDrawExt, named outside .text.* so
        ctr_renderer.o's catch-all leaves it here). Appended, so no earlier late code moves. */
     *(.text.late.knightgpu_dspe)
     *(.text_knightgpu_dspe)
-    /* g2log (titancpu, after knightgpu dspe (75zq22), merge order, before the repack test sections; DELTARUNE New
+    /* g2log (after knightgpu dspe, before the repack test sections; DELTARUNE New
        only, empty elsewhere and in build.sh sharebuf=g1): sharebuf G2's clears line, once a room visit and only when a
        clear was saved (ctr_renderer_sharebuf_g2.inc's sbLogClearsRoom). Named outside .text.* so ctr_renderer.o's
        catch-all leaves it here; appended, so no earlier late code moves. */
     *(.text_titancpu_g2log)
-    /* dofl (titancpu, after titancpu g2log (75zq23), merge order, before the repack test sections; DELTARUNE
+    /* dofl (after g2log, before the repack test sections; DELTARUNE
        only, empty in UNDERTALE, whose ofloader sits above): the audio loader's kept-open files (z_ofloader.c), then
        its log lines. Named outside .text.* and .rodata.*: no catch-all takes them. */
     *(.titancpu_dofl)
     *(.titancpu_dofl_ro)
-    /* KM rev 5 (pacer, 75zq append-only port, after titancpu dofl (zq25's last late text), merge order,
+    /* KM (appended after titancpu dofl, the last late text before it, and placed
        before the repack test sections; DELTARUNE New only, empty elsewhere): the GPU kick's chain, gate and
-       frame-end hold (ctr_gpu_kick5.inc, ctr_gpu_kick5_renderer.inc). KM rev 4.1's .text.cheaplevers_kick_late
+       frame-end hold (ctr_gpu_kick5.inc, ctr_gpu_kick5_renderer.inc). The older .text.cheaplevers_kick_late
        above keeps its place and size; its exports branch here. Appended, so no earlier late code moves. */
     *(.text.pacer_km5_late)
-    /* pacer C3 (after KM rev 5 (75zq unit 30), merge order, before the repack test sections; UNDERTALE Old only, empty elsewhere): the
+    /* pacer (after KM, before the repack test sections; UNDERTALE Old only, empty elsewhere): the
        Vorbis codebook share (ctr_audio_system.c's end) and its constants. Own names bypass every catch-all; appended,
        so no earlier late code moves. */
     *(.pacer_share)
     *(.pacer_share_ro)
-    /* weirdshd pinwheel (after pacer C3 (75zq unit 31), merge order, before the repack test sections; DELTARUNE New only,
-       empty elsewhere): the certified pinwheel renderer (ctr_pinwheel.inc, ctr_pinwheel_fast.inc) and its in-text
+    /* weirdshd pinwheel (after pacer C3, before the repack test sections; DELTARUNE New only,
+       empty elsewhere): the pinwheel renderer (ctr_pinwheel.inc, ctr_pinwheel_fast.inc) and its in-text
        table. Own names bypass every catch-all; appended, so no earlier late code moves. */
     __weirdshd_pinwheel_start = ABSOLUTE(.);
     *(.rodata.weirdshd_pinwheel_in_text)
     *(.text.weirdshd_pinwheel_late)
     __weirdshd_pinwheel_end = ABSOLUTE(.);
-    /* flowerhw vrgen (after weirdshd pinwheel (75zq unit 34), merge order, before the repack test sections; DELTARUNE
+    /* flowerhw vrgen (after weirdshd pinwheel, before the repack test sections; DELTARUNE
        New only, empty elsewhere): the tower code forgets a renderer when it goes (vine_new_retain.inc's
        Vine_rendererGone, through vine_old_observer_compile.py's routing of screensDestroy's tail call). Named outside
        .text.* so ctr_renderer.o's catch-all leaves it here; appended, so no earlier late code moves. */
     *(.text_flowerhw_vrgen)
-    /* titancpu L-F (after flowerhw vrgen (75zq unit 35), merge order, before the repack test sections; DELTARUNE New
+    /* titancpu_lf (after vrgen, before the repack test sections; DELTARUNE New
        only, empty elsewhere): the fountain mesh's copy with tile reuse and the clip skip (vine_titancpu_lf.inc's
        Titan_lfMeshRegion, through vine_old_observer_compile.py's routing of fountainMeshRegion's two callers; the
        old body keeps its place in .text.late.pillar). Named outside .text.* so ctr_renderer.o's catch-all leaves it
        here; appended, so no earlier late code moves. */
     *(.text_titancpu_lf)
-    /* omegaflowey pcorder (drawonce rev 3; after titancpu L-F (75zq unit 37), merge order, before the repack test
+    /* omegaflowey pcorder (placed after titancpu and before the repack test
        sections; UNDERTALE only, empty in DELTARUNE): utkDrawRoom's mid-pass step in GameMaker 1.4's order (runner.c's
        end). Named outside .text.* so runner.o's lines above leave it here; appended, so no earlier late code moves. */
     *(.text_omegaflowey_pcorder)
-    /* utlife A (after omegaflowey pcorder (75zq unit 39), merge order, before the repack test sections; UNDERTALE
+    /* utlife (after the omegaflowey sections, before the repack test sections; UNDERTALE
        only, empty in DELTARUNE): Outside Room's inclusive compatibility bounds. Appended, so no earlier late code
        moves. */
     *(.text.late.utlife)
-    /* spdmemo (creddodge, after utlife A (75zq unit 40), merge order, before the repack test
+    /* spdmemo (after utlife A, before the repack test
        sections; both games): the speed/direction memo in front of Instance_computeSpeedFromComponents
        (z_spdmemo.c, reached through --wrap).
        Named outside .text.late.* so the catch-alls leave it here; appended, so no earlier late code moves. */
     *(.text_spdmemo)
-    /* ofpoll (creddodge, after spdmemo, merge order, before the repack test sections; both games):
+    /* ofpoll (after spdmemo, before the repack test sections; both games):
        CtrOpenFiles_poll's check of the keepers without the lock (ctr_open_files.c's end, reached through --wrap).
        Named outside .text.* so the catch-alls leave it here; appended, so no earlier late code moves. */
     *(.text_ofpoll)
-    /* glyphsafe (auditfixe DEEP-02, after ofpoll, merge order; both games): the check that argui's text has
+    /* glyphsafe (after ofpoll; both games): the check that argui's text has
        every font page and tile it reads (z_glyphsafe.c, reached through --wrap), then that file's out-of-line
        copies of header functions (none expected). Named outside .text.late.*; appended, so no earlier late code
        moves. */
     *(.text_glyphsafe)
     *z_glyphsafe.o(.text .text.* .rodata .rodata.*)
-    /* inisafe (auditfixe DEEP-01, after glyphsafe, merge order, before the repack test sections; both games): the
+    /* inisafe (after glyphsafe, before the repack test sections; both games): the
        INI cache drop in front of every builtin that changes a file (z_inisafe.c, reached through --wrap), then its
        constants, then that file's out-of-line copies of header functions (none expected). Named outside
        .text.late.* so the catch-alls leave it here; appended, so no earlier late code moves. */
     *(.text_inisafe)
     *(.rodata.inisafe_in_text)
     *z_inisafe.o(.text .text.* .rodata .rodata.*)
-    /* dndrel (auditfixe SCOURS3-002, after inisafe, merge order; UNDERTALE, empty in DELTARUNE): the relative
+    /* dndrel (after inisafe; UNDERTALE, empty in DELTARUNE): the relative
        action_set_motion and Hitbox_registerAll's wrap (z_dndrel.c, reached through --wrap), its names, then that
        file's out-of-line copies of header functions; appended. */
     *(.text_dndrel)
     *(.rodata.dndrel_in_text)
     *z_dndrel.o(.text .text.* .rodata .rodata.*)
-    /* bakkeep (auditfixe SCOURSOL2-001, after dndrel, merge order; both games): CtrSafeSave_forgetBackup's wrap
+    /* bakkeep (after dndrel; both games): CtrSafeSave_forgetBackup's wrap
        (z_bakkeep.c, reached through --wrap), then that file's out-of-line copies of header functions; appended. */
     *(.text_bakkeep)
     *z_bakkeep.o(.text .text.* .rodata .rodata.*)
-    /* gdretry (auditfixe SCOURT6-001 = SCOURS2-003, after bakkeep, merge order; both games): z_gamedir.c's
+    /* gdretry (after bakkeep; both games): z_gamedir.c's
        failed settings.ini write kept owed and tried again at the exit (gdWritten, gdNotWritten, which gdSaveNow calls
-       in place of logInfo, and gdOwedAtExit with gdStopWorker, R176 F1), and the listing-off hook (gdLogInfo,
-       gdKeepOn, and its branches gdKeepPaths and gdKeepRecover, R176 F2). Named outside .text.late.*, so
+       in place of logInfo, and gdOwedAtExit with gdStopWorker), and the listing-off hook (gdLogInfo,
+       gdKeepOn, and its branches gdKeepPaths and gdKeepRecover). Named outside .text.late.*, so
        z_gamedir.o's rule above leaves it here; appended, so no earlier late code moves. */
     *(.text_gdretry)
-    /* symkeep (auditfixe SCOURT5-003, after bakkeep, merge order; UNDERTALE, empty in DELTARUNE): the symverdict
+    /* symkeep (after bakkeep; UNDERTALE, empty in DELTARUNE): the symverdict
        link's wrap that gives symmetric halving's copy array its whole capacity while it is empty, CtrArray_add's
-       that draws the batches before that array grows (R193), the caps link's that names the renderer (z_symkeep.c,
+       that draws the batches before that array grows, the caps link's that names the renderer (z_symkeep.c,
        reached through --wrap), then that file's out-of-line copies of header functions; appended. */
     *(.text_symkeep)
     *z_symkeep.o(.text .text.* .rodata .rodata.*)
-    /* credfail (auditfixe DEEP-11, after symkeep, merge order; UNDERTALE, empty in DELTARUNE): CtrLegalui_open's
+    /* credfail (after symkeep; UNDERTALE, empty in DELTARUNE): CtrLegalui_open's
        wrap that says on the Credits page when it has no credits (z_credfail.c, reached through --wrap), its text,
        then that file's out-of-line copies of header functions; appended. */
     *(.text_credfail)
     *(.rodata.credfail_in_text)
     *z_credfail.o(.text .text.* .rodata .rodata.*)
-    /* sleepflush (auditfixe SCOURS2-005, after gdretry, merge order; both games): the APT hook that flushes the
+    /* sleepflush (after gdretry; both games): the APT hook that flushes the
        save queue on sleep and HOME, and main.c's CtrFileSystem_create/destroy wraps (z_sleepflush.c, reached through
        --wrap), then that file's out-of-line copies of header functions (none expected); appended. */
     *(.text_sleepflush)
     *z_sleepflush.o(.text .text.* .rodata .rodata.*)
-    /* sleepflush r2 (auditfixe3, SCOURS2-005 r2 / R178 F1; both games): the deadline log line's named arrays
+    /* sleepflush, second part (both games): the deadline log line's named arrays
        (z_sleepflush.c; not a mergeable string section, so no earlier late string folds into them), then the bounded
-       flush (ctr_file_system.c's CtrFileSystem_flushBy, z_sleepflush.c's sleepflushBounded). After r1's code, which
-       keeps its bytes but the hook's call target. Appended. */
+       flush (ctr_file_system.c's CtrFileSystem_flushBy, z_sleepflush.c's sleepflushBounded). After the first part,
+       which keeps its bytes but the hook's call target. Appended. */
     *(.rodata_sleepflush)
     *(.text_sleepflush_r2)
-    /* auditfixh (after dndrel, merge order; UNDERTALE only): the menu's caps query under the state hash. */
+    /* auditfixh (after dndrel; UNDERTALE only): the menu's caps query under the state hash. */
     *(.text.late.auditfixh)
-    /* wrapfix (auditfixe SCOURT2-001, after credfail, merge order; UNDERTALE, empty in DELTARUNE): draw_text_ext's
+    /* wrapfix (after credfail; UNDERTALE, empty in DELTARUNE): draw_text_ext's
        copy whose wrap keeps a too-wide word whole, and UtKill_registerAll's wrap that registers it (z_wrapfix.c,
        reached through --wrap), its name, then that file's out-of-line copies of header functions; appended. */
     *(.text_wrapfix)
     *(.rodata.wrapfix_in_text)
     *z_wrapfix.o(.text .text.* .rodata .rodata.*)
-    /* overlayread (auditfixe3, SCOURSOL3-002, after sleepflush r2; both games): the overlay file system's checked
+    /* overlayread (after sleepflush's second part; both games): the overlay file system's checked
        whole-file readers and the OverlayFileSystem_create wrap (z_overlayread.c, reached through
        -Wl,--wrap=OverlayFileSystem_create), then its one message (a named array, not a mergeable string). Appended. */
     *(.text_overlayread)
     *(.rodata_overlayread)
     *z_overlayread.o(.text .text.* .rodata .rodata.*)
-    /* overlayread R195c (auditfixe3): ctr_file_system.c's CtrFileSystem_readStrict, readWhole for
+    /* overlayread, second part: ctr_file_system.c's CtrFileSystem_readStrict, readWhole for
        z_overlayread.c's CtrFileSystem_readWhole (readSaveFile's and readIndexed's whole-file read). Appended. */
     *(.text_overlayread_fs)
-    /* credclip (auditfixe CREDPOP-001, after wrapfix, merge order; UNDERTALE, empty in DELTARUNE): the menu font
+    /* credclip (after wrapfix; UNDERTALE, empty in DELTARUNE): the menu font
        painter's wrap that kept the Credits roll's rows outside its window black (z_credclip.c; retired by credroll
        below, it keeps its slot as credclipRetired_text, never called), then that file's out-of-line copies of header
-       functions; appended. KEEP (CREDCLIP-002): nothing refers to the retired wrap, and the slot must keep its bytes. */
+       functions; appended. KEEP: nothing refers to the retired wrap, and the slot must keep its bytes. */
     KEEP(*(.text_credclip))
     *z_credclip.o(.text .text.* .rodata .rodata.*)
-    /* codeverify (auditfixe2 AUD-16, after credclip, merge order, before the repack test sections; UNDERTALE Old
+    /* codeverify (after credclip, before the repack test sections; UNDERTALE Old
        only, empty elsewhere): rename's wrap, which reads the bytecode file back on the boot that writes it, the
        move's hook that names that file (z_btlentry.c's end), then its mode string ("rb"). Named outside
        .text.late.*; appended. */
     *(.text_codeverify)
     *(.rodata.codeverify_in_text)
-    /* legalheld (auditfixe2 SCOURSOL2-004, after codeverify, merge order; both games): the wrap of
+    /* legalheld (after codeverify; both games): the wrap of
        CtrLegalui_update that keeps a held key repeating past 255 frames (ctr_legal.c's end). Named outside
-       .text.late.*; appended, so CtrLegalui_update keeps its size (RULES 3adf7ac34). */
+       .text.late.*; appended, so CtrLegalui_update keeps its size. */
     *(.text_legalheld)
-    /* argcrashfix (auditfixe2 SCOURS4-004, after legalheld, merge order; both games): the crash screen's
-       painter with the look-ahead wrap and the pixel bound (z_argcrash.c's end; SCOURS4-005's gate is .text_argcrashgate,
+    /* argcrashfix (after legalheld; both games): the crash screen's
+       painter with the look-ahead wrap and the pixel bound (z_argcrash.c's end; the gate is .text_argcrashgate,
        after dlgtop). Named outside .text.late.*; appended, so .text.late.argcrash keeps its size and every symbol its
-       place (RULES 3adf7ac34). */
+       place. */
     *(.text_argcrashfix)
-    /* utfade (utfade, after overlayread R195c; UNDERTALE only, empty in DELTARUNE): a door's room change
+    /* utfade (after overlayread's second part; UNDERTALE only, empty in DELTARUNE): a door's room change
        shows black while the room loads: the room change link (z_utfade.c) and the pacer's black (ctr_frame_pacer.c's
        end), then z_utfade.c's out-of-line copies of header functions (none expected). Its two object names are late
        constants (.rodata.utfade_late). Appended. */
     *(.text_utfade)
     *z_utfade.o(.text .text.*)
-    /* datarefuse (auditfixe, playblocker #8, after argcrashfix, merge order; UNDERTALE only, empty in DELTARUNE): main.c's
-       data-version notice (z_datarefuse.c, reached through a compile definition on main.c). Since R243b only the
-       44 B slot R215 had here: a branch to the code in .text_datarefuse_warn, after GOG's below, so GOG's late code
+    /* datarefuse (after argcrashfix; UNDERTALE only, empty in DELTARUNE): main.c's
+       data-version notice (z_datarefuse.c, reached through a compile definition on main.c). Only a
+       44 B slot is here: a branch to the code in .text_datarefuse_warn, after GOG's below, so GOG's late code
        keeps its addresses. */
     *(.text_datarefuse)
-    /* gogut (GOG UNDERTALE only, empty in every Steam and DELTARUNE build; moved here by integrate21 zq44g, betasmoke
-       R2-B2): GOG's own late code (z_gogut.c, ctr_renderer.c's Smart texel and font-folder helpers, ctr_pixgrid.c's
-       data check), then its constants. It sat after round 16 (and ctr_renderer.o's .text.late.* line took most of it
-       earlier still), ahead of the freebytes H1 holes and the other fixed gaps whose ends come from the Steam layout:
-       5,146 B there pushed relprep and asgborder past their limits, and no release build of GOG UNDERTALE linked on
+    /* gogut (GOG UNDERTALE only, empty in every Steam and DELTARUNE build):
+       GOG's own late code (z_gogut.c, ctr_renderer.c's Smart texel and font-folder helpers, ctr_pixgrid.c's
+       data check), then its constants. It must not sit
+       ahead of the freebytes holes and the other fixed gaps whose ends come from the Steam layout:
+       5,146 B there push relprep and asgborder past their limits, and GOG UNDERTALE does not link on
        the Old 3DS. Here, after every fixed hole, the layout up to the holes is Steam's; GOG's two extra late pages
        take the code. Named .text_gogut, outside .text.late.*, so no catch-all or per-file late line takes it first
-       (tools/release/test_gogut_late_order.py pins both). Later appends go AFTER this block (lead ruling 11-05):
+       (tools/release/test_gogut_late_order.py pins both). Later appends go AFTER this block:
        dlgtop and utfade A follow it, so code put above it would move them in Steam builds and every GOG late
-       symbol in GOG builds. Each new unit appends at the end of late text, before the repack test pair, and adds
+       symbol in GOG builds. New code appends at the end of late text, before the repack test pair, and adds
        its input to test_gogut_late_order.py's AFTER_GOGUT (or AFTER_GOGUT_OWNERS for a per-object catch-all). In
        GOG builds the inputs after this block sit gogut's size later than in Steam; nothing before it moves. */
     *(.text_gogut)
@@ -1620,17 +1647,17 @@ SECTIONS
     /* dlgtop UT-only cold loading helpers, after all release inputs. */
     *(.text.late.dlgtop)
     *(.rodata.late.dlgtop)
-    /* utfade A (utfade, after dlgtop, the last release input, merge order; UNDERTALE Old only, empty elsewhere):
+    /* utfade (placed after dlgtop, the last release input; UNDERTALE Old only, empty elsewhere):
        a door's destination read during its fade-out (z_btlentry.c's end), then its object names and log lines. Named
        outside .text.late.* and .rodata.* so no catch-all takes them; appended, so no earlier late code moves. */
     *(.text_utfadea)
     *(.rodata.utfadea_in_text)
-    /* datarefuse warn (auditfixe R243b, after gogut and utfade A; UNDERTALE only, empty in DELTARUNE): the data.win warning, the
+    /* datarefuse warn (after gogut and utfade A; UNDERTALE only, empty in DELTARUNE): the data.win warning, the
        crash and hang reports' UNSUPPORTED line and the offkill bypass (z_datarefuse.c; its old slot is above). After
        GOG's code so every GOG late address stays; its address differs between Steam and GOG builds. */
     *(.text_datarefuse_warn)
     *z_datarefuse.o(.text .text.*)
-    /* rosabl (rosafreeze3 bug 2, after the datarefuse warn, merge order; both games): the Rosalina watcher's
+    /* rosabl (after the datarefuse warn; both games): the Rosalina watcher's
        buttons through the combo's hold and the app's bottom power-off that the hold keeps back (z_rosabl.c, reached
        through names CMakeLists.txt changes in ctr_rosalina.c and ctr_screens.c), then that file's out-of-line copies
        of header functions and its constants; named outside .text.late.*, so the catch-alls leave it here. After
@@ -1641,14 +1668,14 @@ SECTIONS
     *z_rosabl.o(.text .text.__* .rodata .rodata.*)
     /* thinart r4: reviewed private EX-entry artwork, appended after landing inputs. */
     *(.text.late.thinart)
-    /* auditfixg-r2 SCOURS3-004: save-provided room-name bounds helper and its
+    /* Save-provided room-name bounds helper and its
        fallback string, in code space so the late-rodata reserve is untouched. */
     *(.auditfixg_r2_room_text)
     *(.rodata.auditfixg_r2_room_in_text)
-    /* auditfixg-r2 SCOURS4-003: shared initial rule-file load and signed OBJT
+    /* Shared initial rule-file load and signed OBJT
        bounds refusal; original offkill/doom input sections retain their extents. */
     *(.auditfixg_r2_offrules_text)
-    /* auditfixg-r2 SCOURS2-009: owned heartbeat creation, bounded joins and
+    /* Owned heartbeat creation, bounded joins and
        the exit-owner adapter; no additional per-frame operations or strings. */
     *(.auditfixg_r2_heartbeat_text)
     /* regaudit F2: wakeable heartbeat waits and nonblocking fatal exit. */
@@ -1656,47 +1683,47 @@ SECTIONS
     /* Newly reachable libctru timeout adapter (40 B, discarded in all four
        frozen R2 links). Keep its first live copy out of the frozen warm text. */
     *libctru.a:synchronization.o(.text.syncArbitrateAddressWithTimeout)
-    /* pacer A + E1 (after auditfixg, merge order; UNDERTALE Old only, empty elsewhere): the audio threads' arena
+    /* pacer A + E1 (after auditfixg; UNDERTALE Old only, empty elsewhere): the audio threads' arena
        allocator (ctr_audio_system.c's end) and its log formats. Own names bypass every catch-all. Appended after
        the latest release input (AFTER_GOGUT), so every earlier Steam and GOG late address stays put. */
     *(.pacer_arena)
     *(.pacer_arena_ro)
-    /* rngexact (after pacer E1, merge order; both games): native RNG mappings and builtin wrappers, including
+    /* rngexact (after pacer E1; both games): native RNG mappings and builtin wrappers, including
        header helpers and constants. Appended after the latest release input (AFTER_GOGUT), so every earlier
        Steam and GOG late address stays put. */
     *z_rngexact*(.text .text.* .rodata .rodata.*)
-    /* utsdread (auditfixe2 UTSCOURD-001, after rngexact, merge order; UNDERTALE only, empty in DELTARUNE): the crash screen's SD card read
+    /* utsdread (UNDERTALE only, empty in DELTARUNE): the crash screen's SD card read
        title: argcrashSdOut, which notes whether the latest fatal line is an SD read, and argcrashPaintSd, which paints
        that title (z_argcrash.c's end), then its constants. Named outside .text.late.*. After GOG's block and dlgtop's
-       lines (R238 placement fix, 11-05: above GOG's block it moved GOG's late code and constants in GOG builds),
-       so no earlier late address moves in any build (RULES 3adf7ac34). */
+       lines (above GOG's block it would move GOG's late code and constants in GOG builds),
+       so no earlier late address moves in any build. */
     *(.text_utsdread)
     *(.rodata.utsdread_in_text)
-    /* utsdmem (auditfixe2 UTSCOURD F4, regaudit F4, after utsdread; UNDERTALE only, empty in DELTARUNE): the
+    /* utsdmem (UNDERTALE only, empty in DELTARUNE): the
        data.win check's buffer allocation, noted (ctr_data_version.c's CtrDataVersion_buffer), and the crash screen's
        paint call that shows its failure as out of memory (z_argcrash.c's argcrashPaintMem). */
     *(.text_utsdmem)
-    /* auditfixg r1 port (after utsdmem, merge order; UNDERTALE only): cold reseed and isolated health/lives dispatch.
+    /* auditfixg r1 port (after utsdmem; UNDERTALE only): cold reseed and isolated health/lives dispatch.
        Preserve all earlier owners, including the GOG block and dlgtop KEPT inputs. */
     *random.o(.text.late.auditfixg)
     *runner.o(.text.late.auditfixg)
-    /* pacealign (auditfixe Option A, after the auditfixg r1 port, merge order; UNDERTALE only, empty in DELTARUNE): a bench
+    /* pacealign (UNDERTALE only, empty in DELTARUNE): a bench
        window's edges cut and log the pacer's numbers (z_pacealign.c, ctr_benchmark.c's and ctr_frame_pacer.c's
        ends), then its log lines. Named outside .text.late.* and .rodata.* so no catch-all takes them; appended, so no
        earlier late code moves. */
     *(.text_pacealign)
     *(.rodata.pacealign_in_text)
-    /* SCOURS4-005 and the fatal claim's guards (auditfixe2 R216b, after pacealign, merge order; R216d: UNDERTALE
-       only, all empty in DELTARUNE: source/ctr_r216_ut.h), appended so no earlier late code or constant moves (RULES
-       3adf7ac34): the loading bar's
+    /* The loading bar's gate and the fatal claim's guards (UNDERTALE
+       only, all empty in DELTARUNE: source/ctr_r216_ut.h), appended so no earlier late code or constant
+       moves: the loading bar's
        draw gate and the crash report's halt of it (z_loadscreen.c's end: lsDraw, psDraw, CtrLoadscreen_halt,
        CtrLoadscreen_drawing, lsSwapTop), the gate every crash-screen paint goes through and the painter's release
        when its thread parks for good (z_argcrash.c's end: argcrashPaintGated, argcrashLcdSkip, CtrArgcrash_labSleep),
-       the fatal claim's clock (ctr_lab.c's end: CtrLab_fatalAt, and since R216b4 the claimants' way-in clock
+       the fatal claim's clock (ctr_lab.c's end: CtrLab_fatalAt, and the claimants' way-in clock
        trampolines), the save guard (ctr_file_system.c's end: no save after a fatal claim, a deadline for those
-       before it), and the Rosalina watcher's stop before a crash screen paints (R240 F1, ctr_rosalina.c's end:
-       CtrRosalina_quiet; R216b5: CtrRosalina_dark and CtrRosalina_threadPub there, and z_argcrash.c's
-       CtrArgcrash_quiet; R216c: its CtrArgcrash_depart; R216d: CtrRosalina_watchRun, the watcher's thread, which
+       before it), and the Rosalina watcher's stop before a crash screen paints (ctr_rosalina.c's end:
+       CtrRosalina_quiet, CtrRosalina_dark and CtrRosalina_threadPub, and z_argcrash.c's
+       CtrArgcrash_quiet and CtrArgcrash_depart; CtrRosalina_watchRun, the watcher's thread, which
        lights the bottom after a crash stop). Named outside .text.late.* so the
        catch-alls leave them here. No constants (no late rodata). */
     *(.text_lshalt)
@@ -1704,245 +1731,243 @@ SECTIONS
     *(.text_labfatal)
     *(.text_saveguard)
     *(.text_rosaquiet)
-    /* leftcode (auditfixe R295, after R216's .text_rosaquiet, merge order; UNDERTALE Old only, empty elsewhere): the room's
+    /* leftcode (UNDERTALE Old only, empty elsewhere): the room's
        object code that the room load's first step left, read after the whole room load (z_roomload.c's end, reached
        through ctr_argui.c's call by a name CMakeLists.txt changes), then its log line. Named outside .text.late.*;
        appended (AFTER_GOGUT), so every earlier late symbol keeps its place. No statics of its own (rl's). */
     *(.text_leftcode)
     *(.rodata.leftcode_in_text)
-    /* codeclose's wrap after review R300b (auditfixe, after leftcode, merge order; UNDERTALE Old only, empty
+    /* codeclose's wrap (UNDERTALE Old only, empty
        elsewhere): ccRoomCode, the body the wrap's kept place in .text.codeclose_late branches to (z_roomload.c's
        end). Appended (AFTER_GOGUT), so every earlier late symbol keeps its place. No constants or statics of its own. */
     *(.text_ccfix)
-    /* dlgtop F3/F7 (after codeclose's .text_ccfix, merge order): cold console carry backup and bottom-only
+    /* dlgtop (after codeclose's .text_ccfix): cold console carry backup and bottom-only
        first-picture gate. */
     *(.text.dlgtopfix_late)
-    /* R270: guarded cold carry bodies, appended after the reviewed player text. */
+    /* Guarded cold carry bodies, appended after the player text. */
     *(.text.late.dlgtopguard)
-    /* P5-1 (after dlgtop's .text.late.dlgtopguard, merge order): public UT's file-trigger refusal, appended
-       after every landing input. */
+    /* After dlgtop's .text.late.dlgtopguard: public UT's file-trigger refusal, appended
+       after every earlier input. */
     *(.text_p51)
     *(.rodata.p51_in_text)
-    /* utcredepi R327 (after P5-1's .rodata.p51_in_text, merge order; UNDERTALE Old only, empty elsewhere):
+    /* utcredepi (after .rodata.p51_in_text; UNDERTALE Old only, empty elsewhere):
        __wrap_CtrTextures_roomLoadedOld, room-load promotion intent. Appended (AFTER_GOGUT). */
     *(.text_utcredepi)
-    /* credroll (creddodge CREDCLIP-002, after utcredepi, merge order; UNDERTALE, empty in DELTARUNE): the menu
+    /* credroll (UNDERTALE, empty in DELTARUNE): the menu
        font painter's wrap that draws the Credits roll to the screen's top and bottom edges (z_credclip.c, reached
-       through --wrap; CREDPOP-001's wrap keeps its slot above as credclipRetired_text). Named outside .text.late.*
+       through --wrap; the retired wrap keeps its slot above as credclipRetired_text). Named outside .text.late.*
        and outside z_credclip.o's catch-all; appended, so no earlier late code moves. */
     *(.text_credroll)
     /* dlglinger (UNDERTALE only): reject stale missing-draw dialogue replay. */
     *(.text.late.dlglinger)
-    /* Shared fatal exit (saveaudit R339, after dlglinger, merge order): disable painting before graphics release; no state. */
+    /* Shared fatal exit (after dlglinger): disable painting before graphics release; no state. */
     *(.text_fatalgfx)
-    /* crispgap (after fatalgfx, merge order; UNDERTALE only, empty in DELTARUNE): Crisp text's even gaps (z_smalltext.c's
+    /* crispgap (after fatalgfx; UNDERTALE only, empty in DELTARUNE): Crisp text's even gaps (z_smalltext.c's
        end). Named outside .text.* so no catch-all takes it; appended, so no earlier late code moves. */
     *(.text_crispgap)
-    /* smoothdef (after crispgap, merge order; UNDERTALE only, empty in DELTARUNE): settings.ini's Smoothing part lines
+    /* smoothdef (after crispgap; UNDERTALE only, empty in DELTARUNE): settings.ini's Smoothing part lines
        as they were meant when saved (z_smalltext.c's stReadFileParts), and the help lines that say Recommended. */
     *(.text_smoothdef)
     *(.text_smoothdef_str)
-    /* thinart edge (R336, after smoothdef, merge order): UT battle-border coverage; outside .text.late.* so the
-       earlier catch-all cannot move existing inputs. Inside edge (R336b): PC coverage for the star attack's
+    /* thinart edge (after smoothdef): UT battle-border coverage; outside .text.late.* so the
+       earlier catch-all cannot move existing inputs. Inside edge: PC coverage for the star attack's
        backing outline. */
     *(.text.thinart_edge_late)
     *(.text.thinart_outline_late)
-    /* bulletsplit (creddodge, after thinart outline, merge order; UNDERTALE Old writerfront builds only, empty elsewhere):
+    /* bulletsplit (UNDERTALE Old writerfront builds only, empty elsewhere):
        the credits bullets' text drawn after their run (z_bulletsplit.c), its constants and that file's out-of-line
        copies of header functions. Named outside .text.late.* so no catch-all takes it; appended, so no earlier late
        code moves. */
     *(.text_bulletsplit)
     *(.rodata.bulletsplit_in_text)
     *z_bulletsplit.o(.text .text.* .rodata .rodata.*)
-    /* saveaudit: strict UNDERTALE startup directory reads and backup recovery. */
-    KEEP(*z_saveaudit.o(.text.late.saveaudit))
     /* saveaudit: native UT text/INI serialization and its out-of-line helpers. */
     *z_saveaudit_format.o(.text .text.*)
     /* R333: bounded foreign-entry skips and explicit startup error text. */
     *z_saveaudit_scan.o(.text .text.*)
     *(.text_saveauditfatal)
     *(.rodata_saveauditfatal)
-    /* gomusic (omegaflowey Bug 1, after saveaudit, merge order; UNDERTALE only, empty in DELTARUNE): copies of one
+    /* gomusic (UNDERTALE only, empty in DELTARUNE): copies of one
        song started in one step join sample-locked (ctr_audio_system.c's end), then their log line. Named outside
        .text.late.* and .rodata.* so no catch-all takes them; appended, so no earlier late code moves. */
     *(.text_gomusic)
     *(.rodata.gomusic_in_text)
-    /* sfxshed (omegaflowey, after gomusic, merge order; UNDERTALE Old only, empty elsewhere): a whole set's room
-       load sheds cached sound effects for the set tiles the linear floor stopped (z_utstall.c's end, utshedFinish; R4's
-       call goes there, its only change), then its log line. Named outside .text.* and .rodata.* so no catch-all takes
+    /* sfxshed (UNDERTALE Old only, empty elsewhere): a whole set's room
+       load sheds cached sound effects for the set tiles the linear floor stopped (z_utstall.c's end,
+       utshedFinish), then its log line. Named outside .text.* and .rodata.* so no catch-all takes
        them; appended, so no earlier late code moves. */
     *(.text_sfxshed)
     *(.rodata.sfxshed_in_text)
-    /* audpar (last, merge order; UNDERTALE only): paused audio query membership. */
+    /* audpar (UNDERTALE only): paused audio query membership. */
     *(.text.late.audpar)
     *(.text.late.audpar.offset)
-    /* gounder (gounder, after audpar, merge order; UNDERTALE Old only, empty elsewhere): copies of the song at unequal
+    /* gounder (UNDERTALE Old only, empty elsewhere): copies of the song at unequal
        pitches share one decode (ctr_audio_system.c's end), then its log lines. Named as gomusic's, for the same reason. */
     *(.text_gounder)
     *(.rodata.gounder_in_text)
-    /* sansspawn (after gounder, merge order; UNDERTALE Old only, empty elsewhere): draw_self_border_true's first call
+    /* sansspawn (after gounder; UNDERTALE Old only, empty elsewhere): draw_self_border_true's first call
        on an instance (z_sansspawn.c, and aot_table.c's aotuf_<k>). Named outside .text.late.*, so no catch-all takes
        it; appended, so no earlier late code moves. No constants, no statics. */
     *(.text_sansspawn)
-    /* crisphud (after sansspawn, merge order; UNDERTALE only, empty in DELTARUNE): the battle HUD out of crispgap's even
+    /* crisphud (after sansspawn; UNDERTALE only, empty in DELTARUNE): the battle HUD out of crispgap's even
        gaps (z_smalltext.c's end). Named outside .text.*, so no catch-all takes it; appended, so no earlier late code moves. */
     *(.text_crisphud)
-    /* credwait (crispgap, after crisphud, merge order; UNDERTALE only, empty in DELTARUNE): a moved Legal or Credits
+    /* credwait (UNDERTALE only, empty in DELTARUNE): a moved Legal or Credits
        page waits for its screen's vblank before the copy (z_credclip.c's end, reached from ctr_legal.c's wrap). Named
        outside .text.* so z_credclip.o's catch-all leaves it here; appended, so no earlier late code moves. */
     *(.text_credwait)
-    /* menupress (menusound, after credwait, merge order; both games): a press in the options menu has its sound
+    /* menupress (both games): a press in the options menu has its sound
        only if it changed something (ctr_optmenu.c's optKeysHeard, and the hooks at the end of ctr_legal.c and ctr_ctrlui.c).
        Named outside .text.*, so no catch-all takes it; appended, so no earlier late code moves. Its statics are
-       .bss.menupress_late, below; its constants follow it (polish audit's new row text). */
+       .bss.menupress_late, below; its constants follow it. */
     *(.text_menupress)
     *(.rodata.menupress_in_text)
     KEEP(*(.rodata.noticekeep_in_text)) /* noticeKeep: no code refers to it */
-    /* homeaudio (after menupress, merge order; UNDERTALE only, empty in DELTARUNE): the sound stops with the picture on HOME
+    /* homeaudio (after menupress; UNDERTALE only, empty in DELTARUNE): the sound stops with the picture on HOME
        (z_argcrash.c's and ctr_audio_system.c's ends). Named outside .text.*, so no catch-all takes it; appended, so no
        earlier late code moves. No constants. With it libctru's aptShouldJumpToHome (its one caller is this code, so the
        link only now keeps it; in .text it would move every warm function after apt.o's by 56 B). */
     *(.text.aptShouldJumpToHome)
     *(.text_homeaudio)
-    /* poffroom (after credwait, merge order; UNDERTALE Old only, empty elsewhere): the snow floor's Draw at rest
+    /* poffroom (after credwait; UNDERTALE Old only, empty elsewhere): the snow floor's Draw at rest
        (z_snowfloor.c, its wrapper and operands from aot_table.c) and draw_circle's fan as quads (ctr_renderer.c's end).
        Named outside .text.* so ctr_renderer.o's catch-all leaves it here; appended, so no earlier late code moves. */
     *(.text_snowfloor)
     *(.text_snowfloor_ops)
     *(.text_fanquads)
-    /* dlgblank (crispgap, after poffroom, merge order; UNDERTALE only, empty in DELTARUNE): a bottom transfer into
+    /* dlgblank (UNDERTALE only, empty in DELTARUNE): a bottom transfer into
        the buffer on screen starts in the bottom's blank (ctr_gpu_queue.c's end). Named outside .text.* so its catch-all
        leaves it here; appended, so no earlier late code moves. */
     *(.text_dlgblank)
-    /* menuhold (menusound, review R379 F2, after dlgblank, merge order; both games): held Up or Down on the options
+    /* menuhold (both games): held Up or Down on the options
        menu's lists, the ">" on the rows that open a page, and the FPS counter's corner over that menu (ctr_optmenu.c, and the
        two list ends in ctr_ctrlui.c and ctr_legal.c), then its constant. Named outside .text.*, so no catch-all takes it;
        appended, so no earlier late code moves. */
     *(.text_menuhold)
     *(.rodata.menuhold_in_text)
-    /* keep-lit (dlglight, after every other append, merge order; UNDERTALE only, empty in DELTARUNE): the bottom
+    /* keep-lit (UNDERTALE only, empty in DELTARUNE): the bottom
        backlight stays on with Other screen Off and dialogue there (z_keeplit.c). Appended, so no earlier late code moves.
-       It is the last S7 line: R380c's UT-001 lowering, then the first-update appends, follow it. */
+       The first-update appends come after it. */
     *z_keeplit.o(.text .text.* .rodata .rodata.*)
-    /* UT-001 lowering (rosaport, after keep-lit, merge order; UNDERTALE Old only, empty elsewhere): z_rosalow.c's
+    /* rosalow (UNDERTALE Old only, empty elsewhere): z_rosalow.c's
        code and constants, and ctr_rosalina.c's one function for it. Named outside .text.late.*, so the catch-alls leave
        it here; appended, so no earlier late code moves. */
     *(.text_rosalow)
     *z_rosalow.o(.text .text.* .rodata .rodata.*)
-    /* First update (upd1), appended after every S7 line and R380c's lowering, in merge order, so no S7 late code moves. */
+    /* First update (upd1), appended after every earlier line, so no earlier late code moves. */
     /* upd1-s7: fallible room-code arena, first after the lowering. */
     *(.text.late.upd1)
     /* parity: saved-room reinsertion order, after upd1-s7; no per-frame code or state. */
     *(.text.late.parity)
-    /* drawbatch seam copy (after parity, merge order; UNDERTALE only, empty elsewhere): a fine draw whose texels span
+    /* drawbatch seam copy (after parity; UNDERTALE only, empty elsewhere): a fine draw whose texels span
        tiles draws from one copy of its tiles' parts (ctr_renderer.c's end) and its log formats. Named outside
        .text.late.* so ctr_renderer.o's catch-all leaves it here. */
     *(.drawbatch_text)
     *(.drawbatch_text_ro)
-    /* oflog (first update, bootmask, after drawbatch, merge order; UNDERTALE only, empty in DELTARUNE): a room
+    /* oflog (UNDERTALE only, empty in DELTARUNE): a room
        change's open-files line skips the handle census where the kernel gives no count (z_oflog.c, through --wrap).
        Its code and its one string; appended, so no earlier late code moves. */
     *z_oflog.o(.text .text.* .rodata .rodata.*)
-    /* entryload partial tiles (entryload, after oflog, merge order; UNDERTALE Old only, empty elsewhere):
+    /* entryload partial tiles (UNDERTALE Old only, empty elsewhere):
        the dialogue fonts' tiles kept packed in the heap (ctr_textures.c's end), then its constants. Named
        outside .text.*, so no catch-all takes it; appended, so no earlier late code moves. */
     *(.text_entryload)
     *(.rodata.entryload_in_text)
-    /* thinrule (first update, after entryload, merge order; R414 F2: after every late line S8a links; UNDERTALE
+    /* thinrule (after entryload and every earlier late line; UNDERTALE
        only, empty in DELTARUNE): Smart smoothing's whole-rows table (z_thinrule.c) and the fallback that draws from
        it (ctr_renderer.c; emitPageRegionVisible stays in place, only its call to smartEmitAveraged now goes to
        thinruleAveraged), then its constants. Named outside .text.* and .rodata.*, so no catch-all takes them;
        appended, so no earlier late code moves. */
     *(.text_thinrule)
     *(.rodata.thinrule_in_text)
-    /* stackfloor (stackfloor, after thinrule, merge order; R414 F2 rule: after every late line S8b links;
-       UNDERTALE only, empty in DELTARUNE): no thread stack under 8 KiB; ctr_memory.c's threadCreate wrap calls
+    /* stackfloor (UNDERTALE only, empty in DELTARUNE):
+       no thread stack under 8 KiB; ctr_memory.c's threadCreate wrap calls
        it (z_stackfloor.c). Appended, so no earlier late code moves. */
     *z_stackfloor.o(.text .text.* .rodata .rodata.*)
-    /* menufirst (menufirst, after stackfloor, merge order (F2); UNDERTALE only, empty in DELTARUNE): the options menu's
+    /* menufirst (UNDERTALE only, empty in DELTARUNE): the options menu's
        sounds cached at each room load and its page copied at its screen's vblank (ctr_optmenu.c's end). Named outside
        .text.*, so no catch-all takes it; appended, so no earlier late code moves. No constants, no statics. */
     *(.text_menufirst)
-    /* scanout (scanout, after entryload on S8a; in S8b after menufirst and every append merged before it, merge
-       order; UNDERTALE only, empty in DELTARUNE): a setup notice's page painted in its screen's spare buffer and copied
+    /* scanout (UNDERTALE only, empty in DELTARUNE):
+       a setup notice's page painted in its screen's spare buffer and copied
        at that screen's vblank (z_scanout.c). Named outside .text.*, so no catch-all takes it; appended, so no earlier
        late code moves. No constants, no statics. */
     *(.text_scanout)
-    /* packopen (packopen, after entryload on S8a; in S8b after scanout and every append merged before it, merge
-       order): startup-only loader handle warming (ctr_audio_system.c's end); no data or bss. The catch-all
+    /* packopen:
+       startup-only loader handle warming (ctr_audio_system.c's end); no data or bss. The catch-all
        excludes ctr_audio_system.o, so this line places it; appended, so no earlier late code moves. */
     *(.text.late.packopen)
-    /* loadclass (loadclass, after packopen, merge order; UNDERTALE only, empty in DELTARUNE): the opener's note
-       link that opens the intro story's song at boot and asks flowend's phase-song spare for the title's noise
+    /* loadclass (UNDERTALE only, empty in DELTARUNE): the opener's note
+       link that opens the intro story's song at boot and asks the phase-song spare for the title's noise
        and the cast roll's first song (ctr_audio_system.c's end). The catch-all excludes ctr_audio_system.o, so
        this line places it; appended, so no earlier late code moves. No constants, no statics. */
     *(.text.late.loadclass)
-    /* musicloop (musicloop, after menufirst on its branch; in S8b after loadclass, merge order; UNDERTALE only,
+    /* musicloop (UNDERTALE only,
        empty in DELTARUNE): a stopped stream's PC fade and the both-channel loop seam (ctr_audio_system.c's end).
        Named outside .text.*, so no catch-all takes it; appended, so no earlier late code moves. No constants, no
        statics. */
     *(.text_musicloop)
-    /* errtext E1 (errtext, after keep-lit on S7; in S8b after musicloop, merge order; UNDERTALE only, empty
+    /* errtext (UNDERTALE only, empty
        in DELTARUNE): expanded button names and game-font sprites (z_errtext_e1.c), its constants and
        ctr_renderer.c's two words for it. No file wildcard above matches z_errtext_e1.o; appended, so no
        earlier late code moves. */
     *(.text.errtext_e1)
     *(.rodata.errtext_e1_in_text)
     *z_errtext_e1.o(.text .text.* .rodata .rodata.*)
-    /* menuborder (menuborder, after packopen on its branch; in S8b after errtext E1, merge order; UNDERTALE
+    /* menuborder (UNDERTALE
        only, empty in DELTARUNE): the menu frame's third ring, drawn on the spare page just before its copy
        (z_menuborder.c). Named outside .text.*, so no catch-all takes it; appended, so no earlier late code moves. */
     *(.text_menuborder)
-    /* bonepulse (bonepulse, after packopen on its branch; in S8b after menuborder, merge order): bone objects'
+    /* bonepulse: bone objects'
        sprite parts and rectangles moved as one piece on a halved target (ctr_renderer.c's end), then its constants
        (the three object names). Named outside .text.* and .rodata.*, so no catch-all takes them; appended, so no
        earlier late code moves. */
     *(.text_bonepulse)
     *(.rodata.bonepulse_in_text)
-    /* snowkick (snowkick, after packopen on its branch; in S8b after bonepulse, merge order; UNDERTALE Old
+    /* snowkick (UNDERTALE Old
        only, empty elsewhere): the snow floor's Draw with kicked balls (z_snowkick.c), then gmlaot's wrapper for it
        and its operands (aot_table.c, UTF_NATIVE_NEXT). Named outside .text.*, so no catch-all takes them; appended,
        so no earlier late code moves. No statics; its constants are in its code. */
     *(.text_snowkick)
     *(.text_snowkick_ops)
-    /* thinslot (logsweep, after entryload on S8a; in S8b after snowkick, merge order; UNDERTALE only, empty in
-       DELTARUNE): UT-028's bubble art after any number of Smart copies and on GOG, as links wrapped around thinart's
+    /* thinslot (UNDERTALE only, empty in
+       DELTARUNE): the bubble art after any number of Smart copies and on GOG, as links wrapped around thinart's
        unchanged ones (z_thinart.c's end), then its one constant. Named outside .text.* and .rodata.*, so no catch-all
        takes them; appended, so no earlier late code moves. Its one flag is in the padding of thinart's statics. */
     *(.text_thinslot)
     *(.rodata.thinslot_in_text)
-    /* noticescroll (after packopen on its branch; in S8b after thinslot, merge order): the Legal/Credits bulk
+    /* noticescroll (after thinslot): the Legal/Credits bulk
        clear, with its r1-preserving ABI bridge. No state. ctr_legal.o is excluded from the catch-all; appended, so
        every existing symbol keeps its address. */
     *(.text.late.noticescroll)
-    /* menuquiet (menuborder, 11-08; in S8b after noticescroll, merge order): the options menu's silent
-       back/close classification (ctr_optmenu.c). Appended after every composed input, so no earlier late code
+    /* menuquiet: the options menu's silent
+       back/close classification (ctr_optmenu.c). Appended, so no earlier late code
        moves. */
     *(.text_menuquiet)
-    /* gmlstubs (gmlstubs, R424b; after entryload on S8a, in S8b after menuquiet, merge order): legacy
+    /* gmlstubs: legacy
        background variables, code and constants both in appended late text, then its bridge. Appended, so no
        earlier late code moves. */
     *z_gmlstubs.o(.text .text.* .rodata .rodata.*)
     *(.gmlstubs_bridge)
-    /* papvoice (papvoice, after packopen on its branch; in S8b after gmlstubs, merge order; UNDERTALE only,
+    /* papvoice (UNDERTALE only,
        empty in DELTARUNE): the sound plan's small text voices read at their play (z_utsfx.c's and
        ctr_audio_system.c's ends). Named outside .text.*, so no catch-all takes it; appended, so no earlier late
        code moves. No constants, no statics. */
     *(.text_papvoice)
-    /* popbot (popbot, after menuborder on its branch; in S8b after papvoice, merge order; UNDERTALE only,
+    /* popbot (UNDERTALE only,
        empty in DELTARUNE): overworld popups on
        the bottom screen with the dialogue (z_popbot.c), its constants and ctr_renderer.c's layout words for it. No
        file wildcard above matches z_popbot.o; named outside .text.*, appended, so no earlier late code moves. */
     *(.text_popbot)
     *(.rodata.popbot_in_text)
     *z_popbot.o(.text .text.* .rodata .rodata.*)
-    /* quitblack (after packopen on its branch; in S8b after popbot, merge order; UNDERTALE): the two-screen Quit
+    /* quitblack (after popbot; UNDERTALE): the two-screen Quit
        present and menu adapters. Outside .text.late.* so the optmenu/renderer catch-alls above cannot consume the
        new tail. No state. */
     *(.text_quitblack)
     /* essayend (UNDERTALE only): applet return and the hold/alarm finish; original swkbd entries retain their slots. */
     *(.text.late.essayend)
-    /* btmoving (tilemiss round 6, 11-08; after packopen on its branch, in S8b after essayend; UNDERTALE Old
+    /* btmoving (UNDERTALE Old
        only, empty elsewhere): btlentry's check that the soul is still flying to its battle spot (z_btlentry.c's
        btMoving) and its choice of what to read ahead (btTarget: a New Home story battle reads its room's own set),
        then their names. Outside btlentry's fixed slot; named outside .text.*, so no catch-all takes it; appended,
@@ -1950,39 +1975,39 @@ SECTIONS
        is added. */
     *(.text.btmoving_late)
     *(.rodata.btmoving_in_text)
-    /* errtext centering (errtext R417d; in S8b after btmoving, the last late input, merge order; never beside
-       E1's old line): the long-button cell's centering geometry. No earlier slot grows. */
+    /* errtext centering (in S8b after btmoving, as the last late input; never beside the old line):
+       the long-button cell's centering geometry. No earlier slot grows. */
     *(.errtext_center_late)
-    /* dlgwhite (dlgtop, white-box fix 78c6b3d19; in S8b after errtext centring, the last late input, merge
-       order): keep fills in recorded dialogue. */
+    /* dlgwhite (after errtext centering):
+       keep fills in recorded dialogue. */
     *(.text_dlgwhite)
-    /* numcache (loadclass, after dlgwhite, merge order; both games): the size a thread's number-cache walk
+    /* numcache (after dlgwhite; both games): the size a thread's number-cache walk
        takes and, on UNDERTALE Old 3DS, the audio arena's calloc zeroing its whole block (z_numcache.c). Named
        outside .text.late.* so no catch-all takes them; appended, so no earlier late code moves. No constants, no
        statics. */
     *(.text_numcache)
-    /* dwkeep (loadclass 10, after numcache, merge order; UNDERTALE only, empty in DELTARUNE): data.win's later
+    /* dwkeep (after numcache; UNDERTALE only, empty in DELTARUNE): data.win's later
        opens to read as sub-files of one kept handle (z_dwkeep.c), then its constants, kept in late text. Named
        outside .text.late.* and .rodata.late.* so no catch-all takes them; appended, so no earlier late code moves. */
     *(.text_dwkeep)
     *(.rodata.dwkeep_in_text)
-    /* closehand (loadclass 12a, after dwkeep, merge order; UNDERTALE Old only, empty elsewhere): the room
+    /* closehand (after dwkeep; UNDERTALE Old only, empty elsewhere): the room
        change's texture file closes handed to the tile reader (ctr_textures.c's and ctr_tile_reader.c's ends). Named
        outside .text.late.*; appended, so no earlier late code moves. No constants, no statics. */
     *(.text_closehand)
-    /* popbot2 (popbot, steps 5 and 6; after closehand (loadclass), respin merge order; UNDERTALE only, empty in DELTARUNE): the
-       popups' logic since step 5 (z_popbot2.c; z_popbot.c's wrappers call into it), its constants and
+    /* popbot2 (after closehand; UNDERTALE only, empty in DELTARUNE): the
+       popups' later logic (z_popbot2.c; z_popbot.c's wrappers call into it), its constants and
        ctr_renderer.c's two later layout words. Named outside .text.*, so no catch-all takes them; appended, so no
        earlier late code moves. */
     *(.text_popbot2)
     *(.rodata.popbot2_in_text)
     *z_popbot2.o(.text .text.* .rodata .rodata.*)
-    /* battlesplit (battlesplit, after popbot2, respin merge order; UNDERTALE only, empty in DELTARUNE): the split battle layout,
+    /* battlesplit (after popbot2; UNDERTALE only, empty in DELTARUNE): the split battle layout,
        ctr_renderer.c's layer and present and z_battlesplit.c's routing, settings and their constants. Named outside
        .text.*, and no file wildcard above matches z_battlesplit.o; appended, so no earlier late code moves. */
     *(.text_battlesplit)
     *z_battlesplit.o(.text .text.* .rodata .rodata.*)
-    /* battletouch (battletouch, after menuborder on its branch; UNDERTALE only, empty in DELTARUNE): the stylus in
+    /* battletouch (after menuborder; UNDERTALE only, empty in DELTARUNE): the stylus in
        battles (z_battletouch.c), its constants, and libctru's hidTouchRead, first linked by it (CMakeLists.txt drops that
        line for DELTARUNE, whose Old pin keeps it in the library tail). Named outside .text.late.* and no file wildcard
        above matches z_battletouch.o; appended, so no earlier late code moves. */
@@ -2003,13 +2028,13 @@ SECTIONS
     *(.rodata.battletouch_in_text)
     *z_battletouch.o(.text .text.* .rodata .rodata.*)
     *libctru.a:hid.o(.text.hidTouchRead)
-    /* crispread (crispread, after packopen on its branch; in the S8b respin after battletouch,
-       merge order; UNDERTALE only, empty in DELTARUNE): Mettaton EX's letters kept apart (z_smalltext.c's end: stCarry's
+    /* crispread (after battletouch;
+       UNDERTALE only, empty in DELTARUNE): Mettaton EX's letters kept apart (z_smalltext.c's end: stCarry's
        and bcMake's even-gap calls go here first), then its one constant. Named outside .text.* and .rodata.*, so
        no catch-all takes them; appended, so no earlier late code moves. No statics. */
     *(.text_crispread)
     *(.rodata_crispread)
-    /* menutime (scanout, ethanlog5 row 13, after btmoving on its branch, merge order; UNDERTALE only, empty in
+    /* menutime (after btmoving; UNDERTALE only, empty in
        DELTARUNE): the options menu's open and close timed for the log, its glyphs read at a room load and the
        closing press's redraw skipped (z_menutime.c), ctr_optmenu.c's CtrOptmenu_pressResumes, then their
        constants. Named outside .text.* and .rodata.*, so no catch-all takes them; appended, so no earlier late code
@@ -2017,31 +2042,31 @@ SECTIONS
     *(.text_menutime)
     *(.text_menutime_opt)
     *(.rodata.menutime_in_text)
-    /* logfix (scanout, logaudit G8, after menutime on its branch, merge order; both games): z_logfix.c's
+    /* logfix (after menutime; both games): z_logfix.c's
        vsnprintf for ctr_audio_system.c (a cut text keeps its newline and says so) and the sound-effect pack's post that
        splits a long record, then their constants. Named outside .text.* and .rodata.*, so no catch-all takes them;
        appended, so no earlier late code moves. No data. */
     *(.text_logfix)
     *(.rodata.logfix_in_text)
-    /* heldslow (scanout, logaudit G1/G2, after logfix; UNDERTALE only, empty in DELTARUNE): ctr_frame_pacer.c's
+    /* heldslow (UNDERTALE only, empty in DELTARUNE): ctr_frame_pacer.c's
        appended record keeping, then z_heldslow.c's printer and its constants. */
     *(.text_heldslow)
     *(.text_heldslow_print)
     *(.rodata.heldslow_in_text)
     /* heldslow's bottom count (UNDERTALE only): ctr_gpu_queue.c's appended code around dlgblank's answer. */
     *(.text_heldslow_blank)
-    /* fightpix (in the S8b respin after scanout's heldslow, merge order; UT only): cold meter-alpha packing and image-fallback hooks. */
+    /* fightpix (after heldslow; UT only): cold meter-alpha packing and image-fallback hooks. */
     *(.text.fightpix_late)
-    /* labguard (labguard, 11-08; UNDERTALE non-public builds only, empty in every public build): the lab's
+    /* labguard (UNDERTALE non-public builds only, empty in every public build): the lab's
        startup guard and bounded leave (z_labguard.c), its code and constants. Appended, so every existing symbol keeps
        its address. */
     *z_labguard.o(.text .text.* .rodata .rodata.*)
-    /* loadclass 4c (loadclass, after closehand, merge order; UNDERTALE only, empty in DELTARUNE): two layers of one
+    /* loadclass (after closehand; UNDERTALE only, empty in DELTARUNE): two layers of one
        song join sample-locked (ctr_audio_system.c's end). Named outside .text.late.* so no catch-all takes it;
        appended, so no earlier late code moves. No constants, no statics. */
     *(.text_lcpair)
-    /* loadclass 8 and 9 (loadclass, after 4c, merge order; UNDERTALE only, empty in DELTARUNE): the DSP-miss log
-       line and the later sounds opened ahead (ctr_audio_system.c's end), then 8's template, kept in late text.
+    /* loadclass (UNDERTALE only, empty in DELTARUNE): the DSP-miss log
+       line and the later sounds opened ahead (ctr_audio_system.c's end), then its template, kept in late text.
        Named outside .text.late.* and .rodata.late.* so no catch-all takes them; appended, so no earlier late
        code moves. */
     *(.text_lclater)
@@ -2059,7 +2084,7 @@ SECTIONS
     /* handover: after noon inputs; lab arming and main's completed stall-tap delivery. */
     *(.text.late.handover)
     *(.text.late.handover.h1)
-    /* asgorelong (asgorelong; in S8b after dlgwhite, the last late input, merge order; UNDERTALE only,
+    /* asgorelong (after dlgwhite; UNDERTALE only,
        empty in DELTARUNE): the fine sprite path with an ember's tile switch planned (ctr_renderer.c's end), copied
        from utasgore's functions, which keep their place. Named outside .text.*, so no catch-all takes it; appended,
        so no earlier late code moves. No constants, no statics. */
@@ -2068,13 +2093,13 @@ SECTIONS
        still good (z_smalltext.c's bcPlanFor). Named outside .text.*, so no catch-all takes it; appended, so no earlier
        late code moves. */
     *(.text_asgorelong_bc)
-    /* firstboot (firstboot, 11-08; after fightpix, the last late input, merge order; UNDERTALE only, empty
+    /* firstboot (after fightpix; UNDERTALE only, empty
        in DELTARUNE): the first time setup's moving bar (z_loadscreen.c's CtrFirstboot_packRun, its fill math inlined
        from ctr_firstboot_fill.h) and the worker's done and claimed work it reads (ctr_texture_pack.c's
        CtrPackWorker_firstbootWork, at that file's end). Named outside .text.*, so no catch-all takes it; appended, so
        no earlier late code moves. No constants outside the text, no statics. */
     *(.text_firstboot)
-    /* hplcopy (musicloop, after musicloop on its branch; in S8b after dlgwhite, merge order; UNDERTALE Old only,
+    /* hplcopy (after musicloop; UNDERTALE Old only,
        empty elsewhere): a short looping stream
        played fast reads a copy decoded on the app core (ctr_audio_system.c's end), then its log lines. Named outside
        .text.*, so no catch-all takes it; appended, so no earlier late code moves. */
@@ -2083,74 +2108,73 @@ SECTIONS
     /* hitcheck: collision-only PC float bbox and pair test. */
     KEEP(*(.text.late.hitcheck))
     *z_hitcheck.o(.text .text.* .rodata .rodata.*)
-    /* battletouch, appended (battletouch, 11-08; UNDERTALE only, empty in DELTARUNE): everything z_battletouch.c
-       added after its first slot above (021a570b8): the SOUL kinds after red, their names and the merge's body (the
+    /* battletouch, appended (UNDERTALE only, empty in DELTARUNE): everything z_battletouch.c
+       added after its first slot above: the SOUL kinds after red, their names and the merge's body (the
        slot's CtrInput_take wrap branches here, padded to its old size). Named outside .text.* and .rodata.*, so the
        z_battletouch.o line above does not take them; appended, so the slot and everything after it keep their
        addresses. New battletouch code goes to the third pair at the end of late text. */
     *(.text_battletouch2)
     *(.rodata_battletouch2)
-    /* drawbirth R397b: new admission helper, after every frozen S7 text symbol (in S8b after battletouch2, the
-       last late input, merge order). */
+    /* drawbirth: admission helper, after battletouch2 and every earlier
+       text symbol. */
     *(.text.late.drawbirth)
-    /* seamlocal (musicloop row 23, after hplcopy, merge order; UNDERTALE, empty elsewhere): the local loop-seam
+    /* seamlocal (after hplcopy; UNDERTALE, empty elsewhere): the local loop-seam
        rule's read layer, cached-loop fix and registration (ctr_audio_system.c's end). */
     *(.text_seamlocal)
-    /* tilenames (tilemiss round 10, 11-08; after btmoving, merge order; UNDERTALE Old only, empty elsewhere): a log
+    /* tilenames (after btmoving; UNDERTALE Old only, empty elsewhere): a log
        line for each tile a draw reads from the SD card in play (z_utstall.c's end, CtrTilenames_*; entryload's wraps
        call it), then its log formats. Named outside .text.late.* and .rodata.late.*, so no catch-all takes them;
        appended, so no earlier late code moves. */
     *(.text.tilenames_late)
     *(.rodata.tilenames_in_text)
-    /* bthand (tilemiss, 11-08; after tilenames, merge order; UNDERTALE Old only, empty elsewhere): btlentry's
+    /* bthand (after tilenames; UNDERTALE Old only, empty elsewhere): btlentry's
        finished reads handed to the battle room's load (z_btlentry.c's end, CtrBtHand_roomLoad; ctr_textures.c's room
        load call goes to it, then to utfade A's), then its log format. Appended, so no earlier late code moves; its
        state is btlentry's bt and utfade A's ua: no bss is added. */
     *(.text.bthand_late)
     *(.rodata.bthand_in_text)
-    /* battlesplit placement (c) (battlesplit, after batch 1 went to review; UNDERTALE only, empty in DELTARUNE):
+    /* battlesplit placement (UNDERTALE only, empty in DELTARUNE):
        CtrRenderer_bsPresent5, the seam table and its readers (ctr_renderer.c's and z_battlesplit.c's
        .text_battlesplit5 and .rodata_battlesplit5). Appended, so nothing before it moves. */
     *(.text_battlesplit5)
     *(.rodata_battlesplit5)
-    /* crispread2 (crispread, per-line B, after crispread on its branch; in dev after battlesplit5, merge order;
+    /* crispread2 (per line, after battlesplit5;
        UNDERTALE only, empty in DELTARUNE): a line of Mettaton EX's keeps 1 px letter gaps when the whole line fits its
        bubble (z_smalltext.c's end: stCarry's and bcPlanFor's calls go here first). Named outside .text.*, so no
        catch-all takes it; appended, so no earlier late code moves. No constants; its state is .bss_crispread2. */
     *(.text_crispread2)
-    /* battlesplit menu-pick log (battlesplit, playtest1 P1; UNDERTALE only, empty in DELTARUNE): the log line
+    /* battlesplit menu-pick log (UNDERTALE only, empty in DELTARUNE): the log line
        that times the bottom after a FIGHT/ACT/ITEM/MERCY pick: its constants (z_battlesplit.c's .rodata_battlesplit6),
        then its code (.text_battlesplit6). Appended after crispread2, so nothing before it moves. */
     *(.rodata_battlesplit6)
     *(.text_battlesplit6)
-    /* battletouch, third pair (battletouch, 11-08; after crispread2 on its branch, after battlesplit6 on dev: the
-       last late input then; UNDERTALE only, empty in DELTARUNE): new battletouch code after its second pair went into
-       dev: Way B's options rows on the main page and the pen log (z_battletouch.c's .text_battletouch3 and
+    /* battletouch, third pair (after battlesplit6;
+       UNDERTALE only, empty in DELTARUNE): battletouch code added after its second pair:
+       the options rows on the main page and the pen log (z_battletouch.c's .text_battletouch3 and
        .rodata_battletouch3). Named outside .text.* and .rodata.*; appended, so nothing before it moves. */
     *(.text_battletouch3)
     *(.rodata_battletouch3)
-    /* battlesplit, pick log v2 fixes (battlesplit, c26rev5 on P6; UNDERTALE only, empty in DELTARUNE): the
+    /* battlesplit, pick log fixes (UNDERTALE only, empty in DELTARUNE): the
        split end that also gives up the dialogue row (ctr_renderer.c's CtrRenderer_bsLeave8), and the pick log
-       with its screen sampler in test builds only (z_battlesplit.c's .rodata_battlesplit8, then
-       .text_battlesplit8), in place of the pick log's second version (battlesplit7, gone in the post-G8 move
-       commit). Appended, so nothing before it moves. */
-    *(.rodata_battlesplit8)
+       with its screen sampler in test builds only (z_battlesplit.c's .text_battlesplit8; its constants,
+       .rodata_battlesplit8, went with the legacy Split renderer), in place of the pick log's second
+       version (battlesplit7, now gone). Appended, so nothing before it moves. */
     *(.text_battlesplit8)
-    /* layout (layout S1, after battlesplit8, merge order; UNDERTALE only, empty in DELTARUNE): the element layout
+    /* layout (after battlesplit8; UNDERTALE only, empty in DELTARUNE): the element layout
        model, its settings links and the stylus's bottom-screen answer (z_layout.c), its constants and ctr_renderer.c's
        two words for it. Named outside .text.* and .rodata.*; no file wildcard above matches z_layout.o; appended, so no
        earlier late code moves. */
     *(.text_layout)
     *(.rodata_layout_in_text)
     *z_layout.o(.text .text.* .rodata .rodata.*)
-    /* bonegate: appended after layout (merge order, dv8); UT release, diagnostics excluded. */
+    /* bonegate: appended after layout; UT release, diagnostics excluded. */
     *(.text_bonegate)
     *(.rodata.bonegate_in_text)
-    /* battlesplit, Muffet (battlesplit, ADAPT group 56; UNDERTALE only, empty in DELTARUNE): her encounter
-       table (bsTables9, gone with the compiled tables in the post-G8 move commit) and the capture hook that reads
+    /* battlesplit, Muffet (UNDERTALE only, empty in DELTARUNE): her encounter
+       table (bsTables9, gone with the compiled tables) and the capture hook that reads
        the arena layer for sprite_create_from_surface of the application surface on a split frame (z_battlesplit.c's
-       .rodata_battlesplit9, then .text_battlesplit9 from z_battlesplit.c and ctr_renderer.c). Appended after bonegate
-       (merge order, dv8), so nothing before it moves. */
+       .rodata_battlesplit9, then .text_battlesplit9 from z_battlesplit.c and ctr_renderer.c). Appended after
+       bonegate, so nothing before it moves. */
     *(.rodata_battlesplit9)
     *(.text_battlesplit9)
     /* paintchg: cache composition, appended after every existing late input. */
@@ -2158,69 +2182,52 @@ SECTIONS
     *z_boxcache.o(.text .text.* .rodata .rodata.*)
     /* First referenced by paintchg; keep the new libctru entry out of warm text. */
     *libctru.a:synchronization.o(.text.RecursiveLock_TryLock)
-    /* Idle painter contract: a new append, never growth of an earlier section. */
+    /* Idle painter contract: a new append, never growth of an earlier block. */
     *(.text.late.paintchg_idle)
     *z_bottompaint.o(.text .text.* .rodata .rodata.*)
-    /* paintchg provider LCD scope fix; the whole provider tail after battlesplit9 (merge order, dv8). */
+    /* paintchg provider LCD scope fix; the whole provider tail after battlesplit9. */
     *(.paintchg_lcdscope_code)
     *(.paintchg_lcdscope_const)
     /* asrsplit (UNDERTALE Old and New): guarded fine-sprite command-room slow path;
-       appended after paintchg's tail (merge order, dv8), no constants or mutable state. ctr_renderer.o is excluded
+       appended after paintchg's tail, no constants or mutable state. ctr_renderer.o is excluded
        from the catch-all. */
     *(.text.late.asrsplit)
-    /* battletouch, fourth pair (battletouch, 11-08, I2; after layout, the last late input then, and so in the
-       late-order registry; UNDERTALE only, empty in DELTARUNE): the first-battle stylus hint (z_battletouch.c's
-       .text_battletouch4 and .rodata_battletouch4). Its own pair so the third pair's code keeps its addresses;
-       appended after asrsplit (merge order, dv8), so nothing before it moves.
-       Pinned at its dv8r size (lead, 11-09: 0x1d53 = 7,507 B, text and rodata) on UNDERTALE, so its later changes
-       no longer move the late code after it; empty in DELTARUNE, no pad. New code goes to the fifth pair (below,
-       last before repack_test); outgrowing the slot fails the link. The pad is zero fill between the
-       __bt4_text_gap_* marks. */
-    __bt4_late_start = .;
+    /* battletouch, fourth pair (UNDERTALE only, empty in DELTARUNE): the menus, the pen's scope and the tap on typing
+       text (z_battletouch.c's .text_battletouch4 and .rodata_battletouch4), with the menus' look and runner.c's
+       default-draw forwarder (drawSelfLook) in .text_battletouchfill. */
     *(.text_battletouch4)
-    /* r2-drop (battletouch, 11-13): the menus' recolour left this text; its 536 B stay here, and unit M's
-       drag-off rule's 160 B with them (z_battletouch.c's __bt_paintgap4, 696; 0 where that isn't defined: DELTARUNE,
-       touch-test builds), so the constants below and everything after keep their addresses. Unit M (lead 11-14, the
-       pad lever): battletouch's menu code and runner.c's default-draw forwarder (drawSelfLook, the menus' look) in
-       .text_battletouchfill (not in touch-test builds) fill them, the rest is zero fill; more than 696 B moves the
-       location counter back, which fails the link. */
-    __bt4_fill_start = .;
     *(.text_battletouchfill)
-    . = __bt4_fill_start + (DEFINED(__bt_paintgap4) ? __bt_paintgap4 : 0);
     *(.rodata_battletouch4)
-    __bt4_text_gap_start = ABSOLUTE(.);
-    . = . > __bt4_late_start ? __bt4_late_start + 0x1d53 : .;
-    __bt4_text_gap_end = ABSOLUTE(.);
-    /* layout, appended pair (layout F8, F8b and S3; appended after battletouch's fourth pair, merge order, dv8;
-       UNDERTALE only, empty in DELTARUNE): code changed or added after .text_layout went into dev, so .text_layout and
-       everything after it keep their addresses: F8's guard and yield (lyGuardMove8, CtrLayout_yield8; lyStage's call
+    /* layout, appended pair (after battletouch's fourth pair;
+       UNDERTALE only, empty in DELTARUNE): code changed or added after .text_layout, kept apart so .text_layout and
+       everything after it keep their addresses: the guard and yield (lyGuardMove8, CtrLayout_yield8; lyStage's call
        and ctr_renderer.c's yield hook name them, the old two stay unused), the keep-lit question and the scene
        table's loader (z_layout.c's .text_layout2 and .rodata_layout2_in_text). Named outside .text.* and .rodata.*,
        so the z_layout.o line above takes neither. */
     *(.text_layout2)
     *(.rodata_layout2_in_text)
-    /* battlesplit on the scene table (layout S3, after layout's appended pair; UNDERTALE only, empty in
+    /* battlesplit on the scene table (after layout's appended pair; UNDERTALE only, empty in
        DELTARUNE): the admissions, places and encounter classes from layout's scene table; no table, every battle
        Original (z_battlesplit.c's .text_bsscene). The four calls were pointed here; appended, so nothing before it
        moves. */
     *(.text_bsscene)
-    /* battlesplit, a room's own split scene (battlesplit, the first Flowey's tutorial fight; UNDERTALE only, empty
+    /* battlesplit, a room's own split scene (the first Flowey's tutorial fight; UNDERTALE only, empty
        in DELTARUNE): the room let in as a battle room with its own group, its place and classes from its scene in
        the scene table (z_battlesplit.c's .text_battlesplit10). Appended after the scene table's, so nothing before
        it moves. */
     *(.text_battlesplit10)
-    /* battlesplit, the lift's guard (battlesplit; UNDERTALE only, empty in DELTARUNE): the guard that no longer
+    /* battlesplit, the lift's guard (UNDERTALE only, empty in DELTARUNE): the guard that no longer
        moves the bottom, and the placement switch's key off (z_battlesplit.c's .rodata_battlesplit11, then
        .text_battlesplit11). Napstablook's tears and the fights with no lift are scene table rows. Appended after the
        room scene's. */
     *(.rodata_battlesplit11)
     *(.text_battlesplit11)
-    /* battlesplit, the router and the runs (battlesplit; UNDERTALE only, empty in DELTARUNE): a draw across
+    /* battlesplit, the router and the runs (UNDERTALE only, empty in DELTARUNE): a draw across
        the band and the guard's own draw on both screens, and each later draw of a plain or turned run routed as
        the full way would route it (z_battlesplit.c's and ctr_renderer.c's .text_battlesplit11f). Appended after
        the guard's. */
     *(.text_battlesplit11f)
-    /* battlesplit13 (battlesplit; UNDERTALE only, empty in DELTARUNE): CtrRenderer_bsBegun13, the split's bottom
+    /* battlesplit13 (UNDERTALE only, empty in DELTARUNE): CtrRenderer_bsBegun13, the split's bottom
        target made again when the screen set-up inside beginFrame dropped it, and its log line (ctr_renderer.c's
        .rodata_battlesplit13, then .text_battlesplit13). Appended after the router's. */
     *(.rodata_battlesplit13)
@@ -2228,24 +2235,24 @@ SECTIONS
     /* homesave (UT only): lifecycle drain and early watchdog pause; no new mutable state.
        Names bypass the old generic .text.late.* and z_sleepflush.o(.text.* .rodata.*) catch-alls. */
     *(.homesave_code .homesave_const)
-    /* bottomflip (bonepulse, 11-09; after battletouch's fourth pair, merge order; UNDERTALE only, empty in
+    /* bottomflip (after battletouch's fourth pair; UNDERTALE only, empty in
        DELTARUNE): a held bottom flip presented from the bottom's own vblank, and both screens' real shown counts
        (the end of ctr_frame_pacer.c), code and its log line. Named outside .text.late.* and .rodata.late.* so no
        catch-all takes them. */
     *(.text.bottomflip_late)
     *(.rodata.bottomflip_in_text)
-    /* movehold (bonepulse, 11-09; after bottomflip, merge order; UNDERTALE only, empty in DELTARUNE): the
+    /* movehold (after bottomflip; UNDERTALE only, empty in DELTARUNE): the
        game picture a screen move kept up, counted as its frame's (the end of ctr_frame_pacer.c). Code only; its
        state is in heldslow's heap state. Named outside .text.late.* so no catch-all takes it. */
     *(.text.movehold_late)
-    /* reclaim (bonepulse, 11-09; after movehold, merge order; UNDERTALE only, empty in DELTARUNE): main.c's
+    /* reclaim (after movehold; UNDERTALE only, empty in DELTARUNE): main.c's
        reclaimBottomForConsoles makes only the consoles' screen single buffered, not the game's after a move to the
        bottom (the end of ctr_gpu_queue.c). Code only. Named outside .text.late.* so no catch-all takes it. */
     *(.text.reclaim_late)
-    /* hitcheck readers (hitcheck, V11; after reclaim, merge order): outside .text.* so colline's earlier object
+    /* hitcheck readers (after reclaim): outside .text.* so colline's earlier object
        catch-all cannot consume it. */
     KEEP(*(.text_hitcheck_readers_late))
-    /* lcstop (loadclass, 11-09; after hitcheck, merge order; UNDERTALE only, empty
+    /* lcstop (after hitcheck; UNDERTALE only, empty
        in DELTARUNE): the asset query's short window after a stop, and the stop entries that note it
        (ctr_audio_system.c's end); the pointers keep sndcutStopSound and ctrStopAll, which the vtable no longer
        names. Appended, so nothing before it moves. */
@@ -2259,64 +2266,57 @@ SECTIONS
     /* shopsplit: completed-frame crops, appended after composed dv8q. */
     *(.text.late.shopsplit)
     *(.rodata.late.shopsplit)
-    /* battletouch, fifth pair (battletouch, 11-09; appended after shopsplit's pair, merge order; UNDERTALE only,
-       empty in DELTARUNE): code moved out of the pinned fourth pair (the pad, the cursor put-back, the menu leave)
-       and code added after the pin (z_battletouch.c's .text_battletouch5 and .rodata_battletouch5). */
+    /* battletouch, fifth pair (UNDERTALE only, empty in DELTARUNE): the pad, the cursor put-back
+       and the menu leave (z_battletouch.c's .text_battletouch5 and .rodata_battletouch5). */
     *(.text_battletouch5)
-    /* The removed code's fill (z_battletouch.c's __bt_paintgap5): unit M's drag-off rule's 92 B in public builds;
-       in touch-test builds, where BT_CODE4 is this pair, r2-drop's and the drag-off rule's. */
-    . += DEFINED(__bt_paintgap5) ? __bt_paintgap5 : 0;
     *(.rodata_battletouch5)
     /* gpuburst F1 (UNDERTALE Old): CtrMemory_vramAllocTop by VRAM bank (z_vramtop.c), appended after dv8s. */
     *(.text.late.gpuburst)
     /* bootline: UT console-only startup swap; appended after gpuburst's line (compose order, dv8u). */
     *(.text.bootline_console_late)
-    /* letterdraw (last, merge order; UNDERTALE Old only, empty elsewhere): writerfront's once-per-data.win check
+    /* letterdraw (UNDERTALE Old only, empty elsewhere): writerfront's once-per-data.win check
        (z_writerfront.c's wfCheck), moved here so writerfront's slot keeps its size with the record-then-draw code in
        it. Named outside .text.* so z_writerfront.o's line above leaves it here. */
     *(.text_letterdraw_late)
-    /* battletouch's pen-log context (lead 11-10; CTRPORT_PEN_LOG, dev and touch-test builds only, empty in every
-       release build): z_battletouch.c's btPenNote and its helpers, appended last when it merged; later appends
+    /* battletouch's pen-log context (CTRPORT_PEN_LOG, dev and touch-test builds only, empty in every
+       release build): z_battletouch.c's btPenNote and its helpers; later appends
        follow it. Test builds' late addresses already differ from release (dev-only code sits earlier too). */
     *(.text_battletouchpen)
     *(.rodata_battletouchpen)
-    /* battlesplit-rework (lead 11-10; UNDERTALE only, empty in DELTARUNE): the bottom backlight through a split
-       frame's set-up (z_battlesplitbsr.c, ctr_renderer.c's CtrRenderer_bsLitBsr), appended after dv8u3's appends
-       (letterdraw's), so nothing before it moves; then its development-only part (z_dimlight.c's backlight log and
+    /* battlesplit (UNDERTALE only, empty in DELTARUNE): the bottom backlight through a split
+       frame's set-up (z_battlesplitbsr.c, ctr_renderer.c's CtrRenderer_bsLitBsr), appended after letterdraw's
+       appends, so nothing before it moves; then its development-only part (z_dimlight.c's backlight log and
        z_battlesplitbsr.c's failed-open log; empty in every release build). Named outside .text.late.* and
        .bss.late.*, so the catch-alls above leave them here. */
     *(.text_bsr)
     *(.text_bsrdev)
     *(.rodata_bsrdev_in_text)
-    /* layoutd (layout, 11-10; commit D, the held top target's lend; UNDERTALE only, empty in DELTARUNE): D's new
-       code and constants in z_layout.c and z_battlesplit.c. After battlesplit-rework's sections, before the repack
-       test pair (compose dv8u6), so no earlier late address moves; nothing pins an address here. Named outside .text.*
+    /* layoutd (the held top target's lend; UNDERTALE only, empty in DELTARUNE): its
+       code and constants in z_layout.c and z_battlesplit.c. After the battlesplit sections, before the repack
+       test pair, so no earlier late address moves; nothing pins an address here. Named outside .text.*
        and .rodata.* (as battletouch's fifth pair): z_layout.o and z_battlesplit.o have object catch-alls above. */
     *(.text_layoutd)
     *(.rodata_layoutd)
-    /* battletouch's stylus hint (lead 11-10; compose dv8u8, appended after layoutd's pair, dv8u7's last, ruling 7;
-       UNDERTALE only, empty in DELTARUNE): the once-a-session hint that replaced the 11-08 one (z_battletouch.c's
-       .text_battletouchhint and .rodata_battletouchhint; the old hint's code stays in the pinned fourth pair). Named
-       outside .text.* and .rodata.*, so no rule above takes them; appended, so nothing before it moves. */
+    /* battletouch's stylus hint (UNDERTALE only, empty in DELTARUNE): its session state and paint. */
     *(.text_battletouchhint)
     *(.rodata_battletouchhint)
-    /* asrhold bench-ready ready-clear (lead 11-10; compose dv8u9, after the hint pair): 176 B per model. */
+    /* asrhold bench-ready ready-clear (after the hint pair): 176 B per model. */
     *(.text_asrholdbenchready)
-    /* touchui step 1, after dv8q in merge order: shared sample reader, synthetic keys,
+    /* touchui: shared sample reader, synthetic keys,
        registered sound wrapper and late constants. State remains on the heap. */
     *(.touchui_text)
     *(.touchui_ro)
     *z_touchui.o(.text .text.* .rodata .rodata.*)
     *ctr_renderer.o(.text.CtrRenderer_getDisplay)
-    /* 11-10: cold naming code/constants leave AAC; after shopsplit and our existing append. */
+    /* Cold naming code/constants leave AAC; after shopsplit and our existing append. */
     *(.touchname_text)
     *(.touchname_ro)
     /* touchui queue packages only: append after the existing touchui code and constants. */
     *(.touchqueue_text)
     *(.touchqueue_ro)
-    /* gpuburst C(i) (UNDERTALE): the draw alpha byte's stubs and their table (ctr_renderer.c's end), appended
-       after asrhold's bench-ready section (dv8u9's last, after the hint pair), before the repack test pair, so no earlier late address moves.
-       Compose dv8u12 (integrate21): after touchui's block, dv8u11's last. */
+    /* gpuburst (UNDERTALE): the draw alpha byte's stubs and their table (ctr_renderer.c's end), appended
+       after asrhold's bench-ready section and touchui's block, before the repack test pair, so no earlier late
+       address moves. */
     *(.text.late.alphabyte)
     *(.rodata.late.alphabyte)
     *(.text_dlgflash)
@@ -2338,11 +2338,11 @@ SECTIONS
     *(.text_letterdraw4_late)
     /* sfxlate: room-258 fan preparation; repack test inputs remain last. */
     *(.text_sfxlate)
-    /* letterdraw glyph-pair memo (lead 11-11, after sfxlate on dv8u21; UNDERTALE Old only, empty elsewhere): z_smalltext.c's
+    /* letterdraw glyph-pair memo (after sfxlate; UNDERTALE Old only, empty elsewhere): z_smalltext.c's
        stCarry memo (its file end). Named outside .text.*, so z_smalltext.o's object line leaves it here; appended,
        so nothing before it moves. */
     *(.text_letterdraw_memo)
-    /* letterdraw plan variants (lead 11-11, L1, after the memo; UNDERTALE Old only, empty elsewhere): z_smalltext.c's
+    /* letterdraw plan variants (after the memo; UNDERTALE Old only, empty elsewhere): z_smalltext.c's
        bcPlanFor body and its variant block (its file end). Named outside .text.*, so z_smalltext.o's object line leaves
        it here; appended, so nothing before it moves. */
     *(.text_letterdraw_plan)
@@ -2354,76 +2354,62 @@ SECTIONS
     *(.text_bsentry .rodata_bsentry)
     /* battlesplit box-follow lift: the Royal Guards' and Pyrope's lift follows the box (z_battlesplit.c's end); UNDERTALE only. */
     *(.text_bsfollow .rodata_bsfollow)
-    /* bsgroup: per-group Split placements (z_bsgroup.c, modes 6 and 7); UNDERTALE only. Code only: its constants are in
-       literal pools, so it names no read-only section. */
-    *(.text_bsgroup)
-    /* bsmex: Mettaton EX in Split (z_bsmex.c, scene mode 8: centred, his heart turns whole on the bottom); UNDERTALE only. */
-    *(.text_bsmex .rodata_bsmex)
-    /* stalecarry (battlesplit, 11-13; UNDERTALE development builds only, empty in every release build): the
+    /* stalecarry (UNDERTALE development builds only, empty in every release build): the
        screen-move probe at ctr_frame_pacer.c's end, code and constants. */
     *(.text_stalecarry .rodata_stalecarry)
     /* parity collision: append after every frozen-stage late input. */
     *(.text.late.parity_collision)
     *(.text.late.parity_collision_membership)
-    /* battletouchtap (11-12): take2's view call first (btViewT: speech X+Z while typing, a text tap held into a
+    /* battletouchtap: the view call first (btViewT: speech X+Z while typing, a text tap held into a
        defence follows, the game-over Z); append only. */
     *(.text_battletouchtap .rodata_battletouchtap)
-    /* exitfiles tail (toolfix, chg-exitfiles-guard-prepare; all builds): the exit files guard's prepare mark and
-       its progress read (ctr_exit_files.c's filesPrepare and filesProgress). Appended after every fixed H1 hole and
+    /* exitfiles tail (all builds): the exit files guard's prepare mark and
+       its progress read (ctr_exit_files.c's filesPrepare and filesProgress). Appended after every fixed hole and
        after parity's and battletouchtap's appends, so .text.late.exithang.files keeps its size and nothing before
        this moves. */
     *(.text_exitfiles_late)
-    /* bootbar (toolfix, fix-bootbar-setup-restart-1114; UNDERTALE only, empty in DELTARUNE): the first time
+    /* bootbar (UNDERTALE only, empty in DELTARUNE): the first time
        setup's bar goes on from the load's (z_loadscreen.c's bb* functions and its data.win version chain link).
        After the exitfiles tail; appended, so no earlier late code moves. */
     *(.text_bootbar_late)
-    /* repack test install (repacka, 11-02; build.sh repacktest= test builds only, empty in every release build):
+    /* repack test install (build.sh repacktest= test builds only, empty in every release build):
        diag/ctr_repack_test.c's code and constants, last, so adding them moves no other late address of that test
        build (its late addresses still differ from release). Keep these last; new appends go above this comment. */
     *(.text_sfxboost)
     /* Game-over N: append after every dev-line shipping input. */
     *(.text_gameoverscreen .rodata_gameoverscreen)
-    /* battletouch r2 (11-13): the menus' look (no menu SOUL after a touch, all orange after a re-tap) and ITEM's
-       edges; take2's view call, the take wrap and the swap's second names; append only. */
+    /* battletouch: the menus' look (no menu SOUL after a touch, all orange after a re-tap) and ITEM's
+       edges; the view call, the take wrap and the swap's second names; append only. */
     *(.text_battletouchmenu .rodata_battletouchmenu)
     /* Dialogue return: append after every existing production tenant. */
     *(.text_dlgretire_late)
     *(.text_fpsghost_hintpage)
     /* Adopt the ordinary close's black transfer before returning to play. */
     *(.text_dlgcloseblack_late)
-    /* asgsmart S1 (11-14): Split's sprite draw fast path (z_battlesplit.c's CtrBattlesplit_drawSpriteQ); append only. */
-    *(.text_asgsmart)
-    /* arenaclr (asgsmart, 11-14): the arena layer's second clear skipped when it writes no new byte
-       (z_battlesplit.c's CtrBattlesplit_clearScreenL3 and __wrap_CtrRenderer_bsClearLayer); append only. */
-    *(.text_arenaclr)
     /* Screenshot notice under the options menu (hiscase, bug-notice-stale-optrow): append only. */
     *(.text_noticegate_late)
-    /* gofps (11-15): the move up's page copy without the counter (z_gofps.c); appended. */
+    /* gofps: the move up's page copy without the counter (z_gofps.c); appended. */
     *(.text_gofps_late)
-    /* asgsmart F1u (11-14): utkDrawSprite and game over's sprite entries as one call (ctr_gameoverscreen.inc's
+    /* utkDrawSprite and game over's sprite entries as one call (ctr_gameoverscreen.inc's
        CtrGameover_fuseSprite, installed in abqTargets slot 25 by utwindow_compile.py); append only. UNDERTALE New
        only: on Old, UT_COLD_TEXT puts it in the AAC text slot (.aacout.text.asgfuse, aacout.cmake). */
     *(.text_asgfuse)
-    /* bschoice (asgsmart, 11-15, chg-split-choice-screens-1115): a room with its own split scene that bsTouchRooms
+    /* bschoice: a room with its own split scene that bsTouchRooms
        doesn't name (Flowey's ending) is a battle's first room for the move up (z_battlesplit.c's bsTouchRoomCh;
        UNDERTALE only); append only. */
     *(.text_bschoice)
-    /* soulfly (11-15): the entry flight across the seam on an unlifted bottom (z_battlesplit.c's
+    /* soulfly: the entry flight across the seam on an unlifted bottom (z_battlesplit.c's
        CtrBattlesplit_entrySF, called by layout's chain18); UNDERTALE New only: on Old, UT_COLD_TEXT puts it in
        the AAC text slot (.aacout.text.soulfly, aacout.cmake); empty in DELTARUNE; append only. */
     *(.text_soulfly)
-    /* samestart (audiomain 11-15, UT; ctr_samestart.inc): the second of two same-step plays starts on the first's
+    /* samestart (UNDERTALE; ctr_samestart.inc): the second of two same-step plays starts on the first's
        DSP frame; append only. UNDERTALE New only: on Old, UT_COLD_TEXT puts it in the AAC text slot
        (.aacout.text.samestart, aacout.cmake). */
     *(.text_samestart)
-    /* btchoice (battletouch, 11-15, drag then tap on the two-button choice screens; z_battletouch.c's
+    /* btchoice (drag then tap on the two-button choice screens; z_battletouch.c's
        btChHeart, btReadCh, btSoulCh): append only. UNDERTALE Old places it in the AAC text slot instead
        (UT_COLD_TEXT, .aacout.text.btchoice, aacout.cmake). */
     *(.text_btchoice)
-    /* bsmexr (battlesplit2, 11-15, after btchoice in N14 compose order: Mettaton EX's slide up after his heart turns; z_bsmex.c's, z_battlesplit.c's and
-       ctr_renderer.c's ends): append only. UNDERTALE New only: on Old, UT_COLD_TEXT puts it in the AAC text slot
-       (.aacout.text.mexslide, aacout.cmake). */
-    *(.text_mexslide)
     *(.text_popuphome)
     *(.rodata.popuphome_in_text)
     *z_popup_home.o(.rodata .rodata.*)
@@ -2432,20 +2418,991 @@ SECTIONS
     *(.text_opt3ds)
     /* promobugs: screenshot notices retain dialogue ownership and screen targets. */
     *(.text_promonotice)
-    /* framelead (stepdrift, 11-15; ctr_frame_pacer.c's end): placed per model, UNDERTALE Old only, so on Old
+    /* framelead (ctr_frame_pacer.c's end): placed per model, UNDERTALE Old only, so on Old
        UT_COLD_TEXT puts it in the AAC text slot (.aacout.text.framelead, aacout.cmake) and no other build has it: this
        selector is empty everywhere (kept for the per_model pair, late_order.py). */
     *(.text_framelead)
     /* Dates: the room-scene seam tail, after existing text on both models. */
     *(.text_datesplit)
-    /* smoothold (11-16): copy sprites and text joining held runs of fine draws (ctr_renderer.c's end: the five
+    /* smoothold: copy sprites and text joining held runs of fine draws (ctr_renderer.c's end: the five
        CtrRenderer_smo* wrappers ctrDrawSprite, drawTextImpl and addHoldDraw call); UNDERTALE only, empty in DELTARUNE;
        append only. */
     *(.text_smoothold)
-    /* bstall: named Old capacity override; ordinary late text on both models. N14 append order. */
+    /* bstall: named Old capacity override; ordinary late text on both models; append only. */
     *(.text_bstall)
+    /* smartcompact (UT): the ensure test, the drawSprite fold (z_smartcompact.c) and the cull
+       (ctr_renderer.c's helper-only end, utwindow_compile.py); append only. */
+    *(.text_smartcompact)
+    /* shotpure S-3: bench/dev target copies and read-only publication snapshots. */
+    *(.text_shotepoch)
+    *(.rodata_shotepoch)
+    /* rxpersist (both games): rooms' persistent flags back to data.win's at a restart (runner.c's
+       end; Runner_handlePendingRoomChange calls it); appended before the test-only repack inputs. */
+    *(.text_rxpersist)
+    /* tallq (UT): the tall space's short way for a plain arena sprite (z_battlesplit.c's end);
+       append only. */
+    *(.text_tallq)
+    /* tallq v2 (UT): the shift's no-change test (ctr_renderer.c's end); after .text_tallq so that
+       tallq v1's code keeps its place; append only. */
+    *(.text_tallq2)
+    /* firebreak (fine runs, UNDERTALE Old only; ctr_renderer.c's end): a run of one fine sprite proved at the
+       renderer's own table and drawn without the outer tables; append only. Empty in every other build. */
+    *(.text_firebreak)
+    /* fbrtall (bstall's strip): CtrBattlesplit_tallKeeps (UNDERTALE, both
+       models) and, on UNDERTALE Old, CtrBattlesplit_stripOn and ctr_fbrtall.c's run wrappers; append only. Empty in
+       DELTARUNE. */
+    *(.text_fbrtall)
+    /* fbrl2: a tall frame's moved fine run drawn in the run: ctr_fbrtall.c's run
+       entries and z_battlesplit.c's CtrBattlesplit_runMoves and CtrBattlesplit_tallRecord (UNDERTALE Old); append only.
+       Empty in every other build. */
+    *(.text_fbrl2)
+    *(.text_gameoverwait)
+    *(.text_benchwindow)
+    /* UT: the battle split's straddle cut, moved with the lift in a tall frame (z_battlesplit.c's end;
+       bsTallApply's shift call names it); append only. */
+    *(.text_asgtrident)
+    /* UT: the MERCY smash's trident on Split's longer path (z_battlesplit.c's end; drawViews'
+       bsClearLayerTq call names bsClearLayerSm); append only. */
+    *(.text_asgsmash)
+    /* castnext (UT): the cast roll's next song and a late read-ahead ring (ctr_castnext.inc);
+       code on both models (a named Old capacity override, ctr_place.h; its one string is Old's AAC text); append
+       only. */
+    *(.text_castnext)
+    *(.text_g45ghost)
+    /* froghint (UT): the Ruins Froggit's 3DS Mode hint (z_froghint.c: its code, then its text and guards);
+       append only. */
+    /* Keep the original length-check slot before the remaining functions. */
+    __froghint_start = .;
+    *(.text_froghint_known)
+    . = DEFINED(CtrFroghint_register) ? __froghint_start + 0xf8 : .;
+    *(.text_froghint)
+    *(.rodata_froghint)
+    *(.text_benchclose)
+    *(.rodata_benchclose)
+    /* action_move: keep the original VM entry and append the GM 1.4 implementation,
+       including the header's out-of-line conversions and compiler-generated constants. */
+    *(.text_action_move_exact)
+    *(.rodata_action_move_exact)
+    *z_action_move_exact.o(.text .text.* .rodata .rodata.*)
+    /* optbugs: the Options menu's close clears the default blank console in one pass (else libctru's clear),
+       and the Smoothing rows say when Crisp data or a preview is unavailable (ctr_ctrlui.c's and z_smalltext.c's
+       ends; builderx_compile.py's route_optbugs); after action_move, last before the test-only
+       repack inputs; append only. */
+    *(.text_optbugs)
+    *(.rodata_optbugs)
+    /* audhandle (UT): game-step audio handle queries (ctr_audhandle.inc, included by ctr_audio_system.c);
+       after optbugs; append only. */
+    *(.text.late.audhandle)
+    /* bsseam (UT): Split arena draws composed at one lift before the stationary HUD (z_battlesplit.c's
+       .text_bsseam); after audhandle; append only. */
+    *(.text_bsseam)
+    /* asgfloor (UT): a scene's floor entries keep their PC rows in the Split's tall frames (z_battlesplit.c's
+       end; two calls name its functions); after bsg80flash; append only. */
+    *(.text_asgfloor)
+    /* exitcrash: DELTARUNE's graphics readiness guard (z_argcrash.c); after asgfloor. */
+    *(.text.late.exitcrash)
+    *(.text_shopmove)
+    /* Native view clip for the reviewed Split hazards. */
+    *(.text_row0hazards)
+    *(.text_varscopebench)
+    *(.rodata_varscopebench)
+    *(.text_splitall_g100_corner)
+    *(.text_bottomrgb8)
+    *(.rodata_bottomrgb8)
+    *(.text_midfight)
+    *(.rodata_midfight)
+    *(.text_splitall_undyne_corner)
     *(.repack_test)
     *(.repack_test_ro)
+    /* UNDERTALE dev captures only. Leave every existing late input at its linked address. */
+    *(.text_drawsnap_off)
+    *(.text_midpending)
+    *(.text_rgb8inval)
+    *(.text_midparents)
+    *(.text_midfps)
+    *(.text_froghint_digest)
+    *(.text_pacerboot)
+    *(.text_storyhitch)
+    *(.text_storyhitch_tail)
+    *(.rodata_storyhitch_tail)
+    *(.text_midrefusal)
+    *(.text_midboxrefusal)
+    *(.text_midopenrefusal)
+    *(.text_splitall_undyne_guard)
+    /* drawbasepmu (Old UNDERTALE lab): probe code and compiler-emitted constants. */
+    *(.text_drawbasepmu)
+    *ctr_drawbase_pmu.o(.rodata .rodata.*)
+    /* instpool (appended; UNDERTALE only, empty in DELTARUNE): the Instance block list and its one message. */
+    *(.text_instpool)
+    *(.rodata_instpool_in_text)
+    /* cdtopup (appended; UNDERTALE only, empty in DELTARUNE): the pools' top-up after a Step that made no
+       instance (colline_gm14.c's end), the pacer's clock for it, the counts' [pool] line and its messages. */
+    *(.text_cdtopup)
+    *(.rodata_cdtopup_in_text)
+    /* Optional UNDERTALE Draw probes. */
+    *(.text_asgprobefix)
+    *(.rodata_asgprobefix)
+    *(.text_utashadow)
+    *(.rodata_utashadow)
+    *(.text_storyhitch_heap_skip)
+    *(.rodata_storyhitch_heap_skip)
+    /* savewarn (UNDERTALE only, empty in DELTARUNE): a failed save pauses the game for its
+       warning while the game has the bottom screen, and the count of Split frames to no screen (z_savewarn.c); then
+       its test word's on-demand failure (build.sh savefail; empty in every other build); append only. */
+    *(.text_savewarn)
+    *(.rodata_savewarn_in_text)
+    *(.text_savewarntest)
+    *(.rodata_savewarntest_in_text)
+    /* Exit link cancellation and connection setup (development builds). */
+    *(.text_exitstuck)
+    *(.text_rosawatch)
+    *(.rodata_rosawatch)
+    *(.text_inputaudit)
+    *(.rodata_inputaudit)
+    *(.text_silentaudit*)
+    *(.rodata_silentaudit*)
+    *z_silentaudit.o(.rodata .rodata.*)
+    *(.text_fallscan)
+    *(.rodata_fallscan)
+    *ctr_fallback.o(.rodata .rodata.*)
+    *(.text_sansmusic)
+    *(.rodata_sansmusic_in_text)
+    *(.text_middate)
+    *(.text_splitall_stylus_defer)
+    *(.text_splitall_steered)
+    /* scissorwrap (appended; both games): C3D_SetScissor's link wrap, which sends an empty scissor at
+       column 0 or the first PICA row as one no pixel passes (z_scissorwrap.c). No constants in a release build. */
+    *(.text_scissorwrap)
+    /* taphold (UNDERTALE only): the frame-stamped hold lives beyond the original btswitch entry points. */
+    *(.text_taphold)
+    *(.text_substrcursor)
+    *(.rodata_substrcursor)
+    *z_substrcursor.o(.text .text.* .rodata .rodata.*)
+    *(.text_storyhitch_report)
+    *(.rodata_storyhitch_report)
+    *(.text_opera_petal)
+    *(.rodata_opera_petal_in_text)
+    /* benchsilent (UNDERTALE public builds only, empty elsewhere): the bench-file guard's BENCHFILE_IGNORED line
+       (z_public_benchfile.c's __wrap_CtrWatchdog_start and its message); appended, so no earlier late code moves. */
+    *(.text_benchsilent)
+    *(.rodata_benchsilent_in_text)
+    *(.text_benchpanel)
+    /* reacttouch (UNDERTALE only, empty in DELTARUNE): a quick fight (the overworld's spears and lasers)
+       with the game on top stays on the top screen, z_battlesplit.c's and z_battletouch.c's ends; no constants;
+       appended, so no earlier late code moves. */
+    *(.text_reacttouch)
+    /* audioid (UNDERTALE only, empty in DELTARUNE): the voice claims' refusal and stolen-stream counters, their
+       [audit] window publisher (ctr_audioid.inc, included by ctr_audio_system.c) and its formats; appended, so no
+       earlier late code moves. Its counts are .bss_audioid, below. */
+    *(.text_audioid)
+    *(.rodata_audioid_in_text)
+    /* audiolock (UNDERTALE Old only, empty elsewhere): the game thread's blocked audio lock takes and their [audit]
+       lines (ctr_audiolock.inc, included by ctr_audio_system.c) and its formats; appended, so no earlier late code
+       moves. Its counts are .bss_audiolock, below. */
+    *(.text_audiolock)
+    *(.rodata_audiolock_in_text)
+    /* Native grid rounding, with both original VM entry slots retained. */
+    *(.text_round_gm14)
+    *z_round_gm14.o(.text .text.* .rodata .rodata.*)
+    *(.text_gamedir_log_rotation)
+    /* selectland: dismiss the first-boot options hint and retire its idle-page paint on room entry. */
+    *(.text_selectland)
+    *(.rodata_selectland)
+    /* magicrow (UNDERTALE's Magic smoothing: ctr_magic.c, ctr_magic_legacy.inc, ctr_krsharp.c's and
+       z_battlesplit.c's Magic entries); its constants are .rodata_magicrow, below. Appended, so no earlier late code
+       moves. */
+    *(.text_magicrow)
+    /* magicmenu (UNDERTALE only): the Smoothing page's Magic help captions (ctr_optmenu.c), longer than the pinned
+       Bones slots; appended after magicrow, so no earlier late code moves. */
+    *(.rodata_magicmenu)
+    *(.text_fpshonest)
+    *(.rodata_fpshonest_in_text)
+    *(.text_fpshonest_followup)
+    /* exitsend (both games' development builds, CTRPORT_LAB_EXIT_LINK): the exit's cancel check for a link send
+       (ctr_log.c linkSendCancellable). It sat inside linkSend, ordinary text, and moved DELTARUNE Old's pinned hot
+       functions 24 B; here linkSend keeps its code and release builds link nothing. Appended. */
+    *(.text_exitsend)
+    /* gameclock (both games): the game's clock leaves out every frame
+       not stepped and every stretch away (HOME Menu, sleep, an applet) (z_gameclock.c): its per-frame part here, the
+       rest in .text.cold (below); append only. */
+    *(.text_gameclock)
+    *(.text_stockscissor)
+    *(.text.C3D_GetFrameBuf)
+    *(.text_stockfade)
+    *(.text_benchclock)
+    /* memreclaim: the sound plan worker's heap read buffer and its one warning
+       (ctr_audio_system.c's usPieceAlloc, every build with the worker); then, UNDERTALE Old only, the links that give
+       back memory held for nothing (z_memreclaim.c: the original 2DS's top screen buffers, the data file's stdio
+       buffer, the code locals, giant one-shot bytecode) and their formats; then its test word's stack census (build.sh
+       stackpeak; empty in every other build); appended, so no earlier late code moves. Its state is .bss_memreclaim,
+       below. */
+    *(.text_memreclaim)
+    *(.rodata_memreclaim_in_text)
+    *(.text_memreclaimtest)
+    *(.rodata_memreclaimtest_in_text)
+    /* asgstep (UNDERTALE only, empty in DELTARUNE and noasgstep builds): Asgore's fire bullets' Step
+       taken without the event's set-up, and the motion trig memo (engine/src/z_asgstep.c); its statics are
+       .bss_asgstep, below. Appended, so no earlier late code moves. */
+    *(.text_asgstep)
+    *(.rodata_asgstep)
+    *(.text_asgbind)
+    *(.rodata_asgbind)
+    /* UNDERTALE performance counters, window reporters and formats. Use the existing late reserve. */
+    *(.text_perfsignals)
+    *(.text_perfsignals_cold)
+    *(.rodata_perfsignals_in_text)
+    /* tracesend (both games): exit-file planning, bounded checksum and send, and the snapshot log format. */
+    *(.text_tracesend)
+    *(.rodata_tracesend)
+    /* Old UNDERTALE startup trial helpers. Empty unless the lab build enables storepackboot. */
+    *(.text_storepackboot)
+    /* Loose SFX pack open for development and the retained builder. Empty with the published RomFS pack. */
+    *(.text_storepackdev)
+    *(.text_vertex_ring)
+    *(.rodata_vertex_ring)
+    /* UNDERTALE's setup notices run before gameplay. */
+    *(.text_dropin)
+    *(.text_benchbottom)
+    /* sdboot (UNDERTALE only, empty in DELTARUNE): the watchdog's startup line and its stale
+       hang.txt deleted only when the game folder's listing may hold it, and data.win's sparse ROOM reads (z_gamedir.c's
+       end). Its code is here on both models (Old uses a named capacity override in ctr_place.h); its
+       constants (UT_COLD_TEXT_CONST) here on New, in the AAC text slot on Old (.aacout.text.sdboot, aacout.cmake).
+       Appended, so no earlier late code moves. */
+    *(.text_sdboot)
+    /* m0rec (a recorder build only, empty otherwise). Above stripfront and drawpath: drawpath must
+       stay directly before smartsprite, and seamavg and smartgate directly before the composer tail. */
+    *(.text_m0rec)
+    /* lever1 (UT Old, a CTRPORT_LEVER1 measurement build only; empty otherwise): turned fine runs
+       (diag/ctr_lever1.inc at ctr_renderer.c's end), with its constants. Above the composer tail, beside m0rec for the
+       same reason. */
+    *(.text_lever1)
+    *(.rodata_lever1)
+    /* stripfront (UT Old, a build with build.sh's stripfront word only; empty otherwise):
+       the Draw front of Asriel's strips (z_stripfront.c), with its constants (late constants have no room). Above the
+       composer tail, as every unit. Its .rodata.* (the compiler's string pools) go to .late.text.stripfront below. */
+    *(.text_stripfront)
+    *(.rodata_stripfront)
+    *z_stripfront.o(.text .text.* .rodata)
+    /* drawpath (UT, a CTRPORT_DRAWPATH build only; empty otherwise): the place-a-piece interface's backend 2
+       (ctr_renderer.c's ctr_drawpath.inc). Above the composer tail, like every other unit. */
+    *(.text_drawpath)
+    /* smartsprite (UNDERTALE): the fine path's multi-tile test (ctr_renderer.c's ssFineDraw). Above the
+       composer tail, as every unit. */
+    *(.text_smartsprite)
+    /* seam L3 (after smartsprite; optimized UNDERTALE builds with the seam copy, empty elsewhere):
+       seamTiles' ensure calls skipped where they would change nothing. ctr_renderer.c's helper-only end
+       (utwindow_compile.py's route_seamavg), reached through the call seamTiles already makes. */
+    *(.text_seamavg)
+    /* L2's gate (after seam L3; optimized UNDERTALE Old builds, empty elsewhere): emitPageRegionVisible's
+       call of thinruleAveraged refused before the call for a turned quad. ctr_renderer.c's helper-only end
+       (utwindow_compile.py's route_smartgate). */
+    *(.text_smartgate)
+
+    *(.text_stepmotion)
+    *(.text_stepbbox)
+    *(.text_stepangle)
+    /* Exact Step's bytecode comparison table stays with its late code. */
+    *z_step_angle.o(.rodata .rodata.*)
+    /* Waving-row lab prototype. No inputs in either release. */
+    *(.text_waverbatch)
+    *z_ctr_waverbatch.o(.rodata .rodata.*)
+    *z_battlesplit.o(.rodata_waverbatch)
+    /* Normal Undyne's legacy strip keeps its records and omits Bottom-only projectile ink. */
+    *(.text_undynebottom)
+    /* exitsafe: the quit chord's accounting, the shared exit and the worker fatal's
+       display, with their constants. Placed above listflush, which stays the last unit. */
+    *(.text_exitsafe_quit)
+    *(.text_exitsafe_exit)
+    *(.rodata_exitsafe_exit)
+    *(.text_exitsafe_fatal)
+    *(.rodata_exitsafe_fatal)
+    /* btdrag (drag-to-move, z_battletouch.c's end): its code here on
+       both models (on Old a named capacity override, ctr_place.h, as castnext and sdboot), its constants
+       (UT_COLD_TEXT_CONST) here on New and in the AAC text slot on Old (.aacout.text.btdrag, aacout.cmake). Above
+       listflush, which stays the last unit. Its state is .bss_btdrag_late. */
+    *(.text_btdrag)
+    /* REND2 target barriers, with lab-only clear controls and counters. */
+    *(.text_rend2)
+    *(.text_rend2_lab)
+    *(.rodata_rend2)
+    /* asgstep8 (UNDERTALE only, empty in DELTARUNE): the step cleanup's draw-list fast keep
+       and its two link wraps (runner.c's end); its statics are .bss_asgstep8, below. Above listflush, which stays
+       the last unit. */
+    *(.text_asgstep8)
+    *(.rodata_asgstep8)
+    /* Options settings transaction and preservation of keys owned by other builds. */
+    *(.text_settings_edit)
+    *(.rodata_settings_edit)
+    /* settingsline (UNDERTALE builds without CTRPORT_RELEASE_SOURCE_URL only, empty in every
+       public and builder build): z_settingsline.c, the boot log line that says which settings.ini a run started
+       with (byte count and SHA-256), and its strings. After the units above, so none moves; above listflush, which
+       stays the last unit. twocam's and twocamspec's sections go in .late.twocam below (the tcreserve area),
+       never here. */
+    *(.text_settingsline)
+    *(.rodata_settingsline)
+    /* held timing (CTRPORT_PLAY_TEST_BOOT playtest builds only, empty in every
+       release): the [held] line's replacement-frame timings (ctr_gpu_queue.c's end) and their constants. After the
+       units above, so none moves; above listflush, which stays the last unit (test_gpu_cache_writers.py). */
+    *(.text_held_timing)
+    *(.rodata_held_timing)
+    /* listflush (a build with build.sh's listflush word only, empty otherwise): ctr_listflush.c,
+       all of the product form's new code (ctr_gpu_queue.c and ctr_memory.c only change call targets).
+       Late text on every model (ctr_place.h's named Old override); UNDERTALE Old's AAC slot holds its one string. The
+       last unit (test_gpu_cache_writers.py): empty without the word, so a listflush
+       build moves no address a build without it has. Its first place (after splitall_pet) moved every later unit by
+       its size in DELTARUNE Old's listflush build. A new unit goes above this comment. */
+    *(.text_listflush)
+    /* PLAY_TEXT_INPUTS */
+    /* COMPOSER TAIL. Everything from this comment to the section's end belongs to the composer's test
+       build (build.sh m0b; CTRPORT_M0B): the adapter on the Split route (z_battlesplit.c's diag/ctr_m0b.inc), the
+       composer itself (engine/src/compose/compose.c) and the adapter's short path, linked right after the composer's
+       hot code, which is all it calls for a draw. Every other build links nothing here: the four inputs match no
+       section, so the tail is empty and takes no address (check_layout.py --composer-tail-empty proves it per build).
+       Units append ABOVE this comment, never below it: a unit placed below would sit after the composer's code in
+       an m0b build and before nothing in any other, and the two lines' late orders would part again.
+       tools/analysis/late-order.json's composer_tail and tools/release/test_gogut_late_order.py pin the rule. */
+    *(.text_m0b)
+    *(.text.compose_cold)
+    *(.text.compose_hot)
+    *(.text_m0b_lean)
+  }
+  /* stripfront: z_stripfront.o's .rodata.* (string pools, SHF_MERGE), after the late text and inside its count. ld
+     merges every mergeable input of one kind within an output section, so in .late.text the front's pools took
+     libctru's "soc" (.rodata.recvfrom.str1.4) and z_writerfront.o's "en" (.rodata.str1.1) out of their own inputs and
+     moved the late code after them by 4-8 B. Here they merge only with each other. -fno-merge-constants does not stop
+     it: the front's optimize("Os") functions turn merging back on for the whole unit (devkitARM GCC 16.1). Matches
+     nothing in every other build, so the section is empty and takes no address. */
+  .late.text.stripfront . : { *z_stripfront.o(.rodata.*) }
+  /* MUSAHEAD AREA (musahead): the encounter music
+     opener's code and constants (ctr_audio_system.c's and z_musahead.c's ends; UNDERTALE only, empty in DELTARUNE).
+     Its own output section after the stripfront pools, so it appends to every late input of the release recipe
+     (play inputs, composer tail, pools) and moves none of them. The two-camera area stays last after it. Only these
+     two inputs, and only here (tools/analysis/late-order.json "release_areas", late_order.check_twocam_area). */
+  .late.text.musahead . :
+  {
+    *(.text_musahead)
+    *(.rodata_musahead)
+  }
+  /* PRESENTPUB AREA (presentpub's ship form, a release_areas entry): every
+     CTRPORT_DRAWPATH build defines CTRPORT_PRESENTPUB, a release with the draw path included, so its code is post-freeze
+     late code in a release: the composed route's bottom spare-page owner, gate and intent (ctr_gpu_queue.c,
+     ctr_frame_pacer.c, z_battlesplit.c). Its own output section after the musahead area, so it moves none of the
+     frozen late inputs; the two-camera area stays last (tools/analysis/late-order.json "release_areas"). */
+  .late.text.presentpub . :
+  {
+    *(.text_presentpub)
+    *(.rodata_presentpub_in_text)
+  }
+  /* G20ORIG AREA (UNDERTALE only, empty in DELTARUNE): the PC's raster
+     where a scale isn't whole (ctr_renderer.c): emitPageRegionVisible's tile dispatch g20origRegionTiles and its
+     per-tile draw on the raster g20origRasterTiles (REGION_TILES selects the dispatch without changing warm code).
+     Use a dedicated output section after presentpub rather than inserting late text before listflush,
+     so the existing late input order stays fixed. */
+  .late.text.g20orig . :
+  {
+    *(.text_g20orig)
+  }
+  /* GSPSWAP AREA (UNDERTALE only, empty in DELTARUNE): the
+     counter font's texel table that main builds and the swap's paint reads (z_gspglyph.c), ctr_optmenu.c's spareBase
+     slot for its state save, and the bodies of the late functions gspswap changed (glyphsafeReady, fps75Texel and
+     argui's prefetch and console-flush wraps); the original slots branch here so no earlier late function moves.
+     Use a dedicated output section after g20orig. The selector uses late_order's single-object form,
+     so these inputs need not be inserted before listflush.
+     z_gspglyph.o's .rodata only: it names its strings (.rodata_gspswap_in_text), so no SHF_MERGE pool joins here. */
+  .late.text.gspswap . :
+  {
+    *(.text_gspswap)
+    *(.rodata_gspswap_in_text)
+    *z_gspglyph.o(.text .text.* .rodata)
+  }
+  /* DLGHOME AREA (UNDERTALE only, empty in DELTARUNE): the News Report
+     word handoff's renderer route (z_undlg_speech.c's ctr_dlghome.inc, CtrDlghome_redirects and its helpers).
+     Its constants are late constants (.rodata_dlghome, the end of .late.rodata). Its own
+     output section after gspswap instead of inserting its text before
+     listflush. */
+  .late.text.dlghome . :
+  {
+    *(.text_dlghome)
+  }
+  /* GAMEOVERLATE AREA (UNDERTALE only, empty in DELTARUNE): game
+     over's new code and constants (ctr_gameoverscreen.inc's GO_LATE_CODE / GO_LATE_DATA, and in CTRPORT_M0B builds
+     z_battlesplit.c's CtrBattlesplit_gameoverTouch). Use a dedicated output section after dlghome rather than inserting a two-section selector
+     before listflush. */
+  .late.text.gameoverlate . :
+  {
+    *(.text_gameoverlate)
+    *(.rodata_gameoverlate)
+  }
+  /* LIVELIST AREA (UNDERTALE only, empty in DELTARUNE): the event
+     slots' lists of responders that have instances, their one full scan and their upkeep (engine/src/z_livelist.c),
+     then its out-of-memory message (.rodata_livelist rides after .text_livelist); its statics are .bss_livelist, in
+     late .bss. Always on in UNDERTALE, so post-freeze late code in a release: its own output section after the
+     gameoverlate area, avoiding insertion ahead of the composer tail. */
+  .late.text.livelist . :
+  {
+    *(.text_livelist)
+    *(.rodata_livelist)
+  }
+  /* UNDERTALE settings validation and savewarn diagnostics. */
+  .late.text.utfix1130 . :
+  {
+    *(.text_utfix1130)
+    *(.rodata_utfix1130)
+  }
+  /* Held-frame scanout sampler. Keep its code and constants clear of the frozen late text. */
+  .late.text.heldblack . :
+  {
+    *(.text_heldblack)
+    *(.text_heldblack.constants)
+  }
+  /* UNDERTALE Stats TIMINGS: append after the released music area and before the final two-camera area. */
+  .late.text.statsline . :
+  {
+    *(.text_statsline)
+    *(.rodata_statsline)
+  }
+  /* CODEREADS AREA: the post-submit UNDERTALE audit and its reason string. Empty in DELTARUNE. */
+  .late.text.codereads . :
+  {
+    *(.text_roomprefetchaudit)
+    *(.rodata_roomprefetchaudit)
+  }
+  /* Battle stylus default-sprite dispatch follows the encounter music opener. */
+  .late.text.stylus2 . :
+  {
+    *(.text_btdrag_route)
+  }
+  /* The benchmark status painter runs when a scene starts or finishes. */
+  .late.text.relperf . :
+  {
+    *(.text_benchstatus)
+    *(.rodata_benchstatus)
+  }
+  .late.text.touchorig . :
+  {
+    *(.text_touchorig)
+    *(.text_touchorig_gameover)
+    *(.text_touchorig_stockfade)
+    *(.rodata_touchorig_in_text)
+    *(.rodata_touchorig)
+  }
+  /* The in-battle Options pending star, one glyph beyond each page's widest value (z_battletouch.c mfDrawStar). */
+  .late.text.midstarcolumn . :
+  {
+    *(.text_midstarcolumn)
+  }
+  /* Options closed over bottom-screen dialogue: the box put back at once (ctr_renderer.c CtrUiclose_yield). */
+  .late.text.uiclose . :
+  {
+    *(.text_uiclose)
+  }
+  /* utfix2 (UNDERTALE only, empty in DELTARUNE): the glyph skip's EXPECTED FALLBACK / UNEXPECTED lines
+     (z_glyphfallback.c, reached through --wrap) and their strings. Its state is 13 B of .data_utfix2. */
+  .late.text.utfix2 . :
+  {
+    *(.text_utfix2)
+    *(.rodata_utfix2)
+  }
+  /* Madjick's confusion mirrors the stylus (z_battletouch.c), and the FPS counter's place on the
+     Debug page (ctr_optmenu.c). Menu code runs only while the options menu is open; the stylus code only in a defence
+     with Menus and SOUL. */
+  .late.text.uifix3 . :
+  {
+    *(.text_uifix3)
+    *(.rodata_uifix3)
+  }
+  .late.text.hudslash . :
+  {
+    *(.text_hudslash)
+  }
+  .late.text.bootreads . :
+  {
+    *(.text_bootreads)
+    *(.rodata_bootreads)
+  }
+  .late.text.undynecrisp . :
+  {
+    *(.text_undynecrisp)
+    *(.rodata_undynecrisp_in_text)
+  }
+  /* HEAT AREA: Pyrope's Heat source replay (ctr_drawpath_heat.inc), after the other late
+     areas, so no earlier late text moves. */
+  .late.text.heat . :
+  {
+    *(.text_heat)
+    *(.rodata_heat)
+    *(.rodata.heat)
+  }
+  /* LINGER REPAIR (r16linger): Step admission and the taken copy's resolver, after the existing release areas. */
+  .late.text.r16linger . :
+  {
+    *(.text_r16linger)
+  }
+  /* G20 rectangle fill and lattice checks, after the frozen renderer inputs. */
+  .late.text.r16rect . :
+  {
+    *(.text_r16rect)
+  }
+  .late.text.textship . :
+  {
+    *(.text_textship)
+    *(.rodata_textship)
+  }
+  /* metfire (UNDERTALE only, empty in DELTARUNE): the Mettaton prompt's idle paint without the console wait,
+     its step and the console-use count's two wraps (z_battletouch.c btMfStep). Runs each Step of the prompt's turns. */
+  .late.text.metfire . :
+  {
+    *(.text_metfire)
+  }
+  /* A0621: a 2x-pixel text line's start by its Draw, the PC's on an Original one (ctr_renderer.c CtrTextpc_lineDelta, origgate). */
+  .late.text.textpc . :
+  {
+    *(.text_textpc)
+  }
+  /* The bench's variable lookup by hash before its walk of the data file's entries (bench_script.c's end, omegahold;
+     UNDERTALE only, empty in DELTARUNE). */
+  .late.text.omegahold . :
+  {
+    *(.text_omegahold)
+  }
+  .late.text.floweyentry . :
+  {
+    *(.text_floweyentry)
+    *(.rodata_floweyentry_in_text)
+  }
+  /* Opening Flowey's stylus lesson. */
+  .late.text.battletouchhint_intro . :
+  {
+    *(.text_battletouchhint_intro)
+    *(.rodata_battletouchhint_intro)
+  }
+  /* origfall (UNDERTALE only): account for resident sound-plan copies in ctr_sfxdup.inc. */
+  .late.text.sfxdup . :
+  {
+    *(.text_sfxdup)
+    *(.rodata_sfxdup)
+  }
+  /* twintap: Original's twin, when it is up, its view and its present's receipt (z_battletouch.c,
+     z_touch_original.c, ctr_renderer.c). */
+  .late.text.twintap . :
+  {
+    *(.text_twintap)
+  }
+  .late.text.uifix4 . :
+  {
+    *(.text_uifix4)
+    *(.rodata_uifix4)
+  }
+  .late.text.uifix5 . :
+  {
+    *(.text_uifix5)
+    *(.rodata_uifix5)
+  }
+  .late.text.presets . :
+  {
+    *(.text_presets)
+    *(.rodata_presets)
+  }
+  .late.text.uifix5numbers . :
+  {
+    *(.text_uifix5numbers)
+  }
+  .late.text.uifix5rgb8 . :
+  {
+    *(.text_uifix5rgb8)
+  }
+  /* BORDERRUN AREA (UNDERTALE Old only, empty elsewhere): engine/src/z_borderrun.c, the border
+     run (a run of border-self walls worked out and drawn at the first one's call, the later walls' events passed by)
+     and its log lines. Give it an output section after the registered release areas instead of inserting
+     it above the composer tail; insertion there moved every later
+     late input). */
+  .late.text.borderrun . :
+  {
+    *(.text_borderrun)
+    *(.rodata_borderrun_in_text)
+  }
+  /* CDPOOL AREA (UNDERTALE Old only, empty elsewhere): platform/3ds/source/z_cdpool.c,
+     the table pools' copies at 80 tables a size (colline_gm14.c's three keep their places), and the top-up's string.
+     Its own output section follows the borderrun area. */
+  .late.text.cdpool . :
+  {
+    *(.text_cdpool)
+    *(.rodata_cdpool_in_text)
+  }
+  /* TWO-CAMERA AREA: the two-camera code gets one reserved
+     area of its own, so it can grow without moving other code. The two-camera Split's code and constants and
+     nothing else: twocam (engine/src/twocam/twocam.c, compose.c's Compose_cameraPlace, diag/ctr_m0b_twocam.inc,
+     ctr_drawpath_twocam.inc) and twocamspec (twocamspec.c, compose.c's Compose_framePlaces/Compose_specPlace).
+     Here, after the composer tail, the stripfront pools and the registered release areas, so the
+     area moves no hot code. Only the post-camera areas below follow it, and in a release they start at its fixed end.
+     Its size is fixed: the content pads to __twocam_limit, and the ASSERT below stops the link when the content
+     outgrows it (an ld ASSERT cannot print a number: __twocam_overflow in release-link.map is the excess in bytes).
+     CMake puts the area's size in TWOCAM_AREA and TWOCAM_CAP for an UNDERTALE release with CTRPORT_TWOCAM; every other build
+     pads nothing and has no cap (a lab build's two-camera code carries its probes and counters, and packs). Without
+     CTRPORT_TWOCAM the four inputs match nothing: the section is empty and takes no address. A two-camera input
+     section goes here, never in .late.text (tools/analysis/late-order.json "twocam_area"). */
+  .late.twocam . :
+  {
+    __twocam_start = ABSOLUTE(.);
+    *(.text_twocam)
+    *(.rodata_twocam)
+    *(.text_twocamspec)
+    *(.rodata_twocamspec)
+    __twocam_end = ABSOLUTE(.);
+    . += __twocam_end - __twocam_start < /* TWOCAM_AREA */ 0 ? /* TWOCAM_AREA */ 0 - (__twocam_end - __twocam_start) : 0;
+    __twocam_limit = ABSOLUTE(.);
+  }
+  /* POST-CAMERA AREAS (late-order.json "post_camera_areas"):
+     opt-in late code of units that land after the camera area, one output section .late.text.<name> each, in the
+     registry's order, after the camera's reserved end (__twocam_limit) and before __late_text_end. A release pads the
+     camera area to its fixed size, so an area here moves neither it nor any input before it. A unit that is not in the
+     build links nothing here: its section is empty, ld drops it, and the link is byte for byte the one without it.
+     Each starts at the location counter, as every late area does; never ALIGN(4) for its address: ld moves the
+     location counter for it even when the area is empty and dropped, and __twocam_limit is odd on UNDERTALE Old (its
+     start follows cdpool's 107 B of string constants), so the unselected Old link's reserve moved by 1 B. The first
+     input's own alignment pads inside the section (1 B on Old), and every function stays aligned.
+     The late text reserve's ASSERT below stops a link whose areas overflow it; check_layout.py refuses an unlisted
+     section after the camera, an area out of order or one past __late_text_limit. A new area appends after the last.
+     fadefix (UNDERTALE only): utfade's door black (ctr_frame_pacer.c's CtrFadefix_black) and the song guesses'
+     table (ctr_loadaudio_mix.inc's CtrFadefix_songs, which replaced CtrLoadmix_songs; that one keeps its place).
+     origfield (UNDERTALE only): Original's lower screen following the turn,
+     its frame and the twin's stroke.
+     origsans (UNDERTALE only): Sans's menu bones and escape with the buttons on the lower screen
+     and Sans's rows of the generated draw table; its statics are .late.bss's .bss_origsans, after the camera's.
+     soulpick (UNDERTALE only): choosing an option with a free SOUL.
+     holdon (UNDERTALE only): the owed key queue's merged count (z_inputlate.c), linked by a release since its
+     composer holds are live.
+     slamghost (UNDERTALE only): the Trackpad target riding the game's slam (z_battletouch.c's btSlamRide);
+     its statics are .late.bss's .bss_slamghost, after origsans's.
+     roomcache (UNDERTALE only): the last 4 rooms' payload bytes in a 64 KB heap arena
+     (z_roomcache.c); its 4 B arena pointer is .late.bss's .bss_roomcache, after slamghost's.
+     kick (UNDERTALE two-camera builds with the strip run only): K's queue half (ctr_gpu_twocam.inc, included at
+     ctr_gpu_queue.c's end), the frame's lists handed to the GPU mid-frame; it no longer fits the camera's fixed area.
+     origfade (UNDERTALE only): Original's battle box cross-fade and entry glide with their rows; the shipped
+     functions they change in the origfield area keep their places and sizes as slots that branch here.
+     camdraw (a CTRPORT_TWOCAM UNDERTALE build only; after omegafall's): the cameras' quick box for an upright
+     part, its settle at a view's edge and their adapter halves (ctr_drawpath_twocam.inc, diag/ctr_m0b_twocam.inc),
+     which the camera area has no room for.
+     fieldpredraw (UNDERTALE only): the Bottom's growing box at a turn's start without the field's own lines;
+     origfade's CtrTouchOriginal_lowerRects keeps its place and size as a slot that branches here.
+     trackpadshake (UNDERTALE only): the Bottom's trackpad field and moving box follow the Top's shake, by
+     its authors' writes and the drawn view's sample; the same slot branches here instead, and fieldpredraw's function
+     stays as it is. Its state is .late.bss's .bss_trackpadshake, after kick's.
+      trackpadgeom (UNDERTALE only): a faded battle box's sides drawn as parts that leave out what a side before
+      them covers; origfade's originalTwinSprite slot calls it, and its old body stays.
+      g140gate (UNDERTALE only): So Sorry's attack gate (engine/src/play/play_gate.c, its arm and settle;
+     diag/ctr_m0b_gate.inc, the word and the link's wraps of Compose_endFrame and Battletouch_step, both called from
+     late composer code only) and its play records (aot_play.c's gate, its plan and close, the catalog copy). Its
+     state is .late.bss's .bss_g140gate, after asgroll's: the one wait (40 B) and the papers' turn-end record
+      (ctr_m0b_gate.inc's m0bPapers). */
+  .late.text.fadefix . :
+  {
+    *(.text_fadefix)
+    *(.rodata_fadefix)
+  }
+  .late.text.origfield . :
+  {
+    *(.text_origfield)
+    *(.rodata_origfield)
+  }
+  .late.text.origsans . :
+  {
+    *(.text_origsans)
+    *(.rodata_origsans_in_text)
+  }
+  .late.text.holdon . :
+  {
+    *(.text_holdon)
+  }
+  .late.text.soulpick . :
+  {
+    *(.text_soulpick)
+    *(.rodata_soulpick_in_text)
+  }
+  .late.text.slamghost . :
+  {
+    *(.text_slamghost)
+  }
+  .late.text.roomcache . :
+  {
+    *(.text_roomcache)
+    *(.rodata_roomcache)
+  }
+  .late.text.kick . :
+  {
+    *(.text_kick)
+    *(.rodata_kick)
+  }
+  .late.text.origfade . :
+  {
+    *(.text_origfade)
+    *(.rodata_origfade)
+  }
+  /* Cold repeat placement on the full Split adapter; not a two-camera route. */
+  .late.text.omegafall . :
+  {
+    *(.text_omegafall)
+  }
+  .late.text.camdraw . :
+  {
+    *(.text_camdraw)
+  }
+  .late.text.fieldpredraw . :
+  {
+    *(.text_fieldpredraw)
+  }
+  /* Companion fixed starts: play lookup, birth placement and its generated records. */
+  .late.text.playappend . :
+  {
+    *(.text_playappend)
+    *(.rodata_playappend_in_text)
+  }
+  .late.text.trackpadshake . :
+  {
+    *(.text_trackpadshake)
+    *(.rodata_trackpadshake)
+  }
+  /* hgcam (UNDERTALE Split): Hyper Goner's appended hook handler (diag/ctr_m0b_hgargs.inc's
+     m0bHgOver, m0bHgPreseat and their hooks), entered from the camera adapter only: the composer's own m0bHgFrame,
+     m0bHeatFrame and hooks keep their places, bytes and call graph; the floor-gated ray, the box's cover and their
+     entries are here, their state is .late.bss's .bss_hgcam. */
+  .late.text.hgcam . :
+  {
+    *(.text_hgcam)
+    *(.rodata_hgcam_in_text) /* the camera adapter's call table into its Hyper Goner hooks (diag/ctr_m0b_twocam.inc) */
+  }
+  .late.text.trackpadgeom . :
+  {
+    *(.text_trackpadgeom)
+    *(.rodata_trackpadgeom)
+  }
+  /* Centred UNDERTALE shops: render code and the store-resolved site table. */
+  .late.text.shopcentre . :
+  {
+    *(.text_shopcentre)
+    *(.rodata_shopcentre)
+  }
+  /* optart (UNDERTALE only): the 3DS Options page picture's trackpad field, its SOUL and ghost, and the stylus
+     (z_battletouch.c's o3Screen). */
+  .late.text.optart . :
+  {
+    *(.text_optart)
+    *(.rodata_optart)
+  }
+  /* hintsafe: the stylus hints' band rules and the log held above the FIRE prompt (z_battletouch.c), reached
+     through the hint links' assembler aliases; its statics are .late.bss's .bss_hintsafe, after shopcentre's. */
+  .late.text.hintsafe . :
+  {
+    *(.text_hintsafe)
+    *(.rodata_hintsafe_in_text)
+  }
+  /* shoptaken: a centred shop frame the shop presented is the shop's Split, not an untaken draw-path room
+     (ctr_shopcentre.inc's CtrShopCentre_endTaken, ctr_m0b.inc's CtrM0b_splitTaken); shopcentre's end calls it. */
+  .late.text.shoptaken . :
+  {
+    *(.text_shoptaken)
+  }
+  /* UNDERTALE camera builds: TC_EXC_OPT's kept Draw ink and Step top (ctr_m0b_twocam.inc's end,
+     z_battlesplit.o), reached by six existing calls retargeted in place (m0bExcSample, m0bExcSweep, m0bTcOperands,
+     m0bTcExcursion, m0bTcUseInk); no existing function moves. Its state is M0b's heap tail, no statics. */
+  .late.text.tcexcship . :
+  {
+    *(.text_tcexcship)
+  }
+  /* hintsafe2: the FIRE prompt's global turn and place (z_battletouch.c's hsFireStep, hsSwap and their
+     helpers). Statics: .bss_hintsafe2. */
+  .late.text.hintsafe2 . :
+  {
+    *(.text_hintsafe2)
+  }
+  /* exclean (UNDERTALE camera builds): EXC_LEAN's m0bTcLeanExc (ctr_m0b_twocam.inc, z_battlesplit.o), a
+     tracked object's own sprite draw taken by its excursion rule; called from m0bTcLeanSpriteHook in the camera area.
+     Appended after hintsafe2 so that no existing area moves. No data, no statics. */
+  .late.text.exclean . :
+  {
+    *(.text_exclean)
+  }
+  /* asgroll: late Asgore choice, native call/lifetime wraps and their constants. State is .bss_asgroll. */
+  .late.text.asgroll . :
+  {
+    *(.text_asgroll)
+    *(.rodata_asgroll)
+  }
+  /* origparity (UNDERTALE only, empty in DELTARUNE): a scaled view's grid (ctr_uthud_snap.c's end), reached from
+     uthud's stub in UthudSnap_resnap's place; a view that isn't scaled goes on to UthudSnap_resnap. Appended after
+     asgroll so that no existing area moves. No data, no statics. */
+  .late.text.origparity . :
+  {
+    *(.text_origparity)
+  }
+  /* g140gate (its note is with trackpadgeom's above): appended after origparity's so that no existing area moves. */
+  .late.text.g140gate . :
+  {
+    *(.text_g140gate)
+    *(.rodata_g140gate)
+  }
+  /* gosplit (UNDERTALE only): the Split Game Over (ctr_gameoverscreen.inc's GS_CODE / GS_DATA, z_layout.c's
+     CtrLayout_gameoverOther and z_popbot2.c's CtrPopbot2_gameoverAllowed): the title's place, the words on the other
+     screen, its light, the hand-back's scanout after a title. Earlier code keeps its bytes and places; the yield and
+     room-change slots branch here, four existing calls are retargeted in place (utwindow_compile.py's
+     route_gameover_split), and backStep's scanout call and z_popbot.c's first call name these. Statics: .bss_gosplit. */
+  .late.text.gosplit . :
+  {
+    *(.text_gosplit)
+    *(.rodata_gosplit)
+  }
+  /* phaselate: the COMPOSE_LATCH_LATE observer at the two production frame ends (ctr_m0b.inc's m0bPhaseLateEnd,
+     z_battlesplit.o; G100's FIGHT turn with no flash of its own) and its T1 constants. Appended after gosplit so
+     that no existing area moves. No data, no statics. */
+  .late.text.phaselate . :
+  {
+    *(.text_phaselate)
+    *(.rodata_phaselate)
+  }
+  /* wide3doff (UNDERTALE only, empty in DELTARUNE and in a CTRPORT_WIDE3D build): wide and 3D not offered in
+     1.0 (z_wide3doff.c: the caps this version offers, and the last link before the real CtrRenderer_setDisplay, which
+     refuses either), and on New z_memreclaim.c's top screen buffers (Old keeps its .text_memreclaim). Appended after
+     phaselate's so that no existing area moves. Its state is .late.bss's .bss_wide3doff, after gosplit's. */
+  .late.text.wide3doff . :
+  {
+    *(.text_wide3doff)
+    *(.rodata_wide3doff)
+  }
+  .late.text.omegatop . :
+  {
+    *(.text_omegatop)
+    *(.rodata_omegatop)
+  }
+  /* seamhalo (UNDERTALE Old's two-camera seam copies only, empty elsewhere): z_seamcopy.c's seamLosslessRing,
+     the mixed copy's proof over the texels a draw from the copy can read (each converted part's ring, not its whole
+     blocks); seamMixedCheck's one call is retargeted in place and the camera area's seamLossless keeps its bytes and
+     place, called by nothing. Appended after the landed areas (wide3doff, omegatop) so that no existing area moves.
+     No data, no statics. */
+  .late.text.seamhalo . :
+  {
+    *(.text_seamhalo)
+  }
+  /* followgone (Follow deprecated): the bodies behind z_battletouch.c's same-size slots
+     (stylus_scheme's load and --ini with a removed Follow's log, the 3DS Options page without SOUL control, the
+     preset's step and the pending note) and their strings. Appended after seamhalo's so that no existing area moves.
+     No state of its own. */
+  .late.text.followgone . :
+  {
+    *(.text_followgone)
+    *(.rodata_followgone)
+  }
+  /* starlever (camera builds): the pieces' ink (ctr_m0b_twocam.inc's end, z_battlesplit.o: m0bTcDrawInk, reached
+     by the one call m0bTcDrawOf makes of it). Appended after followgone's so that no existing area moves. No statics. */
+  .late.text.starlever . :
+  {
+    *(.text_starlever)
+  }
+  /* capanchor: the caption's create-at rows and anchor (compose.o's admission and readers, the probe module's caption,
+     the adapter's appended answers, ctr_m0b_cap.o's create, asg_roll.o's composed admission catalog). Appended
+     after starlever's so that no existing area moves; the frozen places keep slots that branch here. No data, no
+     statics. */
+  .late.text.capanchor . :
+  {
+    *(.text_capanchor)
+    *(.rodata_capanchor)
+  }
+  /* newgame (UNDERTALE Old, empty elsewhere): a boot with no save loads its new-game path behind
+     the loading bar (z_newgame.c, reached through z_selectland.c's and z_utstall.c's same-size calls; z_roomcache.c's
+     and z_roomload.c's read-aheads at their ends). Appended after capanchor's so that no existing area moves. Its 1 B
+     of state is .bss_newgame. */
+  .late.text.newgame . :
+  {
+    *(.text_newgame)
+    *(.rodata_newgame)
+  }
+  /* hingetransit (UNDERTALE Split play UT.ROOM.floweyx.hingespeed): the hinge-transit rule's Step code and its
+     log text (engine/src/play/hinge_transit.inc, play_change.o); CtrPlay_madDummyMotion's one call reaches it. Its
+     state is the flight's heap records. */
+  .late.text.hingetransit . :
+  {
+    *(.text_hingetransit)
+    *(.rodata_hingetransit_in_text)
+  }
+  /* Undyne's travelling colour-change swipe; appended without moving any earlier area. */
+  .late.text.undyswipe . :
+  {
+    *(.text_undyswipe)
+    *(.rodata_undyswipe)
+  }
+  /* w5tight (camera builds): ctr_renderer.c's CtrDrawpath_twocamQuickTight, the cameras' quick ask past a COLD or
+     SYM refusal that DrawPC's own tests settle, called from the adapter's row and ink sites (ctr_m0b_twocam.inc).
+     Appended after undyswipe's so that no existing area moves. No data, no statics. */
+  .late.text.w5tight . :
+  {
+    *(.text_w5tight)
+  }
+  /* soulentry (m0b builds): z_battlesplit.c's encounter entry admissions (bsLatchSplitsSe, bsArmsSe), which the
+     latch and the chain's arming call in place of the calls they wrap. Appended after w5tight's so that no existing
+     area moves. No data, no statics. */
+  .late.text.soulentry . :
+  {
+    *(.text_soulentry)
+  }
+  /* fieldfade (UNDERTALE only): the Original trackpad field held at the line widths it arrived with (no
+     twitch while the Top's box moves) and the Bottom frame's opacity by the turn's fade, full at the dialogue box and
+     half at the field (z_touch_original.c's end; lowerRectsNow and CtrTouchOriginal_opacity branch here). Appended
+     after soulentry's so that no existing area moves. Its state is .late.bss's .bss_fieldfade, after soulentry's. */
+  .late.text.fieldfade . :
+  {
+    *(.text_fieldfade)
+  }
+  /* origdust (UNDERTALE only, empty in DELTARUNE): monster dust's wide pixels (a sprite over
+     120 px). z_utkill_vapor.c's wide branch behind the --wrap of Utkill_vaporDraw, z_utkill_swarm.c's wide records,
+     ctr_renderer.c's per-pixel-scale batch, ctr_boxedge.c's fit without the draw and z_battlesplit.c's plain-Original
+     test. Appended after fieldfade's. */
+  .late.text.origdust . :
+  {
+    *(.text_origdust)
+    *(.rodata_origdust)
+  }
+  /* bluejump (UNDERTALE): z_battletouch.c's blue SOUL flick (bjFlick, btBlue, btTurned) and Papyrus's jump prompt
+     (btFireLine, bjGlyphs, bjFireInput, btDrFireFight). */
+  .late.text.bluejump . :
+  {
+    *(.text_bluejump)
+    *(.rodata_bluejump)
+  }
+  /* twinone (UNDERTALE): Original's twin menus through take2, 3DS mode's own path (z_battletouch.c's
+     CtrBattletouch_twinMenus, which Battletouch_menus0 names). Appended after bluejump's so that no existing area
+     moves. No data, no statics. */
+  .late.text.twinone . :
+  {
+    *(.text_twinone)
+  }
+  /* cacheupgrade (both games): z_cacheupgrade.c's release-version stamp (cache/app-version.txt) and generated
+     cache cleanup, after main.c's data.win check. Appended after twinone's so that no existing area moves. No data,
+     no statics. */
+  .late.text.cacheupgrade . :
+  {
+    *z_cacheupgrade.o(.text .text.* .rodata .rodata.*)
+  }
+  /* quickahead (UNDERTALE Old, empty elsewhere): z_btlentry.c's end, a quick battle's
+     destination read during its descent, its log text, and ctr_tile_reader.c's whole-start reserve getter. Appended
+     after cacheupgrade's so that no existing area moves. */
+  .late.text.quickahead . :
+  {
+    *(.text_quickahead)
+    *(.rodata_quickahead)
+  }
+  /* The yellow-shot tail's outlined placement and lifecycle code must follow both draw bodies. */
+  .late.text.yellowshot . :
+  {
+    *(.post_hot.text.yellowshot)
+  }
+  /* NH_R11_REACT's outlined reaction-draw code (exfuse5198: Neon-X, the specials, the composer) follows both draw bodies. */
+  .late.text.neonxreact . :
+  {
+    *(.post_hot.text.neonxreact)
+  }
+  /* Alphys's lab: the quiz entry cover suppresses Bottom dialogue while it is visible. */
+  .late.text.quizblackout . :
+  {
+    *(.post_hot.text.quizblackout)
   }
   __late_text_end = ABSOLUTE(.);
   /* 192 KiB (grown in whole 4 KiB pages from 16 KiB, each time late code outgrew it): screens' options page took
@@ -2469,13 +3426,49 @@ SECTIONS
     BYTE(0);
     . += __late_text_end < __late_text_limit ? __late_text_limit - __late_text_end - 1 : 0;
   }
+  /* Shared cold code: once-per-event code (HOME/sleep, boot, a file open, the exit send), never per frame or per audio
+     buffer. Append named release inputs in landing order, above the dev-only tail. After every other RX input, so nothing hot moves;
+     .rodata/.data/.bss shift +0x1000 per page used. An empty section costs no page: it starts on the late reserve's
+     page-aligned limit. No ?: here: ld reads an expression result inside an output section as section-relative. */
+  .text.cold :
+  {
+    __cold_text_start = ABSOLUTE(.);
+    /* The six landed selectors retain landbatch1's wildcard order. */
+    *(.text.cold.bench_settings)
+    *(.text.cold.gameclock)
+    *(.text.cold.log_rotation)
+    *(.rodata.cold.bench_settings)
+    *(.rodata.cold.gameclock)
+    *(.rodata.cold.log_rotation)
+    *(.text.cold.storepack)
+    *(.rodata.cold.storepack)
+    /* Dev-only cold inputs: .text.cold.devonly.<unit> / .rodata.cold.devonly.<unit>. */
+    __cold_unlisted_start = ABSOLUTE(.);
+    *(.text.cold.*)
+    *(.rodata.cold.*)
+    __cold_unlisted_end = ABSOLUTE(.);
+    __cold_text_end = ABSOLUTE(.);
+    . = ALIGN(0x1000);
+    __cold_text_limit = ABSOLUTE(.);
+  }
+  ASSERT(DEFINED(archiveUnmountAll), "exitsafe: libctru's archive unmount needs a definition")
+  ASSERT(__cold_unlisted_end == __cold_unlisted_start,
+         "an unlisted .text.cold/.rodata.cold input: name it in late_reserve.ld, appended last")
+  ASSERT(__cold_text_start == __late_text_limit,
+         "cold text does not start at the late text reserve's end")
+  ASSERT(__cold_text_limit <= __cold_text_start + /* COLD_TEXT_PAGES, the 16 KiB cap */ 4 * 0x1000,
+         "cold text outgrew its 16 KiB cap")
   /* sdmigrate's block keeps its bytes whatever is carved from it (z_sdmigrate.c SM_BSS_BYTES): a carve or pad
      that is wrong moves every later late static. */
   ASSERT(__sdmigrate_block_end - __sdmigrate_block_start == 0x110d,
          "sdmigrate block is not 0x110d B: a carve (z_sdmigrate.c SM_CARVE_*) or its pad is wrong")
   ASSERT(__late_text_end < __late_text_limit,
          "late code (.text.late.*) outgrew its reserve: see platform/3ds/late_reserve.ld")
-  /* freebytes H1 hole limits (flushrev R4-F2). On UNDERTALE Old CMake substitutes each hole's fixed end in the
+  __twocam_overflow = __twocam_end - __twocam_start > /* TWOCAM_CAP */ 0x7fffffff
+                      ? __twocam_end - __twocam_start - /* TWOCAM_CAP */ 0x7fffffff : 0;
+  ASSERT(__twocam_end - __twocam_start <= /* TWOCAM_CAP */ 0x7fffffff,
+         "two-camera area (.late.twocam) outgrew its fixed size: __twocam_overflow in release-link.map is the excess in bytes")
+  /* freebytes H1 hole limits. On UNDERTALE Old CMake substitutes each hole's fixed end in the
      frozen H1 layout as <HOLE>_TEXT_LIMIT: the hole pads to its stage address mod 4096 while its start is at
      or before that end, and pads nothing when it is not (a test profile that adds late code, which packs).
      In release builds (CTRPORT_RELEASE_SOURCE_URL set) CMake also substitutes <HOLE>_TEXT_STRICT, so any
@@ -2533,13 +3526,13 @@ SECTIONS
   .late.rodata . :
   {
     __late_rodata_start = ABSOLUTE(.);
-    /* Features, in merge order (append only): */
+    /* Features (append only): */
     *(.rodata.late.benchromfs)
     *(.rodata.late.sandbox)
     /* relprep: ctr_legal.o's constants (the Legal page's source URL and heading, whose size follows the release
        source URL) are last in late constants (after FREEBYTES_RODATA, below); the other files' relprep constants
-       stay. Then the smallest pad (0-31 B) that keeps every later late constant on its stage72 cache-line phase
-       (CMake substitutes RELPREP_RODATA_PHASE, the address mod 32 that followed relprep in stage72). */
+       stay. Then the smallest pad (0-31 B) that keeps every later late constant on its fixed cache-line phase
+       (CMake substitutes RELPREP_RODATA_PHASE, the fixed address mod 32 that follows relprep). */
     KEEP(*(EXCLUDE_FILE (*z_bottomframe*.o *ctr_legal.o) .rodata.late.relprep))
     __relprep_rodata_gap_start = ABSOLUTE(.);
     . += ((/* RELPREP_RODATA_PHASE */ 0 - __relprep_rodata_gap_start) & 31);
@@ -2615,48 +3608,48 @@ SECTIONS
     *(.rodata.late.benchfid)
     *(.rodata.late.inputlate)
     *(.rodata.late.pacer)
-    /* oomport (integrate round 15, after pacer): checked optional renderer/history arrays. */
+    /* oomport (after pacer): checked optional renderer/history arrays. */
     *(.rodata.late.oomport)
-    *(SORT_BY_NAME(EXCLUDE_FILE (*z_bottomframe*.o *z_bottompaint.o *z_boxcache.o *ctr_log.o *z_rosabl.o *z_dimlight.o *z_upd1_options.o *z_upd1_audio.o *z_upd1_text.o *z_saveaudit.o *z_saveaudit_format.o *z_saveaudit_scan.o *z_thinart.o *z_dlghold.o *z_redpix.o *ctr_legal.o *z_utwindow.o *z_asrtext* *z_adpcm* *ctr_adpcm_probe.o *ctr_audio_system.o *z_knightnew_history.o *z_flowcode.o *ctr_flowervramg_promotion.o *ctr_flowervramg_palette.o *z_gogut* *z_builderx_new* *z_builderx_receipt* *z_sdlat* *ctr_input.o *ctr_fpsbox.o) .rodata.late.*))
+    *(SORT_BY_NAME(EXCLUDE_FILE (*z_bottomframe*.o *z_bottompaint.o *z_boxcache.o *ctr_log.o *z_rosabl.o *z_dimlight.o *z_upd1_options.o *z_upd1_audio.o *z_upd1_text.o *z_saveaudit_format.o *z_saveaudit_scan.o *z_thinart.o *z_dlghold.o *z_redpix.o *ctr_legal.o *z_utwindow.o *z_asrtext* *z_adpcm* *ctr_adpcm_probe.o *ctr_audio_system.o *z_knightnew_history.o *z_flowcode.o *ctr_flowervramg_promotion.o *ctr_flowervramg_palette.o *z_gogut* *z_builderx_new* *z_builderx_receipt* *z_sdlat* *ctr_input.o *ctr_fpsbox.o) .rodata.late.*))
     *(.rodata.late.builderxnew)
     *(.rodata.late.builderxreceipt)
     *(.rodata.late.gogut)
     *(.rodata.late.sdlat) *z_sdlat*(.rodata .rodata.*)
-    /* gamedir (gamedir2, round 21, last; both games but DELTARUNE Old 3DS, where they stay in late text):
+    /* gamedir (last; both games but DELTARUNE Old 3DS, where they stay in late text):
        z_gamedir.c's constants. */
     *(.rodata_gamedir2_late)
-    /* credfix (last, merge order): the missing-file notice's names and text. */
+    /* credfix: the missing-file notice's names and text. */
     *(.rodata.credfix_late)
     *(.rodata.late.flowervramg_palette)
     *(.rodata.late.flowervramg_promotion)
-    /* flowfull code paging (round 21, last, merge order; DELTARUNE New flowcode=lazy builds only, default Off, so no
+    /* flowfull code paging (DELTARUNE New flowcode=lazy builds only, default Off, so no
        release build has these sections): z_flowcode.c. z_flowcode.o is out of the catch-all above. */
     *(.rodata.late.flowfullcode)
 
     *(.rodata.late.adpcm)
-    /* snap names (credfix 8232d6954, last, merge order; both games): the L+SELECT scan prefix "snap_"
+    /* snap names (last; both games): the L+SELECT scan prefix "snap_"
        (ctr_screenshot_path.c). Named outside .rodata.late.* so the catch-all above leaves it here. */
     *(.rodata.snapname_late)
-    /* knightgpu L-A (last, merge order): log formats, profile builds only (ctr_renderer.c's end). Named outside
+    /* knightgpu: log formats, profile builds only (ctr_renderer.c's end). Named outside
        .rodata.late.* so the catch-all above leaves them here. */
     *(.rodata.knightgpu_late)
-    /* freebytes (last, merge order): on UNDERTALE Old 3DS only, CMakeLists.txt takes these constants out of the late
+    /* freebytes: on UNDERTALE Old 3DS only, CMakeLists.txt takes these constants out of the late
        text block (argcrash's and pacer_io's lines and ctr_bench_io.o's catch-all) and puts them here: late code is
        the scarce reserve there, and its late constants page had 3.6 KB spare. Every other target keeps them in late
        text. */
     /* FREEBYTES_RODATA */
-    /* utbugs4 (last, merge order): virtual window position and final picture translation. */
+    /* utbugs4: virtual window position and final picture translation. */
     *(.rodata.utbugs4_late) *z_utwindow.o(.rodata .rodata.*)
     /* relprep: ctr_legal.o's constants, last (moved from relprep's place above): their size follows the release
        source URL, so a URL change moves no other constant. */
     KEEP(*ctr_legal.o(.rodata.late.relprep))
     *(.rodata.late.loadaudio)
-    /* exitpanic argbind (last, merge order; DELTARUNE only): the five argui asset names (z_argbind.c). Named outside
+    /* exitpanic argbind (DELTARUNE only): the five argui asset names (z_argbind.c). Named outside
        .rodata.late.* so the catch-all above leaves them here. */
     *(.rodata.argbind_late)
-    /* knightgpu A (last, merge order; DELTARUNE New only): log formats, profile builds only (ctr_renderer.c's end). */
+    /* knightgpu (DELTARUNE New only): log formats, profile builds only (ctr_renderer.c's end). */
     *(.rodata.knightgpu_compact_late)
-    /* flowerhw D'+E (last, after knightgpu A, merge order; DELTARUNE New only): the tower cuts' log strings
+    /* flowerhw (after knightgpu; DELTARUNE New only): the tower cuts' log strings
        (vine_new_retain.inc). Here, not in late text, so nothing follows the ld veneer there. */
     *(.rodata.flowerhw_late)
     /* knightgpu SY (after flowerhw D'+E, before flowerhw tshare): its log format, profile builds only
@@ -2664,54 +3657,52 @@ SECTIONS
     *(.rodata.knightgpu_sy_late)
     /* knightgpu FC (after SY, before flowerhw tshare): its log format, profile builds only (ctr_renderer.c's end). */
     *(.rodata.knightgpu_fc_late)
-    /* flowerhw tshare (last, merge order; DELTARUNE New only): its three log formats (vine_new_retain.inc's end). */
+    /* flowerhw tshare (DELTARUNE New only): its three log formats (vine_new_retain.inc's end). */
     *(.rodata.tshare_late)
-    /* racefix (last, merge order): the save writer's retry log line (ctr_file_system.c's end). */
+    /* racefix: the save writer's retry log line (ctr_file_system.c's end). */
     *(.rodata.racefix_late)
-    /* redpix (last, merge order): fingerprints and atlas positions of the two UT heads, Steam and GOG. */
+    /* redpix: fingerprints and atlas positions of the two UT heads, Steam and GOG. */
     *z_redpix.o(.rodata.late.redpix)
     /* dlghold (last): names only, resolved at chapter initialization. */
     *(.rodata.late.dlghold)
-    /* knightgpu FC rev 2 (after tshare, so every late constant before keeps its address, c26rev r103 F1; DELTARUNE New
+    /* knightgpu FC (after tshare, so every late constant before keeps its address; DELTARUNE New
        only): its log formats and give-up reasons (ctr_renderer.c's end). */
     *(.rodata.knightgpu_fc2_late)
-    /* GPU kick (pacer, from cheaplevers; last, after knightgpu FC rev 2 (75zq), merge order; DELTARUNE New only, empty
+    /* GPU kick (last, after knightgpu FC; DELTARUNE New only, empty
        elsewhere): its log formats. Every earlier late constant keeps its address. */
     *(.rodata.cheaplevers_kick_late)
-    /* sharebuf (titancpu, last, after the GPU kick, merge order; DELTARUNE New only): its log formats and the
+    /* sharebuf (last, after the GPU kick; DELTARUNE New only): its log formats and the
        list's path. Every earlier late constant keeps its address. */
     *(.rodata.sharebuf_late)
-    /* drhitbox (last, after sharebuf (75zq unit 17), merge order; DELTARUNE only). */
+    /* drhitbox (last, after sharebuf; DELTARUNE only). */
     *z_drhitbox.o(.rodata .rodata.*)
-    /* sharebuf G2 (titancpu, last, after drhitbox, merge order; DELTARUNE New only): its log formats and the
+    /* sharebuf G2 (last, after drhitbox; DELTARUNE New only): its log formats and the
        addresses of the G1 functions it calls. */
     *(.rodata.sharebuf_g2_late)
-    /* KM rev 5 (pacer, last, after sharebuf G2, merge order; DELTARUNE New only): its bench-end totals and
-       trace formats (the two it shares with KM rev 4.1 stay in rev 4.1's place). Every earlier late constant
+    /* KM (pacer part, last, after sharebuf; DELTARUNE New only): its bench-end totals and
+       trace formats (the two it shares with the earlier KM part stay in that part's place). Every earlier late constant
        keeps its address. */
     *(.rodata.pacer_km5_late)
-    /* utfade (utfade, last, after KM rev 5; UNDERTALE only): the two object names (z_utfade.c), then its other
+    /* utfade (last, after KM; UNDERTALE only): the two object names (z_utfade.c), then its other
        constants (none expected). */
     *(.rodata.utfade_late)
     *z_utfade.o(.rodata .rodata.*)
-    /* datarefuse (auditfixe, last, after KM rev 5, merge order; UNDERTALE only): R215's two constants, the
+    /* datarefuse (last, after KM; UNDERTALE only): its two constants, the
        read-error stop's message and the mismatch stop's never-read placeholder (z_datarefuse.c). Every earlier late
        constant keeps its address. */
     *(.rodata.datarefuse_late)
-    /* datarefuse warn (R243b): the warning's text and the UNSUPPORTED line's format, after R215's two. */
+    /* datarefuse warn: the warning's text and the UNSUPPORTED line's format. */
     *(.rodata.datarefuse_warn)
     *z_datarefuse.o(.rodata .rodata.*)
     /* thinart r4: reviewed private EX-entry artwork, appended after landing inputs. */
     *(.rodata.late.thinart)
     *(.rodata.utcredepi_late)
-    /* saveaudit: startup error messages, after every existing constant. */
-    *z_saveaudit.o(.rodata.late.saveaudit)
     *z_saveaudit_format.o(.rodata .rodata.*)
     *z_saveaudit_scan.o(.rodata .rodata.*)
     *(.rodata.late.audpar)
     /* upd1-s7: pending-settings path, after S7 constants. */
     *(.rodata.late.upd1)
-    /* fightpix (after upd1-s7, merge order; UT only): guarded source fingerprints, no artwork. */
+    /* fightpix (UT only): guarded source fingerprints, no artwork. */
     *(.rodata.fightpix_late)
     *(.rodata.late.handover)
     *(.rodata.late.paintchg)
@@ -2727,6 +3718,14 @@ SECTIONS
     *(.rodata_opt3ds)
     /* bstall: unused DR selector; UT constants use AAC rodata. */
     *(.rodata_bstall)
+    *(.rodata.late.audhandle)
+    *(.rodata_splitall_steered)
+    *(.rodata_magicrow)
+    *(.rodata_dropin)
+    /* PLAY_RODATA_INPUTS */
+    *(.rodata_dlghome)
+    /* omegahold: the bench scope index's no-memory line (bench_script.c); appended, so no late constant moves. */
+    *(.rodata_omegahold)
     __late_rodata_end = ABSOLUTE(.);
   }
   /* 8 KiB (at first 4 KiB): late code's constants are mostly log formats; heapfrag's are 472 B, and
@@ -2753,7 +3752,7 @@ SECTIONS
   .late.data . :
   {
     __late_data_start = ABSOLUTE(.);
-    /* Features, in merge order (append only): */
+    /* Features (append only): */
     *(.data.late.benchromfs)
     *(.data.late.relprep)
     /* RELPREP_ROMFS_data */
@@ -2794,7 +3793,7 @@ SECTIONS
     *(.data.late.pacer)
     *(.data.late.pacer_io)
     *(.data.late.pacer_vc)
-    /* utold lava (integrate round 16): its data. */
+    /* utold lava: its data. */
     *(.data.late.utlava)
     *(SORT_BY_NAME(EXCLUDE_FILE (*z_bottomframe*.o *z_bottompaint.o *z_boxcache.o *ctr_rosalina.o *z_hitcheck.o *z_rosabl.o *z_dimlight.o *z_upd1_options.o *z_upd1_audio.o *z_upd1_text.o *z_thinart.o *z_labcut.o *ctr_fpsbox.o *z_utwindow.o *z_asrtext* *z_adpcm* *ctr_adpcm_probe.o *ctr_audio_system.o *z_knightnew_history.o *z_flowcode.o *z_gogut* *z_builderx_new* *z_builderx_old* *z_loadscreen.o *ctr_benchmark.o *z_sdlat* *ctr_legal.o) .data.late.*))
     *(.data.late.builderxnew)
@@ -2802,60 +3801,60 @@ SECTIONS
     *(.data.late.builderxoldconst)
     /* utoldloop: append copied local caches here, never in ordinary BSS. */
     *aot_utold_*.o(.data .data.* .bss .bss.* COMMON)
-    /* pacer RAM spool (round 17, last, merge order): the spool's pointer, then any other late data of ctr_benchmark.c,
+    /* pacer RAM spool: the spool's pointer, then any other late data of ctr_benchmark.c,
        which is out of the catch-all above. */
     *(.data.late.pacer_rows)
     *ctr_benchmark.o(SORT_BY_NAME(.data.late.*))
     *(.data.late.gogut)
     *(.data.late.sdlat) *z_sdlat*(.data .data.*)
-    /* builderx chapter setup (round 19, last, merge order): its progress state. */
+    /* builderx chapter setup: its progress state. */
     *(.data.late.builderxhash)
-    /* credfix (last, merge order): any initialised data of UNDERTALE's text lookup front (none expected). */
+    /* credfix: any initialised data of UNDERTALE's text lookup front (none expected). */
     *aot_gettext.o(.data .data.*)
-    /* flowfull code paging (round 21, last, merge order; DELTARUNE New flowcode=lazy builds only, default Off, so no
+    /* flowfull code paging (DELTARUNE New flowcode=lazy builds only, default Off, so no
        release build has these sections): z_flowcode.c. z_flowcode.o is out of the catch-all above. */
     *(.data.late.flowfullcode)
-    /* knightnew GPU-1 (round 21, last, merge order; DELTARUNE New only, empty elsewhere): z_knightnew_history.c and
+    /* knightnew (DELTARUNE New only, empty elsewhere): z_knightnew_history.c and
        ctr_renderer.c's KnightHistory_layout table. z_knightnew_history.o is out of the catch-all above. */
     *(.data.late.knightnew)
-    /* benchfix (last, merge order; both games): the sweep start's chapter-1 data.win answer (ctr_benchmark.c's end,
+    /* benchfix (both games): the sweep start's chapter-1 data.win answer (ctr_benchmark.c's end,
        the _stat_r wrap). Named outside .data.late.* so ctr_benchmark.o's line above leaves it here. */
     *(.data.benchfix_late)
-    /* benchfix (after it, merge order; both games): the window line budget's state. */
+    /* benchfix (after the block above; both games): the window line budget's state. */
     *(.data.benchfix_lines_late)
-    /* benchfix round 6 (last, merge order; both games): the held lines' window boundary snapshot. */
+    /* benchfix (both games): the held lines' window boundary snapshot. */
     *(.data.benchfix_r6_late)
 
     *(.data.late.adpcm)
-    /* freebytes round 3 (last, merge order): on UNDERTALE Old 3DS only, CMakeLists.txt takes ctr_screens.c's settings
+    /* freebytes: on UNDERTALE Old 3DS only, CMakeLists.txt takes ctr_screens.c's settings
        strings out of the late text block and puts them here: late code is the scarce reserve there, and this page
        had 3.3 KB spare. Read only, never written. Every other target keeps them in late text. */
     /* FREEBYTES_DATA */
-    /* utbugs4 (last, merge order): virtual window position and final picture translation. */
+    /* utbugs4: virtual window position and final picture translation. */
     *(.data.late.utbugs4)
     /* fpsbox75zm: DELTARUNE painter/cache lifetime lock, after existing data. */
     *(.data.fpsbox75zm_late)
-    /* GPU kick (pacer, from cheaplevers; last, after fpsbox75zm (75zq), merge order; DELTARUNE New only, empty elsewhere;
+    /* GPU kick (last, after fpsbox; DELTARUNE New only, empty elsewhere;
        it has no data today). */
     *(.data.cheaplevers_kick_late)
-    /* drhitbox (last, after the GPU kick (75zq), merge order; DELTARUNE only). */
+    /* drhitbox (last, after the GPU kick; DELTARUNE only). */
     *z_drhitbox.o(.data .data.*)
-    /* KM rev 5 (pacer, last, after drhitbox, merge order; DELTARUNE New only; it has no data today). */
+    /* KM rev 5 (last, after drhitbox; DELTARUNE New only; it has no data today). */
     *(.data.pacer_km5_late)
-    /* pacer C3 (last, after KM rev 5, merge order; UNDERTALE Old only): the codebook share's lock and slots. */
+    /* pacer (UNDERTALE Old only): the codebook share's lock and slots. */
     *(.pacer_share_data)
     /* thinart r4: reviewed private EX-entry artwork, appended after landing inputs. */
     *(.data.late.thinart)
-    /* pacer A (last, after thinart, merge order; UNDERTALE Old only): the audio arena's lock, lists and counters. */
+    /* pacer (after thinart; UNDERTALE Old only): the audio arena's lock, lists and counters. */
     *(.pacer_arena_data)
     *(.data.utcredepi_late)
-    /* drawbatch R400: zeroed draw counters in the paid data reserve, after all existing data. */
+    /* drawbatch: zeroed draw counters in the paid data reserve, after all existing data. */
     *(.data.drawbatch_late)
     /* errtext E1: explicit zero-initialised mutable state in the paid reserve;
        no new BSS, preserving Old's heap page boundary. */
     *(.data_errtext_e1)
     *z_errtext_e1.o(.data .data.*)
-    /* bonepulse (after drawbatch on its branch; in S8b after errtext E1, merge order): the three bone objects'
+    /* bonepulse: the three bone objects'
        indices, found once (ctr_renderer.c's end). */
     *(.data.bonepulse_late)
     /* battlesplit: its state (a pointer and a few flags, explicitly initialised), after E1's; no BSS. */
@@ -2864,40 +3863,44 @@ SECTIONS
     /* battletouch: its state, explicitly initialised in the paid data reserve (no new BSS, as errtext E1). */
     *(.data_battletouch)
     *z_battletouch.o(.data .data.*)
-    /* menutime (scanout, ethanlog5 row 13; UNDERTALE only, empty in DELTARUNE): z_menutime.c's state, explicit
+    /* menutime (UNDERTALE only, empty in DELTARUNE): z_menutime.c's state, explicit
        zeroes in this paid reserve (new late statics would move the Old 3DS's __end__ over a page). */
     *(.data.menutime_late)
-    /* heldslow (scanout, logaudit G1/G2; UNDERTALE only): one pointer to its heap state, 4 bytes. */
+    /* heldslow (UNDERTALE only): one pointer to its heap state, 4 bytes. */
     *(.data.heldslow_late)
-    /* fightpix (in the S8b respin after scanout's heldslow, merge order; UT only): cached epoch bias, refreshed on exact-mode changes. */
+    /* fightpix (after scanout's heldslow; UT only): cached epoch bias, refreshed on exact-mode changes. */
     *(.data.fightpix_late)
     *(.data.late.dimlight)
-    /* hplcopy and seamlocal (musicloop) keep no late data: their state is on the heap (RULES 11-08). */
-    /* layout (layout S1, after bonepulse, merge order; UNDERTALE only): its 8-byte root (explicitly initialised;
+    /* hplcopy and seamlocal keep no late data: their state is on the heap. */
+    /* layout (after bonepulse; UNDERTALE only): its 8-byte root (explicitly initialised;
        no BSS). */
     *(.data_layout)
     *z_layout.o(.data .data.*)
-    /* layout's appended data (layout F8 and S3 on dv8d): lyRoot2, the state added after lyRoot went into dev
+    /* layout's appended data: lyRoot2, the state added after lyRoot
        (z_layout.c's .data_layout2; outside .data.*, so the line above doesn't take it). Last, so nothing moves. */
     *(.data_layout2)
     *(.data.late.bottomframe)
-    /* bottomflip (bonepulse, 11-09; after layout, merge order; UNDERTALE only): one pointer to its heap state,
+    /* bottomflip (after layout; UNDERTALE only): one pointer to its heap state,
        4 bytes. */
     *(.data.bottomflip_late)
     /* noticescroll: 60 B document metadata; heap blocks exist only while Legal is open. */
     *(.data.late.noticescroll)
     *(.data_dlgflash)
-    /* letterdraw glyph-pair memo (lead 11-11; UNDERTALE Old only): one pointer to its heap block, 4 bytes. */
+    /* letterdraw glyph-pair memo (UNDERTALE Old only): one pointer to its heap block, 4 bytes. */
     *(.data_letterdraw_memo)
-    /* letterdraw plan variants (lead 11-11, L1; UNDERTALE Old only): one pointer to its heap block, 4 bytes. */
+    /* letterdraw plan variants (UNDERTALE Old only): one pointer to its heap block, 4 bytes. */
     *(.data_letterdraw_plan)
-    /* smoothold (smoothold, 11-16; UNDERTALE only): the wrappers' table (eight words naming the functions they
+    /* smoothold (UNDERTALE only): the wrappers' table (eight words naming the functions they
        call) and two flag bytes, 36 B, explicitly initialised (ctr_renderer.c's end, from utwindow_compile.py's
        helper pass). Last, so nothing moves. */
     *(.data_smoothold)
+    *(.data_storyhitch)
+    *(.data_utfix1130)
+    *(.data_utfix2)
     __late_data_end = ABSOLUTE(.);
   }
-  __late_data_limit = __late_data_start + 0x1000;
+  /* LATE_DATA_RESERVE: 0x1000, or 0x2000 in UNDERTALE Old draw path lab builds (CMakeLists.txt, s12). */
+  __late_data_limit = __late_data_start + /* LATE_DATA_RESERVE */ 0x1000;
   .late.data.reserve :
   {
     BYTE(0);
@@ -2915,7 +3918,7 @@ SECTIONS
      so it takes no file space. */
   .late.bss . :
   {
-    /* Features, in merge order (append only): */
+    /* Features (append only): */
     *(.bss.late.benchromfs)
     *(.bss.late.relprep)
     /* RELPREP_ROMFS_bss */
@@ -3005,21 +4008,21 @@ SECTIONS
     *(.bss.late.o2crash)
     /* boxedge (after o2crash): the drawSprite it calls (ctr_boxedge.c). */
     *(.bss.late.boxedge)
-    /* dogcheck (after boxedge, merge order; DELTARUNE only): what the rope and dog covered in each buffer. */
+    /* dogcheck (after boxedge; DELTARUNE only): what the rope and dog covered in each buffer. */
     *(.bss.late.dogcheck)
     /* cmdlabel smartmix (after dogcheck): its switch and marks, apart so .bss.late.cmdlabel keeps its size. */
     *(.bss.late.cmdlabel.mix)
-    /* drold (G9, after dogcheck's lines, merge order): escape elision's point_direction results (vm_aot_escape.c). */
+    /* drold (after dogcheck's lines): escape elision's point_direction results (vm_aot_escape.c). */
     *(.bss.late.drold)
-    /* natsurf6 (after drold, merge order): native-scale game surfaces beyond the application surface's size (ctr_natsurf6.c). */
+    /* natsurf6 (after drold): native-scale game surfaces beyond the application surface's size (ctr_natsurf6.c). */
     *(.bss.late.natsurf6)
-    /* asgdraw (after natsurf6, merge order): the held run's state. */
+    /* asgdraw (after natsurf6): the held run's state. */
     *(.bss.late.asgdraw)
-    /* flowergpu (after asgdraw, merge order). */
+    /* flowergpu (after asgdraw). */
     *(.bss.late.flowergpu)
-    /* bggrid (after flowergpu, merge order; DELTARUNE only). */
+    /* bggrid (after flowergpu; DELTARUNE only). */
     *(.bss.late.bggrid)
-    /* utstall (after bggrid, merge order). */
+    /* utstall (after bggrid). */
     *(.bss.late.utstall)
     /* panelgrid (cmdlabel, after utstall; DELTARUNE only). */
     *(.bss.late.panelgrid)
@@ -3033,7 +4036,7 @@ SECTIONS
     *(.bss.late.smalltext)
     *z_smalltext.o(.bss .bss.* COMMON)
     *(.bss.late.pacer)
-    /* oomport (integrate round 15, after pacer): checked optional renderer/history arrays. */
+    /* oomport (after pacer): checked optional renderer/history arrays. */
     *(.bss.late.oomport)
     /* utflowey (after oomport). */
     *(.bss.late.utflowey)
@@ -3056,15 +4059,15 @@ SECTIONS
     *z_utkill_swarm*(.bss .bss.* COMMON)
     /* bootlog (after utkill swarm, before the catch-all): its state, and shots builds' boot capture. */
     *(.bss.late.bootlog)
-    /* utasgore (round 17, after bootlog, before the catch-all): the steady path's plan cache (utaKeys). */
+    /* utasgore (after bootlog, before the catch-all): the steady path's plan cache (utaKeys). */
     *(.bss.late.utasgore)
     *(SORT_BY_NAME(EXCLUDE_FILE (*z_bottomframe*.o *z_bottompaint.o *z_boxcache.o *z_rosabl.o *z_dimlight.o *z_upd1_options.o *z_upd1_audio.o *z_upd1_text.o *z_thinart.o *z_labcut.o *ctr_fpsbox.o *z_utwindow.o *z_asrtext* *z_adpcm* *ctr_adpcm_probe.o *ctr_audio_system.o *z_knightnew_history.o *z_flowcode.o *z_gogut* *z_loadscreen.o *z_symverdict* *z_smalltext_dr* *z_utstall* *z_sdmigrate* *libswkbd_late.a:* *ctr_renderer.o *z_itemverdict.o *z_phaseplan* *z_sdlat* *z_gamedir* *ctr_flowervramg_palette.o *z_saveaudit_format.o *z_shopsplit.o) .bss.late.*))
-    /* packscreen (integrate round 16, after the catch-all, merge order): the setup line it draws. */
+    /* packscreen (after the catch-all): the setup line it draws. */
     *(.bss.late.packscreen)
     /* symverdict (after packscreen; UNDERTALE only): the table's bits. */
     *(.bss.late.symverdict)
     *z_symverdict.o(.bss .bss.* COMMON)
-    /* utstall item 7 (integrate round 16, after symverdict, merge order): the plan scene's code ids. */
+    /* utstall (after symverdict): the plan scene's code ids. */
     *(.bss.late.utstall7)
     /* sdmigrate (after utstall item 7; both games): the chapter check's state, then the placeholder that keeps the
        retired folder move's buffers' bytes (z_sdmigrate.c), so nothing after it moves. Both KEEP'd: UNDERTALE never
@@ -3076,49 +4079,55 @@ SECTIONS
        8 B shorter under the same condition, z_sdmigrate.c SM_CARVE_BONEGATE), so the block and every later address stay.
        After hf (4-aligned, 12 B) and before smSpare (1-aligned), so no padding is added. */
     KEEP(*(.bss.bonegate_late))
-    /* paintchg (dv8, after bonegate, merge order): one heap root each, 4 B, carved the same way (z_sdmigrate.c
+    /* paintchg (after bonegate): one heap root each, 4 B, carved the same way (z_sdmigrate.c
        SM_CARVE_BOXCACHE, UT Old only; SM_CARVE_BOTTOMPAINT, UT); all mutable cache payload is allocated. Both
        objects are out of the catch-all above. 4-aligned and before smSpare, so no padding is added. */
     KEEP(*(.bss.late.paintchg))
     KEEP(*(.bss.late.paintchg_idle))
-    /* msglock (audiomain, 11-14 21:4x, UT): the drain's thread, its lost count and its overflow, 16 B, carved the same way
+    /* msglock (UT): the drain's thread, its lost count and its overflow, 16 B, carved the same way
        (z_sdmigrate.c SM_CARVE_MSGLOCK). 4-aligned and before smSpare, so no padding is added. */
     KEEP(*(.bss.msglock_late))
-    /* soulahead (audiomain 11-15, UT with Tremor): ctr_soulahead.inc's 48 B, carved the same way, last (z_sdmigrate.c
+    /* soulahead (UT with Tremor): ctr_soulahead.inc's 48 B, carved the same way, last (z_sdmigrate.c
        SM_CARVE_SOULAHEAD also holds the 8-alignment pad before it), so no tenant above moves. */
     KEEP(*(.bss.soulahead_late))
-    /* samestart (audiomain 11-15, UT): ctr_samestart.inc's 292 B state, carved the same way after soulahead
+    /* samestart (UT): ctr_samestart.inc's 292 B state, carved the same way after soulahead
        (z_sdmigrate.c SM_CARVE_SAMESTART; 4-aligned after soulahead's 8-aligned end, so no pad). */
     KEEP(*(.bss.samestart_late))
-    /* framelead (stepdrift, 11-15, UT Old): ctr_frame_pacer.c's 100 B of state, carved the same way after
-       samestart (z_sdmigrate.c SM_CARVE_FRAMELEAD; 4-aligned after samestart's 4-aligned end, so no pad;
-       N14 compose order). Named outside
-       .bss.late.*, so the sorted catch-all above leaves it here. */
+    /* framelead (UT Old): ctr_frame_pacer.c's 100 B of state, carved the same way after
+       samestart (z_sdmigrate.c SM_CARVE_FRAMELEAD; 4-aligned after samestart's 4-aligned end, so no pad).
+       Named outside .bss.late.*, so the sorted
+       catch-all above leaves it here. */
     KEEP(*(.bss_framelead_late))
+    /* savewarn (UT): z_savewarn.c's 56 B of state, carved the same way after framelead (Old) or
+       samestart (New) (z_sdmigrate.c SM_CARVE_SAVEWARN; 4-aligned after a 4-aligned end, so no pad). */
+    KEEP(*(.bss_savewarn_late))
+    /* gameclock (both games): z_gameclock.c's 112 B of state, carved the same way last (z_sdmigrate.c
+       SM_CARVE_GAMECLOCK; 4-aligned after a 4-aligned end, so no pad). */
+    KEEP(*(.bss_gameclock_late))
     KEEP(*z_sdmigrate.o(.bss.sdmigrate_spare))
     __sdmigrate_block_end = .;
     *z_sdmigrate.o(.bss .bss.* COMMON)
-    /* swkbd (last, after sdmigrate, merge order; UNDERTALE only): the essay keyboard's state, then libctru's
+    /* swkbd (after sdmigrate; UNDERTALE only): the essay keyboard's state, then libctru's
        keyboard applet's. */
     *(.bss.late.swkbd)
     *libswkbd_late.a:*(.bss .bss.* COMMON)
     *libctru.a:swkbd.o(.bss .bss.* COMMON)
-    /* symverdict on DELTARUNE New (last, round 17, merge order): the table's bits (z_symverdict_dr.c). */
+    /* symverdict on DELTARUNE New: the table's bits (z_symverdict_dr.c). */
     *(.bss.late.symverdict_dr)
     *z_symverdict_dr.o(.bss .bss.* COMMON)
-    /* smartcut (round 17, last, merge order): the item table's last load and the direct tile path's test-build
+    /* smartcut: the item table's last load and the direct tile path's test-build
        counters. Then any other late statics of ctr_renderer.c and z_itemverdict.c, both out of the catch-all above. */
     *(.bss.late.smartcut)
     *ctr_renderer.o(SORT_BY_NAME(.bss.late.*))
     *z_itemverdict.o(SORT_BY_NAME(.bss.late.*))
-    /* rosalina2 (round 17, after smartcut, merge order): the Rosalina watcher's statics (ctr_rosalina.c). */
+    /* rosalina2 (after smartcut): the Rosalina watcher's statics (ctr_rosalina.c). */
     *(.bss.rosalina2_late)
     *ctr_rosalina.o(.bss .bss.* COMMON)
-    /* utflames native answers (round 17, after rosalina2, merge order; UNDERTALE only): collision_circle's kept box (z_utflames.c). */
+    /* utflames native answers (after rosalina2; UNDERTALE only): collision_circle's kept box (z_utflames.c). */
     *(.bss.utfnative_late)
-    /* utflames helix (round 17, after the native answers; UNDERTALE only): the sine shape's soul box and sine memo. */
+    /* utflames helix (after the native answers; UNDERTALE only): the sine shape's soul box and sine memo. */
     *(.bss.utfhelix_late)
-    /* utflowey (round 17, after utflames helix, merge order; UNDERTALE only): the cut scene's aged tiles and their
+    /* utflowey (after utflames helix; UNDERTALE only): the cut scene's aged tiles and their
        real frames. */
     *(.bss.late.utflpin)
     /* phaseplan (DELTARUNE only, last, after utflpin): the current room's phases (z_phaseplan.c). */
@@ -3126,338 +4135,341 @@ SECTIONS
     *z_phaseplan.o(.bss .bss.* COMMON)
     *(.bss.late.gogut)
     *(.bss.late.sdlat) *z_sdlat*(.bss .bss.* COMMON)
-    /* benchshown (last, merge order): the presentation v1 counts per room visit (named outside .bss.late.*, so that
+    /* benchshown: the presentation v1 counts per room visit (named outside .bss.late.*, so that
        the catch-all above leaves them here). */
     *(.bss.benchshown_late)
-    /* utstall item 8 step 1 (both games, last, merge order): the reader's game cache pointer (ctr_textures.c).
+    /* utstall (both games): the reader's game cache pointer (ctr_textures.c).
        Named outside .bss.late.* so the sorted catch-all above leaves it here. */
     *(.bss.utstall8_late)
     /* utstall item 8 step 1c (both games): the complete marker's last answer (ctr_texture_pack.c). */
     *(.bss.utstall8c_late)
-    /* utflowey packed tier (round 18, after utstall item 8, merge order; UNDERTALE Old only): each page's SD reads. */
+    /* utflowey packed tier (after utstall; UNDERTALE Old only): each page's SD reads. */
     *(.bss.late.utflpk)
-    /* drresid (DELTARUNE New, last, merge order): its state (z_drresid.c). */
+    /* drresid (DELTARUNE New): its state (z_drresid.c). */
     *(.bss.drresid_late)
     *z_drresid.o(.bss .bss.* COMMON)
-    /* utold partial sprites (round 19, last, merge order; both games): the partial-tile path's tile cache. Named outside
+    /* utold partial sprites (both games): the partial-tile path's tile cache. Named outside
        .bss.late.* so ctr_renderer.o's own late line above leaves it here. */
     *(.bss.utpart_late)
-    /* utflowey turned culls (round 19, before flowhalf, merge order; UNDERTALE only): the kept pre-cull state. */
+    /* utflowey turned culls (before flowhalf; UNDERTALE only): the kept pre-cull state. */
     *(.bss.utfldraw_late)
     /* flowhalf (last, halfart and halfcensus builds only): the patch's state and the census's counters. */
     *(.bss.flowhalf_late)
-    /* spikerec (round 20, merge order; playtest builds only; named outside .bss.late.*): the spike ring (8 KiB) and its state (z_spikerec.c). */
+    /* spikerec (playtest builds only; named outside .bss.late.*): the spike ring (8 KiB) and its state (z_spikerec.c). */
     *(.bss.spikerec_late)
     *z_spikerec.o(.bss .bss.* COMMON)
-    /* soulshake (round 20, merge order; UNDERTALE only): the view follower's state. */
+    /* soulshake (UNDERTALE only): the view follower's state. */
     *(.bss.soulshake_late)
-    /* gamedir (last, after soulshake, merge order): the layer's state (z_gamedir.c). */
+    /* gamedir (after soulshake): the layer's state (z_gamedir.c). */
     *(.bss.late.gamedir)
     *z_gamedir.o(.bss .bss.* COMMON)
     /* gamedir2's menu sounds' state (ctr_audio_system.c), named outside .bss.late.*. */
     *(.bss.gamedir2_late)
-    /* legalui (round 21, last, after soulshake, merge order): the Legal notices and Credits pages' state (ctr_legal.c's end). */
+    /* legalui (after soulshake): the Legal notices and Credits pages' state (ctr_legal.c's end). */
     *(.bss.legalui_late)
-    /* smalltext on DELTARUNE New (sansfont round 3, last, merge order): Crisp small text's state (z_smalltext_dr.c). */
+    /* smalltext on DELTARUNE New: Crisp small text's state (z_smalltext_dr.c). */
     *(.bss.late.smalltext_dr)
     *z_smalltext_dr.o(.bss .bss.* COMMON)
-    /* bubbleclip (round 21, after soulshake, merge order; UNDERTALE only): the writer's variable ids, the bubble table and the writers' plans
+    /* bubbleclip (after soulshake; UNDERTALE only): the writer's variable ids, the bubble table and the writers' plans
        (z_smalltext.c's end).
        Named outside .bss.* so z_smalltext.o's line above leaves it here. */
     *(.bss_bubbleclip_late)
-    /* credfix (after flowhalf, merge order): each voice's own gain. */
+    /* credfix (after flowhalf): each voice's own gain. */
     *(.bss.credfix_late)
     /* credfix: any statics of UNDERTALE's text lookup front (aot_gettext.c; none expected). */
     *aot_gettext.o(.bss .bss.* COMMON)
     *(.bss.late.flowervramg_palette)
-    /* flowfull code paging (round 21, last, merge order; DELTARUNE New flowcode=lazy builds only, default Off, so no
+    /* flowfull code paging (DELTARUNE New flowcode=lazy builds only, default Off, so no
        release build has these sections): z_flowcode.c. z_flowcode.o is out of the catch-all above. */
     *(.bss.late.flowfullcode)
-    /* knightnew GPU-1 (round 21, last, merge order; DELTARUNE New only, empty elsewhere): z_knightnew_history.c and
+    /* knightnew (DELTARUNE New only, empty elsewhere): z_knightnew_history.c and
        ctr_renderer.c's KnightHistory_layout table. z_knightnew_history.o is out of the catch-all above. */
     *(.bss.late.knightnew)
-    /* utflowey2 (option 4, round 21f, last, merge order; UNDERTALE Old only): its state (z_utstall.c's end). */
+    /* utflowey2 (UNDERTALE Old only): its state (z_utstall.c's end). */
     *(.bss.utfl2_late)
-    /* dodgefront (credfix, last, merge order; UNDERTALE Old only): the front's lookups (z_dodgefront.c). */
-    *(.bss.dodgefront_late)
-    *z_dodgefront.o(.bss .bss.* COMMON)
-    /* leavekeep (credfix; last in release builds, merge order): the exit mark and the delayed crash test's state. */
+    . = __roomdraw_active ? ALIGN(4) : .;
+    __roomdraw_cache_start = .;
+    *(.bss.roomdraw_cache)
+    . = __roomdraw_active ? __roomdraw_cache_start + 25 : .;
+    /* leavekeep: the exit mark and the delayed crash test's state. */
     *(.bss.leavekeep_late)
     *z_leavekeep.o(.bss .bss.* COMMON)
-    /* exittrail (last, merge order; exittrail builds only): the trail's line ring and state. */
+    /* exittrail (exittrail builds only): the trail's line ring and state. */
     *(.bss.exittrail_late)
     *z_exittrail.o(.bss .bss.* COMMON)
-    /* flowend (last, merge order; UNDERTALE only): the room's planned sounds kept from the shedding (ctr_audio_system.c's
+    /* flowend (UNDERTALE only): the room's planned sounds kept from the shedding (ctr_audio_system.c's
        end). Named outside .bss.late.* so the catch-alls above leave it here. */
     *(.bss.flowend_late)
-    /* repack (DELTARUNE New, last, merge order): its state (ctr_repack.inc). */
+    /* repack (DELTARUNE New): its state (ctr_repack.inc). */
     *(.bss.repack_late)
-    /* offkill (offdraw, last, merge order; UNDERTALE only): the entries of romfs:/offkill.bin and their count
+    /* offkill (UNDERTALE only): the entries of romfs:/offkill.bin and their count
        (z_offkill.c). Named outside .bss.late.* so the catch-alls above leave it here. */
     *(.bss.offkill_late)
     *z_offkill.o(.bss .bss.* COMMON)
-    /* flowend L5 (last, merge order; UNDERTALE only): a background decode's loop-seam measure (ctr_audio_system.c).
+    /* flowend (UNDERTALE only): a background decode's loop-seam measure (ctr_audio_system.c).
        Its own section, so the statics in .bss.flowend_late keep their offsets from that section's anchor. */
     *(.bss.flowend_seam)
-    /* freewins (round 2, last, merge order; both games): the stats block's last heap figures and its window count
+    /* freewins (both games): the stats block's last heap figures and its window count
        (main.c's end). Named outside .bss.late.* so the catch-all above leaves it here. */
     *(.bss.freewins_late)
-    /* stallfix rev 3 (last, merge order; both games): the held frames of the scene being measured (ctr_benchheld.inc). */
+    /* stallfix (both games): the held frames of the scene being measured (ctr_benchheld.inc). */
     *(.bss.stallfix_late)
-    /* utorder (credfix, last, merge order; UNDERTALE only): the draw order key counter (z_utorder.c). */
+    /* utorder (UNDERTALE only): the draw order key counter (z_utorder.c). */
     *(.bss.utorder_late)
-    /* utgapfix (last, merge order; UNDERTALE only): the builtin string_char_at's walk falls back to (z_utflames.c's end). */
+    /* utgapfix (UNDERTALE only): the builtin string_char_at's walk falls back to (z_utflames.c's end). */
     *(.bss.utgapfix_late)
-    /* textfront (simplefix, last, merge order; UNDERTALE Old only): the fronts' lookups (z_textfront.c). Named
-       outside .bss.late.* so the catch-alls above leave it here. */
-    *(.bss.textfront_late)
-    *z_textfront.o(.bss .bss.* COMMON)
+    /* Second room-bound entry cache slot, available for later bindings. */
+    . = __roomdraw_active ? ALIGN(4) + 33 : .;
     /* writerfront (freebies, after textfront; UNDERTALE Old only): the front's lookups (z_writerfront.c). */
     *(.bss.writerfront_late)
     *z_writerfront.o(.bss .bss.* COMMON)
-    /* freebies restart preload (last, merge order; UNDERTALE only): the plan, the restart and the last scene key
+    /* freebies restart preload (UNDERTALE only): the plan, the restart and the last scene key
        (z_freebies.c). Named outside .bss.late.* so the catch-alls above leave it here. */
     *(.bss.freebies_late)
     *z_freebies.o(.bss .bss.* COMMON)
-    /* freewins (round 4c, after its round 2 line; UNDERTALE Old only): L1's texture cache and its busy flag
+    /* freewins (UNDERTALE Old only): the texture cache and its busy flag
        (z_utstall_l2.c). */
     *(.bss.freewins_r4_late)
-    /* freewins (round 5, after its round 4c line; UNDERTALE Old only): the two big ds_maps' storage parked between
+    /* freewins (UNDERTALE Old only): the two big ds_maps' storage parked between
        a VM reset and their first ds_map_add (vm_builtins.c's end, freewins_maps.h). */
     *(.bss.freewins_r5_late)
 
-    /* flowpitch (flowend, last, merge order; both games): its log-once flag (ctr_audio_system.c's end). */
+    /* flowpitch (last; both games): its log-once flag (ctr_audio_system.c's end). */
     *(.bss.flowpitch_late)
     *(.bss.late.adpcm)
     /* The PCM blocks waiting for their channel (ctr_audio_system.c's end). */
     *(.bss.pcmwait_late)
-    /* benchfix round 7 (last, merge order; both games): the held boundary's room start and hidden-read flag
+    /* benchfix (both games): the held boundary's room start and hidden-read flag
        (ctr_benchmark.c's end); DELTARUNE Old: the tour warm-up's last room (bfTourRoom). */
     *(.bss.benchfix_r7_late)
-    /* frametrace (benchfix, last, merge order; test builds only): its state, the open files' names and the
+    /* frametrace (last; test builds only): its state, the open files' names and the
        dump's 4 KiB buffer (z_frametrace.c; the records themselves are allocated). */
     *(.bss.frametrace_late)
     *z_frametrace.o(.bss .bss.* COMMON)
-    /* utold Continue transition (last, merge order): the original script code index. */
+    /* utold Continue transition: the original script code index. */
     *(.bss.utoldcontblack_late)
-    /* knightgpu L-A (last, merge order; DELTARUNE New only): the lending state (ctr_renderer.c's end). Named outside
+    /* knightgpu (DELTARUNE New only): the lending state (ctr_renderer.c's end). Named outside
        .bss.late.* so ctr_renderer.o's own late line above leaves it here. */
     *(.bss.knightgpu_late)
     /* utold c112dtm: the pending record's cache (4 B). */
     *(.bss.utolddtm_late)
-    /* utext (credfix T1, last, merge order; UNDERTALE test builds only, empty in release): UTX_SHADOW's counters. */
+    /* utext (UNDERTALE test builds only, empty in release): UTX_SHADOW's counters. */
     *(.bss.utext_late)
-    /* usstop (last, merge order): the provoke test's read count (exit trail builds only). */
+    /* usstop: the provoke test's read count (exit trail builds only). */
     *(.bss.usstop_late)
-    /* asrtext (last, merge order): the optional glyph rule in the loaded pack. */
+    /* asrtext: the optional glyph rule in the loaded pack. */
     *(.bss.late.asrtext)
-    /* flowend burst (last, merge order): the step's play count and pending-voice bits (8 B, UNDERTALE only). */
+    /* flowend burst: the step's play count and pending-voice bits (8 B, UNDERTALE only). */
     *(.bss.flowburst_late)
-    /* usstop rev 5 (last, merge order): the owner's veto on the exit's heap frees (1 B, UNDERTALE only; its own
+    /* usstop: the veto on the exit's heap frees (1 B, UNDERTALE only; its own
        section so the existing usstop statics keep their places). */
     *(.bss.usstop_veto)
-    /* cdid (creddodge lever 2, last, merge order; both games): the 16 cached entry indexes (64 B). */
+    /* cdid (last; both games): the 16 cached entry indexes (64 B). */
     *(.bss.cdid_late)
-    /* cdbox (creddodge lever 3, last, merge order; UNDERTALE only): the box kept for the next three bbox reads. */
+    /* cdbox (last; UNDERTALE only): the box kept for the next three bbox reads. */
     *(.bss.cdbox_late)
-    /* utbugs4 (last, merge order): unmodified virtual window coordinates. */
+    /* utbugs4: unmodified virtual window coordinates. */
     *(.bss.late.utbugs4)
-    /* tbox (creddodge; after utbugs4): two bits of cursor verdict per font (16 B) and the fitted reach (16 B). */
+    /* tbox: two bits of cursor verdict per font (16 B) and the fitted reach (16 B). */
     *(.bss.tbox_late)
-    /* pacebot (pacer, last production statics, merge order): the GPU queue's VBlank1 callback, chained (4 B). */
+    /* pacebot (last production statics): the GPU queue's VBlank1 callback, chained (4 B). */
     *(.bss.pacebot_late)
-    /* flowpre (flowend r20, last, merge order; UNDERTALE only): the Omega Flowey phase song's spare decoder, its
+    /* flowpre (last; UNDERTALE only): the Omega Flowey phase song's spare decoder, its
        path and state (1,017 B); its own last section so every earlier late static keeps its address. */
     *(.bss.flowpre_late)
-    /* flowstream (last, merge order: after flowpre; UNDERTALE Old only): the plan tiles seen resident,
+    /* flowstream (after flowpre; UNDERTALE Old only): the plan tiles seen resident,
        and the refill read. */
     *(.bss.flowstream_late)
-    /* trailfront (asrfight, after flowstream and before fpsbox, merge order; UNDERTALE Old only): its lookups
-       and cached builtins (37 B). */
-    *(.bss.trailfront_late)
-    /* fpsbox (last, merge order; tail replacement, after flowstream and trailfront): main-thread display sampler
+    /* Keep the string binding's cache at its original offset in the reserved 41 B. */
+    . = __strnum_active ? ALIGN(4) : .;
+    . += __strnum_active ? 32 : 0;
+    *(.bss.strnum_slot)
+    . += __strnum_active ? 5 : 0;
+    /* fpsbox (tail replacement, after flowstream and trailfront): main-thread display sampler
        (12 B). */
     *(.bss.late.fpsbox)
-    /* exitpanic (merge order; both games): the loader's return address record (4 B, z_leavekeep.c's lkLoader).
+    /* exitpanic (both games): the loader's return address record (4 B, z_leavekeep.c's lkLoader).
        Named outside .bss.* so z_leavekeep.o's line above leaves it here. */
     *(.bss_exitpanic_late)
-    /* itemfront (asrfight, after exitpanic, merge order; UNDERTALE Old only): its lookups (~60 B). */
-    *(.bss.itemfront_late)
-    /* evguard (asgore30, after itemfront, merge order; UNDERTALE only): the current run's test (24 B). */
+    . = __roommap_active ? ALIGN(4) : .;
+    __roommap_cache_start = .;
+    *(.bss.roommap_cache)
+    . = __roommap_active ? __roommap_cache_start + 61 : .;
+    /* evguard (after itemfront; UNDERTALE only): the current run's test (24 B). */
     *(.bss.evguard_late)
-    /* flowhitch (flowend r22, after evguard, merge order; UNDERTALE only): the sounds the guard shed
-       this room, their forms before, the spare decoders and first buffers of rev 3; its own last section so every
+    /* flowhitch (after evguard; UNDERTALE only): the sounds the guard shed
+       this room, their forms before, the spare decoders and first buffers; its own last section so every
        earlier late static keeps its address. */
     *(.bss.flowhitch_late)
-    /* flowhitch rev 4 (flowend r25, after rev 3's, UNDERTALE only): its room and song marks. */
+    /* flowhitch (UNDERTALE only): its room and song marks. */
     *(.bss.flowhitch4_late)
     *(.bss.late.loadaudio) /* after every existing flowhitch static */
-    /* postkick (pacer, after loadaudio, merge order; UNDERTALE only): the held runner (4 B). */
+    /* postkick (after loadaudio; UNDERTALE only): the held runner (4 B). */
     *(.bss.postkick_late)
-    /* utrect (uthunt, after postkick, merge order; UNDERTALE only): the script's code index and its draw's
+    /* utrect (after postkick; UNDERTALE only): the script's code index and its draw's
        function index (8 B). */
     *(.bss.utrect_late)
-    /* uttc (uthunt T1, after utrect, merge order; UNDERTALE only): the tile index's key and block pointer. */
+    /* uttc (after utrect; UNDERTALE only): the tile index's key and block pointer. */
     *(.bss.uttc_late)
-    /* knightgpu d2 (last, merge order; DELTARUNE New only): the quads of a held pass kept to be made a tile at a time
+    /* knightgpu d2 (DELTARUNE New only): the quads of a held pass kept to be made a tile at a time
        (ctr_renderer.c's end). Named outside .bss.late.* so ctr_renderer.o's own late line above leaves it here. */
     *(.bss.knightgpu_tiled_late)
-    /* knightgpu O9 (after d2, merge order; DELTARUNE New only): the held calls (ctr_renderer.c's end). */
+    /* knightgpu O9 (after d2; DELTARUNE New only): the held calls (ctr_renderer.c's end). */
     *(.bss.knightgpu_lazy_late)
-    /* knightgpu A (after O9, merge order; DELTARUNE New only): the compaction's block lists and plan (ctr_renderer.c's
+    /* knightgpu A (after O9; DELTARUNE New only): the compaction's block lists and plan (ctr_renderer.c's
        and ctr_memory.c's ends). */
     *(.bss.knightgpu_compact_late)
-    /* creddodge presize (creddodge, last, after knightgpu A, merge order; UNDERTALE only): each object's last
+    /* creddodge presize (last, after knightgpu; UNDERTALE only): each object's last
        selfVars capacity (1 KiB, colline_gm14.c's end). */
     *(.bss.cdcap_late)
-    /* benchcut (flowend r30, after knightgpu A and creddodge presize, merge order; both games; bench only): the
+    /* benchcut (both games; bench only): the
        label shadows. */
     *(.bss.benchcut_late)
-    /* codeclose textcase (lever 1, after benchcut, merge order; UNDERTALE Old only): the table's header and
+    /* textcase (after benchcut; UNDERTALE Old only): the table's header and
        pointer, its state and the direct-jump count (z_textcase.c). */
     *(.bss.codeclose_case_late)
     *z_textcase.o(.bss .bss.* COMMON)
-    /* codeclose writerfirst (lever 2, after textcase, merge order; UNDERTALE Old writerfront builds only): the Draw's
+    /* writerfirst (after textcase; UNDERTALE Old writerfront builds only): the Draw's
        code index, the wrapped function, the variables and the count (z_writerfirst.c). */
     *(.bss.codeclose_wf_late)
     *z_writerfirst.o(.bss .bss.* COMMON)
-    /* utburst (flowend r37, after writerfirst; UNDERTALE only): the script checks and the held vines. */
+    /* utburst (after writerfirst; UNDERTALE only): the script checks and the held vines. */
     *(.bss.utburst_late)
     *z_utburst.o(.bss .bss.* COMMON)
-    /* flowerhw D'+E (after utburst, merge order; DELTARUNE New only): cut 7d's emit state and
+    /* flowerhw (after utburst; DELTARUNE New only): the emit state and
        per-strip u table (vine_new_retain.inc); towerprof's counters in its test builds. */
     *(.bss.flowerhw_late)
     /* knightgpu FC (after flowerhw D'+E, before flowerhw tshare; DELTARUNE New only): its per-room state
        (ctr_renderer.c's end). */
     *(.bss.knightgpu_fc_late)
-    /* flowerhw tshare (last, merge order; DELTARUNE New only): the wait's frame and counts (vine_new_retain.inc's end). */
+    /* flowerhw tshare (DELTARUNE New only): the wait's frame and counts (vine_new_retain.inc's end). */
     *(.bss.tshare_late)
-    /* racefix (last, merge order): the lost save paths and their lock (ctr_file_system.c's end). */
+    /* racefix: the lost save paths and their lock (ctr_file_system.c's end). */
     *(.bss.racefix_late)
-    /* utring (flowend r39; last, after racefix, merge order; UNDERTALE Old only): instance_create's builtin and its data.win. */
+    /* utring (last, after racefix; UNDERTALE Old only): instance_create's builtin and its data.win. */
     *(.bss.utring_late)
     *z_utring.o(.bss .bss.* COMMON)
-    /* btlentry (last, after utring, merge order; UNDERTALE Old only): its object indices, room visit and reads in flight. */
+    /* btlentry (after utring; UNDERTALE Old only): its object indices, room visit and reads in flight. */
     __btlentry_bss_start = .;
     *(.bss.btlentry_late)
     /* btlentry's bss slot: 520 B (r3 uses 100 B; r5 adds about 192 B), the same rule as its text slot. */
     __btlentry_bss_gap_start = ABSOLUTE(.);
     . = . > __btlentry_bss_start ? __btlentry_bss_start + 520 : .;
     __btlentry_bss_gap_end = ABSOLUTE(.);
-    /* titandiag (last, merge order; titandiag builds only): the recorder's entry table and state. */
+    /* titandiag (titandiag builds only): the recorder's entry table and state. */
     *(.bss.titandiag_late)
     *z_titandiag.o(.bss .bss.* COMMON)
-    /* titancpu L1 (last, merge order; DELTARUNE New only): the surfaces' sample stamps. */
+    /* titancpu L1 (DELTARUNE New only): the surfaces' sample stamps. */
     *(.bss.titancpu_late)
-    /* pacerflush (pacer gbot; last, after titancpu, merge order; both games): where the top consoles are (z_pacerflush.c). */
+    /* pacerflush (both games): where the top consoles are (z_pacerflush.c). */
     *(.bss.pacerflush_late)
-    /* fpsbox75zm (last, after pacerflush, merge order): the counter state. */
+    /* fpsbox (after pacerflush): the counter state. */
     *(.bss.fpsbox75zm_late)
-    /* audofix drone and load play-through (playtest 11-01/11-02, last, merge order; UNDERTALE only): the stream contexts'
+    /* Audio drone and load play-through (UNDERTALE only): the stream contexts'
        cached copies (ctr_audio_system.c's end), the load window's voice snapshot (ctr_loadaudio_mix.inc's end). */
     *(.bss.audofix_late)
-    /* knightgpu FC rev 2 (after tshare, so every late static before keeps its address, c26rev r103 F1; DELTARUNE New
+    /* knightgpu FC (after tshare, so every late static before keeps its address; DELTARUNE New
        only): its list of copies, the block buffer and the hot-list buffers (ctr_renderer.c's end). */
     *(.bss.knightgpu_fc2_late)
-    /* omegaflowey ofloader (last, after knightgpu FC rev 2, merge order; UNDERTALE only): the audio loader's kept-open
+    /* ofloader (after knightgpu FC; UNDERTALE only): the audio loader's kept-open
        files and their paths (z_ofloader.c). Named outside .bss.* so the main .bss line leaves it here. */
     *(.bss_omegaflowey_ofloader)
-    /* ctrlui (last, after omegaflowey ofloader, merge order; both games): the Controls page's cursor (ctr_ctrlui.c). */
+    /* ctrlui (after ofloader; both games): the Controls page's cursor (ctr_ctrlui.c). */
     *(.bss.ctrlui_late)
-    /* GPU kick (pacer, from cheaplevers; last, after ctrlui (75zq), merge order; DELTARUNE New only, empty elsewhere):
-       its prefix queue view and entries, the trace and the rev3 gate. */
+    /* GPU kick (last, after ctrlui; DELTARUNE New only, empty elsewhere):
+       its prefix queue view and entries, the trace and the gate. */
     *(.bss.cheaplevers_kick_late)
-    /* omegaflowey ifg (last, after the GPU kick (75zq), merge order; UNDERTALE only): the entries of romfs:/offdoom.bin, their
+    /* Omega Flowey (last, after the GPU kick; UNDERTALE only): the entries of romfs:/offdoom.bin, their
        count and the destroyed count (z_offkill.c). Named outside .bss.* so the main .bss line leaves it here. */
     *(.bss_omegaflowey_ifg)
-    /* flowerhw sun (last, after omegaflowey ifg (75zq), merge order; DELTARUNE New only, empty elsewhere): the phase plan's
+    /* DELTARUNE on New 3DS only, empty elsewhere: the phase plan's
        readied set (z_phaseplan.c's ppRd; named outside .bss.* so z_phaseplan.o's catch-all leaves it here). */
     *(.bss_flowerhw_l2)
-    /* gsfix (last, after flowerhw sun (75zq), merge order; DELTARUNE only, empty in UNDERTALE): its VRAM block list and
+    /* gsfix (after flowerhw sun; DELTARUNE only, empty in UNDERTALE): its VRAM block list and
        hold state (ctr_renderer.c's end). */
     *(.bss.gsfix_late)
-    /* sharebuf (titancpu, last, after gsfix (75zq unit 16), merge order; DELTARUNE New only): its transients,
+    /* sharebuf (after gsfix; DELTARUNE New only): its transients,
        the scratches it took over and the list (ctr_renderer_sharebuf.inc). */
     *(.bss.sharebuf_late)
     /* flowerhw cold (DELTARUNE New, last): the last room load's data.win and whether its room was a front-end room
        (z_drresid.c; named outside .bss.* so z_drresid.o's line leaves it here). */
     *(.bss_flowerhw_cold)
-    /* drhitbox (last, after flowerhw cold (75zq unit 20), merge order; DELTARUNE only): runtime gate. */
+    /* drhitbox (after flowerhw cold; DELTARUNE only): runtime gate. */
     *(.bss.drhitbox_late)
     *z_drhitbox.o(.bss .bss.* COMMON)
-    /* sharebuf G2 (titancpu, last, after drhitbox, merge order; DELTARUNE New only): its slots and counters. */
+    /* sharebuf G2 (after drhitbox; DELTARUNE New only): its slots and counters. */
     *(.bss.sharebuf_g2_late)
-    /* flowerhw stfix (last, after sharebuf G2 (75zq unit 23), merge order; DELTARUNE New only): the renderer that has
+    /* flowerhw stfix (last, after sharebuf; DELTARUNE New only): the renderer that has
        smalltext's outer table (z_smalltext_dr.c; named outside .bss.* so the catch-alls leave it here). */
     *(.bss_flowerhw_stfix)
-    /* g2log (titancpu, last, after flowerhw stfix, merge order; DELTARUNE New only): the room its line was last
+    /* g2log (DELTARUNE New only): the room its line was last
        logged in. Named outside .bss.* so ctr_renderer.o's lines above leave it here. */
     *(.bss_titancpu_g2log)
-    /* dofl (titancpu, last, after titancpu g2log (75zq23), merge order; DELTARUNE only): the loader's kept-open
+    /* dofl (after g2log; DELTARUNE only): the loader's kept-open
        files and their paths (z_ofloader.c). Named outside .bss.* so the main .bss line leaves it here. */
     *(.bss_titancpu_dofl)
-    /* KM rev 5 (pacer, last, after titancpu dofl (zq25's last late state), merge order; DELTARUNE New only):
+    /* KM (after dofl; DELTARUNE New only):
        its chain, sealed entries, per-queue GPU-time records and gate (and the trace ring in gpukick-trace
-       builds). KM rev 4.1's .bss.cheaplevers_kick_late above keeps its place and size. */
+       builds). The older .bss.cheaplevers_kick_late above keeps its place and size. */
     *(.bss.pacer_km5_late)
     *(.bss.weirdshd_pinwheel_late)
-    /* omegaflowey pcorder (last, after weirdshd pinwheel (75zq unit 34), merge order; UNDERTALE only): the flag that
+    /* omegaflowey pcorder (after weirdshd pinwheel; UNDERTALE only): the flag that
        marks the draw list after a pass that went on in its starting order (runner.c's end; named outside .bss.* so the
        catch-alls leave it here). */
     *(.bss_omegaflowey_pcorder)
-    /* spdmemo (creddodge, last, after omegaflowey pcorder (75zq unit 39), merge order; both games): its
+    /* spdmemo (after omegaflowey pcorder; both games): its
        two entries (z_spdmemo.c; named outside .bss.late.* so the catch-alls leave it here). */
     *(.bss.spdmemo_late)
-    /* inisafe (auditfixe DEEP-01, after spdmemo, merge order; both games): the builtins its stubs lead to (z_inisafe.c;
+    /* inisafe (after spdmemo; both games): the builtins its stubs lead to (z_inisafe.c;
        named outside .bss.late.* so the catch-alls leave it here). */
     *(.bss.inisafe_late)
-    /* dndrel (auditfixe SCOURS3-002, after inisafe, merge order; UNDERTALE): the two builtins it leads to
+    /* dndrel (after inisafe; UNDERTALE): the two builtins it leads to
        (z_dndrel.c). */
     *(.bss.dndrel_late)
-    /* symkeep (auditfixe SCOURT5-003 R193, after dndrel, merge order; UNDERTALE): the renderer and its copy
+    /* symkeep (after dndrel; UNDERTALE): the renderer and its copy
        array's address (z_symkeep.c). */
     *(.bss.symkeep_late)
-    /* sleepflush (auditfixe SCOURS2-005, after inisafe, merge order; both games): its file system pointer, hook
+    /* sleepflush (after inisafe; both games): its file system pointer, hook
        cookie and flag (z_sleepflush.c). */
     *(.bss.sleepflush_late)
-    /* wrapfix (auditfixe SCOURT2-001, after symkeep, merge order; UNDERTALE): the draw_text_ext builtin it
+    /* wrapfix (after symkeep; UNDERTALE): the draw_text_ext builtin it
        replaced (z_wrapfix.c). */
     *(.bss.wrapfix_late)
-    /* overlayread (auditfixe3, SCOURSOL3-002, after sleepflush; both games): its copy of the overlay vtable and
+    /* overlayread (after sleepflush; both games): its copy of the overlay vtable and
        the original's address (z_overlayread.c). */
     *(.bss.overlayread_late)
-    /* codeverify (auditfixe2 AUD-16, after overlayread, merge order; UNDERTALE Old only): its 12 B of state
+    /* codeverify (after overlayread; UNDERTALE Old only): its 12 B of state
        (z_btlentry.c's end; named outside .bss.late.* so the catch-alls leave it here). */
     *(.bss.codeverify_late)
-    /* utfade (utfade, after overlayread; UNDERTALE only): z_utfade.c's statics (none in release builds; the
+    /* utfade (after overlayread; UNDERTALE only): z_utfade.c's statics (none in release builds; the
        probe's flag in utfadeprobe test builds). */
     *z_utfade.o(.bss .bss.* COMMON)
-    /* utfade A (utfade, after utfade; UNDERTALE Old only): the doors' object indices and the door's read-ahead
+    /* utfade (UNDERTALE Old only): the doors' object indices and the door's read-ahead
        (z_btlentry.c's end; named outside .bss.late.* so the catch-alls leave it here). */
     *(.bss.utfadea_late)
-    /* datarefuse warn (auditfixe R215c, last, after utfade A, merge order; UNDERTALE only): the unsupported
+    /* datarefuse warn (after utfade; UNDERTALE only): the unsupported
        data.win's line for crash and hang reports, and the warning test's frame count in its test builds
        (z_datarefuse.c). */
     *(.bss.datarefuse_late)
-    /* rosabl (rosafreeze3 bug 2, after the datarefuse warn, merge order; both games): the watcher's pad copy, the
+    /* rosabl (after the datarefuse warn; both games): the watcher's pad copy, the
        combo, the hold and the held-back power-off flag (z_rosabl.c; named outside .bss.late.*). */
     *(.bss.rosabl_late)
     /* thinart r4: reviewed private EX-entry artwork, appended after landing inputs. */
     *(.bss.late.thinart)
-    /* auditfixg-r2 SCOURS2-009: two owned thread handles and the create/exit handshake. */
+    /* Two owned thread handles and the create/exit handshake. */
     *(.bss_auditfixg_r2_heartbeat)
     *(.bss_auditfixg_f2_heartbeat)
-    /* utsdread (auditfixe2 UTSCOURD-001, after auditfixg F2, merge order; UNDERTALE only): whether the latest fatal
+    /* utsdread (UNDERTALE only): whether the latest fatal
        line was an SD card read (z_argcrash.c's end; named outside .bss.late.* so the catch-alls leave it here). */
     *(.bss.utsdread_late)
-    /* utsdmem (auditfixe2 UTSCOURD F4, after utsdread; UNDERTALE only): whether the data.win check's buffer
+    /* utsdmem (after utsdread; UNDERTALE only): whether the data.win check's buffer
        allocation failed (ctr_data_version.c's end). */
     *(.bss.utsdmem_late)
-    /* pacealign (auditfixe R278b, after utsdmem, merge order; UNDERTALE only): the bench window edges waiting
+    /* pacealign (after utsdmem; UNDERTALE only): the bench window edges waiting
        for the pacer's cut (z_pacealign.c; named outside .bss.late.* so the catch-alls leave it here). */
     *(.bss.pacealign_late)
-    /* SCOURS4-005 and the fatal claim's guards (auditfixe2 R216b, after pacealign, merge order; R216d: UNDERTALE
-       only, empty in DELTARUNE):
+    /* The loading bar's draw gate and the fatal claim's guards (after pacealign;
+       UNDERTALE only, empty in DELTARUNE):
        lsGate, the bar's draw gate (z_loadscreen.c's end), the crash-screen gate's state (z_argcrash.c's end), the
        fatal claim's clock (ctr_lab.c's end) and the save guard's state (ctr_file_system.c's end). Named outside
        .bss.late.* so the catch-alls leave them here; appended. */
@@ -3465,83 +4477,83 @@ SECTIONS
     *(.bss.argcrashfix_late)
     *(.bss.labfatal_late)
     *(.bss.saveguard_late)
-    /* R216b5 (UNDERTALE only; empty in DELTARUNE): the Rosalina watcher's published handle and its create mark, and
-       (R216d) its entry and the crash-stop mark (ctr_rosalina.c's end), appended; named outside .bss.* so the file's
+    /* UNDERTALE only; empty in DELTARUNE: the Rosalina watcher's published handle and its create mark, and
+       its entry and the crash-stop mark (ctr_rosalina.c's end), appended; named outside .bss.* so the file's
        own catch-all above leaves it here. */
     *(.bss_rosaquiet_late)
-    /* R216c (UNDERTALE only; empty in DELTARUNE): the departing crash screen's repaint deadline (z_argcrash.c's end,
+    /* UNDERTALE only; empty in DELTARUNE: the departing crash screen's repaint deadline (z_argcrash.c's end,
        CtrArgcrash_depart), appended the same way. */
     *(.bss_argdepart_late)
-    /* R270: whether this LCD move actually preserved a console page; outside
+    /* Whether this LCD move actually preserved a console page; outside
        .bss.late.* so the earlier sorted catch-all cannot move existing state. */
     *(.bss.dlgtopguard_late)
-    /* utcredepi R327 (after R270's .bss.dlgtopguard_late, merge order): empty in release builds. */
+    /* utcredepi (after .bss.dlgtopguard_late): empty in release builds. */
     *(.bss.utcredepi_late)
-    /* credroll (creddodge CREDCLIP-002, after utcredepi, merge order; UNDERTALE only): the Credits page drawn
+    /* credroll (after utcredepi; UNDERTALE only): the Credits page drawn
        last, its roll position and its latest line (z_credclip.c; named outside .bss.late.*). */
     *(.bss.credroll_late)
-    /* thinart edge (R336, after credroll, merge order): semantic border lookup, 12 B. */
+    /* thinart edge (after credroll): semantic border lookup, 12 B. */
     *(.bss.thinart_edge_late)
-    /* bulletsplit (creddodge, after thinart edge, merge order; UNDERTALE Old writerfront builds only): the waiting text
+    /* bulletsplit (after thinart edge; UNDERTALE Old writerfront builds only): the waiting text
        (z_bulletsplit.c; named outside .bss.late.* so the catch-alls leave it here). */
     *(.bss.bulletsplit_late)
     *z_bulletsplit.o(.bss .bss.* COMMON)
     /* saveaudit: original builtin pointers, after all existing statics. */
     *z_saveaudit_format.o(.bss .bss.* COMMON)
     *(.bss.saveauditfatal_late)
-    /* gomusic (omegaflowey Bug 1, after saveaudit, merge order; UNDERTALE only): the song-copy groups
+    /* gomusic (UNDERTALE only): the song-copy groups
        (ctr_audio_system.c's end; named outside .bss.late.* so the catch-alls leave it here). */
     *(.bss.gomusic_late)
-    /* sfxshed (omegaflowey R325b, after gomusic, merge order; UNDERTALE Old only): the room's sound plan as asked
+    /* sfxshed (after gomusic; UNDERTALE Old only): the room's sound plan as asked
        for (z_utsfx.c, read by utshedFinish; named outside .bss.late.* so the catch-alls leave it here). */
     *(.bss.sfxshed_late)
-    /* gounder (gounder, after audpar, merge order; UNDERTALE Old only): the shared decode's state
+    /* gounder (placed after audpar; UNDERTALE Old only): the shared decode's state
        (ctr_audio_system.c's end; named outside .bss.late.* so the catch-alls leave it here). */
     *(.bss.gounder_late)
-    /* menupress (menusound, after gounder, merge order; both games): the press being handled (ctr_optmenu.c). */
+    /* menupress (after gounder; both games): the press being handled (ctr_optmenu.c). */
     *(.bss.menupress_late)
-    /* homeaudio (after menupress, merge order; UNDERTALE only): the HOME hold's flag and voices (ctr_audio_system.c's end; named outside
+    /* homeaudio (after menupress; UNDERTALE only): the HOME hold's flag and voices (ctr_audio_system.c's end; named outside
        .bss.late.* so the catch-alls leave it here). */
     *(.bss.homeaudio_late)
-    /* dlgblank (crispgap, after homeaudio, merge order; UNDERTALE only): VBlank1's time and a clear waiting for it. */
+    /* dlgblank (after homeaudio; UNDERTALE only): VBlank1's time and a clear waiting for it. */
     *(.bss.dlgblank_late)
-    /* keep-lit (dlglight, after every other append; UNDERTALE only): whether the bottom stays lit. */
+    /* keep-lit (after every other append; UNDERTALE only): whether the bottom stays lit. */
     *z_keeplit.o(.bss .bss.* COMMON)
-    /* UT-001 lowering (rosaport, after keep-lit, merge order; UNDERTALE Old only): z_rosalow.c's state. */
+    /* rosalow (after keep-lit; UNDERTALE Old only): z_rosalow.c's state. */
     *(.bss.rosalow_late)
-    /* First update (upd1), after keep-lit (the last S7 state) and R380c's lowering, in merge order. */
+    /* First update (upd1), after keep-lit (the last S7 state) and rosalow's, in link order. */
     /* upd1-s7: pending-options snapshot, first after the lowering. */
     *(.bss.late.upd1)
-    /* drawbatch seam copy (after upd1-s7, merge order; UNDERTALE only): the copies' slots and counters
+    /* drawbatch seam copy (after upd1-s7; UNDERTALE only): the copies' slots and counters
        (ctr_renderer.c's end; named outside .bss.late.* so the catch-alls leave it here). */
     *(.bss.drawbatch_late)
-    /* entryload partial tiles (after drawbatch, merge order; UNDERTALE Old only): the font tiles it keeps and
+    /* entryload partial tiles (after drawbatch; UNDERTALE Old only): the font tiles it keeps and
        their cache (ctr_textures.c's end; named outside .bss.late.* so the catch-alls leave it here). */
     *(.bss.entryload_late)
-    /* thinrule (first update, after entryload, merge order; R414 F2; UNDERTALE only): the whole-rows table's
+    /* thinrule (after entryload; UNDERTALE only): the whole-rows table's
        pointers and the data.win it was read for (z_thinrule.c; named outside .bss.late.* so the catch-alls leave it
        here). */
     *(.bss.thinrule_late)
-    /* menufirst R420b (after thinrule, merge order (F2); UNDERTALE only): whether a vblank wait just came, ahead of the options
+    /* menufirst (after thinrule; UNDERTALE only): whether a vblank wait just came, ahead of the options
        menu's copy (ctr_optmenu.c's end; named outside .bss.late.* so the catch-alls leave it here). */
     *(.bss.menufirst_late)
-    /* dwkeep (loadclass 10, after menufirst, merge order; UNDERTALE only): its layer's device table, the kept
+    /* dwkeep (after menufirst; UNDERTALE only): its layer's device table, the kept
        handle and path (z_dwkeep.c; named outside .bss.late.* so the catch-alls leave it here). */
     *(.bss.dwkeep_late)
-    /* labguard (after menufirst, merge order; UNDERTALE non-public builds only): z_labguard.c's state. */
+    /* labguard (after menufirst; UNDERTALE non-public builds only): z_labguard.c's state. */
     *z_labguard.o(.bss .bss.* COMMON)
-    /* dimlight heap variant (lead approved 11-08): one 4 B process-lifetime
+    /* dimlight heap variant: one 4 B process-lifetime
        heap root, after menufirst; all other mutable state is allocated once. */
     *(.bss.late.dimlight)
-    /* asgorelong T1 (after menufirst, merge order; UNDERTALE only): the bubble clip's plans 3 to 15 and every plan's
+    /* asgorelong (after menufirst; UNDERTALE only): the bubble clip's plans 3 to 15 and every plan's
        bookkeeping (z_smalltext.c's bcMore and bcAux; plans 0 to 2 stay in bc); named outside .bss.* so z_smalltext.o's
        line leaves it here. */
     *(.bss_asgorelong_late)
-    /* tilenames (tilemiss round 10, after menufirst, merge order; UNDERTALE Old only): the room visit its line
+    /* tilenames (UNDERTALE Old only): the room visit its line
        count is for (z_utstall.c's end; named outside .bss.late.* so the catch-alls leave it here). */
     *(.bss.tilenames_late)
-    /* crispread2 (crispread, after menufirst on its branch; in dev after tilenames, merge order; UNDERTALE only):
-       each bubble plan's 1 px gap lines (BC_SLOTS of them, asgorelong T1's 16) and whether the glyph being placed is
+    /* crispread2 (UNDERTALE only):
+       each bubble plan's 1 px gap lines (BC_SLOTS of them, 16) and whether the glyph being placed is
        on one (z_smalltext.c's end; named outside .bss.* so no catch-all takes it). */
     *(.bss_crispread2)
     /* bottomframe: three heap/context/cover root words. */
@@ -3551,7 +4563,7 @@ SECTIONS
     __bottomframe_retired_bss_pad_start = ABSOLUTE(.);
     . += DEFINED(__aacout_text_retired_frame_start) ? 12 : 0;
     __bottomframe_retired_bss_pad_end = ABSOLUTE(.);
-    /* bootahead (first update item 1, bootahead2, after bottomframe, merge order; UNDERTALE only): the menu song's
+    /* bootahead (after bottomframe; UNDERTALE only): the menu song's
        name the game thread handed to the audio opener and the opener hasn't taken yet (ctr_bootahead.inc's
        bootaheadAsk, 4 B; named outside .bss.late.* so the catch-alls leave it here). Its code and constants are in the
        AAC slot (aacout.cmake). */
@@ -3561,7 +4573,7 @@ SECTIONS
     /* RESIZE_BSS_RESERVE */
     /* shopsplit: 4 B ownership flags, appended after composed dv8q state. */
     *(.bss.late.shopsplit)
-    /* battlesplit-rework (lead 11-10): z_battlesplitbsr.c's 1 B (the hold flag), then what development builds only
+    /* z_battlesplitbsr.c's 1 B (the hold flag), then what development builds only
        carry (z_dimlight.c's backlight log records): appended after shopsplit's, so nothing before it moves. Named
        outside .bss.late.*, so the catch-all above leaves them here. */
     *(.bss.bsr_late)
@@ -3583,10 +4595,6 @@ SECTIONS
     *(.bss_bsentry_late)
     /* battlesplit box-follow lift: the battle its state is for (UNDERTALE only). */
     *(.bss_bsfollow_late)
-    /* bsgroup: mode 6's next drawSprite (one pointer; UNDERTALE only). */
-    *(.bss_bsgroup_late)
-    /* bsmex: the latch (the split it is for, two name ids, the last turns, the place; UNDERTALE only). */
-    *(.bss_bsmex_late)
     /* stalecarry: the screen-move probe's state (UNDERTALE development builds only, empty in every release build). */
     *(.bss.stalecarry_late)
     /* exitfiles tail: the prepare mark and the held progress count (ctr_exit_files.c), appended. */
@@ -3595,7 +4603,7 @@ SECTIONS
     *(.bss_bootbar_late)
     /* Game-over N: 48 B NOBITS, before test-only ballast. */
     *(.bss_gameoverscreen)
-    /* battletouch r2 (11-13): the menus' look and the draw hook's byte (CtrBattletouch_menuHide). */
+    /* battletouch: the menus' look and the draw hook's byte (CtrBattletouch_menuHide). */
     *(.bss_battletouchmenu)
     *(.bss_fpsghost_hintpage)
     /* battlesplit2 flash: the frame's cover notes and the two draws they pass on to (UNDERTALE only). */
@@ -3604,11 +4612,152 @@ SECTIONS
     *(.bss_bsnap_late)
     /* battlesplit2 hinge: the hinge rows in effect and settings.ini's line (UNDERTALE only). */
     *(.bss_bshinge_late)
-    /* battlesplit2 bsmexr: the step of Mettaton EX's slide up after his heart turns (UNDERTALE only). */
-    *(.bss_bsmexr_late)
     *(.bss_undlg_speech)
     /* framelead's audio lead (build.sh leadaudio, UT Old test builds only, empty in every other build). */
     *(.bss_frameleadaudio_late)
+    /* firebreak: the watched draw and the fine run's draw (UNDERTALE Old only). Appended after every earlier late
+        static, so none moves. */
+    *(.bss_firebreak_late)
+    *(.bss_gameoverwait)
+    /* castnext (UNDERTALE with Tremor): its 16 B (ctr_castnext.inc), appended. */
+    *(.bss_castnext)
+    *(.bss_g45ghost_late)
+    *(.bss.shopmove_late)
+    *(.bss_splitall_g100_corner)
+    *(.bss_bottomrgb8_counter)
+    *(.bss_midfight)
+    *(.bss_storyhitch)
+    *(.bss_drawbasepmu)
+    /* instpool (UNDERTALE only, empty in DELTARUNE): the list's head and counts (12 B). */
+    *(.bss_instpool)
+    /* cdtopup (UNDERTALE only, empty in DELTARUNE): the top-up's state and the [pool] counts. */
+    *(.bss_cdtopup)
+    *(.bss_storyhitch_heap_skip)
+    *(.bss_rosawatch)
+    *(.bss_inputaudit)
+    *(.bss_silentaudit)
+    *(.bss_splitall_stylus)
+    *(.bss_splitall_steered)
+    *(.bss_benchpanel)
+    /* audioid (UNDERTALE only): ctr_audioid.inc's two counts and its log-line state (44 B, NOBITS). */
+    *(.bss_audioid)
+    /* audiolock (UNDERTALE Old only): the three locks' counts of ctr_audiolock.inc (168 B). */
+    *(.bss_audiolock)
+    /* memreclaim (UNDERTALE Old only): z_memreclaim.c's two counts of the top screen buffers (2 B); then its test word's
+       thread table (build.sh stackpeak; empty in every other build). */
+    *(.bss_memreclaim)
+    *(.bss_memreclaimtest)
+    /* asgstep (as above): the bound entries, the run's state and the sin, sin/cos and motion memos (NOBITS). */
+    *(.bss_asgstep)
+    /* asgstep's load-time mark (z_asgstep.c asb: the data.win the load check passed and its VM, 8 B), after the unit's
+       state so every address .bss_asgstep had stays. */
+    *(.bss_asgbind)
+    *(.bss_perfsignals)
+    *(.bss_vertex_ring)
+    *(.bss.dropin)
+    /* exitsafe: the worker fatal's pending record. */
+    *(.bss_exitsafe_fatal)
+    /* btdrag: the stylus scheme from settings.ini and --ini (2 B). */
+    *(.bss_btdrag_late)
+    /* drawpath (a CTRPORT_DRAWPATH build only; empty otherwise): ctr_drawpath.inc's state pointer. */
+    *(.bss_drawpath)
+    /* stripfront: the front's row table and lookups (z_stripfront.c; stripfront builds only). */
+    *(.bss.stripfront_late)
+    *z_stripfront.o(.bss .bss.* COMMON)
+    /* lever1: its arm bit and counts (diag/ctr_lever1.inc; CTRPORT_LEVER1 measurement builds only). */
+    *(.bss_lever1)
+    *(.bss_probeadmit)
+
+    /* Exact Step: its direction-cache pointer and the verified event run. */
+    *z_step_motion.o(.bss .bss.* COMMON)
+    *z_step_angle.o(.bss .bss.* COMMON)
+    /* listflush (a build with build.sh's listflush word only; empty otherwise): ctr_listflush.c's kernel-flush answer,
+       so a listflush build's ordinary .bss keeps the default's addresses (chainc4: in ctr_memory.o it moved
+       overflowCount +4 B). */
+    *(.bss_listflush)
+    /* The play table's state and encounter latch, appended for UNDERTALE Old play builds. */
+    *(.bss.play_state_late)
+    /* asgstep8 (as above): the cleanup's destroyed instances with their draw ranks (132 B; development builds
+       +12 B of counts). */
+    *(.bss_asgstep8)
+    /* presentpub (every CTRPORT_DRAWPATH build, a release with the draw path included; empty otherwise): the spare
+       page's owner and the frame's intent. Appended at rcjoin r15, so no late static of the frozen release moves. */
+    *(.bss_presentpub)
+    /* gspswap (UNDERTALE only; empty in DELTARUNE): z_gspglyph.c's tables, after every base late-bss line so no base
+        late static moves (2,336 B). */
+    *(.bss_gspswap_late)
+    /* livelist (as above): the epoch and the lists' table, generation and three heap pointers (NOBITS). */
+    *(.bss_livelist)
+    *(.bss_heldblack_late)
+    *(.bss_btdrag_route)
+    *(.bss_touchorig)
+    /* heat: Pyrope's Heat replay statics (12 B), after the statics placed before them. */
+    *(.bss_heat)
+    *(.bss.textship_late)
+    /* omegahold (UNDERTALE's 3DS bench; empty-cost in play): bench_script.c's scope index (the VM and data file it
+       was built for, its slot count and heap table; 20 B NOBITS), appended so no late static before it moves. */
+    *(.bss_omegahold)
+    *(.bss_floweyentry)
+    *(.bss_uifix4)
+    /* borderrun (UNDERTALE Old only, empty elsewhere): the skip flag, the run table's pointer
+       (the table is the heap's, made at the first wall's call) and the off flag (z_borderrun.c). */
+    *(.bss_borderrun)
+    /* cdpool (FS_POOL; UNDERTALE Old only, empty elsewhere): the table pool's 80 slots a size
+       and the top-up's state (z_cdpool.c); colline_gm14.c's cdCapLog2, cdPool and cdPoolCount keep their places in
+       .bss.cdcap_late (the 24-slot cdPool unused there). */
+    *(.bss_cdpool)
+    /* twocam (empty outside two-camera builds): the camera's writable state (twocam_bss.h), after every
+       release static, so no late static of the no-camera link moves; only post-camera statics and ballast follow. */
+    *(.bss_twocam)
+    /* Post-camera areas' statics (late-order.json post_camera_areas "bss"), after the camera's, in area order, so the
+       camera's statics keep their places; each matches nothing unless its unit is in the build. origsans: its plain-run
+       count and frame marks (ctr_renderer.c). roomcache: its arena pointer (z_roomcache.c). kick: K's state pointer, a
+       no-state count and its phase (ctr_gpu_twocam.inc). */
+    *(.bss_origsans)
+    /* slamghost: the Trackpad slam ride's last SOUL place and flight axis (z_battletouch.c). */
+    *(.bss_slamghost)
+    *(.bss_roomcache)
+    *(.bss_kick)
+    /* trackpadshake: view 0's rest and shaken places and the frame's sample, the beginView hook's next and base
+       (z_touch_original.c). */
+    *(.bss_trackpadshake)
+    /* hgcam: the Hyper Goner handler's saved entries, the room's floor and the cover (diag/ctr_m0b_hgargs.inc). */
+    *(.bss_hgcam)
+    *(.bss_shopcentre)
+    /* hintsafe: the last refused hint's battle, a swap's refusal for the Step, the menu hint's turn and the log's
+       hold (z_battletouch.c). */
+    *(.bss_hintsafe)
+    /* hintsafe2: the FIRE prompt's band taken this stretch, the twin's ink page and the page an earlier decision
+       admitted (z_battletouch.c). */
+    *(.bss_hintsafe2)
+    *(.bss_asgroll)
+    /* g140gate: So Sorry's attack gate's one wait (play_gate.c, CtrFlightGateWait) and its papers' record (m0bPapers). */
+    *(.bss_g140gate)
+    /* gosplit: the Split Game Over room's state (ctr_gameoverscreen.inc's goSplit). */
+    *(.bss_gosplit)
+    /* wide3doff: the backstop's one logged-refusal flag (z_wide3doff.c), and on New memreclaim's two counts of the top
+       screen buffers (z_memreclaim.c). */
+    *(.bss_wide3doff)
+    *(.bss_omegatop)
+    /* newgame (UNDERTALE Old, empty elsewhere): the boot's one new-game decision (z_newgame.c's
+        ng, 1 B). */
+    *(.bss_newgame)
+    /* undyswipe: 32 B for the selector and the current Draw's replaced table entry. */
+    *(.bss_undyswipe)
+    /* soulentry: the entry trial's stand-in pointer (z_battlesplit.c's bsSeStandIn, 4 B). */
+    *(.bss_soulentry)
+    /* fieldfade: the held field widths, their last frame and this present's fade (z_touch_original.c). */
+    *(.bss_fieldfade)
+    /* origdust (UNDERTALE, empty in DELTARUNE): z_utkill_swarm.c's births a Draw pass leaves
+       behind its cursor (16 B), and in testpage lab builds only the wide runs' counts and refusal switch. */
+    *(.bss_origdust)
+    /* bluejump: the flick window's samples (18 B), and the gallery's preset index (1 B, gallery only). */
+    *(.bss_bluejump)
+    /* twinone: the renderer whose last present showed the twin's menu, and that menu's id (tw1Receipt, tw1Menu, 8 B). */
+    *(.bss_twinone)
+    /* quickahead: the quick scene found for the room, its trigger's object, and an arm's admission counts. */
+    *(.bss_quickahead)
+    *(.bss_quizblackout)
     /* ballast (build.sh ballast test builds only, empty in every release build): z_ballast.c's state, last, so a
        ballast build keeps every late static's address of the release build. Keep this line last in late .bss; new
        appends go above this comment. Its code and constants are in the AAC slots (aacout.cmake). */
@@ -3625,5 +4774,5 @@ SECTIONS
 INSERT AFTER .bss;
 
 /* Each reserve really ends where the next segment starts. */
-ASSERT(ADDR(.rodata) == __late_text_limit, ".rodata does not start at the end of the late code reserve")
+ASSERT(ADDR(.rodata) == __cold_text_limit, ".rodata does not start at the end of the cold text")
 ASSERT(ADDR(.data) == __late_rodata_limit, ".data does not start at the end of the late constants reserve")

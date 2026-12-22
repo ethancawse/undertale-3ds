@@ -5,7 +5,7 @@
 // The options menu's Smoothing row (ctr_optmenu.c) is Recommended or Custom; Custom opens a page that sets four parts,
 // Smooth or Crisp, kept in settings.ini as smoothing_custom and crisp_text, crisp_bones, crisp_numbers, crisp_soul
 // (1 Crisp; the parts' lines are the Custom choices, kept while Recommended is on). Recommended = Text Crisp, Bones
-// Smooth, Numbers Crisp, Soul Smooth (maintainer, 11-06; a Custom choice saved before then stays: stReadFileParts). What
+// Smooth, Numbers Crisp, Soul Smooth (a Custom choice saved under an older Recommended stays: stReadFileParts). What
 // each part switches:
 //   Text     crisp_ut_dialogue + crisp_sans + crisp_papyrus + crisp_fix_w (the remakes; Sans's bubbles, sansfont).
 //   Bones    Sans's and Papyrus's bone sprites drawn sharp under Smart (ctr_krsharp.c gives their items the verdict
@@ -15,8 +15,8 @@
 //            at the screen pixel its top left is in, like the KR label below; Smooth draws the sprite as before.
 // The battle HUD's remake (crisp_ut_hud, KR label included) is on in both. A part changed in the menu applies at once.
 // The --ini test keys still win over all of it, so a test can turn any key off (every key off: the frames of a build
-// without this file). Lines for the other Crisp keys in settings.ini are ignored and dropped at the menu's next save,
-// but for crisp_carry (a release with test lines left from earlier test builds draws what the menu says). The menu's data
+// without this file). The release ignores settings.ini's other Crisp test keys except crisp_carry. Options saves
+// preserve those test lines for builds that read them. The menu's data
 // comes from the build (tools/aot/stmenu.py, romfs:/fonts/<data.win folder>.dtsm, beside the glyph pack): the souls'
 // names with their 8x8 and colours, the sprites Bones and Numbers keep sharp, and the Custom page's previews.
 //
@@ -73,7 +73,7 @@
 // its texels at even rows and columns as a 12x5 bitmap (fnt_curs variant 3); with the key on that bitmap is drawn
 // instead, one texel per screen pixel, at the screen pixel the sprite's top left is in, in the sprite's colour.
 //
-// The Crisp cards (round 18, maintainer 10-25: Mettaton EX's "HAPPY BREAKTIME" card "looked broken"): with the Text part
+// The Crisp cards (such as Mettaton EX's break time card, which looked broken before): with the Text part
 // Crisp (key crisp_ut_dialogue), each frame of a card in the menu data (stmenu.py: its letters derived from the
 // player's data.win as half-size glyphs, no hand-drawn pixel) is drawn instead of the sprite, one texel per screen
 // pixel at the screen pixel the sprite's top left is in, opaque black where no letter is, in the draw's colour and
@@ -86,8 +86,8 @@
 // The hook: an outer vtable in front of whatever table the renderer has (ctr_pixgrid.c's or ctr_pixfix_nslice.c's),
 // with drawText and drawTextColor replaced (and drawSprite for the KR label); everything else is a copy, which
 // setSkipWrappers keeps current as it keeps the state hash's. Every other draw goes to the table it was in front of
-// (UNDERTALE: ctr_pixgrid.c's, whose drawSprite keeps the battle grid's ink; round 4b called ctrVtable's directly and
-// lost it with any Crisp key on, caught by the capture diff in round 4c). Installed at each room change once the renderer is not on it yet: CtrRenderer_loadFontVerdicts
+// (UNDERTALE: ctr_pixgrid.c's, whose drawSprite keeps the battle grid's ink; calling ctrVtable's directly would lose
+// it with any Crisp key on). Installed at each room change once the renderer is not on it yet: CtrRenderer_loadFontVerdicts
 // (z_roomload.c's only call into the renderer at a room change) is wrapped (CMakeLists.txt), when a font key is on or
 // the soul is Crisp (the HUD's key is on in both choices, so in play it always is; with every key off by --ini nothing
 // is installed, and a menu change then takes effect from the next room). The keys given with --ini come through
@@ -95,9 +95,9 @@
 // settings.ini with only the keys the display knows, so CtrArgui_saveEdits' chain writes crisp_carry back (if the file
 // had it) and the menu's lines after.
 //
-// DELTARUNE on New 3DS (sansfont round 3, maintainer 10-26: "all new fonts approved for crisp mode"): the same code,
+// DELTARUNE on New 3DS: the same code,
 // compiled through z_smalltext_dr.c (ST_DR_UNIT) with sections named smalltext_dr, linked last (late_reserve.ld), so
-// nothing merged before it moves. DELTARUNE has no Smoothing parts menu: the Text part is on (Recommended's choice) and
+// nothing linked before it moves. DELTARUNE has no Smoothing parts menu: the Text part is on (Recommended's choice) and
 // adds crisp_dr_dialogue (fnt_dotumche, the enemies' bubbles); fnt_comicsans (Sans) is the UNDERTALE remake, the same
 // font in every chapter. The --ini test keys and a settings.ini crisp_text = 0 line turn it off as in UNDERTALE. No
 // soul, cards, KR label or menu data. Each chapter has its own pack (romfs:/fonts/chapterN_windows.dtst) and renderer:
@@ -108,6 +108,7 @@
 
 #include <3ds.h>
 #include <citro3d.h>
+#include "ctr_gpu_queue.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -122,6 +123,9 @@
 #include "renderer.h"
 #include "runner.h"
 #include "text_utils.h"
+#ifdef CTRPORT_M0REC
+#include "cli/m0rec.h"
+#endif
 
 #ifdef ST_DR_UNIT
 #define ST_LATE __attribute__((noinline, section(".text.late.smalltext_dr")))
@@ -131,10 +135,8 @@
 #define ST_LATE __attribute__((noinline, section(".text.late.smalltext")))
 #define ST_CONST __attribute__((aligned(4), section(".rodata.smalltext_in_text")))
 #define ST_BSS __attribute__((section(".bss.late.smalltext")))
-#define ST_SLOT_FILL(bytes) __asm__ volatile("b 1f\n.rept " #bytes " / 4\nnop\n.endr\n1:") // crispgap: the old body's extent
 #endif
-#line 137
-// The UNDERTALE Old layout event (integrate23, review decision 2026-10-27): there cullcrisp lives inside stDraw (about
+// The UNDERTALE Old layout event: there cullcrisp lives inside stDraw (about
 // 60-200 B) instead of in its out-of-line entries at the file's end (1,944 B), which moves the late code after stDraw
 // once. Every other target keeps the out-of-line entries and its layout.
 #if defined(CTRPORT_TARGET_O3DS) && !defined(ST_DR_UNIT)
@@ -154,11 +156,11 @@
 #define ST_FILE_MAX 65536
 #define ST_MENU 5 // smoothing_custom, then the four parts' Custom choices
 #define ST_ALL (ST_KEYS + ST_MENU)
-#define ST_OLD_REC_PARTS 0x3u // Recommended until 11-06: Text and Bones Crisp, Numbers and Soul Smooth
+#define ST_OLD_REC_PARTS 0x3u // The older Recommended: Text and Bones Crisp, Numbers and Soul Smooth
 #ifdef ST_DR_UNIT
 #define ST_REC_PARTS ST_OLD_REC_PARTS // DELTARUNE reads only the Text bit (no parts menu), and its code keeps this value
 #else
-#define ST_REC_PARTS 0x5u // Recommended: Text and Numbers Crisp, Bones and Soul Smooth (maintainer, 11-06)
+#define ST_REC_PARTS 0x5u // Recommended: Text and Numbers Crisp, Bones and Soul Smooth
 #endif
 #define ST_MENU_MAGIC 0x4D535444u // "DTSM"
 #define ST_MENU_HEADER 32
@@ -187,10 +189,10 @@ bool CtrPack_romfsName(char* name, size_t size);
 void Smalltext_drawTexture(Renderer* renderer, C3D_Tex* tex, float sx, float sy, float sw, float sh, float x, float y, uint32_t color, float alpha);
 #if defined(ENABLE_WAD16) && !defined(ST_DR_UNIT)
 void Asrtext_load(const uint8_t* data, size_t size);
+void Asrtext_bind(uint8_t* data, size_t size);
 const uint8_t* Asrtext_match(const char* text, size_t len, int32_t font);
 int Asrtext_motion(const char* text, size_t len, int32_t font);
 #endif
-#line 180
 void __real_CtrRenderer_loadFontVerdicts(Renderer* renderer);
 void __wrap_CtrRenderer_loadFontVerdicts(Renderer* renderer);
 #if defined(ENABLE_WAD16) || defined(ST_DR_UNIT)
@@ -209,7 +211,6 @@ void Crispart_drawTexture(Renderer* renderer, C3D_Tex* tex, const CaFrame* frame
 #define __real_CtrArgui_override CtrArgui_chainOverrideBattlesplit
 #define __real_CtrArgui_saveEdits CtrArgui_chainSaveEditsBattlesplit
 #endif
-#line 193
 bool __real_CtrArgui_override(CtrDisplaySettings* settings, const char* line, CtrDisplayCaps caps);
 bool CtrArgui_chainOverrideSmalltext(CtrDisplaySettings* settings, const char* line, CtrDisplayCaps caps);
 void __real_CtrArgui_saveEdits(const CtrDisplaySettings* before, const CtrDisplaySettings* after, const char* path, CtrDisplayCaps caps);
@@ -217,8 +218,8 @@ void CtrArgui_chainSaveEditsSmalltext(const CtrDisplaySettings* before, const Ct
 
 #if !defined(ENABLE_WAD16) && !defined(ST_DR_UNIT)
 // DELTARUNE compiled as itself: nothing (New 3DS builds compile this file through z_smalltext_dr.c instead, see the
-// top). The whole of it (about 11 KB of late code) does not fit in DELTARUNE Old's late code reserve (7487 B left at
-// cand20), and growing a reserve is a layout move. DELTARUNE Old links nothing from this file: ctr_optmenu.c maps the
+// top). The whole of it (about 11 KB of late code) does not fit in DELTARUNE Old's late code reserve (7487 B left),
+// and growing a reserve is a layout move. DELTARUNE Old links nothing from this file: ctr_optmenu.c maps the
 // two argui link names to crispart's links instead.
 #else
 
@@ -232,7 +233,7 @@ static const char stKeyFmt[ST_ALL][24] ST_CONST = {
 // the new names.
 static const char stOldPartFmt[4][24] ST_CONST = { " smooth_text = %d", " smooth_bones = %d", " smooth_numbers = %d", " smooth_soul = %d" };
 #ifndef ST_DR_UNIT
-// z_loadscreen.c's copy (UNDERTALE; freebytes 2026-10-31).
+// z_loadscreen.c's copy (UNDERTALE).
 #define stIniPath LoadScreen_settingsPath
 extern const char stIniPath[];
 #else
@@ -248,10 +249,17 @@ static const char stMenuFmt[] ST_CONST = "romfs:/fonts/%s.dtsm";
 static const char stSoulName[] ST_CONST = "soul";
 static const char stCardName[] ST_CONST = "card";
 static const char stLogMenu[] ST_CONST = "Smoothing: %u souls (%u items), %u sharp items from %s\n";
-static const char stLogNoMenu[] ST_CONST = "Smoothing: no menu data for this data (%s)\n";
+static const char stLogNoMenu[] ST_CONST = "Smoothing: no menu data for this data (%s): %s\n";
+static const char stPackUnreadable[] ST_CONST = "missing or unreadable";
+static const char stPackWrongData[] ST_CONST = "other data.win";
+static const char stPackFormat[] ST_CONST = "format";
 #endif
 static const char stLogKeys[] ST_CONST = "Crisp text: keys %02x; %u fonts from %s\n";
+#ifdef ST_DR_UNIT
 static const char stLogNoPack[] ST_CONST = "Crisp text: keys %02x, but no glyph pack for this data (%s)\n";
+#else
+static const char stLogNoPack[] ST_CONST = "Crisp text: keys %02x, but no glyph pack for this data (%s): %s\n";
+#endif
 static const char stLogScale[] ST_CONST = "Crisp text: font %d first drawn at %d/1000 x %d/1000 surface px per glyph px\n";
 static const char stLogAtlas[] ST_CONST = "Crisp text: %s atlas %dx%d in a %ux%u texture\n";
 #ifndef ST_DR_UNIT
@@ -263,7 +271,7 @@ typedef struct {
     int32_t font;       // data.win font index, -1 for none
     uint8_t key, rows, cell, count;
     uint8_t pcRows, adv;    // the PC cell's rows and widest advance (640 space)
-    int8_t rowShift[2];     // native rows added on an even / odd surface row (round 4d)
+    int8_t rowShift[2];     // native rows added on an even / odd surface row
     const uint8_t* entries; // count entries of 6 + 2 * rows + 2 * pcRows bytes (smalltext_pack.py; byte 5 the phase)
     uint8_t lut[128];   // entry + 1 of each ASCII character's derived glyph, 0 for none
     uint8_t fixW, fixStar; // entry + 1 of the corrections
@@ -335,6 +343,10 @@ static struct {
     uint32_t slotColour[ST_SOUL_SLOTS]; // 0x00BBGGRR
     uint8_t* preview;      // the menu data while the options menu is open (CtrSmooth_menuOpen)
     uint32_t previewSize;
+#ifndef ST_DR_UNIT
+    uint8_t* artMap;      // sparse TPAG -> battle-button frame + 1 (0 means ordinary sprite)
+    uint32_t artMapCount;
+#endif
 } st ST_BSS;
 
 // A settings line: true if it is one of the keys (value 0 or 1), into values (value + 1).
@@ -371,10 +383,10 @@ static ST_LATE void stReadFile(const char* path, int8_t* values) {
 }
 
 #ifndef ST_DR_UNIT
-// The file's lines with every part given. Builds before 11-06 wrote only the parts their menu changed, so beside any of
+// The file's lines with every part given. Older builds wrote only the parts their menu changed, so beside any of
 // the five menu lines a part with no line stays as that menu's page showed it, the old Recommended; with no menu line at
 // all it takes today's Recommended. A save then writes all four, so a later change of Recommended can't move one. This is
-// late code of its own: UNDERTALE Old's z_smalltext.o can't grow (the H1 holes after it pad 0 B; only the calls change).
+// late code of its own: UNDERTALE Old's z_smalltext.o can't grow (the holes after it pad 0 B; only the calls change).
 static __attribute__((noinline, section(".text_smoothdef"))) void stReadFileParts(const char* path, int8_t* values) {
     stReadFile(path, values);
     uint32_t defaults = ST_REC_PARTS;
@@ -390,8 +402,8 @@ static __attribute__((noinline, section(".text_smoothdef"))) void stReadFilePart
 #endif
 
 // The keys in effect, from the menu's choices and the --ini test keys (see the top), at once: the text keys, the
-// soul, and the sharp groups ctr_krsharp.c reads. Carry is on unless the file or --ini says crisp_carry = 0 (it was
-// approved by eye); alone it draws nothing.
+// soul, and the sharp groups ctr_krsharp.c reads. Carry is on unless the file or --ini says crisp_carry = 0;
+// alone it draws nothing.
 static ST_LATE void stApply(void) {
     uint32_t parts = st.custom ? st.parts : ST_REC_PARTS;
     uint32_t keys = 1u << 3 | (st.carryOff ? 0u : 1u << ST_KEY_CARRY); // the HUD's remake in both
@@ -437,10 +449,10 @@ static ST_LATE void stEnsure(void) {
     stResolve();
 }
 
-// The options menu's save (the display's rewrite drops the lines it doesn't know), then crisp_carry and the menu's
+// The options menu's display save, followed by crisp_carry and the menu's
 // five lines: a key the menu changed this run (to other than its value at the start) as the menu shows it, every other
-// key as settings.ini had it (its line, or none), so --ini values never reach the file. The file's other Crisp lines are
-// dropped (see the top); the parts' old names come back under the new ones.
+// key as settings.ini had it (its line, or none), so --ini values never reach the file. The safe save preserves other
+// Crisp keys. The parts' old names come back under the new ones.
 ST_LATE void CtrArgui_chainSaveEditsSmalltext(const CtrDisplaySettings* before, const CtrDisplaySettings* after, const char* path, CtrDisplayCaps caps) {
     int8_t values[ST_ALL];
     stReadFileParts(path, values);
@@ -537,24 +549,38 @@ static int32_t stEvenLine(const StLine* line, const uint8_t* b, int32_t bPen, in
 static int32_t stWordLine(const StLine* line, const uint8_t* b, int32_t bPen, int32_t bx, int32_t dyPc, int32_t dy);
 static int32_t stEvenSame(const StFont* f, const uint8_t* a, int32_t aPen, int32_t ax, const uint8_t* b, int32_t bPen, int32_t bx, int32_t carry);
 static int32_t stWordSame(const StFont* f, const uint8_t* a, int32_t aPen, int32_t ax, const uint8_t* b, int32_t bPen, int32_t bx, int32_t carry); static int32_t stEvenLineTx(const StLine* line, const uint8_t* b, int32_t bPen, int32_t bx, int32_t dyPc, int32_t dy); static int32_t stWordLineTx(const StLine* line, const uint8_t* b, int32_t bPen, int32_t bx, int32_t dyPc, int32_t dy); static int32_t stEvenSameTx(const StFont* f, const uint8_t* a, int32_t aPen, int32_t ax, const uint8_t* b, int32_t bPen, int32_t bx, int32_t carry); static int32_t stWordSameTx(const StFont* f, const uint8_t* a, int32_t aPen, int32_t ax, const uint8_t* b, int32_t bPen, int32_t bx, int32_t carry); static int32_t stEvenLineTy(const StLine* line, const uint8_t* b, int32_t bPen, int32_t bx, int32_t dyPc, int32_t dy); static int32_t stEvenSameTy(const StFont* f, const uint8_t* a, int32_t aPen, int32_t ax, const uint8_t* b, int32_t bPen, int32_t bx, int32_t carry); static int32_t stEvenLineTz(const StLine* line, const uint8_t* b, int32_t bPen, int32_t bx, int32_t dyPc, int32_t dy); static int32_t stBubbleClipZ(Runner* runner, const StFont* f, float pen);
-#line 474
 #endif
 #ifdef CTRPORT_BUBBLE_CHECK
 // out of line, so none of it lands in stDraw's late text
 static __attribute__((noinline)) void bckGlyph(Renderer* renderer, const StFont* f, const uint8_t* g, float pen, float y, float gx, float gy, float ox, float oy);
+#endif
+// Of two line records exactly as near a glyph, the later in this walk takes it. The array's order, except in a frame the
+// two cameras take (3DS Mode, UNDERTALE Old): its invisible text may be put off and dropped (textclear, the file's end),
+// which leaves the ring at another start, so the walk there goes from the oldest record to the newest, wherever that is.
+// The recorder marks the frame before its first draw (CtrSmoothWriter_cameraFrame), and only a draw after the mark is put
+// off: every call put off and every later text of the frame, recorded or not, walks the same way.
+#if defined(ST_CULL_INLINE) && defined(CTRPORT_TEXTSHIP) && defined(CTRPORT_M0B) && defined(CTRPORT_TWOCAM)
+#define ST_CLEAR 1
+static int32_t stCameraFrame; // the last such frame's runner->frameCount + 1, 0 for none
+#define ST_LINE_FIRST(frame) (stCameraFrame == (frame) + 1 ? st.lineNext % ST_LINES : 0u)
+#define ST_LINE_AT(first, i) ((first) + (i) < ST_LINES ? (first) + (i) : (first) + (i) - ST_LINES)
+#else
+#define ST_LINE_FIRST(frame) 0u
+#define ST_LINE_AT(first, i) (i)
 #endif
 // The native x of a whole-pixel glyph (entry g, pen in 640 space, nominal native x nx0) with carry spacing.
 static ST_LATE int32_t stCarry(Renderer* renderer, const StFont* f, const uint8_t* g, float pen, float y, int32_t nx0, bool spaceBefore) {
 #ifndef ST_DR_UNIT
     int32_t bubbleShift = stBubbleClipZ(renderer->runner, f, pen);
 #endif
-#line 481
     int32_t frame = renderer->runner != nullptr ? renderer->runner->frameCount : 0;
     StLine* line = nullptr;
     StLine* near = nullptr;
     float best = (float) (f->pcRows / 4); // wavy text: a glyph a little above or below its line's last one
+    const uint32_t first = ST_LINE_FIRST(frame);
+    (void) first;
     for (uint32_t i = 0; ST_LINES > i; i++) {
-        StLine* l = &st.lines[i];
+        StLine* l = &st.lines[ST_LINE_AT(first, i)];
         if (!l->live || l->frame != frame || l->font != f) continue;
         if (l->y == y) line = l;
         float d = l->py > y ? l->py - y : y - l->py;
@@ -584,7 +610,6 @@ static ST_LATE int32_t stCarry(Renderer* renderer, const StFont* f, const uint8_
     dyPc = asrPcDy(renderer, f, y, line->py, dyPc);
 #endif
 #ifdef ST_DR_UNIT
-#line 512
     if (line->prev != nullptr && !spaceBefore && (float) f->adv + 1.0f >= pen - line->pen &&
         !stTouchPc(f, line->prev, (int32_t) line->pen, g, (int32_t) pen, dyPc)) {
         while (carry > 0 && !stTouchNative(f, line->prev, line->x, g, nx - 1, dy)) {
@@ -612,13 +637,7 @@ static ST_LATE int32_t stCarry(Renderer* renderer, const StFont* f, const uint8_
         carry += move;
         nx += move;
     }
-#if defined(CTRPORT_LDMEMO) && defined(ENABLE_WAD16) && !defined(ST_DR_UNIT)
-    ST_SLOT_FILL(68); // the memo's touch call is 32 B shorter here (UNDERTALE Old only)
-#else
-    ST_SLOT_FILL(36);
 #endif
-#endif
-#line 523
     line->carry = carry;
     line->pen = pen;
     line->py = y;
@@ -646,6 +665,18 @@ static ST_LATE uint8_t* stReadRomfs(const char* fmt, char* file, size_t fileSize
     return buf;
 }
 
+#ifndef ST_DR_UNIT
+// Only the boot loaders report refusal; the menu's preview reads stay quiet.
+static ST_LATE const char* stPackReason(const uint8_t* buf, size_t n, const DataWin* dw, uint32_t magic, uint32_t version) {
+    if (buf == nullptr) return stPackUnreadable;
+    CtrPackKey key = CtrPack_keyFor(dw);
+    uint32_t head[6] = {magic, version, key.dataWinSize, key.gameId, (uint32_t) key.timestamp, (uint32_t) (key.timestamp >> 32)};
+    if (n >= sizeof(head) && memcmp(buf, head, 8) == 0 && memcmp(buf + 8, head + 2, 16) != 0)
+        return stPackWrongData;
+    return stPackFormat;
+}
+#endif
+
 // The pack of this data.win (romfs:/fonts/<data.win folder>.dtst), its fonts matched to the data's by name.
 // Read only until the outer table is in (the renderer's first install), so before any atlas is made: the fonts' atlas
 // fields are still empty when this clears them.
@@ -658,7 +689,9 @@ static ST_LATE bool stLoadPack(DataWin* dw, char* file, size_t fileSize) {
     st.fontCount = 0;
     size_t n;
     uint8_t* buf = stReadRomfs(stPackFmt, file, fileSize, ST_FILE_MAX, &n);
+#ifdef ST_DR_UNIT
     if (buf == nullptr) return false;
+#endif
     uint32_t magic = 0, version = 0, size = 0, gameId = 0, fonts = 0;
     uint64_t timestamp = 0;
     bool ok = n >= ST_HEADER;
@@ -715,6 +748,9 @@ static ST_LATE bool stLoadPack(DataWin* dw, char* file, size_t fileSize) {
     }
     if (!ok) {
         st.fontCount = 0;
+#ifndef ST_DR_UNIT
+        logInfo(stLogNoPack, (unsigned) st.keys, file, stPackReason(buf, n, dw, ST_MAGIC, 2));
+#endif
         free(buf);
         return false;
     }
@@ -729,12 +765,11 @@ static ST_LATE bool stLoadPack(DataWin* dw, char* file, size_t fileSize) {
     }
 #endif
 #ifndef ST_DR_UNIT
-    Asrtext_load(buf + at, n - at);
+    Asrtext_bind(buf + at, n - at);
 #endif
     st.file = buf;
     return true;
 }
-#line 632
 
 #ifndef ST_DR_UNIT
 // The menu data's header against this data.win (tools/aot/stmenu.py): the soul, sharp and preview counts, or false.
@@ -780,8 +815,8 @@ static ST_LATE void stLoadMenu(const DataWin* dw) {
     uint8_t* buf = stReadRomfs(stMenuFmt, file, sizeof(file), ST_MENU_MAX, &n);
     uint32_t souls, sharp, previews;
     if (!stMenuHeader(buf, n, dw, &souls, &sharp, &previews)) {
+        logInfo(stLogNoMenu, file, stPackReason(buf, n, dw, ST_MENU_MAGIC, 1));
         free(buf);
-        logInfo(stLogNoMenu, file);
         return;
     }
     st.soulEntries = calloc(souls != 0 ? souls : 1u, ST_SOUL_ENTRY);
@@ -960,7 +995,6 @@ static ST_LATE bool stAtlas(StFont* f) {
             }
         }
     }
-#line 839 // statlas: main's numbering
     C3D_TexFlush(&f->tex);
     C3D_TexSetFilter(&f->tex, GPU_NEAREST, GPU_NEAREST);
     C3D_TexSetWrap(&f->tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
@@ -1104,7 +1138,7 @@ static ST_LATE bool stDraw(Renderer* renderer, const char* text, float x, float 
     else if (renderer->drawValign == 2) valignOffset = -(float) lineCount * lineStride;
     float cursorY = valignOffset - (float) font->ascenderOffset;
 #ifdef ST_CULL_INLINE
-    // cullcrisp (change credfix, 2026-10-27): a string wholly above or below the view draws nothing, so its glyphs are
+    // cullcrisp: a string wholly above or below the view draws nothing, so its glyphs are
     // neither carried nor blitted, as drawTextImpl skips such strings (the credits dodger draws ~190 names a frame,
     // most of them off screen). Its glyphs still take their shake slots, so later text in the frame shakes as before.
     bool out = false;
@@ -1194,9 +1228,35 @@ static ST_LATE bool stDraw(Renderer* renderer, const char* text, float x, float 
     return true;
 }
 
-#line 1057
 #ifndef ST_DR_UNIT
-// The KR label crisp (see the top); every other sprite as before.
+// ctr_touch_original.h's (UNDERTALE only; the header stays out of DELTARUNE's export).
+extern bool CtrRenderer_penArmed;
+uint32_t CtrRenderer_penUsed(struct Renderer* renderer);
+void CtrRenderer_penSoulCrisp(struct Renderer* renderer, int32_t tpag, float x, float y, float originX, float originY,
+                              uint32_t colour, const void* atlas, int32_t u, int32_t v, int32_t w, int32_t h,
+                              uint32_t mixed, uint32_t used);
+// The Crisp soul's blit (glyph e of its atlas at bx, by, in mixed: the entry's colour times the draw's), and
+// (trackpadpensoul) its record for the marker under the pen on the lower screen (ctr_renderer.c), made only while the
+// field is up (a trackpad ghost's draw clears the arm) and once the blit drew; the renderer's own sprite entry never
+// sees this draw.
+static ST_LATE void stPenCrisp(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY,
+                               uint32_t color, float alpha, uint32_t e, uint32_t mixed, float bx, float by) {
+    const bool armed = CtrRenderer_penArmed;
+    const uint32_t used = armed ? CtrRenderer_penUsed(renderer) : 0u;
+    stBlit(renderer, &st.soul, e, 8u, bx, by, mixed, alpha);
+    if (armed)
+        CtrRenderer_penSoulCrisp(renderer, tpagIndex, x, y, originX, originY, color, &st.soul.tex,
+                                 (int32_t) ((e % ST_ATLAS_COLS) * (uint32_t) (st.soul.cell + 1)),
+                                 (int32_t) ((e / ST_ATLAS_COLS) * (uint32_t) (st.soul.rows + 1)), 8,
+                                 (int32_t) st.soul.rows, mixed, used);
+}
+// hudart: the battle buttons at native size (the file's end).
+static bool stArtLoad(const DataWin* dw);
+bool Smalltext_artDraw(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale,
+                      float yscale, float angleDeg, uint32_t color, float alpha);
+#endif
+#ifndef ST_DR_UNIT
+// The KR label crisp (see the top), the Crisp soul, the cards and the battle buttons; every other sprite as before.
 static ST_LATE void stDrawSprite(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale,
                                  float angleDeg, uint32_t color, float alpha) {
     if (st.krTpag != 0 && tpagIndex == st.krTpag - 1 && xscale == 1.0f && yscale == 1.0f && angleDeg == 0.0f) {
@@ -1216,8 +1276,9 @@ static ST_LATE void stDrawSprite(Renderer* renderer, int32_t tpagIndex, float x,
         uint32_t slot = st.soulMap[tpagIndex] - 1u, e = st.slotEntry[slot], c = st.slotColour[slot], mixed = 0;
         for (uint32_t sh = 0; 24u > sh; sh += 8) mixed |= (((c >> sh & 255u) * (color >> sh & 255u) + 127u) / 255u) << sh;
         float ox = stSurfaceOx(renderer), oy = stSurfaceOy(renderer);
-        stBlit(renderer, &st.soul, e, 8u, (float) (2 * stHalfFloorView(x - originX + ox)) - ox, (float) (2 * stHalfFloorView(y - originY + oy)) - oy, mixed,
-               alpha);
+        // The blit, then its record (stPenCrisp).
+        stPenCrisp(renderer, tpagIndex, x, y, originX, originY, color, alpha, e, mixed,
+                   (float) (2 * stHalfFloorView(x - originX + ox)) - ox, (float) (2 * stHalfFloorView(y - originY + oy)) - oy);
         return;
     }
     // A Crisp card (Text Crisp): its frame's ST_CARD_PARTS entries side by side, placed as the soul.
@@ -1232,6 +1293,7 @@ static ST_LATE void stDrawSprite(Renderer* renderer, int32_t tpagIndex, float x,
         }
         return;
     }
+    if (Smalltext_artDraw(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha)) return;
     st.prev->drawSprite(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
 }
 #else
@@ -1240,7 +1302,7 @@ static ST_LATE void stDrawSprite(Renderer* renderer, int32_t tpagIndex, float x,
 static ST_LATE void stDestroy(Renderer* renderer) {
     bool made = false;
     for (uint32_t i = 0; ST_FONTS > i; i++) made = made || st.fonts[i].made > 0;
-    if (made) C3D_FrameSync();
+    if (made) CtrGpu_waitSmalltextTeardown();
     for (uint32_t i = 0; ST_FONTS > i; i++) {
         if (st.fonts[i].made > 0) C3D_TexDelete(&st.fonts[i].tex);
     }
@@ -1253,14 +1315,28 @@ static ST_LATE void stDestroy(Renderer* renderer) {
 }
 #endif
 
+#ifndef ST_DR_UNIT
+static __attribute__((noinline, noipa)) bool stDrawWithHud(Renderer* renderer, const char* text, float x, float y, float xscale, float yscale,
+                          float angleDeg, uint32_t color, float alpha, float lineSeparation);
+#ifdef ST_CLEAR
+// textclear (the file's end): the layouts put off are made before any text that reads what they leave.
+static bool stDrawAfterClear(Renderer* renderer, const char* text, float x, float y, float xscale, float yscale, float angleDeg,
+                             uint32_t color, float alpha, float lineSeparation);
+#define ST_DRAW_TEXT stDrawAfterClear
+#else
+#define ST_DRAW_TEXT stDrawWithHud
+#endif
+#else
+#define ST_DRAW_TEXT stDraw
+#endif
 static ST_LATE void stDrawText(Renderer* renderer, const char* text, float x, float y, float xscale, float yscale, float angleDeg, float lineSeparation) {
-    if (stDraw(renderer, text, x, y, xscale, yscale, angleDeg, renderer->drawColor, renderer->drawAlpha, lineSeparation)) return;
+    if (ST_DRAW_TEXT(renderer, text, x, y, xscale, yscale, angleDeg, renderer->drawColor, renderer->drawAlpha, lineSeparation)) return;
     st.text->drawText(renderer, text, x, y, xscale, yscale, angleDeg, lineSeparation);
 }
 
 static ST_LATE void stDrawTextColor(Renderer* renderer, const char* text, float x, float y, float xscale, float yscale, float angleDeg, int32_t c1,
                                     int32_t c2, int32_t c3, int32_t c4, float alpha, float lineSeparation) {
-    if (c1 == c2 && c2 == c3 && c3 == c4 && stDraw(renderer, text, x, y, xscale, yscale, angleDeg, (uint32_t) c1, alpha, lineSeparation)) return;
+    if (c1 == c2 && c2 == c3 && c3 == c4 && ST_DRAW_TEXT(renderer, text, x, y, xscale, yscale, angleDeg, (uint32_t) c1, alpha, lineSeparation)) return;
     st.textColor->drawTextColor(renderer, text, x, y, xscale, yscale, angleDeg, c1, c2, c3, c4, alpha, lineSeparation);
 }
 
@@ -1274,16 +1350,32 @@ static void stCullTextColor(Renderer* renderer, const char* text, float x, float
 // At each room change: a renderer not yet on the outer table gets it when a Crisp key is on and the pack has glyphs.
 ST_LATE void __wrap_CtrRenderer_loadFontVerdicts(Renderer* renderer) {
     CTR_FONTVERDICTS_AFTER_SMALLTEXT(renderer);
+#ifdef CTRPORT_M0REC
+    if (renderer == nullptr || renderer->dataWin == nullptr) return;
+    // A room load can install Crisp after the recorder has opened the run. Keep logical calls above both tables.
+    RendererVtable* belowRecorder = M0Rec_rendererBelow(renderer);
+    if ((belowRecorder != nullptr ? belowRecorder : renderer->vtable) == &st.outer) return;
+#else
     if (renderer == nullptr || renderer->vtable == &st.outer || renderer->dataWin == nullptr) return;
-    // The menu's choices and keys, once per run (settings.ini, then --ini), and the menu data once per data.win: with
-    // no font key on and the soul Smooth, nothing more happens (a later change in the menu then takes the next room).
+#endif
+    // Read UT's independent, immutable packs once per data.win, even if every Crisp key is off.
+    // The loaded capability is also what the Options page offers; a rejected pack stays rejected until restart.
     stEnsure();
 #ifndef ST_DR_UNIT
-    if (st.menuDw != renderer->dataWin) stLoadMenu(renderer->dataWin);
+    if (st.menuDw != renderer->dataWin) {
+        stLoadMenu(renderer->dataWin);
+        char file[96];
+        file[0] = '\0';
+        if (stLoadPack(renderer->dataWin, file, sizeof(file)))
+            logInfo(stLogKeys, (unsigned) st.keys, (unsigned) st.fontCount, file);
+    }
+    // Soul and card artwork comes from DTSM, not the glyph file. A refused DTST must not disable accepted art.
+    if (st.file == nullptr && st.soulSlots == 0 && stCard.tpag[0] == 0) return;
 #endif
     uint32_t keys = st.keys;
     if ((keys & 0x3Eu) == 0 && !st.soulOn) return;
     st.inner = (RendererVtable*) Smalltext_refs[0];
+#ifdef ST_DR_UNIT
     char file[96];
     file[0] = '\0';
     if (!stLoadPack(renderer->dataWin, file, sizeof(file))) {
@@ -1291,13 +1383,22 @@ ST_LATE void __wrap_CtrRenderer_loadFontVerdicts(Renderer* renderer) {
         return;
     }
     logInfo(stLogKeys, (unsigned) keys, (unsigned) st.fontCount, file);
+#endif
     st.scaleLogged = false;
+#ifdef CTRPORT_M0REC
+    st.prev = belowRecorder != nullptr ? belowRecorder : renderer->vtable;
+#else
     st.prev = renderer->vtable;
+#endif
     const void* t = (const void*) st.prev->drawText;
     const void* tc = (const void*) st.prev->drawTextColor;
     st.text = t == Smalltext_textDraws[0] || t == Smalltext_textDraws[1] ? st.inner : st.prev;
     st.textColor = tc == Smalltext_textDraws[2] || tc == Smalltext_textDraws[3] ? st.inner : st.prev;
+#ifdef CTRPORT_M0REC
+    st.outer = *st.prev;
+#else
     st.outer = *renderer->vtable;
+#endif
 #ifdef ST_CULL_INLINE
     st.outer.drawText = stDrawText; // cullcrisp is inside stDraw here (the layout event at the top)
     st.outer.drawTextColor = stDrawTextColor;
@@ -1318,8 +1419,8 @@ ST_LATE void __wrap_CtrRenderer_loadFontVerdicts(Renderer* renderer) {
         }
         if (st.krTpag != 0) st.outer.drawSprite = stDrawSprite;
     }
-    if (st.soulSlots != 0 || stCard.tpag[0] != 0) st.outer.drawSprite = stDrawSprite;
-    // flowend r18 (ut_flact, 10-29): every font whose key is on gets its atlas here, in the room change that installs
+    if (stArtLoad(renderer->dataWin) || st.soulSlots != 0 || stCard.tpag[0] != 0) st.outer.drawSprite = stDrawSprite;
+    // flowend: every font whose key is on gets its atlas here, in the room change that installs
     // the table (a hidden load), not at its first Crisp draw in play, where making it took fnt_main's ACT-press Draw to
     // 20-25 ms on the Old 3DS and showed the next frame for 3 vblanks. The same texels; a font whose key the menu turns
     // on later is still made at its first draw.
@@ -1327,15 +1428,20 @@ ST_LATE void __wrap_CtrRenderer_loadFontVerdicts(Renderer* renderer) {
         if ((st.keys >> st.fonts[i].key & 1u) != 0) (void) stAtlas(&st.fonts[i]);
     }
 #endif
+#ifdef CTRPORT_M0REC
+    if (belowRecorder != nullptr) {
+        M0Rec_interpose(&st.outer);
+        return;
+    }
+#endif
     renderer->vtable = &st.outer;
 }
-#line 1184
 #ifndef ST_DR_UNIT
 // ===[ soulshake: the Crisp soul's place tolerates the view offset's float error ]===
 // The soul and the cards add the view offset (stSurfaceOx/Oy), a float from the projection: Photoshop Flowey's intro
 // scrolls the view 478 -> 0 with the SOUL riding it, and oy came out as -478.00003 or -477.00006 on some frames, so a
-// SOUL on a whole place (900 - 478 = 422) floored to 421 and the Crisp SOUL hopped up 1 px on those frames (maintainer,
-// 2026-10-26). A 1/64 place allowance takes whole places back; a real fraction only ever moves by less than 1/64.
+// SOUL on a whole place (900 - 478 = 422) floored to 421 and the Crisp SOUL hopped up 1 px on those frames.
+// A 1/64 place allowance takes whole places back; a real fraction only ever moves by less than 1/64.
 __attribute__((noinline, section(".text_soulshake_crisp"))) static int32_t stHalfFloorView(float v) {
     return stHalfFloor(v + 1.0f / 64.0f);
 }
@@ -1344,8 +1450,8 @@ __attribute__((noinline, section(".text_soulshake_crisp"))) static int32_t stHal
 #ifndef ST_DR_UNIT // bubbleclip is UNDERTALE only: its bubble table never compiles into DELTARUNE New's unit
 // ===[ bubbleclip: a carried line stays inside its bubble ]===
 // Carry moves every later glyph of a line right (fnt_plain's 4 px glyphs at a 4.5 px advance gain about half a pixel
-// a letter), so a long line can end several pixels right of PC's: Alphys's date bubble "chance of a successful" ran
-// into the bubble's edge and tail (maintainer, 2026-10-26). maintainer picked B: such a line gives the pixels back at its word
+// a letter), so a long line can end several pixels right of PC's: a long line in Alphys's date bubble ran
+// into the bubble's edge and tail. Such a line gives the pixels back at its word
 // gaps, and every letter keeps its gap. For a writer's glyph (the current instance has writingxend and spacing, and
 // vtext is off), the writer's lines are worked out once (per writer, string, place and surface x; a few writers kept)
 // from originalstring as obj_base_writer lays it out: each letter at myx, which moves on by spacing plus the font's
@@ -1424,8 +1530,7 @@ static struct {
 // key). A motion line's first line leaves d out in bcMake, and a shaken bubble (bcSameBubble 1: Mettaton's news, whose
 // bubble and text both shake) holds its plan whatever d does, so neither remakes every frame. Plans 3 on,
 // the bookkeeping and the functions are appended (late_reserve.ld's last BSS and text lines), named outside .bss.* and
-// .text.* like bc. The pad keeps .text_bubbleclip_late at its size before T1 (stBubbleClip is shorter with the lookup
-// in bcPlanFor), so every later late symbol keeps its address; never read.
+// .text.* like bc.
 static BcPlan bcMore[BC_SLOTS - 3] __attribute__((section(".bss_asgorelong_late,\"aw\",%nobits @")));
 static struct {
     uint32_t keys; // st.keys' fixed-W and fixed-star bits the plans were made with
@@ -1439,13 +1544,10 @@ static struct {
         float l, t;
     } p[BC_SLOTS];
 } bcAux __attribute__((section(".bss_asgorelong_late,\"aw\",%nobits @")));
-#define ASL_BCPAD 47 // words: stBubbleClip is 188 B shorter (Old and New, -Os)
 #define BC_FRESH __attribute__((noinline, section(".text_asgorelong_bc")))
 static BC_FRESH void bcClear(void);
 static BC_FRESH const BcPlan* bcPlanFor(Runner* runner, const StFont* f, uint32_t id, uint32_t hash, const float* v, float ox,
                                         const char* text, float d);
-__attribute__((used, section(".text_asgorelong_bcpad"))) static const uint32_t bcPad[ASL_BCPAD] = {0};
-#line 1386
 
 // The bubble table's rows of sprite `sprite` (*rows of them: each the inner right edge's column, 0 for none), or nullptr.
 // The table is read at the first lookup (its own read: stReadRomfs's callers stay as they were).
@@ -1583,7 +1685,6 @@ static BC_LATE void bcMake(Runner* runner, const StFont* f, BcPlan* p, const flo
         // The selected random-shake line must not cache a weaker plan merely
         // because its first typed glyph happened to draw one PC pixel left.
         float planD = (p->ok & 2u) != 0 && li == 0 ? 0.0f : d;
-#line 1395
         // the line's glyphs placed as stDraw and stCarry place them: native ink left and right
         int32_t lo[BC_COLS], hi[BC_COLS], at[BC_COLS], n = 0, carry = 0, prevX = 0, pcRight = -100000;
         bool word[BC_COLS];
@@ -1622,8 +1723,6 @@ static BC_LATE void bcMake(Runner* runner, const StFont* f, BcPlan* p, const flo
                 carry += move;
                 nx += move;
             }
-            ST_SLOT_FILL(24);
-#line 1428
             int32_t a = 99, z = -99;
             for (int32_t r = 0; f->rows > r; r++) {
                 uint32_t m = (uint32_t) g[6 + 2 * r] | ((uint32_t) g[7 + 2 * r] << 8);
@@ -1837,24 +1936,12 @@ static BC_FRESH int bcSameBubble(Runner* runner, int32_t i) {
 // Writer id's plan for string hash, its vars v and surface x ox, made (bcMake: text, d) where there is none or what it
 // was made from changed (bcAux, above).
 #if defined(CTRPORT_LDPLAN) && defined(ENABLE_WAD16) && !defined(ST_DR_UNIT)
-// letterdraw's plan variants (the file's end; UNDERTALE Old): the body below is bcPlanForL, appended last in late text,
-// and bcPlanFor keeps its address and size as the call to it.
+// letterdraw's plan variants (the file's end; UNDERTALE Old).
 #define BC_LDP __attribute__((noinline, section(".text_letterdraw_plan")))
 static BC_LDP bool bcVarSwap(Runner* runner, int32_t at, const float* v, float d);
 static BC_LDP void bcVarMade(int32_t at, float d);
-static BC_LDP const BcPlan* bcPlanForL(Runner* runner, const StFont* f, uint32_t id, uint32_t hash, const float* v, float ox,
-                                       const char* text, float d);
-static BC_FRESH const BcPlan* bcPlanFor(Runner* runner, const StFont* f, uint32_t id, uint32_t hash, const float* v, float ox,
-                                        const char* text, float d) {
-    ST_SLOT_FILL(720); // the old body's extent less the call
-    return bcPlanForL(runner, f, id, hash, v, ox, text, d);
-}
-#define BC_PLAN_FOR static BC_LDP const BcPlan* bcPlanForL
-#else
-#define BC_PLAN_FOR static BC_FRESH const BcPlan* bcPlanFor
 #endif
-#line 1776
-BC_PLAN_FOR(Runner* runner, const StFont* f, uint32_t id, uint32_t hash, const float* v, float ox,
+static BC_FRESH const BcPlan* bcPlanFor(Runner* runner, const StFont* f, uint32_t id, uint32_t hash, const float* v, float ox,
                                         const char* text, float d) {
     uint32_t keys = st.keys & (1u << ST_KEY_FIX_W | 1u << ST_KEY_FIX_STAR);
     if (keys != bcAux.keys) {
@@ -1876,7 +1963,6 @@ BC_PLAN_FOR(Runner* runner, const StFont* f, uint32_t id, uint32_t hash, const f
     // kept but for d alone (its bubble exactly where it was): the variant made for this d, if one is kept
     if (still == 2 && bcAt(at)->ok == 1u && bcAt(at)->d256 != dk && bcVarSwap(runner, at, v, d)) return bcAt(at);
 #endif
-#line 1794
     if (0 > at) at = (int32_t) (bc.next++ % BC_SLOTS);
     BcPlan* p = bcAt(at);
     p->id = id;
@@ -1895,11 +1981,9 @@ BC_PLAN_FOR(Runner* runner, const StFont* f, uint32_t id, uint32_t hash, const f
 #if defined(CTRPORT_LDPLAN) && defined(ENABLE_WAD16) && !defined(ST_DR_UNIT)
     bcVarMade(at, d);
 #endif
-#line 1809
     bcPick(runner, at, v);
     return p;
 }
-#line 1560
 #ifdef CTRPORT_BUBBLE_CHECK
 // ===[ bubblecheck: test builds only (build.sh bubblecheck; release builds have none of it) ]===
 // Every Crisp glyph stDraw draws (any font the pack has, so a font added to the pack is checked with no change here;
@@ -2243,14 +2327,14 @@ static __attribute__((noinline)) void bckGlyph(Renderer* renderer, const StFont*
 #endif // !ST_DR_UNIT (bubbleclip)
 
 #ifndef ST_CULL_INLINE // UNDERTALE Old has cullcrisp inside stDraw (the layout event at the top)
-// ===[ cullcrisp (change credfix, 2026-10-27): Crisp text wholly out of view draws nothing ]===
+// ===[ cullcrisp: Crisp text wholly out of view draws nothing ]===
 // The renderer's drawTextImpl skips a string wholly above or below the view (the true ending's credits dodger draws
 // some 190 names a frame, most of them off screen), but stDraw carried and blitted every glyph of every string: in
 // Azahar Old that cost the dodger ~2.6 ms of CPU a frame against Smooth text. The outer table's text entries now ask
 // stCullOut first. A string stDraw would draw crisp (its own checks, its atlas already made) that lies wholly above or
 // below the view takes its glyphs' shake slots as stDraw takes them, so later text shakes as before, and draws
 // nothing; any other string goes to stDraw as before. Linked last, outside .text.* (late_reserve.ld), and stDraw,
-// stDrawText and stDrawTextColor are unchanged, so nothing merged before it moves.
+// stDrawText and stDrawTextColor are unchanged, so nothing linked before it moves.
 #ifdef ST_DR_UNIT
 #define ST_CULL __attribute__((noinline, section(".text_cullcrisp_dr_late")))
 #else
@@ -2388,7 +2472,7 @@ static __attribute__((noinline, section(".text.late.asrtext"))) int32_t asrPcDy(
 #endif
 
 #if defined(ENABLE_WAD16) && !defined(ST_DR_UNIT)
-// bubbleread (change omegaflowey, GO 11-02): the bubble table is read at the room change, hidden in the load, not at
+// bubbleread: the bubble table is read at the room change, hidden in the load, not at
 // its first lookup in a writer's Draw, where on the Old 3DS that RomFS read queued behind the audio loader's SD job
 // (73-99 ms at the Asgore battle's fade-in, docs/3ds-hardware.md). A link of CtrRenderer_loadFontVerdicts
 // (ctr_wrap_chain.h): the next link first, then bcEdges through its assembler name, which adds no call-graph edge, so
@@ -2408,7 +2492,7 @@ __attribute__((noinline, section(".omegaflowey_bubbleread"))) void CTR_FONTVERDI
 #endif
 
 #if defined(ENABLE_WAD16) && !defined(ST_DR_UNIT)
-// crispgap (maintainer 11-06: "a random 1 pixel gap" in Crisp text). At half scale PC's gaps of 4 and 5 columns may each be 1 or
+// crispgap: even letter gaps in Crisp text. At half scale PC's gaps of 4 and 5 columns may each be 1 or
 // 2 or 3 on the screen, by the pen's half pixel alone, and carry's give-back took a gap all the way down to 1 whatever PC's
 // was: "pellets" read "pel lets", "friendliness" "friendl iness", "I'll" 4,3,4 for PC's 7,7,7. So carry now aims at PC's
 // own gap: half of it, rounded down, at least 1. Right at most 2 a glyph, left no further than ST_CARRY_MIN (a run of
@@ -2508,7 +2592,7 @@ static ST_GAP int32_t stWordSame(const StFont* f, const uint8_t* a, int32_t aPen
     return stWord(f, a, aPen, ax, b, bPen, bx, 0, 0, carry);
 }
 
-// The battle HUD keeps carry's first rule (maintainer, 11-06: the even gaps pressed FRISK together, further from PC): a glyph
+// The battle HUD keeps carry's first rule (the even gaps pressed FRISK together, further from PC): a glyph
 // gives its carry back while it still clears the last glyph, and a word's first letter stays. Text goes to the even gaps.
 // Its own section, last: the even gaps' section above has later sections after it, which keep their addresses.
 #define ST_HUD_GAP __attribute__((noinline, section(".text_crisphud")))
@@ -2543,12 +2627,12 @@ static ST_HUD_GAP int32_t stWordSameTx(const StFont* f, const uint8_t* a, int32_
 #endif
 
 #if defined(ENABLE_WAD16) && !defined(ST_DR_UNIT) // UNDERTALE only, as crisphud above
-// ===[ crispread: Mettaton EX's letters kept apart (maintainer, 2026-11-08) ]===
+// ===[ crispread: Mettaton EX's letters kept apart ]===
 // Mettaton EX's bubbles (typers 51, 53 and 54) step fnt_plain at 8 px, under its 9 px advance, so its PC letters touch
 // and carry left them where they fell: 4-5 px glyphs at a 4 px step overlapped a column ("NO" read "ND", B sat on L).
 // For fnt_plain at a step under its advance, a glyph that touches the last one on PC now moves right while it shares a
 // column with it on the same row, at most 2 px, and the carry keeps that; letters may still touch, as they do on PC
-// (review decision 11-08, option 1: a 1 px gap widened the longest lines up to 18 px, past the bubble). Every other font and
+// (a 1 px gap would widen the longest lines up to 18 px, past the bubble). Every other font and
 // step is as before (ST_GAP_KEEP). stCarry and bcMake call these in place of the HUD's adapters (their call target
 // only); appended last in late text (late_reserve.ld), so no earlier late code moves. Their touch loop (right while the
 // glyphs touch, at most twice) runs after the move these return, so a glyph that still touches where it should stay is
@@ -2599,9 +2683,9 @@ static ST_TIGHT int32_t stEvenSameTy(const StFont* f, const uint8_t* a, int32_t 
 #endif
 
 #if defined(ENABLE_WAD16) && !defined(ST_DR_UNIT) // UNDERTALE only, as crispread above
-// ===[ crispread2: per-line B, 1 px gaps where the whole line fits its bubble (maintainer, 2026-11-08) ]===
-// maintainer's pick from the review sheet: Mettaton EX's letters (fnt_plain at a step under its advance, crispread above)
-// keep a 1 px gap on a line when the whole line, so spaced, fits its bubble; any other line keeps option 1 (letters
+// ===[ crispread2: per line, 1 px gaps where the whole line fits its bubble ]===
+// Mettaton EX's letters (fnt_plain at a step under its advance, crispread above)
+// keep a 1 px gap on a line when the whole line, so spaced, fits its bubble; any other line is as crispread (letters
 // apart only while they share a column). A writer's plan (bubbleclip) is made as before, then bcFitB lays each of its
 // lines out a second time with the gaps and keeps it as a gap line when its ink keeps bubbleclip's own margin from the
 // bubble's inner edge with no pixel given back: the line's PC rows all in the bubble, the writer drawing at myx
@@ -2609,7 +2693,7 @@ static ST_TIGHT int32_t stEvenSameTy(const StFont* f, const uint8_t* a, int32_t 
 // glyph, stBubbleClipZ notes whether it is on a gap line, and there stEvenLineTz returns 0 for a tight pair where
 // crispread returns its move: the caller's touch loop then moves the glyph right while it touches, at most 2 px,
 // exactly as bcFitB's copy of it did. Every other line, font and writer is as before. stCarry and bcPlanFor (where
-// stBubbleClip's plans are made since asgorelong T1) change only call targets (stBubbleClipZ, stEvenLineTz, bcMakeZ);
+// stBubbleClip's plans are made) change only call targets (stBubbleClipZ, stEvenLineTz, bcMakeZ);
 // appended last in late text, so no earlier late code moves; its state comes after every other late static. Model: smalltext_carry.Line(tight=True, gaps=True), bubble_fit.
 #define CR2_LATE __attribute__((noinline, section(".text_crispread2")))
 #define CR2_FLAT __attribute__((noinline, flatten, section(".text_crispread2")))
@@ -2801,7 +2885,7 @@ static CR2_LATE int32_t stEvenLineTz(const StLine* line, const uint8_t* b, int32
 #endif
 
 #if defined(CTRPORT_LDPLAN) && defined(ENABLE_WAD16) && !defined(ST_DR_UNIT)
-// letterdraw's plan variants (change letterdraw L1, 11-11; UNDERTALE Old). A writer whose bubble is exactly where its
+// letterdraw's plan variants (UNDERTALE Old). A writer whose bubble is exactly where its
 // plan saw it remakes the plan when the first glyph's pen offset (bcMake's d) changes. Lemon Bread's 12 writers shake
 // their text, so the first glyph steps between 3 places and all 12 plans are remade 4 times every 18 frames (bcMake
 // 72k instructions each). Each writer's plan for the d it leaves is kept here (a variant), and when d comes back to
@@ -2943,8 +3027,39 @@ static BC_LDP bool bcVarSwap(Runner* runner, int32_t at, const float* v, float d
 }
 #endif
 
+#if defined(ENABLE_WAD16) && !defined(ST_DR_UNIT)
+// (Here, not at the file end: test_letterdraw_memo.py reads the memo to the file's last #endif.)
+// smartcompact's fold (z_smartcompact.c) reads what stDrawSprite tests and puts itself in
+// st.outer's drawSprite entry. Symbols only, set by the assembler: no code or data here changes, and GCC sees no new
+// reference to these statics. A rename of stDrawSprite stops the assembly. The types are pinned here and declared the
+// same way there.
+_Static_assert(__builtin_types_compatible_p(__typeof__(st.prev), RendererVtable*) && __builtin_types_compatible_p(__typeof__(st.krTpag), int32_t) &&
+                   __builtin_types_compatible_p(__typeof__(st.soulOn), bool) && __builtin_types_compatible_p(__typeof__(st.soulMap), uint8_t*) &&
+                   __builtin_types_compatible_p(__typeof__(st.soulMapCount), uint32_t) &&
+                   __builtin_types_compatible_p(__typeof__(st.keys), uint32_t) && __builtin_types_compatible_p(__typeof__(st.artMap), uint8_t*) &&
+                   __builtin_types_compatible_p(__typeof__(st.artMapCount), uint32_t) &&
+                   __builtin_types_compatible_p(__typeof__(stCard.tpag), int32_t[ST_CARDS]) && ST_CARDS == 2,
+               "z_smartcompact.c declares these fields so");
+__asm__(".global CtrSc_stDraw\n\t.set CtrSc_stDraw, stDrawSprite\n\t"
+        ".global CtrSc_stOuterDraw\n\t.set CtrSc_stOuterDraw, st + %c0\n\t"
+        ".global CtrSc_stPrev\n\t.set CtrSc_stPrev, st + %c1\n\t"
+        ".global CtrSc_stKr\n\t.set CtrSc_stKr, st + %c2\n\t"
+        ".global CtrSc_stSoulOn\n\t.set CtrSc_stSoulOn, st + %c3\n\t"
+        ".global CtrSc_stSoulMap\n\t.set CtrSc_stSoulMap, st + %c4\n\t"
+        ".global CtrSc_stSoulMapCount\n\t.set CtrSc_stSoulMapCount, st + %c5\n\t"
+        ".global CtrSc_stCardTpag\n\t.set CtrSc_stCardTpag, stCard + %c6\n\t"
+        ".global CtrSc_stKeys\n\t.set CtrSc_stKeys, st + %c7\n\t"
+        ".global CtrSc_stArtMap\n\t.set CtrSc_stArtMap, st + %c8\n\t"
+        ".global CtrSc_stArtMapCount\n\t.set CtrSc_stArtMapCount, st + %c9" ::"i"(__builtin_offsetof(__typeof__(st), outer.drawSprite)),
+        "i"(__builtin_offsetof(__typeof__(st), prev)), "i"(__builtin_offsetof(__typeof__(st), krTpag)), "i"(__builtin_offsetof(__typeof__(st), soulOn)),
+        "i"(__builtin_offsetof(__typeof__(st), soulMap)), "i"(__builtin_offsetof(__typeof__(st), soulMapCount)),
+        "i"(__builtin_offsetof(__typeof__(stCard), tpag)), "i"(__builtin_offsetof(__typeof__(st), keys)),
+        "i"(__builtin_offsetof(__typeof__(st), artMap)), "i"(__builtin_offsetof(__typeof__(st), artMapCount)));
+// Preserve the frozen source locations of the late text code below.
+#endif
+
 #if defined(CTRPORT_LDMEMO) && defined(ENABLE_WAD16) && !defined(ST_DR_UNIT)
-// letterdraw's glyph-pair memo (change letterdraw, 11-11; UNDERTALE Old): stCarry asks the same glyph pairs every frame.
+// letterdraw's glyph-pair memo (UNDERTALE Old): stCarry asks the same glyph pairs every frame.
 // Each touch and gap test is, for glyphs a and b on rows dy apart, a minimum over their rows that does not depend on
 // where they are: M = min(ctz(b's row) - (31 - clz(a's row))) natively, min(b's left - a's right) on PC (rows at most
 // one apart, as the tests). Then gap is min(99, rel + M - 1), rel = bx - ax, and touch is gap <= 0; no common rows (M
@@ -3075,4 +3190,534 @@ static ST_LDM int32_t stWordLineM(const StLine* line, const uint8_t* b, int32_t 
     int32_t room = (pc >> 1) - gap;
     return room > 0 ? (room > -carry ? -carry : room) : 0;
 }
+#endif
+
+// optbugs: expose only loaded capability, without changing the old statics'
+// reference graph or reading files. The aliases name the same existing storage.
+#if defined(ENABLE_WAD16) && !defined(ENABLE_WAD17) && !defined(ST_DR_UNIT)
+extern __typeof__(st) optbugsState __asm__("st");
+extern CtrSmoothSharp optbugsSharp __asm__("CtrSmooth_sharp");
+__attribute__((noinline, section(".text_optbugs")))
+uint32_t CtrOptbugs_smoothingCaps(void) {
+    uint32_t parts = 0;
+    for (uint32_t i = 0; i < optbugsState.fontCount; i++) {
+        const StFont* font = &optbugsState.fonts[i];
+        if (font->font >= 0 && font->entries != NULL && font->key != ST_HUD_KEY) parts |= 1u;
+    }
+    for (uint32_t i = 0; i < optbugsSharp.count; i++) {
+        uint32_t group = optbugsSharp.group[i];
+        if (group == 1u || group == 2u) parts |= 1u << group;
+    }
+    if (optbugsState.soulSlots != 0 && optbugsState.soulEntries != NULL && optbugsState.soulMap != NULL) parts |= 8u;
+    return parts;
+}
+
+#include "ctr_bottomrgb8.h"
+// preview points to a validated image returned by CtrSmooth_preview during
+// this menu opening. Legacy files have zero in the preceding offset word.
+BOTTOMRGB8_CODE const u8* CtrRgb8_previewCorrections(const u16* preview, unsigned* count) {
+    const u8* p = (const u8*)preview;
+    size_t offset = p[-2] | (unsigned)p[-1] << 8;
+    *count = 0;
+    if (offset == 0 || offset + 2 > optbugsState.previewSize) return NULL;
+    const u8* table = optbugsState.preview + offset;
+    unsigned n = table[0] | (unsigned)table[1] << 8;
+    if (n > (optbugsState.previewSize - offset - 2) / 5) return NULL;
+    *count = n;
+    return table + 2;
+}
+#endif
+
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+#include "ctr_menu.h"
+__attribute__((noinline, section(".text_midfight")))
+void CtrMidfight_filterSettings(CtrFightOptions* m, bool capture) {
+    stEnsure();
+    {
+        __typeof__(st.custom) current = st.custom;
+        if (!capture) st.custom = m->render.smoothCustom;
+        m->render.smoothCustom = current;
+    }
+    {
+        __typeof__(st.parts) current = st.parts;
+        if (!capture) st.parts = m->render.smoothParts;
+        m->render.smoothParts = current;
+    }
+    {
+        __typeof__(st.touched) current = st.touched;
+        if (!capture) st.touched = m->render.smoothTouched;
+        m->render.smoothTouched = current;
+    }
+    {
+        __typeof__(st.orig) current = st.orig;
+        if (!capture) st.orig = m->render.smoothOrig;
+        m->render.smoothOrig = current;
+    }
+    if (!capture && (st.custom != m->render.smoothCustom || st.parts != m->render.smoothParts)) stApply();
+}
+#endif
+
+#if defined(ENABLE_WAD16) && !defined(ST_DR_UNIT)
+uint32_t stMenuParts(void) __asm__("CtrSmooth_get");
+
+__attribute__((noinline, section(".text_uifix4"))) uint32_t CtrSmooth_effectiveParts(void) {
+    uint32_t selection = stMenuParts();
+    return selection & 0x80u ? selection & 0x0fu : ST_REC_PARTS;
+}
+
+// hudart (every mode): a battle HUD line (fnt_curs at y 400: the name at x 30, "   LV n", the HP
+// values at x 290 + maxhp * 1.2, Photoshop Flowey's) from the pack's grid glyphs (tools/aot/stglyphs.py
+// FNT_CURS_GRID), each glyph's top left at the screen pixel floor((x + pen) / 2), pen GameMaker's (advances and
+// kerning, as stDraw): one fixed shape per glyph at a fixed place, with no carry, row shift or phase, so a digit looks
+// the same at every x. false (nothing drawn): a character without a glyph, or no atlas.
+static bool stHudLine(Renderer* renderer, StFont* f, const char* text, float x, float y, uint32_t color, float alpha) {
+    Font* font = &renderer->dataWin->font.fonts[f->font];
+    for (const char* c = text; *c != '\0'; c++) {
+        uint8_t ch = (uint8_t) *c;
+        if (ch >= 128 || TextUtils_isNewlineChar((char) ch) || TextUtils_findGlyph(font, ch) == nullptr ||
+            (ch != ' ' && f->lut[ch] == 0)) return false;
+    }
+    if (!stAtlas(f)) return false;
+    float ox = stSurfaceOx(renderer), oy = stSurfaceOy(renderer), pen = x;
+    float py = (float) (2 * stHalfFloorView(y + oy)) - oy;
+    for (const char* c = text; *c != '\0'; c++) {
+        uint8_t ch = (uint8_t) *c;
+        FontGlyph* glyph = TextUtils_findGlyph(font, ch);
+        if (ch != ' ') {
+            uint32_t e = (uint32_t) f->lut[ch] - 1u;
+            uint32_t w = stEntry(f, e)[2];
+            if (x != floorf(x)) (void) stSlotHash(renderer); // a fractional x takes stDraw's shake slot per glyph
+            if (w != 0) stBlit(renderer, f, e, w, (float) (2 * stHalfFloorView(pen + ox)) - ox, py, color, alpha);
+        }
+        pen += glyph->shift;
+        if (c[1] != '\0') pen += TextUtils_getKerningOffset(glyph, (uint8_t) c[1]);
+    }
+    return true;
+}
+
+static bool stDrawWithHud(Renderer* renderer, const char* text, float x, float y, float xscale,
+                          float yscale, float angleDeg, uint32_t color, float alpha, float lineSeparation) {
+    if ((st.keys & (1u << ST_HUD_KEY)) != 0 && y == 400.0f && angleDeg == 0.0f && text != nullptr &&
+        xscale == 1.0f && yscale == 1.0f && renderer->drawHalign == 0 && renderer->drawValign == 0) {
+        for (uint32_t i = 0; i < st.fontCount; i++) {
+            StFont* f = &st.fonts[i];
+            if (f->key != ST_HUD_KEY || 0 > f->font || f->font != renderer->drawFont) continue;
+            if (stOneToOne(renderer, f->font) && stHudLine(renderer, f, text, x, y, color, alpha)) return true;
+            break;
+        }
+    }
+    return stDraw(renderer, text, x, y, xscale, yscale, angleDeg, color, alpha, lineSeparation);
+}
+#endif
+
+// Neon-X needs the entry and layout hooks on both models. Without them New records stateful text as plain,
+// losing the live writer and spending shake slots once per camera. The Smooth writer itself stays Old-only.
+#if defined(CTRPORT_TEXTSHIP) || (defined(CTRPORT_TARGET_N3DS) && defined(CTRPORT_TWOCAM) && \
+                                  defined(ENABLE_WAD16) && !defined(ENABLE_WAD17) && !defined(ST_DR_UNIT))
+#include "ctr_smooth_writer.h"
+
+__attribute__((noinline, section(".text_textship")))
+bool CtrSmoothWriter_textEntry(Renderer* renderer, int32_t font, bool* hash) {
+    extern __typeof__(st) smoothWriterSmalltext __asm__("st");
+    const __typeof__(st)* route = &smoothWriterSmalltext;
+    const RendererVtable* table = renderer->vtable;
+    if (table == &route->outer) {
+        // Only through smalltext's own outer entry: a Draw's substitution there (the Original twin's originalTwinText,
+        // its bottom-box bracket) keeps the writer's per-letter route.
+#ifdef ST_CULL_INLINE
+        if (table->drawText != stDrawText) return false;
+#else
+        if (table->drawText != stCullText) return false;
+#endif
+        if (route->text == nullptr) return false;
+        for (uint32_t i = 0; route->fontCount > i; i++) {
+            if (route->fonts[i].font == font && (route->keys >> route->fonts[i].key & 1u) != 0) return false;
+        }
+        table = route->text;
+    }
+    if ((const void*) table->drawText == Smalltext_textDraws[0]) return true;
+#ifdef CTRPORT_TARGET_N3DS
+    // No writer batching or StateHash_writerEntry on New. Keep any wrapper on its own ordered route.
+    (void) hash;
+    return false;
+#else
+    *hash = StateHash_writerEntry(table, Smalltext_textDraws[0]);
+    return *hash;
+#endif
+}
+
+#ifndef ST_DR_UNIT
+// Neon-X's Smalltext glyphs (ctr_neonx_m0b.inc, nhGlyphText). Whether `table` (the cameras' inner table, the one the
+// cameras' own call makes the text call through) is Smalltext's outer table with its own text entry for this form
+// (drawText, or drawTextColor's for one colour) and the font has an applied key: CtrSmoothWriter_glyphText then makes
+// the entry's call itself. Asked at every call: a Draw's substitution of the entry (the Original twin's) answers false.
+__attribute__((noinline, section(".text_textship")))
+bool CtrSmoothWriter_textGlyphs(const RendererVtable* table, int32_t font, bool color) {
+    extern __typeof__(st) smoothWriterSmalltext __asm__("st");
+    const __typeof__(st)* route = &smoothWriterSmalltext;
+    if (table != &route->outer) return false;
+#ifdef ST_CULL_INLINE
+    if (color ? table->drawTextColor != stDrawTextColor : table->drawText != stDrawText) return false;
+#else
+    if (color ? table->drawTextColor != stCullTextColor : table->drawText != stCullText) return false;
+#endif
+    for (uint32_t i = 0; route->fontCount > i; i++) {
+        if (route->fonts[i].font == font && (route->keys >> route->fonts[i].key & 1u) != 0) return true;
+    }
+    return false;
+}
+
+// That entry's call in one colour (stDrawText's: the renderer's drawColor and drawAlpha; stDrawTextColor's: c1 and
+// the call's alpha), made where the cameras' own call would make it, at its Draw: the cull's shake slots, the layout,
+// its carry and shake, the HUD's values, every emitter call, as the entry makes them, once. Without the entry's last
+// step: false, before any slot, carry or emitter call (stCullOut, stDraw and stDrawWithHud decline before their
+// first), where the entry hands the call to the renderer's own text draw; the caller then makes the cameras' own call.
+__attribute__((noinline, section(".text_textship")))
+bool CtrSmoothWriter_glyphText(Renderer* renderer, const char* text, float x, float y, float xscale, float yscale, float angleDeg,
+                               uint32_t color, float alpha, float lineSeparation) {
+#ifndef ST_CULL_INLINE
+    if (ST_CULL_NEXT(stCullOut)(renderer, text, x, y, xscale, yscale, angleDeg, lineSeparation)) return true;
+#endif
+    return ST_DRAW_TEXT(renderer, text, x, y, xscale, yscale, angleDeg, color, alpha, lineSeparation);
+}
+
+#ifdef ST_CLEAR
+// textclear (UNDERTALE Old): Crisp text at alpha 0 (Mettaton EX's faded ratings, half his text calls) shows nothing, but
+// its layout takes shake slots and leaves line records that the frame's later Crisp text reads. So the recorder's call
+// is put off (CtrSmoothWriter_clearText) and laid out, its glyphs dropped, only before the frame's next Crisp text
+// (stDrawAfterClear, the one way into stDraw and stHudLine, which alone read the slots, the records and bc). With no
+// such text the next frame drops it: its shake slots and line records count for their own frame alone, and where the line
+// ring starts decides nothing (ST_LINE_FIRST). A call stDraw then declines (scaled, a character without a glyph) took no slot
+// and left no record in stock either: stDraw declines before its first, and the plain text draw it falls to keeps nothing.
+// Kept: a copy of the string and the draw state, and one projection and viewport for them all; a call under another
+// projection or viewport, or past ST_CLEAR_MOST, has the earlier ones laid out first. No pointer to an instance, string or
+// surface is kept: a surface freed or resized in between changes nothing, as the layout only asks where its glyphs go.
+enum { ST_CLEAR_MOST = 16, ST_CLEAR_LEN = 48 };
+struct NxGlyphSink; // ctr_neonx.h
+extern struct NxGlyphSink* CtrNeonX_glyphSink;
+extern struct NxGlyphSink CtrNeonX_glyphDrop;
+static struct {
+    int32_t frame;
+    uint32_t n;
+    C3D_Mtx projection;
+    StRect viewport;
+    struct {
+        uint32_t inst;
+        int32_t font, halign, valign;
+        float x, y, xscale, yscale, lineSeparation;
+        char text[ST_CLEAR_LEN];
+    } call[ST_CLEAR_MOST];
+} stClear;
+
+static __attribute__((noinline)) void stClearMake(Renderer* renderer) {
+    Runner* runner = renderer->runner;
+    uint32_t n = stClear.n;
+    stClear.n = 0;
+    if (stClear.frame != runner->frameCount) return;
+    uint8_t* rp = (uint8_t*) renderer;
+    C3D_Mtx* projection = (C3D_Mtx*) (rp + Smalltext_layout[L_PROJECTION]);
+    StRect* viewport = (StRect*) (rp + Smalltext_layout[L_VIEWPORT]);
+    int32_t* bound = (int32_t*) (rp + Smalltext_layout[L_BOUND_SURFACE]);
+    const C3D_Mtx projectionNow = *projection;
+    const StRect viewportNow = *viewport;
+    const int32_t boundNow = *bound, font = renderer->drawFont, halign = renderer->drawHalign, valign = renderer->drawValign;
+    Instance* self = runner->vmContext->currentInstance;
+    Instance owner = { 0 }; // each call's instance to stBubbleClip: its id, and no writer's variables (clearText)
+    struct NxGlyphSink* sink = CtrNeonX_glyphSink;
+    *projection = stClear.projection;
+    *viewport = stClear.viewport;
+    *bound = runner->applicationSurfaceId; // as at each call (clearText)
+    runner->vmContext->currentInstance = &owner;
+    CtrNeonX_glyphSink = &CtrNeonX_glyphDrop;
+    for (uint32_t i = 0; n > i; i++) {
+        const __typeof__(stClear.call[0])* c = &stClear.call[i];
+        renderer->drawFont = c->font;
+        renderer->drawHalign = c->halign;
+        renderer->drawValign = c->valign;
+        owner.instanceId = c->inst;
+        (void) stDrawWithHud(renderer, c->text, c->x, c->y, c->xscale, c->yscale, 0.0f, 0u, 0.0f, c->lineSeparation);
+    }
+    CtrNeonX_glyphSink = sink;
+    runner->vmContext->currentInstance = self;
+    *projection = projectionNow;
+    *viewport = viewportNow;
+    *bound = boundNow;
+    renderer->drawFont = font;
+    renderer->drawHalign = halign;
+    renderer->drawValign = valign;
+}
+
+static bool stDrawAfterClear(Renderer* renderer, const char* text, float x, float y, float xscale, float yscale, float angleDeg,
+                             uint32_t color, float alpha, float lineSeparation) {
+    if (__builtin_expect(stClear.n != 0, 0)) {
+        for (uint32_t i = 0; st.fontCount > i; i++) {
+            const StFont* f = &st.fonts[i];
+            if (f->font != renderer->drawFont || (st.keys >> f->key & 1u) == 0) continue;
+            stClearMake(renderer);
+            break;
+        }
+    }
+    return stDrawWithHud(renderer, text, x, y, xscale, yscale, angleDeg, color, alpha, lineSeparation);
+}
+
+// The two cameras take this frame (nxBeginFrame).
+void CtrSmoothWriter_cameraFrame(const Renderer* renderer) {
+    if (renderer != nullptr && renderer->runner != nullptr) stCameraFrame = renderer->runner->frameCount + 1;
+}
+
+// Whether glyphText's call, at alpha 0 under normal blending and no shader, is put off: nothing of it is drawn. A
+// writer's text is not (its layout reads the writer's live variables), nor a string too long for the copy.
+bool CtrSmoothWriter_clearText(Renderer* renderer, const char* text, float x, float y, float xscale, float yscale, float angleDeg,
+                               float lineSeparation) {
+    Runner* runner = renderer->runner;
+    Instance* self = runner->vmContext->currentInstance;
+    const uint8_t* rp = (const uint8_t*) renderer;
+    if (angleDeg != 0.0f || self == nullptr || bc.vm != runner->vmContext ||
+        *(const int32_t*) (rp + Smalltext_layout[L_BOUND_SURFACE]) != runner->applicationSurfaceId) return false;
+    int32_t writer = bc.id[BC_X0];
+    if (writer >= 0 && IntRValueHashMap_findSlot(&self->selfVars, writer) != nullptr) return false;
+    size_t size = strlen(text) + 1;
+    if (size > ST_CLEAR_LEN) return false;
+    const C3D_Mtx* projection = (const C3D_Mtx*) (rp + Smalltext_layout[L_PROJECTION]);
+    const StRect* viewport = (const StRect*) (rp + Smalltext_layout[L_VIEWPORT]);
+    if (stClear.n != 0 && (stClear.frame != runner->frameCount || stClear.n == ST_CLEAR_MOST ||
+                           memcmp(&stClear.projection, projection, sizeof(*projection)) != 0 ||
+                           memcmp(&stClear.viewport, viewport, sizeof(*viewport)) != 0)) stClearMake(renderer);
+    if (stClear.n == 0) {
+        stClear.frame = runner->frameCount;
+        stClear.projection = *projection;
+        stClear.viewport = *viewport;
+    }
+    __typeof__(stClear.call[0])* c = &stClear.call[stClear.n++];
+    c->inst = self->instanceId;
+    c->font = renderer->drawFont;
+    c->halign = renderer->drawHalign;
+    c->valign = renderer->drawValign;
+    c->x = x;
+    c->y = y;
+    c->xscale = xscale;
+    c->yscale = yscale;
+    c->lineSeparation = lineSeparation;
+    memcpy(c->text, text, size);
+    return true;
+}
+#endif
+#endif
+#endif
+
+#if defined(ENABLE_WAD16) && !defined(ST_DR_UNIT)
+// Assembler names keep these references out of the frozen functions' compiler call graph.
+#define NUMBERS_ALIAS(name) extern __typeof__(name) name##Slot __asm__(#name)
+NUMBERS_ALIAS(st);
+NUMBERS_ALIAS(stReadFileParts);
+NUMBERS_ALIAS(stEnsure);
+NUMBERS_ALIAS(stApply);
+NUMBERS_ALIAS(stAppend);
+NUMBERS_ALIAS(stKeyFmt);
+#undef NUMBERS_ALIAS
+
+#define NUMBERS_LATE __attribute__((noinline, noipa, used, section(".text_uifix5numbers")))
+
+static inline uint32_t stNormalizeMenu(uint32_t menu) {
+    menu |= 4u << 1; // Keep the sharp damage-number group on.
+    return (menu >> 1) == ST_REC_PARTS ? menu & ~1u : menu;
+}
+
+static NUMBERS_LATE void stResolveNumbers(void) {
+    int8_t values[ST_ALL];
+    for (int32_t i = 0; ST_ALL > i; i++) values[i] = stSlot.given[i] != 0 ? stSlot.given[i] : stSlot.fileAt[i];
+    stSlot.carryOff = values[ST_KEY_CARRY - 1] == 1;
+    uint32_t menu = values[ST_KEYS] == 2 ? 1u : 0u;
+    for (uint32_t k = 0; 4u > k; k++) {
+        int8_t v = values[ST_KEYS + 1 + k];
+        if (v == 2 || (v == 0 && (ST_OLD_REC_PARTS >> k & 1u) != 0)) menu |= 2u << k;
+    }
+    uint32_t now = (uint32_t) stSlot.custom | (uint32_t) stSlot.parts << 1;
+    menu = (menu & ~(uint32_t) stSlot.touched) | (now & stSlot.touched);
+    menu = stNormalizeMenu(menu);
+    stSlot.custom = (uint8_t) (menu & 1u);
+    stSlot.parts = (uint8_t) (menu >> 1);
+    stApplySlot();
+}
+
+static NUMBERS_LATE void stSaveEditsNumbers(const CtrDisplaySettings* before, const CtrDisplaySettings* after, const char* path, CtrDisplayCaps caps) {
+    int8_t values[ST_ALL];
+    stReadFilePartsSlot(path, values);
+    if (stSlot.keysRead) memcpy(values, stSlot.fileAt, sizeof(values));
+    uint32_t now = (uint32_t) stSlot.custom | (uint32_t) stSlot.parts << 1, changed = (now ^ stSlot.orig) & stSlot.touched;
+    __real_CtrArgui_saveEdits(before, after, path, caps);
+    FILE* f = fopen(path, stAppendSlot);
+    if (f == nullptr) return;
+    for (int32_t i = ST_KEY_CARRY - 1; ST_ALL > i; i++) {
+        // The settings transaction preserves the original line as an unused key.
+        if (i == ST_KEYS + 3) continue;
+        uint32_t bit = i >= ST_KEYS ? 1u << (i - ST_KEYS) : 0u;
+        int32_t v = (changed & bit) != 0 ? (int32_t) (now & bit ? 1 : 0) : values[i] - 1;
+        if (0 > v) continue;
+        fprintf(f, stKeyFmtSlot[i] + 1, (int) v); // the key's format without its leading space
+        fputc('\n', f);
+    }
+    fclose(f);
+}
+
+static NUMBERS_LATE uint32_t stGetNumbers(void) {
+    stEnsureSlot();
+    return stSlot.custom ? 0x80u | stSlot.parts : ST_REC_PARTS;
+}
+
+static NUMBERS_LATE void stSetNumbers(uint32_t v) {
+    stEnsureSlot();
+    uint32_t now = (uint32_t) stSlot.custom | (uint32_t) stSlot.parts << 1, next = (v >> 7 & 1u) | (v & 15u) << 1;
+    next = stNormalizeMenu(next);
+    uint32_t fresh = (now ^ next) & ~(uint32_t) stSlot.touched;
+    stSlot.orig = (uint8_t) ((stSlot.orig & ~fresh) | (now & fresh));
+    stSlot.touched |= (uint8_t) fresh;
+    stSlot.custom = (uint8_t) (next & 1u);
+    stSlot.parts = (uint8_t) (next >> 1);
+    stApplySlot();
+}
+
+NUMBERS_LATE uint32_t CtrSmooth_selection(void) {
+    stEnsureSlot();
+    return (uint32_t) stSlot.custom << 7 | stSlot.parts;
+}
+#endif
+
+#if defined(ENABLE_WAD16) && !defined(ST_DR_UNIT)
+// ===[ hudart: UNDERTALE's battle buttons at native size (every mode) ]===
+// romfs:/art/<data.win folder>.dtca (tools/analysis/crispart_pack.py --game undertale): the FIGHT, ACT, ITEM,
+// MERCY and SAVE buttons' frames derived at half size from the player's own data.win, their icons redrawn by rule
+// (tools/analysis/uisharp_derive.py PATCHES). z_crispart.c's Crispart_check vets it against this data.win's key; the
+// digest it is given is the pack's own (UNDERTALE keeps no boot digest of its data.win where this code can read it),
+// so the key binds it to the data.win, as for the glyph pack. With the HUD key on (crisp_ut_hud) a frame in the pack
+// drawn upright at scale 1 on the 640x480 views comes from one LA4 atlas, one texel per screen pixel, its top left at
+// the screen pixel floor(place / 2) (as the Crisp SOUL, with view-rounding tolerance), in the frame's ink times the
+// draw's colour (SAVE's yellow, a fade) at the draw's alpha. Anything else, or a missing or stale pack, draws the
+// sprite as before.
+#include "ctr_crispart.h"
+#define ST_ART_FILE 0x40000u  // the most of the pack read (it is about 140 KB)
+typedef struct {
+    uint16_t x, y, w, h; // in the atlas
+    uint32_t ink;        // the frame's brightest colour, 0xBBGGRR as a draw colour
+} StArtFrame;
+static ST_BSS struct {
+    const DataWin* dw; // the data.win the pack was looked for
+    uint32_t count;    // frames drawn from the atlas; 0: none
+    C3D_Tex tex;
+    StArtFrame frames[CA_HUD_COUNT];
+} stArt;
+static const char stArtFmt[] ST_CONST = "romfs:/art/%s.dtca";
+static const char stLogArt[] ST_CONST = "Crisp HUD: %u battle button frames from %s (atlas %ux%u)\n";
+static const char stLogNoArt[] ST_CONST = "Crisp HUD: HUD_ART_FALLBACK UNEXPECTED from %s; the buttons draw as before\n";
+
+// The pack's frames into the atlas, in the room change that installs the table (a hidden load), once per data.win.
+static ST_LATE bool stArtLoad(const DataWin* dw) {
+    if (stArt.dw == dw) return stArt.count != 0;
+    stArt.dw = dw;
+    if (stArt.count != 0) {
+        CtrGpu_waitAtlasTeardown(CTR_GPU_ATLAS_SMALLTEXT);
+        C3D_TexDelete(&stArt.tex);
+    }
+    stArt.count = 0;
+    st.artMapCount = 0;
+    free(st.artMap);
+    st.artMap = nullptr;
+    char file[96], folder[64];
+    file[0] = '\0';
+    size_t n;
+    uint8_t* buf = stReadRomfs(stArtFmt, file, sizeof(file), ST_ART_FILE, &n);
+    CtrPackKey key = CtrPack_keyFor(dw);
+    const CaHeader* h = (const CaHeader*) buf;
+    bool ok = buf != nullptr && n < ST_ART_FILE && CtrPack_romfsName(folder, sizeof(folder)) &&
+              Crispart_checkHud(buf, (uint32_t) n, folder, key.dataWinSize, key.gameId, key.timestamp, dw);
+    uint32_t th = 8u;
+    const CaFrame* frames = ok ? (const CaFrame*) (buf + sizeof(CaHeader)) : nullptr;
+    for (uint32_t i = 0; ok && h->count > i; i++) {
+        while ((uint32_t) frames[i].y + frames[i].h + 1u > th) th <<= 1;
+    }
+    uint32_t mapCount = ok ? frames[h->count - 1].tpag + 1u : 0;
+    uint8_t* map = ok ? calloc(mapCount, 1) : nullptr;
+    ok = map != nullptr && C3D_TexInit(&stArt.tex, (u16) CA_ATLAS_WIDTH, (u16) th, GPU_LA4);
+    if (!ok) {
+        free(buf);
+        free(map);
+        logInfo(stLogNoArt, file);
+        return false;
+    }
+    memset(stArt.tex.data, 0, stArt.tex.size);
+    uint8_t* texels = (uint8_t*) stArt.tex.data;
+    for (uint32_t i = 0; h->count > i; i++) {
+        const CaFrame* f = &frames[i];
+        const uint8_t* px = buf + f->offset;
+        // the ink: the brightest opaque pixel; a texel's L is its brightness against it, A its alpha (LA4: 4 bits each)
+        uint32_t ink = 0, inkV = 0;
+        for (uint32_t p = 0; (uint32_t) f->w * f->h > p; p++) {
+            const uint8_t* q = px + 4u * p;
+            uint32_t v = q[0] > q[1] ? q[0] : q[1];
+            v = v > q[2] ? v : q[2];
+            if (q[3] != 0 && v > inkV) {
+                inkV = v;
+                ink = (uint32_t) q[0] | (uint32_t) q[1] << 8 | (uint32_t) q[2] << 16;
+            }
+        }
+        for (uint32_t y = 0; f->h > y; y++) {
+            for (uint32_t x = 0; f->w > x; x++) {
+                const uint8_t* q = px + 4u * (y * f->w + x);
+                if (q[3] == 0) continue;
+                uint32_t v = q[0] > q[1] ? q[0] : q[1];
+                v = v > q[2] ? v : q[2];
+                uint32_t l = inkV != 0 ? (15u * v + inkV / 2u) / inkV : 0u;
+                uint32_t tx = f->x + x, ty = f->y + y, mx = tx & 7u, my = ty & 7u;
+                uint32_t morton = (mx & 1u) | ((my & 1u) << 1) | ((mx & 2u) << 1) | ((my & 2u) << 2) | ((mx & 4u) << 2) | ((my & 4u) << 3);
+                texels[(ty >> 3) * (CA_ATLAS_WIDTH / 8u) * 64u + (tx >> 3) * 64u + morton] =
+                    (uint8_t) ((l > 15u ? 15u : l) << 4 | (q[3] * 15u + 127u) / 255u);
+            }
+        }
+        stArt.frames[i] = (StArtFrame) {f->x, f->y, f->w, f->h, ink};
+        map[f->tpag] = (uint8_t) (i + 1u);
+    }
+    C3D_TexFlush(&stArt.tex);
+    C3D_TexSetFilter(&stArt.tex, GPU_NEAREST, GPU_NEAREST);
+    C3D_TexSetWrap(&stArt.tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    stArt.count = h->count;
+    st.artMap = map;
+    st.artMapCount = mapCount;
+    free(buf);
+    logInfo(stLogArt, (unsigned) stArt.count, file, (unsigned) CA_ATLAS_WIDTH, (unsigned) th);
+    return true;
+}
+
+// The quad Smalltext_artDraw draws for a sprite under the view the renderer is set up for, or nullptr where it hands the draw
+// on: the atlas, the frame's texels at (q[0], q[1]), q[2] x q[3], its top left at (q[4], q[5]) in drawing units, and
+// its tint (the frame's ink times the draw's colour) in *tint. Neon-X's replay draws the same quad in its own batch
+// (ctr_neonx_render.inc, nhReplayArt), so the buttons stay on its fast path.
+C3D_Tex* Smalltext_artQuad(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale,
+                           float yscale, float angleDeg, uint32_t color, float* q, uint32_t* tint);
+ST_LATE C3D_Tex* Smalltext_artQuad(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale,
+                                   float yscale, float angleDeg, uint32_t color, float* q, uint32_t* tint) {
+    if (!CtrSc_stArtActs(st.keys, tpagIndex, xscale, yscale, angleDeg) || !stOneToOne(renderer, -1)) return nullptr;
+    const StArtFrame* f = &stArt.frames[st.artMap[tpagIndex] - 1u];
+    uint32_t mixed = 0;
+    for (uint32_t s = 0; 24u > s; s += 8u) mixed |= ((f->ink >> s & 255u) * (color >> s & 255u) + 127u) / 255u << s;
+    float ox = stSurfaceOx(renderer), oy = stSurfaceOy(renderer);
+    // At the screen pixel the frame's top left is in, as the Crisp soul: the game puts the heart at
+    // button + (8, 14), so the soul sits 4 px right of every button. Rounding odd places up here (ACT/SAVE at 185, ITEM
+    // at 345) while the soul floors put it 3 px in, left of the free space's centre.
+    q[0] = (float) f->x, q[1] = (float) f->y, q[2] = (float) f->w, q[3] = (float) f->h;
+    q[4] = (float) (2 * stHalfFloorView(x - originX + ox)) - ox;
+    q[5] = (float) (2 * stHalfFloorView(y - originY + oy)) - oy;
+    *tint = mixed;
+    return &stArt.tex;
+}
+
+ST_LATE bool Smalltext_artDraw(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale,
+                              float yscale, float angleDeg, uint32_t color, float alpha) {
+    float q[6];
+    uint32_t tint;
+    C3D_Tex* tex = Smalltext_artQuad(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, q, &tint);
+    if (tex == nullptr) return false;
+    Smalltext_drawTexture(renderer, tex, q[0], q[1], q[2], q[3], q[4], q[5], tint, alpha);
+    return true;
+}
+_Static_assert(ST_HUD_KEY == CA_HUD_KEY, "ctr_crispart.h's CtrSc_stArtActs reads smalltext's HUD key bit");
 #endif

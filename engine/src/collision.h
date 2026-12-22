@@ -30,7 +30,6 @@ typedef struct {
 __attribute__((pure)) InstanceBBox Colexact_unrotatedBBox(Sprite* spr, Instance* inst);
 InstanceBBox Colexact_sharedBBox(Runner* runner, Instance* inst);
 #endif
-#line 28
 
 // Returns the collision sprite for an instance (mask sprite if set, else display sprite)
 static inline Sprite* Collision_getSprite(DataWin* dataWin, Instance* inst) {
@@ -74,7 +73,7 @@ static inline void Collision_angleTrig(GMLReal angle, GMLReal* cs, GMLReal* sn) 
     *sn = slot->sn;
 }
 
-// Collision_computeBBox's edge rounding (simplefix, 2026-10-28). Where CTRPORT_BBOX_ROUND is defined (runner.c and
+// Collision_computeBBox's edge rounding. Where CTRPORT_BBOX_ROUND is defined (runner.c and
 // vm_builtins.c on the 3DS, CMakeLists.txt), z_bboxround.c's Collision_bboxRound gives GMLReal_bankersRound's bits
 // without newlib's floor, and Collision_computeBBox stays out of line there, as GCC already emitted it (its callers
 // compile as before; the slot is kept at each file's end). Everywhere else nothing changes.
@@ -89,7 +88,6 @@ __attribute__((const)) GMLReal Collision_bboxRound(GMLReal v);
 #if defined(ENABLE_WAD16) && defined(__3DS__) && !defined(USE_FLOAT_REALS) && defined(CTRPORT_BBOX_ROUND)
 #include "colexact_bbox.h"
 #endif
-#line 83
 // Computes the axis-aligned bounding box for an instance using its collision sprite
 COLLISION_BBOX_STORAGE InstanceBBox Collision_computeBBox(Runner* runner, Instance* inst) {
     InstanceBBox ret;
@@ -108,7 +106,6 @@ COLLISION_BBOX_STORAGE InstanceBBox Collision_computeBBox(Runner* runner, Instan
 #endif
     }
 #endif
-#line 91
 
     GMLReal marginL = (spr->bboxMode == 1) ? 0.0 : (GMLReal) spr->marginLeft;
     GMLReal marginR = (spr->bboxMode == 1) ? (GMLReal) spr->width : (GMLReal) (spr->marginRight + 1);
@@ -176,7 +173,6 @@ COLLISION_BBOX_STORAGE InstanceBBox Collision_computeBBox(Runner* runner, Instan
 }
 
 #include "hitcheck.h"
-#line 157
 static inline bool Collision_hasFrameMasks(Sprite* sprite) {
     return sprite != nullptr && sprite->sepMasks == 1 && sprite->masks != nullptr && sprite->maskCount > 0;
 }

@@ -1,4 +1,4 @@
-// listfree (change stepdrift, 2026-11-14; UNDERTALE): after a room change, the per-object instance lists that are still
+// listfree (UNDERTALE): after a room change, the per-object instance lists that are still
 // empty are freed and made null.
 //
 // runner->instancesByExactObject[o] and instancesByObject[o] are stb_ds lists, each its own heap block. A list is
@@ -7,8 +7,8 @@
 // responder's non-null exact list, and the other object queries read the inclusive lists the same way. A null list
 // costs nothing; a non-null one, empty or not, costs a load from its own block, which on Old 3DS (16 KB data cache,
 // no L2) is a data-cache miss. So the more rooms a session had visited, the more empty lists each step read, and the
-// same scene ran slower late in a session than fresh. Measured on o3ds (change stepdrift, rows
-// longsess-soak-stepdrift-n8-{A,P}-fresh-gog-o3ds): 3,670 more such reads cost 0.76 ms more Step, all of it data-hazard
+// same scene ran slower late in a session than fresh. Measured on Old 3DS:
+// 3,670 more such reads cost 0.76 ms more Step, all of it data-hazard
 // stall cycles, about one data-cache read miss per read.
 //
 // This runs at the end of the room change: its link in the Runner_handlePendingRoomChange chain sits between game over
@@ -17,7 +17,7 @@
 // lists, and no event runs. Lists that hold instances are kept with their blocks; the next arrput gives a freed list a block
 // again. Nothing holds a list pointer across a room change: every reader takes the pointer in the call (dispatch and
 // `with` copy the instances out; the z_* fast paths and platform readers use it locally), and room changes run
-// outside event loops (change stepdrift's holder check; the assistant round-3 review's census of all 114 references).
+// outside event loops.
 // It frees nothing in a frame without a room change (pendingRoom -1), and changes no game state or RNG.
 #ifdef ENABLE_WAD16
 #include "runner.h"

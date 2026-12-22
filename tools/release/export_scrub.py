@@ -1,15 +1,132 @@
-"""Deterministic, token-checked cleanup of distribution copies only.
-
-No caller writes the input tree. Line terminators and all code tokens are
-retained, so C preprocessor line numbers keep their original values.
+"""What no public export may carry (refuse_sources: undecodable files, misplaced HANDPORT markers), and which parts of
+a source file are written for people (editable_spans). Every export carries our sources byte for byte.
 """
 import ast
-from difflib import SequenceMatcher
-import hashlib
+import codecs
 from pathlib import PurePosixPath
 import re
 
 import check_kit_hygiene as hygiene
+
+
+# Hand ports (the project's correctness rules, "Hand ports"). The public source carries
+# them: a hand port is a whole file whose first line carries the HANDPORT marker, exported like any other source and
+# held to the release source policy's front rules (release_source.scan_front; check_release applies it). HANDPORT_FILES
+# are the hand ports' file names, past and present, matched case-folded on a member and on its #map source: a file
+# with one of them must carry the marker on its first line, so a hand port never loses the tag its check keys on.
+# This is the one definition; check_release.py and release_source.py read it from here.
+HANDPORT_FILES = frozenset({
+    'z_dodgefront.c', 'z_textfront.c', 'z_itemfront.c', 'z_writerfront.c', 'z_writerfirst.c', 'z_trailfront.c',
+    'z_stripfront.c',
+    'z_asgstep.c', 'z_g95burst.inc', 'omega_step.c',
+})
+HANDPORT_MARKER = re.compile(
+    r'\bhand[\s_/*#-]*port[\s/*#]*:|\brun\W+as\W+hand\W+code\b', re.IGNORECASE,
+)
+TEXT_BOMS = (
+    (codecs.BOM_UTF32_LE, 'utf-32'), (codecs.BOM_UTF32_BE, 'utf-32'),
+    (codecs.BOM_UTF16_LE, 'utf-16'), (codecs.BOM_UTF16_BE, 'utf-16'),
+    (codecs.BOM_UTF8, 'utf-8-sig'),
+)
+
+
+def front_name(path):
+    """Whether a path's file name is a hand port's (HANDPORT_FILES), in any case, trailing dots and spaces ignored."""
+    return PurePosixPath(path.replace('\\', '/')).name.rstrip(' .').casefold() in HANDPORT_FILES
+
+
+def flat_text(data):
+    """The raw bytes as text with NULs dropped, so no wide encoding hides the marker."""
+    return data.replace(b'\0', b'').decode('latin-1')
+
+
+def hand_port(data):
+    """Whether the file is a hand port, whose first line carries the HANDPORT marker."""
+    return bool(HANDPORT_MARKER.search(flat_text(data).split('\n', 1)[0]))
+
+
+def misplaced_marker(text, port):
+    """Whether the text has the HANDPORT marker where none may be: anywhere in a file that is not a hand port, or below
+    a hand port's first line (a second marker has no defined extent either)."""
+    return bool(HANDPORT_MARKER.search(text.split('\n', 1)[1] if '\n' in text else '') if port
+                else HANDPORT_MARKER.search(text))
+
+
+def marked_below(data):
+    """misplaced_marker in the raw bytes or in any text encoding they may be, so no encoding hides one."""
+    port = hand_port(data)
+    if misplaced_marker(flat_text(data), port):
+        return True
+    for encoding in text_encodings(data):
+        try:
+            if misplaced_marker(data.decode(encoding), port):
+                return True
+        except UnicodeDecodeError:
+            continue
+    return False
+
+
+def refuse_sources(files, sources):
+    """Refuse what no export may carry: an undecodable file, the HANDPORT marker anywhere but a hand port's first line
+    (a marked block has no defined end), and a hand port's file name without the marker on its first line."""
+    blocked = []
+    for name, data in sorted(files.items()):
+        source = sources.get(name, name)
+        if not hand_port(data) and (front_name(name) or front_name(source)):
+            reason = 'a hand port\'s file name without the HANDPORT marker on its first line'
+        else:
+            reason = source_reason(name, data)
+            if reason is None:
+                continue
+        label = name if source == name else f'{name} (from {source})'
+        blocked.append(f'{label} ({reason})')
+    if blocked:
+        raise ValueError('Public export refused source: ' + '; '.join(blocked))
+
+
+def text_encodings(data):
+    for bom, encoding in TEXT_BOMS:
+        if data.startswith(bom):
+            return (encoding,)
+    if b'\0' not in data:
+        return ('utf-8',)
+    # A BOM-less wide encoding of source text has more zero bytes in
+    # the higher byte positions of each code unit than in the lowest position. Try all layouts that fit.
+    encodings = []
+    for width in (4, 2):
+        if len(data) % width:
+            continue
+        zeros = [data[lane::width].count(0) for lane in range(width)]
+        if min(zeros[1:]) > zeros[0]:
+            encodings.append(f'utf-{width * 8}-le')
+        if min(zeros[:-1]) > zeros[-1]:
+            encodings.append(f'utf-{width * 8}-be')
+    return encodings
+
+
+def source_reason(name, data):
+    port = hand_port(data)
+    below = 'HANDPORT marker below the first line'
+    # Scan the raw bytes before inferring a text encoding. A stray NUL can
+    # make an otherwise UTF-8 file look like BOM-less wide text.
+    if misplaced_marker(flat_text(data), port):
+        return below
+    suffix = PurePosixPath(name).suffix.casefold()
+    if ((suffix == '.png' and data.startswith(b'\x89PNG\r\n\x1a\n'))
+            or (suffix == '.wav' and data[:4] == b'RIFF' and data[8:12] == b'WAVE')):
+        return None
+    readable = False
+    for encoding in text_encodings(data):
+        try:
+            decoded = data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        if '\0' in decoded:
+            continue
+        readable = True
+        if misplaced_marker(decoded, port):
+            return below
+    return None if readable else 'undecodable file'
 
 
 def editable_spans(name, data):
@@ -100,126 +217,3 @@ def editable_spans(name, data):
                 i += 1
         return spans
     return hygiene.comment_spans(name, data)
-
-
-def checked_rewrite(name, data, edits):
-    """Apply explicit edits only inside recognized text; refuse code-token edits."""
-    spans = editable_spans(name, data)
-    previous = 0
-    pieces = []
-    length = 0
-    inserted_spaces = set()
-    for start, end, replacement in sorted(edits):
-        if (start < previous or not 0 <= start < end <= len(data)
-                or not any(a <= start and end <= b for a, b in spans)):
-            raise ValueError('Export scrub would touch a code token: ' + name)
-        original = data[start:end]
-        if bytes(c for c in original if c in (10, 13)) != bytes(c for c in replacement if c in (10, 13)):
-            raise ValueError('Export scrub would change line positions: ' + name)
-        # Comment/string delimiters and escape characters cannot be altered,
-        # even though they fall within a recognized editable span.
-        delimiters = b'\n\r\\\'"#/*`'
-        if bytes(c for c in original if c in delimiters) != bytes(c for c in replacement if c in delimiters):
-            raise ValueError('Export scrub would change a delimiter: ' + name)
-        gap = data[previous:start]
-        pieces.extend((gap, replacement))
-        length += len(gap)
-        # Diff only the small edited fragment, not a potentially huge source
-        # file. Existing indentation stays legal; newly blanked prose does not.
-        for tag, a, b, c, d in SequenceMatcher(None, original, replacement, autojunk=False).get_opcodes():
-            if tag != 'equal':
-                inserted_spaces.update(length + i for i in range(c, d) if replacement[i] == 32)
-        length += len(replacement)
-        previous = end
-    pieces.append(data[previous:])
-    result = b''.join(pieces)
-    for match in re.finditer(rb' {3,}', result):
-        if any(match.start() <= i < match.end() for i in inserted_spaces):
-            raise ValueError('Export scrub inserted a run of 3+ spaces: ' + name)
-    result_spans = editable_spans(name, result)
-    def protected_parts(raw, regions):
-        prior = 0
-        parts = []
-        for begin, end in regions:
-            parts.append(raw[prior:begin])
-            prior = end
-        parts.append(raw[prior:])
-        return parts
-    if len(result_spans) != len(spans) or protected_parts(data, spans) != protected_parts(result, result_spans):
-        raise ValueError('Export scrub changed token boundaries: ' + name)
-    return result
-
-
-def scrub_member(name, data):
-    """Remove attribution from editable text; remaining leaks fail the kit gate."""
-    # Markdown is authored for publication, including the mapped top-level
-    # README and contributor/AI disclosures. Notices and credits are likewise
-    # approved public text, not internal source annotations.
-    if PurePosixPath(name).suffix.lower() == '.md' or hygiene.approved_notice(name) or b'\0' in data:
-        return data
-    try:
-        text = data.decode('utf-8')
-    except UnicodeDecodeError:
-        return data
-    if not hygiene.INTERNAL.search(text) and not hygiene.OWNER.search(text):
-        return data
-    edits = []
-    for start, end in editable_spans(name, data):
-        text = data[start:end].decode('utf-8')
-        matches = list(hygiene.INTERNAL.finditer(text)) + list(hygiene.OWNER.finditer(text))
-        # Private paths/names in source comments are rejected by the final gate;
-        # never rewrite a path or a literal that might affect build behavior.
-        occupied = set()
-        for match in matches:
-            a = start + len(text[:match.start()].encode('utf-8'))
-            b = start + len(text[:match.end()].encode('utf-8'))
-            if any(i in occupied for i in range(a, b)):
-                continue
-            original = data[a:b]
-            wording = original.decode('utf-8')
-            if hygiene.OWNER.fullmatch(wording):
-                wording = 'maintainer'
-            elif re.search(r'\blan' + r'e\b', wording, re.I):
-                # Keep parentheses and whitespace: dropping just an opening
-                # parenthesis used to leave broken attribution fragments.
-                wording = re.sub(r'\blan' + r'e\b', 'change', wording, flags=re.I)
-            elif re.search(r'\blead\b', wording, re.I):
-                wording = re.sub(r'\blead\b', 'review', wording, flags=re.I)
-                wording = re.sub(r'\bruling\b', 'decision', wording, flags=re.I)
-            else:
-                wording = 'assistant'
-            replacement = wording.encode('utf-8')
-            edits.append((a, b, replacement))
-            occupied.update(range(a, b))
-    return checked_rewrite(name, data, edits) if edits else data
-
-
-def scrub_files(files):
-    """Return new bytes; an idempotent shared public-export/kit transformation."""
-    result = {name: scrub_member(name, data) for name, data in sorted(files.items())}
-    # Identifier approvals stay bound to their exact original preimage. Only
-    # entries matching that preimage can acquire the scrubbed copy's digest.
-    import json
-    policy_name = 'tools/release/identifier-allowlist.json'
-    if policy_name in result:
-        policy = json.loads(result[policy_name])
-        changed = False
-        for entry in policy['entries']:
-            name = entry['member']
-            if name in files and result[name] != files[name] and hashlib.sha256(files[name]).hexdigest() == entry['sha256']:
-                entry['sha256'] = hashlib.sha256(result[name]).hexdigest()
-                changed = True
-        if changed:
-            # Metadata only: keep every original line and replace the exact
-            # digest token rather than reformatting the policy document.
-            raw = result[policy_name]
-            old_policy = json.loads(raw)
-            for old, new in zip(old_policy['entries'], policy['entries']):
-                if old['sha256'] != new['sha256']:
-                    # Replace within this entry's member-delimited object.
-                    needle = re.compile(rb'("member"\s*:\s*' + re.escape(json.dumps(old['member']).encode()) + rb'[\s\S]*?"sha256"\s*:\s*")' + old['sha256'].encode())
-                    raw, count = needle.subn(lambda m: m.group(1) + new['sha256'].encode(), raw)
-                    if count != 1:
-                        raise ValueError('Ambiguous export approval metadata')
-            result[policy_name] = raw
-    return result

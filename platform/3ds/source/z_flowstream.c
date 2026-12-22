@@ -6,23 +6,23 @@
 // and each comes back from the SD card on the main thread at its first draw (20-33 ms a tile on the Old models, up to
 // 137 ms with an open; a held frame each).
 //
-// fs5 (lead brief 2026-10-29: the same cut in under 2,500 B of late text). The floor's eviction order is unchanged.
+// The refill takes under 2,500 B of late text. The floor's eviction order is unchanged.
 // Once a frame, from RoomLoad_collect's call in utflPkCollect (z_utstall.c, just before CtrTextures_beginFrame's
 // fillWanted), the plan scene this room visit loaded (CtrUtstall_activeScene) is walked: each of its tiles seen
 // resident is noted, and a noted tile that is gone again (an eviction) gets a reader read of its own, every
 // FS_REFILL_FRAMES frames, one at a time, while linear memory leaves FS_REFILL_SPARE above the floor after it and the
 // texture budget has room. Once the read holds its bytes (where the page's pack info gives), the tile is installed
 // from them right there (CtrTextures_flowstreamInstall: installTile, then the read released), still with the spare
-// left; nothing else loads with it, and no fill is armed (rev 2, c26rev R32 F2: a fill's secondLook and its other
+// left; nothing else loads with it, and no fill is armed (a fill's secondLook and its other
 // sources could reach the SD card). A read that finishes without them (the reader's heap reserve, a bad header) is
 // dropped: the tile loads at its draw as before. A tile comes back at most FS_REFILL_MAX times a room visit. Textures
 // only: the same texels whenever a tile loads; no game state, no RNG.
 //
-// The refill read (review decision 2026-10-29) is admitted with the reader's promotion reserve (4 MiB on UT Old) plus its
+// The refill read is admitted with the reader's promotion reserve (4 MiB on UT Old) plus its
 // bytes instead of 8 MiB, its buffer allocated with heap relief off (a failure drops the read, never spills into linear
 // memory), and never performed on the game thread: a wait there that takes it gets no file for it, before any open or
-// read (rev 2, R32 F1), so perform reads nothing and the read is dropped. ctr_tile_reader.c calls the hooks at the end
-// (CTR_READ_* and its page file calls). Everything else compiles this file empty. The logs are the lab diag build's
+// read, so perform reads nothing and the read is dropped. ctr_tile_reader.c calls the hooks at the end
+// (CTR_READ_* and its page file calls). Everything else compiles this file empty. The logs are the diag build's
 // only (CTRPORT_FLOWSTREAM_DIAG).
 #include <3ds.h>
 #include <malloc.h>
@@ -53,7 +53,6 @@
 const uint8_t* CtrUtstall_activeScene(const CtrTextureCache* cache); // z_utstall.c: the plan scene this room visit loaded
 void __real_RoomLoad_collect(CtrTextureCache* cache, bool drop);
 void CtrFlowstream_collect(CtrTextureCache* cache, bool drop);
-bool CtrMemory_allowRelief(bool allow);
 bool CtrTextures_flowstreamInstall(CtrTextureCache* cache, CtrPage* page, int32_t t); // ctr_textures.c's end
 FILE* CtrTextures_readerGameFile(uint32_t pageId);
 
@@ -229,15 +228,14 @@ FS_TEXT struct mallinfo CtrFlowstream_readMallinfo(void) {
     return mi;
 }
 
-// perform's malloc, through CTR_READ_MALLOC: the refill read's buffer with heap relief off, so a heap that can't
-// serve it drops the read instead of putting it in linear memory.
+// perform's malloc, through CTR_READ_MALLOC: the refill read's buffer by the reader's heap take (perform's lifted test
+// made again under the malloc lock with the chunk taken; never linear memory), so a heap that can't serve it with the
+// promotion reserve left drops the read (doorhold3060: a code block taken meanwhile no longer leaves it stale).
 void* CtrFlowstream_readMalloc(size_t size);
 FS_TEXT void* CtrFlowstream_readMalloc(size_t size) {
     if (fs.performing == nullptr || threadGetCurrent() == nullptr) return malloc(size);
     fs.performing = nullptr;
-    bool allowed = CtrMemory_allowRelief(false);
-    void* data = malloc(size);
-    CtrMemory_allowRelief(allowed);
+    void* data = CtrTileReader_heapTake((uint32_t) size);
 #ifdef CTRPORT_FLOWSTREAM_DIAG
     logInfo(fsReadLog, (unsigned) fs.page, (unsigned) fs.tile, (unsigned) (data != nullptr ? size : 0), (unsigned) (mallinfo().fordblks / 1024));
 #endif

@@ -199,6 +199,10 @@ bool CtrChapters_takeGameChange(CtrGameSession* session, Runner* runner) {
 void Runner_finishChapterUnload(DataWin* dataWin);
 
 void CtrChapters_unloadGame(Runner* runner) {
+#ifdef ENABLE_WAD16
+    void CtrBattletouch_tipRoomCut(void);
+    CtrBattletouch_tipRoomCut();
+#endif
     // Same order as the desktop runner's game_change path (engine/src/loop.c).
     DataWin* dataWin = runner->dataWin;
     VMContext* vm = runner->vmContext;

@@ -3,25 +3,25 @@
 release_find_python() {
     python=()
     if [ -n "${CTRPORT_PYTHON:-}" ]; then
-        if "$CTRPORT_PYTHON" -X utf8 -c 'import sys; sys.exit(sys.version_info < (3, 8))' > /dev/null 2>&1; then
+        if "$CTRPORT_PYTHON" -X utf8 -c 'import sys; sys.exit(sys.version_info < (3, 11))' > /dev/null 2>&1; then
             python=("$CTRPORT_PYTHON")
         else
-            printf '%s\n' 'ERROR: CTRPORT_PYTHON must name a working Python 3.8+ executable.' >&2
+            printf '%s\n' 'ERROR: CTRPORT_PYTHON must name a working Python 3.11+ executable.' >&2
             return 2
         fi
     else
         for p in python3 python; do
-            if command -v "$p" > /dev/null 2>&1 && "$p" -X utf8 -c 'import sys; sys.exit(sys.version_info < (3, 8))' > /dev/null 2>&1; then
+            if command -v "$p" > /dev/null 2>&1 && "$p" -X utf8 -c 'import sys; sys.exit(sys.version_info < (3, 11))' > /dev/null 2>&1; then
                 python=("$p")
                 break
             fi
         done
-        if [ "${#python[@]}" = 0 ] && command -v py > /dev/null 2>&1 && py -3 -X utf8 -c 'import sys; sys.exit(sys.version_info < (3, 8))' > /dev/null 2>&1; then
+        if [ "${#python[@]}" = 0 ] && command -v py > /dev/null 2>&1 && py -3 -X utf8 -c 'import sys; sys.exit(sys.version_info < (3, 11))' > /dev/null 2>&1; then
             python=(py -3)
         fi
     fi
     if [ "${#python[@]}" = 0 ]; then
-        printf '%s\n' 'ERROR: Python 3.8+ is required; no interpreter was found.' \
+        printf '%s\n' 'ERROR: Python 3.11+ is required; no interpreter was found.' \
             'Set CTRPORT_PYTHON to its full executable path, or put python3/python/py on PATH.' \
             'The devkitPro login shell may reset PATH. No build or no-AOT fallback was started.' >&2
         return 2

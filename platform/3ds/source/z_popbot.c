@@ -145,7 +145,7 @@ PB_CODE void __wrap_CtrDialogue_init(CtrDialoguePolicy* policy, const DataWin* d
 }
 
 PB_CODE bool __wrap_CtrDialogue_allowed(const CtrDialoguePolicy* constPolicy, Runner* runner) {
-    bool dialogue = CtrPopbot2_allowed(constPolicy, runner);
+    bool CtrPopbot2_gameoverAllowed(const CtrDialoguePolicy*, Runner*); bool dialogue = CtrPopbot2_gameoverAllowed(constPolicy, runner); // gosplit: z_popbot2.c's answer or the Split Game Over room's admitted writer
     // The renderer's own policy (renderer->dlg.policy), passed as const only by the declaration.
     CtrDialoguePolicy* policy = (CtrDialoguePolicy*) constPolicy;
     if (policy->blockCount > PB_LIMIT || policy->redirect == nullptr || runner->instancesByObject == nullptr) return dialogue;

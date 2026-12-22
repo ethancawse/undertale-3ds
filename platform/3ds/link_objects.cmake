@@ -1,13 +1,18 @@
 # Writes OUT (release-link.objects): the sha256 of the linked ELF, of its map, and of each plain object file the link
-# loaded (the map's LOAD lines with a path relative to the build directory DIR, ending in .o). check_devonly_aac.py
-# --release-objdir reads input section alignments from those objects and accepts one only when its file has the sha256
-# recorded here for this ELF and map (c26rev8 BS13-1: a stale or other build's objects are refused). Never fails the
-# build: an object it cannot hash is left out, and the proof refuses that object.
+# loaded (the map's LOAD lines with a path relative to the build directory DIR, ending in .o). A reader of those
+# objects accepts one only when its file has the sha256 recorded here for this ELF and map (a stale or
+# other build's objects are refused). Never fails the build: an object it cannot hash is left out, and the proof
+# refuses that object.
+# The late-order comment gives check_layout the same registry after the ELF and map are copied.
 file(SHA256 "${ELF}" elf_sha)
 file(SHA256 "${MAP}" map_sha)
 file(STRINGS "${MAP}" loads REGEX "^LOAD ")
 set(out "# release-link.objects (link_objects.cmake): sha256 of this link's ELF, map and plain object inputs\n")
 string(APPEND out "elf ${elf_sha}\nmap ${map_sha}\n")
+if(DEFINED LATE_ORDER)
+    file(SHA256 "${LATE_ORDER}" late_order_sha)
+    string(APPEND out "# late-order ${late_order_sha} ${LATE_ORDER}\n")
+endif()
 set(seen "")
 foreach(line IN LISTS loads)
     string(REGEX REPLACE "^LOAD " "" path "${line}")

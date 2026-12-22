@@ -143,10 +143,10 @@ bool aotPushNamedArg(VMContext* ctx, Variable* varDef) {
 // up, so the callee can hand over to the interpreter at any point as before.
 //
 // script_execute(<script index>, ...) before GameMaker 2.3 (including UNDERTALE script calls) is called
-// the same way when the index is a number naming a script without a native version: what builtin_script_execute and
+// the same way when the index is a number naming a script without a C builtin: what builtin_script_execute and
 // VM_callCodeIndex do, with the arguments made independent in place instead of copied into a block.
 //
-// Everything else goes to handleCall: other builtins, forwards and native versions, the first call of a function
+// Everything else goes to handleCall: other builtins, forwards and script builtins, the first call of a function
 // (which looks for its forward), and calls with the stack more than half full, since arguments left on the stack take
 // room the interpreter would have freed.
 static uint32_t aotDirectCalls, aotHandedCalls, aotForwardCalls, aotBuiltinCalls;   // for BS_AOT_STATS
@@ -628,14 +628,6 @@ static bool aotNameDiffers(const AotEntry* entry, const CodeEntry* code) {
     return entry->offset != code->offset || entry->blobLength != code->length || strcmp(entry->codeName, code->name) != 0;
 }
 #endif
-// With aotBind's strcmp a call to aotNameDiffers, aotDispatch's clone (where aotBind is inlined) is 4 B shorter
-// (0x6c0 -> 0x6bc on all four 3DS targets, GCC 16.1.0). Zero bytes after its code, in a later subsection of its own
-// section and outside its symbol, keep its slot at main's extent; nothing branches there
-// (tools/analysis/check_lbind_slot.py). The pad is made inside aotDispatch's once-per-run set-up, not by a top-level
-// asm: those are output before every function, which would make the clone's section vm.o's first; set-up is the one
-// place in the clone where the statement leaves its code at 0x6bc (in aotBind it made it 0x6c0 or more).
-#define LBIND_PAD "4"
-#line 588 // lbind: main's numbering (the __LINE__ trap)
 static AotFn aotBind(VMContext* ctx, int32_t codeIndex) {
     CodeEntry* code = &ctx->dataWin->code.entries[codeIndex];
     if (!IS_WAD16_OR_HIGHER(ctx) || code->name == nullptr) return nullptr;   // WAD16: WAD 16 and 17 bind
@@ -651,6 +643,9 @@ static AotFn aotBind(VMContext* ctx, int32_t codeIndex) {
 
 static void aotForget(VMContext* ctx) {
     if (aotBoundCtx != ctx) return;
+#ifdef CTRPORT_G95BURST
+    g95Forget(ctx);
+#endif
     if (aotStats && aotDeoptCounts != nullptr) {
         fprintf(stderr, "AOT: %u of %u generated functions bound\n", aotBindCount, (unsigned) aotT->entryCount);
         fprintf(stderr, "AOT: %u builtin calls direct\n", aotBuiltinCalls);
@@ -752,6 +747,10 @@ static void aotReport(VMContext* ctx) {
 // function, else executeLoop.
 static RValue aotDispatch(VMContext* ctx) {
     int32_t codeIndex = ctx->currentCodeIndex;
+#ifdef CTRPORT_FLIGHT_PLAY
+    if (CtrFlight_usesActorFloor(CtrPlay_flight(ctx->runner), codeIndex))
+        return executeLoop(ctx);
+#endif
     if (__builtin_expect(aotBoundCtx != ctx, 0)) {
         if (aotEnabled < 0) {
             // BS_AOT=0 runs everything in the interpreter (the forced-fallback test mode).
@@ -772,16 +771,19 @@ static RValue aotDispatch(VMContext* ctx) {
         aotScriptExecute = DataWin_isVersionAtLeast(ctx->dataWin, 2, 3, 0, 0) ? nullptr : VM_findBuiltin(ctx, "script_execute");
         aotBoundCtx = ctx;
         aotReport(ctx);
-#if defined(__3DS__) && defined(NDEBUG)
-        __asm__(".pushsection .text.aotDispatch.constprop.0, 1\n.space " LBIND_PAD "\n.popsection"); // lbind's retained tail
-#endif
-#line 724 // lbind: main's numbering (the __LINE__ trap)
     }
     if (0 > codeIndex || (uint32_t) codeIndex >= aotBoundCount) return executeLoop(ctx);
     AotFn fn = aotBound[codeIndex];
     if (__builtin_expect(fn == AOT_UNBOUND, 0)) {
-        fn = aotBind(ctx, codeIndex);
+#ifdef CTRPORT_G95BURST
+        if (codeIndex == G95_DRAW && g95DrawNull(ctx)) fn = nullptr;
+        else
+#endif
+            fn = aotBind(ctx, codeIndex);
         aotBound[codeIndex] = fn;
+#ifdef CTRPORT_G95BURST
+        if (codeIndex == G95_DRAW && fn == nullptr) g95AfterDrawBind(ctx);
+#endif
     }
     if (fn == nullptr || ctx->ip != ctx->dataWin->code.entries[codeIndex].offset) return executeLoop(ctx);
     return fn(ctx);

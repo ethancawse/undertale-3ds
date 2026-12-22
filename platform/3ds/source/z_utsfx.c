@@ -67,7 +67,7 @@ typedef enum {
 
 #ifndef UTSFX_HOST_TEST
 #include <3ds.h>
-
+#include "silentaudit.h"
 #include "ctr_benchromfs.h"
 #include "ctr_data_version.h"
 #include "ctr_renderer.h"
@@ -78,6 +78,9 @@ typedef enum {
 #include "runner.h"
 #include "stb_ds.h"
 #include "vm.h"
+#ifdef CTRPORT_FIGHTLOAD
+#include "ctr_fightload.h"
+#endif
 #define UTSFX_TEXT __attribute__((noinline, section(".text.late.utsfx")))
 #define UTSFX_CONST __attribute__((aligned(4), section(".rodata.utsfx_in_text")))
 #define UTSFX_BSS __attribute__((section(".bss.late.utsfx")))
@@ -185,8 +188,8 @@ void CtrAudioSystem_sfxPlanStats(uint32_t out[4], double* ms);
 
 static const char usPath[] UTSFX_CONST = "romfs:/roomplan/undertale-sfx.dtp";
 static const char usRomfs[] UTSFX_CONST = "romfs";
-// z_roomplan.c's copies of the same words (freebytes 2026-10-31). The reasons stay here: as extern addresses they
-// grew usReason by 8 B and re-phased the sound plan's code after it (freebytes r5b).
+// z_roomplan.c's copies of the same words. The reasons stay here: as extern addresses they
+// grew usReason by 8 B and re-phased the sound plan's code after it.
 #define usRead RoomPlan_strRead
 #define usBattleVar RoomPlan_strBattleVar
 extern const char usRead[], usBattleVar[];
@@ -228,6 +231,7 @@ UTSFX_TEXT static const char* usReason(UtSfxStatus status) {
     return usReason0;
 }
 
+UTSFX_TEXT static void usSongPlanLog(const uint8_t* data);
 UTSFX_TEXT static void usLoad(DataWin* dw) {
     us.tried = true;
     CtrRomfs_init(usRomfs);
@@ -257,6 +261,7 @@ UTSFX_TEXT static void usLoad(DataWin* dw) {
     UtSfxHeader h;
     memcpy(&h, data, sizeof(h));
     logInfo(usLoaded, (unsigned) h.sceneCount, (unsigned) size);
+    usSongPlanLog(data);
 }
 
 // global.battlegroup, or -1 (as z_roomplan.c's battleGroup).
@@ -293,6 +298,9 @@ UTSFX_TEXT static void usPreload(Runner* runner) {
     if (work[0] > 0 || work[2] > 0 || work[3] > 0) {
         logInfo(usWork, (unsigned) work[0], (unsigned) work[1], (unsigned) work[2], (unsigned) work[3], workMs);
     }
+#ifdef CTRPORT_FIGHTLOAD
+    CtrFightload_sfxScene(runner, room, sub, entries, count); // fightload (d): room in the cache for a fight's sounds, kept
+#endif
     if (entries == NULL || count == 0) return;
     // The sounds of the scene's first frames here, the rest by the worker while the room loads and starts.
     uint64_t start = svcGetSystemTick();
@@ -302,7 +310,7 @@ UTSFX_TEXT static void usPreload(Runner* runner) {
         uint16_t sound, size;
         memcpy(&sound, entries + (size_t) i * 4, 2);
         memcpy(&size, entries + (size_t) i * 4 + 2, 2);
-        int got = i >= first || svcGetSystemTick() - start >= limit ? -2 : CtrAudioSystem_preloadSfx(sound, (uint32_t) size * 1024u, UTSFX_FLOOR_BYTES);
+        int got = i >= first || svcGetSystemTick() - start >= limit ? -2 : SA_PICK(Sa_preloadSound, CtrAudioSystem_preloadSfx)(sound, (uint32_t) size * 1024u, UTSFX_FLOOR_BYTES);
         if (got == -2) {
             got = CtrAudioSystem_queuePlanned(sound, size, UTSFX_WORK_FLOOR_BYTES);
             if (got > 0) {
@@ -324,6 +332,17 @@ UTSFX_TEXT static void usPreload(Runner* runner) {
                 (unsigned) count, (double) (svcGetSystemTick() - start) / CPU_TICKS_PER_MSEC);
     }
 }
+
+#ifdef CTRPORT_FIGHTLOAD
+// fightload's encounter start (z_fightload.c): the plan's scene of the battle group, only when the plan has one.
+const uint8_t* UtSfx_groupScene(uint32_t room, int32_t group, uint32_t* count) {
+    if (us.plan == NULL || 0 > group) return NULL;
+    uint32_t first = 0;
+    int32_t sub = -1;
+    const uint8_t* entries = UtSfx_scene(us.plan, room, group, count, &sub, &first);
+    return sub == group ? entries : NULL;
+}
+#endif
 
 #if defined(CTRPORT_TARGET_O3DS)
 // omegaflowey L2 (UNDERTALE Old): the plan's stream scene for the room (sub UTSFX_STREAM_SUB, build_sfxplan.py's
@@ -369,15 +388,139 @@ const uint8_t* UtSfx_planNow(uint32_t* count) {
 #else
 #define UTSFX_PRELOAD usPreload
 #endif
-#line 328
-void __real_CtrRenderer_skipPresent(Renderer* renderer);
+// musintro: Omega Flowey's first song opens while its room loads. His room's load frame takes
+// about 4.5 s on the Old models (its whole tile set); its first song is asked for in the room's first frame after that,
+// and its open then took 195 ms (median; p90 279 ms), 1249 ms in one case,
+// the song starting that late against the PC game's. Only the transition from the introduction's room names the
+// song to flowend's first spare; a restart or a re-entry from elsewhere might play a different song. The opener
+// opens it during the load and the actual play takes it. The hint expires on leaving or reloading the room (every room
+// change ends the last room's songs, usSongAhead).
+bool CtrAudioSystem_aheadRoomHint(const char* path);
+void CtrAudioSystem_aheadRoomEnd(void);
+bool CtrAudioSystem_aheadRoomSongs(uint32_t room, const char* list, size_t bytes, bool now);
+static const char usIntroRoom[] = "room_floweyx";
+static const char usIntroFrom[] = "room_f_room";
+static const char usIntroSong[] = "mus_f_intro.ogg";
+static const char usIntroLog[] = "Song ahead: %s for %s asked for: %d\n";
+__attribute__((noinline)) static void usIntroAhead(Runner* runner) {
+    DataWin* dw = runner->dataWin;
+    int32_t room = runner->pendingRoom;
+    if (room == -1 || runner->currentRoom == NULL || runner->currentRoom->name == NULL) return;
+    const char* from = runner->currentRoom->name;
+    if (strcmp(from, usIntroFrom) != 0 || dw == NULL || 0 > room || (uint32_t) room >= dw->room.count ||
+        dw->room.rooms[room].name == NULL || strcmp(dw->room.rooms[room].name, usIntroRoom) != 0 ||
+        runner->fileSystem == NULL)
+        return;
+    char* path = runner->fileSystem->vtable->resolvePath(runner->fileSystem, usIntroSong);
+    if (path == NULL) return;
+    logInfo(usIntroLog, path, usIntroRoom, (int) CtrAudioSystem_aheadRoomHint(path));
+    free(path);
+}
+
+// songahead: the songs a room first plays well after its load, opened ahead of their plays.
+// Asriel's goodbye room plays its music box 13.8 s after its load and its last song 70 s later, each opened at its
+// play: 250 and 300-340 ms after the play on the Old 2DS (130-177 ms on the New models), the PC game's starting
+// within the frame. The plan's song scene for the room (sub UTSFX_SONG_SUB, build_sfxplan.py's SONG_SUB, from the
+// sound record's "songs" list) names them in first-play order. At each room change this sends
+// the opener the new room's list (ctr_bootahead.inc), leaving out a song still playing; the opener opens each into
+// flowend's spare at a quiet second and the play takes it. A room without a list sends an empty one, so the opener
+// logs a song that opens late there. The game's play calls are untouched: Original plays each song on PC's frame.
+// --ini songahead=0 (launch only, z_benchfid_window.c: for an A/B within one package) sends no lists.
+#define UTSFX_SONG_SUB 0xFFFCu
+#define UTSFX_SONG_BYTES 768u
+static const char usSongsLog[] UTSFX_CONST = "Song ahead: room %ld: %u of %u songs listed to open ahead\n";
+static const char usSongPlan[] UTSFX_CONST = "Song plan: %u rooms list %u songs to open ahead\n";
+static const char usSongNone[] UTSFX_CONST = "Song plan: UNEXPECTED no songs to open ahead\n";
+static const char usSongSkipped[] UTSFX_CONST = "Song ahead: UNEXPECTED room %ld: cannot list sound %u (missing file name or path too long)\n";
+static const char usSongRefused[] UTSFX_CONST = "Song ahead: UNEXPECTED room %ld: request not queued (no opener or allocation failed)\n";
+
+// Session storage lives until the next load. Joining here avoids the overlay resolver's fatal allocations for
+// speculative work. The plan names the game's own relative files; normalize separators as the overlay does.
+static const char* usSongFolder;
+void UtSfx_setSongFolder(const char* folder);
+void UtSfx_setSongFolder(const char* folder) {
+    usSongFolder = folder;
+}
+
+static bool usSongAppend(char* list, size_t capacity, size_t* bytes, const char* folder, const char* file) {
+    if (file == NULL || *file == '\0') return false;
+    size_t len = strlen(folder);
+    const char* slash = len != 0 && folder[len - 1] == '/' ? "" : "/";
+    char* next = list + *bytes;
+    size_t left = capacity - *bytes;
+    int n = snprintf(next, left, "%s%s%s%s", folder, slash, file, strchr(file, '.') == NULL ? ".ogg" : "");
+    if (n < 0 || (size_t) n >= left) return false;
+    for (char* p = next; *p; p++) if (*p == '\\') *p = '/';
+    *bytes += (size_t) n + 1;
+    return true;
+}
+
+#ifdef CTRPORT_SONGAHEAD_LAB
+UTSFX_BSS static bool usSongOff;
+
+// z_benchfid_window.c's launch setting songahead (1, the default, on).
+UTSFX_TEXT void UtSfx_setSongahead(bool on) {
+    usSongOff = !on;
+}
+#endif
+
+// At the plan's load: how many rooms list songs (none is a build without the record's list: logged as unexpected).
+UTSFX_TEXT static void usSongPlanLog(const uint8_t* data) {
+    UtSfxHeader h;
+    memcpy(&h, data, sizeof(h));
+    size_t at = sizeof(h);
+    unsigned rooms = 0, songs = 0;
+    for (uint32_t s = 0; h.sceneCount > s; s++) {
+        UtSfxScene scene;
+        memcpy(&scene, data + at, sizeof(scene));
+        if (scene.sub == UTSFX_SONG_SUB) rooms++, songs += scene.count;
+        at += sizeof(scene) + (size_t) scene.count * 4;
+    }
+    if (songs > 0) logInfo(usSongPlan, rooms, songs);
+    else logInfo(usSongNone);
+}
+
+UTSFX_TEXT static void usSongAhead(Runner* runner) {
+    DataWin* dw = runner->dataWin;
+    int32_t room = runner->pendingRoom;
+    if (room == -1) return;
+    CtrAudioSystem_aheadRoomEnd(); // the last room's songs
+#ifdef CTRPORT_SONGAHEAD_LAB
+    if (usSongOff) return;
+#endif
+    if (us.plan == NULL || dw == NULL || 0 > room || (uint32_t) room >= dw->room.count) return;
+    uint32_t count = 0, first = 0;
+    int32_t sub = -1;
+    const uint8_t* entries = UtSfx_scene(us.plan, (uint32_t) room, (int32_t) UTSFX_SONG_SUB, &count, &sub, &first);
+    bool planned = sub == (int32_t) UTSFX_SONG_SUB;
+    if (planned && count == 0) return; // deliberately silent: the previous room's request is already cancelled
+    if (!planned) count = 0;
+    char list[UTSFX_SONG_BYTES];
+    size_t bytes = 0;
+    unsigned listed = 0;
+    AudioSystem* audio = runner->audioSystem;
+    for (uint32_t i = 0; count > i; i++) {
+        uint16_t sound;
+        memcpy(&sound, entries + (size_t) i * 4, 2);
+        if (audio != NULL && audio->vtable->isPlaying(audio, sound)) continue;
+        if (usSongAppend(list, sizeof(list), &bytes, usSongFolder, dw->sond.sounds[sound].file)) listed++;
+        else logInfo(usSongSkipped, (long) room, (unsigned) sound);
+    }
+    if (!CtrAudioSystem_aheadRoomSongs((uint32_t) room, list, bytes, false)) logInfo(usSongRefused, (long) room);
+    else if (count > 0) logInfo(usSongsLog, (long) room, listed, (unsigned) count);
+}
+void CtrGameover_markSkippedRoom(Renderer* renderer);
 void __wrap_CtrRenderer_skipPresent(Renderer* renderer);
 
 // main.c calls it in the frame that changes rooms, after the audio update and before the room change runs the new
 // room's events (CtrBench_handleRoomChange).
 UTSFX_TEXT void __wrap_CtrRenderer_skipPresent(Renderer* renderer) {
-    __real_CtrRenderer_skipPresent(renderer);
-    if (renderer->runner != NULL) UTSFX_PRELOAD(renderer->runner);
+    CtrGameover_markSkippedRoom(renderer);
+    if (renderer->runner != NULL) {
+        UTSFX_PRELOAD(renderer->runner);
+        usSongAhead(renderer->runner);
+        usIntroAhead(renderer->runner);
+    }
 }
 
 // papvoice (UNDERTALE): the dialogue writer stops and plays its voice at every letter, so a voice still on its way from

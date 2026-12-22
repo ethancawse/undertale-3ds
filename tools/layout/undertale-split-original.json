@@ -1,0 +1,60 @@
+{
+ "format": 1,
+ "game": "undertale",
+ "by_design_original": [
+  {
+   "room": "room_fastbattle",
+   "why": "Declared Original disposition"
+  }
+ ],
+ "legacy_original_until_new_renderer": [
+  {
+   "group": 87,
+   "why": "Declared Original disposition"
+  },
+  {
+   "group": 88,
+   "why": "Declared Original disposition"
+  },
+  {
+   "group": 89,
+   "why": "Declared Original disposition"
+  },
+  {
+   "group": 90,
+   "why": "Declared Original disposition"
+  },
+  {
+   "group": 95,
+   "why": "Declared Original disposition"
+  },
+  {
+   "group": 255,
+   "why": "Declared Original disposition"
+  },
+  {
+   "group": 256,
+   "why": "Declared Original disposition"
+  },
+  {
+   "room": "room_friendtest",
+   "why": "Declared Original disposition"
+  },
+  {
+   "room": "room_asrielappears",
+   "why": "Declared Original disposition"
+  },
+  {
+   "room": "room_goodbyeasriel",
+   "why": "Declared Original disposition"
+  },
+  {
+   "room": "room_asrielmemory",
+   "why": "Declared Original disposition"
+  },
+  {
+   "room": "room_floweyx",
+   "why": "Declared Original disposition"
+  }
+ ]
+}

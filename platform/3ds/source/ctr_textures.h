@@ -189,6 +189,10 @@ typedef struct {
     uint32_t hotCount;
 } CtrTextureCache;
 
+#ifdef ENABLE_WAD16
+void CtrPerf_beginTextureFrame(CtrTextureCache* cache, uint32_t frame);
+#endif
+
 void CtrTextures_init(CtrTextureCache* cache, DataWin* dataWin, FileSystem* fileSystem, uint32_t budgetBytes);
 // Deletes the record of each room's first tiles (room_memory_reset); call before CtrTextures_init.
 void CtrTextures_forgetRoomMemory(void);
@@ -288,7 +292,7 @@ uint32_t CtrTextures_hashTexels(const C3D_Tex* tex);
 // CtrTextures_lendBudget counting tiles no one has wanted since the room began as idle (kawkaw).
 bool CtrTextures_lendBudgetInRoom(CtrTextureCache* cache, uint32_t bytes, uint32_t idleFrames);
 
-// Packed copies in spare linear memory (change utflowey2; UNDERTALE Old only, see ctr_texture_pack.h): the low-heap
+// Packed copies in spare linear memory (UNDERTALE Old only, see ctr_texture_pack.h): the low-heap
 // relief that drops only copies in the heap, and the tile allocation's out-of-memory step that drops an idle copy in
 // linear memory before any tile (z_utstall.c). beginFrame's relieveHeap stays; z_utstall.c's check each frame keeps
 // the heap over its threshold first, by dropping copies in the heap only.
@@ -303,6 +307,31 @@ void CtrPkLin_keepPlanned(CtrTextureCache* cache, uint32_t room);
 #define CTR_PKLIN_EVICT_OLDEST_IDLE CtrTextures_evictOldestIdle
 #define CTR_PKLIN_KEEP_PLANNED usKeepPlanned
 #define CTR_PKLIN_US_HEAP_FREE usHeapFree
+#endif
+
+// quick ahead (z_btlentry.c's end; UNDERTALE Old): a quick battle's destination read during its descent, through
+// utfade A. These are utfade A's, btlentry's, storyentry's and the tile reader's calls of it.
+int32_t CtrQuickAhead_dest(Runner* runner);
+const uint8_t* CtrQuickAhead_scene(const uint8_t* plan, int32_t dest);
+void CtrQuickAhead_collect(CtrTextureCache* cache, bool first);
+void CtrQuickAhead_cancel(CtrTextureCache* cache, const char* why);
+void CtrQuickAhead_roomLoad(CtrTextureCache* cache, Runner* runner);
+void CtrQuickAhead_after(void);
+uint8_t* CtrQuickAhead_block(uint32_t bytes);
+void CtrQuickAhead_list(const void* list, uint32_t bytes);
+bool CtrQuickAhead_place(const uint8_t* at, uint32_t size, uint32_t take);
+bool CtrQuickAhead_tabled(const CtrPage* page);
+CtrTileRead* CtrQuickAhead_tileRead(const CtrPage* page, const uint8_t* want, uint32_t tiles, uint32_t size);
+CtrTileRead* CtrQuickAhead_codeRead(void);
+void CtrQuickAhead_codeQueued(CtrTileRead* read, uint32_t total);
+bool CtrQuickAhead_owns(const CtrTileRead* read);
+uint8_t* CtrQuickAhead_payload(const CtrTileRead* read, uint32_t total);
+bool CtrQuickAhead_loading(void);
+void CtrQuickAhead_stop(CtrTileReader* reader);
+#ifdef CTRPORT_STORYFILL
+// Quick ahead's table read put in by the regular table-to-page path, for a page with no grid or table yet; false
+// (the page left as it was) otherwise. Quick ahead's admission charged the tile array it allocates.
+bool CtrTextures_quickTable(CtrTextureCache* cache, uint32_t pageId, const CtrPackView* view); bool CtrTextures_quickSlot(CtrTextureCache* cache, int32_t dest); // quickslot: ctr_textures.c's end
 #endif
 
 #endif

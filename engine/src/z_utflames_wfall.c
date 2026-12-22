@@ -30,8 +30,8 @@
 #endif
 
 // 1: rows wholly outside the view are not handed to the renderer (which would cull them itself): the same pixels, a
-// shorter draw list (another draw hash). 0: every row is drawn, as the game does. On (lead 10-24): state and every
-// capture are byte-identical with it off.
+// shorter draw list (another draw hash). 0: every row is drawn, as the game does. On by default: the state and the
+// picture are byte-identical with it off.
 #ifndef UTF_WFALL_CULL
 #define UTF_WFALL_CULL 1
 #endif
@@ -44,7 +44,6 @@ RValue UtFlames_wfallDraw(VMContext* ctx, uint32_t k, AotFn generated, const int
 #else
 #define utfFindF UtFlames_slot // z_utflames.c's IntRValueHashMap_findSlot copy: one for every UNDERTALE late file
 RValue* utfFindF(Instance* inst, int32_t varID); // (freebytes: each file had its own byte-identical 108 B copy)
-#line 49
 
 // The variable a Push.v or Pop.v.v operand names (its index in the low 27 bits, as vm.c reads it).
 // gmlaot only emits operands whose index is below the VARI count.

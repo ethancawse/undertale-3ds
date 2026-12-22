@@ -1,7 +1,6 @@
 """Route qualified UT box readers without changing GCC's original graph.
 
-The existing colexact/RNG adapters may request -S instead of -c. Compose before
-their canonical pool/retained-slot passes. Unexpected callers, counts, or
+The RNG adapter may request -S instead of -c. Unexpected callers, counts, or
 IPA-SRA parameter types fail closed; the internal legacy fallback stays raw.
 """
 import hashlib
@@ -12,21 +11,6 @@ import subprocess
 import sys
 
 MARKER = '--hitcheck-compiler'
-# These two late bodies shrink when their inlined bbox becomes a corrected
-# call. Keep their original slots on both UT models; later code/data must stay.
-GM14_SLOTS = {'Colflip14_pointHits': (2968, 'Hitcheck_pointBodyEnd'),
-              'Colflip14_rectHitsInstance': (4220, 'Hitcheck_rectBodyEnd')}
-READER_SLOTS = {
-    'z_utflames.c': {'utfRect': (2080, 'Hitcheck_utfRectBodyEnd'),
-                     'utfBox': (1612, 'Hitcheck_utfBoxBodyEnd'),
-                     # These callers also shrink after GCC sees the routed
-                     # callee's register clobbers. Preserve their pools too.
-                     'utfCircle': (1408, 'Hitcheck_utfCircleBodyEnd'),
-                     'utfRectFast.constprop.0': (2244, 'Hitcheck_utfRectFastBodyEnd')},
-    'colline_gm14.c': {'colline14FirstHit': (472, 'Hitcheck_lineFirstBodyEnd'),
-                       'builtin_collision_circle_gm14': (244, 'Hitcheck_circleBodyEnd'),
-                       'Colline14_distanceToPoint': (168, 'Hitcheck_distancePointBodyEnd')},
-}
 RUNNER_BBOX = {'dispatchCollisionEvents': 4, 'stepFrame': 1}
 VM_BBOX = {
     'Collision_circleOverlapsInstance': 1, 'Collision_ellipseOverlapsInstance': 2,
@@ -80,16 +64,6 @@ def route_runner_free(text):
 
 def rewrite(text, source):
     before = text
-    if source == 'collision_gm14.c' or source in READER_SLOTS:
-        slots = GM14_SLOTS if source == 'collision_gm14.c' else READER_SLOTS[source]
-        for name, (capacity, end) in slots.items():
-            pattern = r'(?m)^(\s*\.size\s+' + re.escape(name) + r',\s*\.-' + re.escape(name) + r'\s*)$'
-            assert len(re.findall(pattern, text)) == 1, ('missing/duplicate late body', name)
-            assert end not in text, ('duplicate body marker', end)
-            text = re.sub(pattern, lambda m: '\n.global '+end+'\n'+end+':\n'
-                          ' .space '+str(capacity)+'-(.-'+name+'), 0\n'+m[1], text)
-        return text, dict(slots=slots, before_sha256=hashlib.sha256(before.encode()).hexdigest(),
-                          after_sha256=hashlib.sha256(text.encode()).hexdigest())
     if source == 'runner.c':
         wanted = {'Collision_computeBBox': RUNNER_BBOX,
                   'Collision_instancesOverlapPrecise.isra.0': {'dispatchCollisionEvents': 2}}
@@ -129,40 +103,27 @@ def rewrite(text, source):
         text = route_runner_free(text)
     # Prove that every change is exactly one qualified call operand.
     assert len(patches) == sum(sum(v.values()) for v in wanted.values())
-    retention = None
-    if source != 'spatial_grid.c':
-        original_pair = 'Collision_instancesOverlapPrecise.isra.0'
-        assert original_pair in types, 'missing original pair section to retain'
-        retention = 'Hitcheck_retain' + ('Runner' if source == 'runner.c' else 'VM') + 'Pair'
-        assert retention not in text, 'duplicate warm retention entry'
-        # Redirecting every call must not let --gc-sections drop the old warm
-        # body or its transitive helpers. KEEP only this unreachable late branch.
-        text += ('\n.pushsection .text.late.hitcheck,"ax",%progbits\n'
-                 '.balign 4\n.global '+retention+'\n.type '+retention+', %function\n'
-                 +retention+':\n b '+original_pair+'\n'
-                 +'.size '+retention+', .-'+retention+'\n.popsection\n')
-    return text, dict(calls=counts, unchanged_calls=kept, retention=retention,
+    return text, dict(calls=counts, unchanged_calls=kept,
         before_sha256=hashlib.sha256(before.encode()).hexdigest(),
         after_sha256=hashlib.sha256(text.encode()).hexdigest())
 
 
 def run(command):
-    return subprocess.run(command, stdin=subprocess.DEVNULL, timeout=1800).returncode
+    return subprocess.run(command, stdin=subprocess.DEVNULL, timeout=14400).returncode
 
 
 def main(args):
     split = args.index(MARKER)
     delegate, command = [a for a in args[:split] if a], args[split+1:]
     sources = [a for a in command if Path(a.replace('\\', '/')).name in
-               ('runner.c', 'vm_builtins.c', 'spatial_grid.c', 'collision_gm14.c', *READER_SLOTS)]
+               ('runner.c', 'vm_builtins.c', 'spatial_grid.c')]
     if len(sources) != 1 or '-DENABLE_WAD16' not in command or '-DUSE_FLOAT_REALS' in command:
         return run(delegate+command)
     assert command.count('-o') == 1 and (('-c' in command) != ('-S' in command))
     source = sources[0]
     name = Path(source.replace('\\', '/')).name
     output = Path(command[command.index('-o')+1])
-    tag = {'runner.c':'hcr', 'vm_builtins.c':'hcv', 'spatial_grid.c':'hcg', 'collision_gm14.c':'hcm',
-           'z_utflames.c':'hcf', 'colline_gm14.c':'hcl'}[name]
+    tag = {'runner.c':'hcr', 'vm_builtins.c':'hcv', 'spatial_grid.c':'hcg'}[name]
     original, patched, dump = [output.with_name(tag+x) for x in ('0.s', '1.s', '-opt.txt')]
     emit = list(command)
     if '-c' in emit:

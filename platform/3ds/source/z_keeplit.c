@@ -1,4 +1,4 @@
-// Other screen Off with dialogue on the bottom keeps that screen lit (change dlglight, maintainer 11-07; UNDERTALE only).
+// Other screen Off with dialogue on the bottom keeps that screen lit (UNDERTALE only).
 //
 // A backlight power-on shows about 3 refreshes after the call, with a one-refresh sweep across the panel
 // (docs/3ds-hardware.md, "A backlight power-on lights late and sweeps across the panel"), and no order of light and box

@@ -1,11 +1,11 @@
-// logfix (change scanout, logaudit G8, 11-08; both games): audio log records arrive whole, each on its own line.
+// logfix (both games): audio log records arrive whole, each on its own line.
 //
 // The audio system's decode and loader threads queue their log lines for the game thread (ctr_audio_system.c's
 // postMessage), each formatted into a 192-byte slot. A longer record was cut at 191 characters and lost its newline,
 // and the log's stamp then went on with no line end, so the next record was glued after it. UNDERTALE's sound-effect
-// summary ("[adpcm-mono] installed ...", every 5 s with the [perf] line) is about 195-215 characters: every one in
-// maintainer's logs of 11-08 was cut (1670 in one, 1155 in the other), ending in the middle of its "cores" or "ms max"
-// fields, and an audit read the HOME presses glued after two of them as missing.
+// summary ("[adpcm-mono] installed ...", every 5 s with the [perf] line) is about 195-215 characters: every one was
+// cut, ending in the middle of its "cores" or "ms max" fields, and a HOME press record glued after one was easily
+// missed.
 //
 // Two parts:
 //   - CtrLogfix_vsnprintf: ctr_audio_system.c's own formatting calls come here by name (CMake's compile definitions):

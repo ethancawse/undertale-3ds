@@ -1,5 +1,5 @@
-// Setup notices (polish audit, 11-06): the path on a line of its own and no word cut,
-// and advice for the case: players use the builder, and missing music has nothing to do with DSP firmware.
+// Setup notices: the path on a line of its own and no word cut,
+// and advice for the case: game files and the console's DSP firmware have different sources.
 //
 // main.c's loop prints what CtrNotice_first returns with a line break every 38 characters, and main.c's text is frozen,
 // so its calls and the callers of CtrNotice_missing are wrapped (CMakeLists.txt): the text is laid out here in rows of
@@ -35,7 +35,7 @@ static const char noticeSeparator[] NOTICE_RO = ": ";
 static const char noticeBreaks[] NOTICE_RO = " /";
 static const char noticeDsp[] NOTICE_RO = "DSP";
 static const char noticeRunDsp1[] NOTICE_RO = "Run DSP1 once on this console.";
-static const char noticeRunBuilder[] NOTICE_RO = "Run the builder again.";
+static const char noticeCopyGameFile[23] __asm__("noticeRunBuilder") NOTICE_RO = "Copy the PC game file.";
 
 // The text's pieces, each up to and including its next space or slash, in rows of NOTICE_COLS: a piece that fits on a row
 // is never cut, one longer than a whole row (no break in it) has to be. Returns the bytes written, 0 if they don't fit.
@@ -82,5 +82,5 @@ NOTICE_LATE const char* __wrap_CtrNotice_first(void) {
 }
 
 NOTICE_LATE void __wrap_CtrNotice_missing(const char* kind, const char* path) {
-    CtrNotice_report(kind, path, strstr(kind, noticeDsp) != NULL ? noticeRunDsp1 : noticeRunBuilder);
+    CtrNotice_report(kind, path, strstr(kind, noticeDsp) != NULL ? noticeRunDsp1 : noticeCopyGameFile);
 }

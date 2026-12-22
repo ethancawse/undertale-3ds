@@ -57,6 +57,9 @@
 #include "ctr_lab.h"
 #define CTRPORT_CTR_MEMORY_IMPLEMENTATION
 #include "ctr_memory.h"
+#ifdef CTRPORT_FALLSCAN
+#include "ctr_fallback.h"
+#endif
 #include "ctr_memory_lock.h"
 #ifdef CTR_GPU_KICK
 #include "ctr_gpu_kick.h"
@@ -64,7 +67,6 @@
 #define CtrGpu_completionDue CtrKick_retirementDue
 #define svcSleepThread CtrKick_pressureWait
 #endif
-#line 61
 #define noRelief ctrMemoryNoRelief
 
 // newlib's malloc hands the top of the heap back to sbrk once 128 KB of it is
@@ -81,8 +83,8 @@ __attribute__((constructor)) static void keepHeapTop(void) {
 // 64 MB for an Old 3DS .3dsx, 78 MB in the .cia's 80 MB mode) minus what the program already committed (its ELF load
 // image: code, constants, data and bss, each rounded up to a page) and minus the AOT module region where there is one.
 // 96 MB sits between the layouts: an Old 3DS never has more than 78 MB, and a New 3DS with a 13 MB image still has
-// 111 MB, so the program can grow by about 15 MB before New comes near it. It was 112 MB until integrate16
-// (2026-10-25), when UNDERTALE New's image passed 12 MB (0xC08000), left 112 MB minus 32 KB, and fell back to
+// 111 MB, so the program can grow by about 15 MB before New comes near it. It was 112 MB until
+// UNDERTALE New's image passed 12 MB (0xC08000), left 112 MB minus 32 KB, and fell back to
 // libctru's split: heap 80 / linear 32 MB instead of 56 / 56, and half the tile budget. check_memory_split.cmake
 // fails the build if a target's split changes by more than the image would within 4 MB of where it is.
 #define LARGE_MEMORY (96u * MB)
@@ -97,20 +99,23 @@ __attribute__((constructor)) static void keepHeapTop(void) {
 #define TARGET_HEAP_SIZE (O3DS_HEAP_TARGET_MB * MB)
 #endif
 // libctru's default split below the LARGE_MEMORY threshold: the normal heap gets at least DEFAULT_HEAP_MIN_MB and
-// linear memory at most DEFAULT_LINEAR_MAX_MB. UNDERTALE on an Old 3DS (change utflowey, rulings 2026-10-25 "1a"
-// and 2026-10-26 "option 1") moves 6 MB from the heap to linear memory: heap 20.1 / linear 38.0 MB of the .3dsx's
+// linear memory at most DEFAULT_LINEAR_MAX_MB. UNDERTALE on an Old 3DS
+// moves 6 MB from the heap to linear memory: heap 20.1 / linear 38.0 MB of the .3dsx's
 // 64 MB mode instead of 26.1 / 32.0, so the Omega Flowey fight's whole set (132 tiles, 24.5 MB) stays resident beside
 // the sound effects and the 3 MB linear floor (at 36 the floor evicted set tiles and 7 came back from the SD card in
-// play). The game's own heap need in play is at most 17.8 MB (results/utflowey.md, census and the boss suite at 20.1).
-// check_memory_split.cmake reads both numbers. The constants keep __system_allocateHeaps's code size (#line below).
+// play). The game's own heap need in play is at most 17.8 MB (census and the boss suite at 20.1).
+// memreclaim gives the heap back about 2.3 MB that held nothing in play (z_memreclaim.c:
+// textdata's bytecode after its run, the code locals and the data file's stdio buffer; z_memreclaim.h: smaller worker
+// stacks), and moves 2 MB more to linear memory: heap 18 / linear 48 MB at most, so on the .3dsx (64 MB, the image
+// takes the rest) linear gets the 2 MB, and on a CIA (more memory) up to 10 MB more.
+// check_memory_split.cmake reads both numbers. The constants keep __system_allocateHeaps's code size.
 #if !defined(ENABLE_WAD17) && defined(CTRPORT_TARGET_O3DS)
-#define DEFAULT_HEAP_MIN_MB 20u
-#define DEFAULT_LINEAR_MAX_MB 38u
+#define DEFAULT_HEAP_MIN_MB 18u
+#define DEFAULT_LINEAR_MAX_MB 48u
 #else
 #define DEFAULT_HEAP_MIN_MB 24u
 #define DEFAULT_LINEAR_MAX_MB 32u
 #endif
-#line 92
 
 extern char* fake_heap_start;
 extern char* fake_heap_end;
@@ -203,10 +208,18 @@ static void releaseHeldFrees(void) {
     heldCount = kept;
 }
 
+#ifdef ENABLE_WAD16
+#include "ctr_perfsignals.h"
+#define WAIT_HELD_FENCE() do { while (CtrPerf_busyHeldFence()) CtrPerf_sleepHeldFence(100 * 1000); } while (0)
+#define WAIT_RETRY_FENCE() do { while (CtrPerf_busyRetryFence()) CtrPerf_sleepRetryFence(100 * 1000); } while (0)
+#else
 // Waits for the GPU from any thread (libctru's own wait only suits one).
 static void waitForGpu(void) {
     while (CtrGpu_busy()) svcSleepThread(100 * 1000);
 }
+#define WAIT_HELD_FENCE() waitForGpu()
+#define WAIT_RETRY_FENCE() waitForGpu()
+#endif
 
 static void freeWhenGpuDone(void* mem, bool vram) {
     if (mem == nullptr) return;
@@ -214,7 +227,7 @@ static void freeWhenGpuDone(void* mem, bool vram) {
     releaseHeldFrees();
     if (CtrGpu_busy() && heldCount == HELD_FREE_CAPACITY) {
         CtrMemory_linearLockRelease(&linearLock);
-        waitForGpu();
+        WAIT_HELD_FENCE();
         lockLinear();
         releaseHeldFrees();
     }
@@ -236,7 +249,7 @@ static void freeWhenGpuDone(void* mem, bool vram) {
 static bool retryAfterGpu(void) {
     if (heldCount == 0) return false;
     CtrMemory_linearLockRelease(&linearLock);
-    waitForGpu();
+    WAIT_RETRY_FENCE();
     lockLinear();
     releaseHeldFrees();
     return true;
@@ -254,12 +267,38 @@ void* __wrap_linearRealloc(void* mem, size_t size);
 size_t __wrap_linearGetSize(void* mem);
 void __wrap_linearFree(void* mem);
 u32 __wrap_linearSpaceFree(void);
+// With the whole-heap flush disabled, a cache line some
+// earlier owner of the block left dirty could be written back over what the GPU (a transfer, a fill, a render target)
+// or a decoder later writes there. Each new linear block is flushed once, here (diag/ctr_flushcut.c); without the word
+// this is nothing and the file compiles as before.
+#if defined(CTRPORT_FLUSHCUT)
+void CtrFlushcut_newLinear(const void* p, size_t size);
+#define FLUSHCUT_NEW_LINEAR(p, size) CtrFlushcut_newLinear(p, size)
+#define FLUSHCUT_LINEAR_ALLOC __real_linearAlloc
+#define FLUSHCUT_LINEAR_MEM_ALIGN __real_linearMemAlign
+#elif defined(CTRPORT_LISTFLUSH)
+// listflush (the product form): the same flush with no timing, through the allocators' call targets
+// (ctr_listflush.c: CtrListflush_linearAlloc and CtrListflush_linearMemAlign take the block, then flush it once).
+// Under the linear lock as before. Only the callee changes, so both allocators keep the default's code size: an
+// in-place call grew ctr_memory.o's .text by 12 B, which pushed DELTARUNE Old's hot pins (CtrLz_decompress,
+// CtrMemory_calloc: the link stopped) and moved UNDERTALE Old's hot AOT code.
+void* CtrListflush_linearAlloc(size_t size);
+void* CtrListflush_linearMemAlign(size_t size, size_t alignment);
+#define FLUSHCUT_NEW_LINEAR(p, size) ((void) 0)
+#define FLUSHCUT_LINEAR_ALLOC CtrListflush_linearAlloc
+#define FLUSHCUT_LINEAR_MEM_ALIGN CtrListflush_linearMemAlign
+#else
+#define FLUSHCUT_NEW_LINEAR(p, size) ((void) 0)
+#define FLUSHCUT_LINEAR_ALLOC __real_linearAlloc
+#define FLUSHCUT_LINEAR_MEM_ALIGN __real_linearMemAlign
+#endif
 
 void* CtrMemory_linearAllocOnce(size_t size) {
     lockLinear();
     releaseHeldFrees();
-    void* p = __real_linearAlloc(size);
-    if (p == nullptr && retryAfterGpu()) p = __real_linearAlloc(size);
+    void* p = FLUSHCUT_LINEAR_ALLOC(size);
+    if (p == nullptr && retryAfterGpu()) p = FLUSHCUT_LINEAR_ALLOC(size);
+    FLUSHCUT_NEW_LINEAR(p, size);
     CtrMemory_linearLockRelease(&linearLock);
     return p;
 }
@@ -267,8 +306,9 @@ void* CtrMemory_linearAllocOnce(size_t size) {
 void* CtrMemory_linearMemAlignOnce(size_t size, size_t alignment) {
     lockLinear();
     releaseHeldFrees();
-    void* p = __real_linearMemAlign(size, alignment);
-    if (p == nullptr && retryAfterGpu()) p = __real_linearMemAlign(size, alignment);
+    void* p = FLUSHCUT_LINEAR_MEM_ALIGN(size, alignment);
+    if (p == nullptr && retryAfterGpu()) p = FLUSHCUT_LINEAR_MEM_ALIGN(size, alignment);
+    FLUSHCUT_NEW_LINEAR(p, size);
     CtrMemory_linearLockRelease(&linearLock);
     return p;
 }
@@ -441,7 +481,6 @@ static u32 aotRegionSize;   // reserved at CTR_AOT_MODULE_BASE
 void __system_allocateHeaps(void) {
 #include "ctr_allocate_heaps.inc"
 }
-#line 491
 
 #ifdef CTRPORT_AOT_MODULES
 bool CtrAotModule_regionReserved(void) {
@@ -622,7 +661,7 @@ static __thread size_t failedSize;
 
 #if defined(CTRPORT_PKLIN)
 // freewins L1 (UNDERTALE Old): linearAlloc, and on the game thread, idle tiles evicted until the piece fits
-// (z_utstall_l2.c, late code). Only the call's target changes here; the #line below puts every later __LINE__ back.
+// (z_utstall_l2.c, late code). Only the call's target changes here.
 void* CtrMemory_overflowLinear(size_t size);
 #define overflowLinearAlloc CtrMemory_overflowLinear
 #else
@@ -631,11 +670,10 @@ void* CtrMemory_overflowLinear(size_t size);
 #ifdef CTRPORT_PACER_ARENA
 // pacer A (UNDERTALE Old): an audio-arena block's usable size comes from the arena's own header (ctr_audio_system.c's
 // end), the rest from newlib's. Not a link wrap: wrapping newlib's would link its member earlier and move every
-// newlib function after it. Only the call's target changes; the #line below puts every later __LINE__ back.
+// newlib function after it. Only the call's target changes.
 size_t CtrArena_usableSize(void* ptr);
 #define malloc_usable_size CtrArena_usableSize
 #endif
-#line 616
 static void* overflowAlloc(size_t size) {
     if (noRelief) return nullptr;
     void* p = overflowLinearAlloc(size);
@@ -713,10 +751,9 @@ void CtrMemory_free(void* ptr) {
 // heap's free lists. free() reaches here too, through newlib's own free().
 #ifdef CTRPORT_PACER_ARENA
 // pacer A (UNDERTALE Old): every free ends in the audio arena's (ctr_audio_system.c's end), which frees its own
-// blocks and hands the rest to newlib. Only the call's target changes; the #line below keeps every later __LINE__.
+// blocks and hands the rest to newlib. Only the call's target changes.
 #define __real__free_r CtrArena_freeR
 #endif
-#line 691
 void __real__free_r(struct _reent* reent, void* ptr);
 
 #ifdef CTRPORT_AUDIO_METRICS
@@ -725,7 +762,6 @@ void __real__free_r(struct _reent* reent, void* ptr);
 // late rather than introducing it ahead of every later warm function.
 __attribute__((noinline, noipa, section(".text.late.adpcm")))
 #endif
-#line 745
 void CtrMemory_freeR(struct _reent* reent, void* ptr) {
     if (CtrMemory_freeNode(ptr)) return;
     if (ptr != nullptr && isLinear(ptr)) {
@@ -775,29 +811,16 @@ void* CtrMemory_checkedRealloc(void* ptr, size_t size) {
 #define CtrMemory_checkedRealloc amRealloc
 #define CtrMemory_free amFree
 #define CtrMemory_freeR amFreeR
-#define AM_MALLOC_BRANCH "b amMalloc\n"
-#else
-#define AM_MALLOC_BRANCH "b CtrMemory_checkedMalloc\n"
 #endif
-#line 788
 #ifndef CTRPORT_HEAP_PROFILE
 void* __wrap_malloc(size_t size);
 void* __wrap_calloc(size_t count, size_t size);
 void* __wrap_realloc(void* ptr, size_t size);
 void __wrap_free(void* ptr);
 
-#if defined(ENABLE_WAD17) && defined(__3DS__) && defined(NDEBUG)
-// Retain the old duplicate malloc entry's 220 B slot, without executing its
-// unused bytes or adding a prologue merely to forward the caller's address.
-__attribute__((naked))
-void* __wrap_malloc(size_t size __attribute__((unused))) {
-    __asm__ volatile("mov r1, lr\n" AM_MALLOC_BRANCH ".space 212");
-}
-#else
 void* __wrap_malloc(size_t size) {
     return CtrMemory_checkedMalloc(size, __builtin_return_address(0));
 }
-#endif
 
 void* __wrap_calloc(size_t count, size_t size) {
     return CtrMemory_checkedCalloc(count, size);
@@ -807,32 +830,14 @@ void* __wrap_realloc(void* ptr, size_t size) {
     return CtrMemory_checkedRealloc(ptr, size);
 }
 
-#ifdef CTRPORT_AUDIO_METRICS
-// The diagnostic forwards through late accounting, retaining the ARM Release
-// allocator wrappers' original extents (including their inlined free bodies).
-__attribute__((naked))
-void __wrap_free(void* ptr __attribute__((unused))) {
-    __asm__ volatile("b amFree\n.space 148");
-}
-#else
 void __wrap_free(void* ptr) {
     CtrMemory_free(ptr);
 }
-#endif
-#line 818
 
 void __wrap__free_r(struct _reent* reent, void* ptr);
-#ifdef CTRPORT_AUDIO_METRICS
-__attribute__((naked))
-void __wrap__free_r(struct _reent* reent __attribute__((unused)), void* ptr __attribute__((unused))) {
-    __asm__ volatile("b amFreeR\n.space 152");
-}
-#else
 void __wrap__free_r(struct _reent* reent, void* ptr) {
     CtrMemory_freeR(reent, ptr);
 }
-#endif
-#line 823
 #endif
 
 // ===[ Blocks newlib keeps ]===
@@ -843,7 +848,6 @@ void __wrap__free_r(struct _reent* reent, void* ptr) {
 #undef CtrMemory_free
 #undef CtrMemory_freeR
 #endif
-#line 826
 size_t CtrMemory_numberListBytes(void* freelist); // numcache (z_numcache.c): the lists' real size
 // Each thread's struct _reent caches number conversion buffers (printf's %f,
 // strtod) on the heap, and libctru frees a thread without them. Threads
@@ -890,21 +894,66 @@ Thread __wrap_threadCreate(ThreadFunc entry, void* arg, size_t stackSize, int pr
 typedef struct {
     ThreadFunc entry;
     void* arg;
+#ifdef CTRPORT_FALLSCAN
+    uint32_t attempt;
+#endif
 } ThreadStart;
+
+#ifdef CTRPORT_THREAD_PROBE
+#define THREAD_PROBE_CODE __attribute__((noinline, noipa, section(".text_rosawatch")))
+#define THREAD_PROBE_TEXT __attribute__((section(".rodata_rosawatch")))
+static const char threadCreateText[] THREAD_PROBE_TEXT = "[thread] entry=%08lx ask=%d created=%d\n";
+static const char threadStartText[] THREAD_PROBE_TEXT = "[thread] entry=%08lx running=%d\n";
+
+THREAD_PROBE_CODE void CtrThreadProbe_created(ThreadFunc entry, int core, bool created) {
+    logInfo(threadCreateText, (unsigned long) (uintptr_t) entry, core, (int) created);
+}
+
+static THREAD_PROBE_CODE void threadProbeStarted(ThreadFunc entry) {
+    logInfo(threadStartText, (unsigned long) (uintptr_t) entry, (int) svcGetProcessorID());
+}
+#endif
 
 static void threadTrampoline(void* p) {
     ThreadStart start = *(ThreadStart*) p;
     free(p);
+#ifdef CTRPORT_THREAD_PROBE
+    threadProbeStarted(start.entry);
+#endif
+#ifdef CTRPORT_FALLSCAN
+    CtrFallback_threadRunning(start.attempt, (uintptr_t) start.entry, CtrFallback_currentCore());
+#endif
     CtrLab_runThread(start.entry, start.arg);
     CtrMemory_releaseNumberCaches();
 }
 
 Thread __wrap_threadCreate(ThreadFunc entry, void* arg, size_t stackSize, int prio, int core, bool detached) {
+#ifdef CTRPORT_FALLSCAN
+    uint32_t attempt = CtrFallback_threadAttempt();
+#endif
     ThreadStart* start = malloc(sizeof(ThreadStart));
-    if (start == nullptr) return nullptr;
+    if (start == nullptr) {
+#ifdef CTRPORT_THREAD_PROBE
+        CtrThreadProbe_created(entry, core, false);
+#endif
+#ifdef CTRPORT_FALLSCAN
+        CtrFallback_threadCreated(attempt, (uintptr_t) entry, core, false);
+#endif
+        return nullptr;
+    }
+#ifdef CTRPORT_FALLSCAN
+    *start = (ThreadStart) { entry, arg, attempt };
+#else
     *start = (ThreadStart) { entry, arg };
+#endif
     Thread t = CtrExitGsp_threadCreate(threadTrampoline, start, stackSize, prio, core, detached);
     if (t == nullptr) free(start);
+#ifdef CTRPORT_THREAD_PROBE
+    CtrThreadProbe_created(entry, core, t != nullptr);
+#endif
+#ifdef CTRPORT_FALLSCAN
+    CtrFallback_threadCreated(attempt, (uintptr_t) entry, core, t != nullptr);
+#endif
     return t;
 }
 
@@ -1167,6 +1216,7 @@ void* CtrMemory_allocTemporary(size_t size) {
     return p != nullptr ? p : malloc(size);
 }
 
+#if !defined(ENABLE_WAD16) || !defined(CTRPORT_TARGET_O3DS)
 // As CtrMemory_vramAllocNow, but at the top of the highest free gap that
 // holds `size`: tiles' copies in VRAM on the Old models (ctr_renderer.c's
 // "Tiles' copies in VRAM on the Old models"). libctru's allocator is first
@@ -1251,6 +1301,7 @@ void* CtrMemory_vramAllocTop(size_t size) {
     CtrMemory_linearLockRelease(&linearLock);
     return p;
 }
+#endif
 
 // CIA80 packaging has its own ELF: do not redirect the ordinary four targets.
 // libctru initSystem calls this once, before main. --wrap changes that branch;
@@ -1266,7 +1317,7 @@ void __attribute__((noipa, section(".text.late.flowervramg_cia80"))) __wrap___sy
 #undef CTRPORT_ALLOCATE_CIA80
 #endif
 
-// knightgpu A (change knightgpu, DELTARUNE New only): moving a live VRAM block to an address the caller picked, for the
+// knightgpu (DELTARUNE New only): moving a live VRAM block to an address the caller picked, for the
 // renderer's bank compaction (ctr_renderer.c's end). The block is given back and taken again at once, not held
 // until the GPU is done: what the GPU still has queued that reads or writes the old place runs before the copy the
 // caller queues next, and the copy before anything queued after it (it is all one GX queue). Placed as
@@ -1497,8 +1548,8 @@ void* CtrMemory_vramAllocFit(size_t size, size_t keep) {
 #endif
 
 // gpuburst F1 (UNDERTALE on the Old models): z_vramtop.c's names for the VRAM block list and the held frees, for its
-// CtrMemory_vramAllocTop by bank (the link wraps this file's, which stays as it was: CMakeLists.txt). Assembler aliases,
-// as memory_report.c's above and knightgpu's, so this file's code and statics stay as main's.
+// bank-aware CtrMemory_vramAllocTop. Assembler aliases, as memory_report.c's above and knightgpu's, keep the
+// existing memory tracker private.
 #if !defined(ENABLE_WAD17) && defined(CTRPORT_TARGET_O3DS)
 __asm__(".globl CtrMemory_vtBlocks\n.set CtrMemory_vtBlocks, vramBlocks\n"
         ".globl CtrMemory_vtBlockCount\n.set CtrMemory_vtBlockCount, vramBlockCount\n"

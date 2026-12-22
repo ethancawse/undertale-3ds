@@ -1,7 +1,7 @@
 """Build adpcm-sfx.dtsp: UNDERTALE's exact-dual-mono sound effects as one DSP-ADPCM pack (builder step).
 
-Input: the player's data.win. Output: one file, copied to the SD card beside that data.win
-(sdmc:/3ds/undertale-3ds/adpcm-sfx.dtsp). The runtime (platform/3ds/source/ctr_adpcm_pack.inc, build flag adpcmpack)
+Input: the player's data.win. Output: one file, packaged at the root of the Old prebuilt RomFS.
+Local builds and builder installs can use a loose copy beside that data.win. The runtime (ctr_adpcm_pack.inc)
 opens it once at audio startup and checks it by content: CATALOG_ID below, the data.win SHA-256 written here against
 the boot data check's digest, and the exact file size. No receipt or timestamp, so copying it by FTP works. A missing
 or mismatched pack plays every sound from its original PCM. Each row also carries a check of its own first 24 B and its
@@ -135,7 +135,7 @@ def row_check(head: bytes, payload: bytes) -> int:
     """A row's check (ctr_adpcm_pack.inc apPrepare): FNV-1a's step over the little-endian 32-bit words of the row's
     first 24 B (ROW_HEAD: sound ID, bits, offset, length, frames, rate, seam step), then of its payload of whole words
     (the runtime refuses any other row). Each step is a bijection of the state, so one damaged word always changes the
-    result, and a payload is never valid under another row (c26rev F3: a flipped sound ID played another sound)."""
+    result, and a payload is never valid under another row (else a flipped sound ID would play another sound)."""
     if len(head) != ROW_HEAD.size or len(payload) % 4:
         raise ValueError('A payload must be whole 32-bit words')
     h = 0x811C9DC5
@@ -197,10 +197,16 @@ def main():
     parser.add_argument('--work', type=Path, help='Encode cache (default: <out>.work beside the output)')
     parser.add_argument('--dsp-library', type=Path,
                         help='Prebuilt dspadpcm library (dspadpcm.c built with dspadpcm.CFLAGS) for hosts without gcc/clang')
+    parser.add_argument('--require-known', action='store_true', help='require a pinned pack for the release input')
     args = parser.parse_args()
     summary = build(args.data_win, args.out, args.work, library=args.dsp_library)
     try:
-        print('RELEASE TABLE', verify(summary), flush=True)
+        verdict = verify(summary)
+        if args.require_known:
+            if verdict != 'match':
+                raise ValueError('No release sound pack is pinned for this data.win')
+            read(args.out, summary['data_win_sha256'])
+        print('RELEASE TABLE', verdict, flush=True)
     except ValueError as error:
         args.out.unlink()
         print('ERROR', error, file=sys.stderr, flush=True)

@@ -5,12 +5,12 @@ creates `adpcm-sfx.dtsp` for verified dual-mono effects, using DTAD v1 payloads
 inside a DTSP v2 pack. That SFX pack uses content checks, not a catalog receipt.
 All derived files stay in private build/output folders.
 
-The six listening pairs were approved on 2026-10-26:
-3 of 11 correct across two blind rounds with good headphones, and "side by
-side they are very similar ... i think they both sound as good as each other."
+In blind listening on six pairs, 3 of 11 answers were correct across two rounds
+with good headphones. Side by side, the pairs sound very similar and equally good.
 That clears the format listening gate. Native playback, exact timing and
 console loop/start/stop/volume/pan validation remain required. Historical
-conversion metadata defaults to unapproved; it does not supersede this review.
+conversion metadata defaults to unapproved; it does not supersede this result.
+
 
 Private build preparation is available with
 `platform/3ds/build.sh undertale o3ds audio-convert data="<own-game-folder>"` (or DELTARUNE), or
@@ -250,7 +250,7 @@ apply to this experimental catalog route, not the normal SFX pack.
 
 ### Historical developer diagnostic
 
-For the approved Azahar measurement only, `build.sh adpcmmusic
+For Azahar measurement only, `build.sh adpcmmusic
 adpcmtestmtime` enables `CTRPORT_ADPCM_TEST_UNKNOWN_MTIME`. It is OFF by
 default, absent from normal release compile definitions, and gets a separate
 build directory. The test path requires the existing emulator query
@@ -263,7 +263,7 @@ path with the switch OFF and real FAT timestamps. The switch-off proof
 compares all mapped ELF bytes/extents against the no-switch frozen build,
 exempting only the fixed 40 B build ID. No emulator executable is modified.
 
-## Historical combined Option B candidate (charter rev 2, 2026-10-28)
+## Historical combined candidate
 
 These budgets and status notes describe the dated candidate, not the selected
 normal UNDERTALE beta SFX backend.
@@ -282,7 +282,7 @@ the nearest stored block, then discards the exact prefix. The caller owns
 the output storage, serialization, lifetime and tick/core measurements.
 `decodedFrames` reports both delivered frames and discarded seek work, so
 successive small pieces cannot hide repeated prefix decoding in a CPU report.
-No conversion source or approved payload changes for this path.
+No conversion source or payload changes for this path.
 
 The combined adapter installs compressed payloads in the original linear cache,
 so original eviction remains the sole payload owner. Metadata/cursors use ordinary

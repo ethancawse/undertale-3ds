@@ -9,8 +9,18 @@ romfs:/loadscreen.bin and is never committed: it holds pixels from the player's 
 Both games:
 - The first time setup's line (packscreen): SETUP_LINE, our own words, drawn with the game's
   own font (UNDERTALE's fnt_maintext, DELTARUNE's fnt_main) at 1:1 as a 1-bit bitmap, the message for target 255. The
-  3DS shows it under the loading screen's bar while it prepares the texture pages (z_loadscreen.c's end). UNDERTALE's
-  file holds only this message. Without the font's glyphs for it there is no such message, and the bar shows alone.
+  3DS shows it under the loading screen's bar while it prepares the texture pages (z_loadscreen.c's end). Without the
+  font's glyphs for it there is no such message, and the bar shows alone.
+
+UNDERTALE:
+
+- "Still loading..." in the same font, as target 252. Only shown while the setup bar stands still.
+
+- The 3DS Options page's enemy (optpreview, pixel art inspired by a real boss, Flowey): the game's own
+  small Flowey (spr_flowey's first frame; the same small model everywhere, not the large black-and-white
+  one) at its own size, cropped to its ink, as the file's first two messages, one for each place, with their pixels in
+  5:6:5 (ENEMIES; pack_enemy). The page's picture (z_battletouch.c, opt3ds) reads them from the RomFS. If either is
+  missing or larger than its place in the picture, neither is written and the picture draws its own enemy.
 
 DELTARUNE:
 
@@ -47,10 +57,20 @@ FORMAT_VERSION = 1
 FONT_NAME = "fnt_mainbig"
 SETUP_LINE = "First time setup. Please wait."
 SETUP_TARGET = 255
+STILL_LINE = "Still loading..."
+STILL_TARGET = 252
 SETUP_FONT = {"deltarune": "fnt_main", "undertale": "fnt_maintext"}
 DOG_SPRITE = "spr_dog_sway"
 MAX_CHAPTER = 9
 MAX_COLOURS = 15
+# The 3DS Options page's enemy (z_battletouch.c, opt3ds): (place, sprite, frame, most width, most height). "alone":
+# 3DS Mode's top screen, where the enemy is alone, centred on that 80x48 screen inside its frame. "above": the whole
+# battle on one screen, above the box (rows 1 to 22 of its 48, 62 across inside the frame). Both are the room's small
+# Flowey (the same small model everywhere), not the fight's large one. The picture finds them
+# as the file's first two messages, in this order.
+ENEMIES = (("alone", "spr_flowey", 0, 78, 46), ("above", "spr_flowey", 0, 62, 22))
+ENEMY_TARGET_ALONE, ENEMY_TARGET_ABOVE, ENEMY_BITS = 254, 253, 16
+ENEMY_MOST_BYTES = 5120  # the most of the file the picture reads (z_battletouch.c, O3_ART_MAX)
 
 
 class Wad:
@@ -126,7 +146,8 @@ def sext(v, bits):
 
 
 def qoi_rows(buf, rows):
-    """GameMaker's QOI variant (magic 'fioq', little-endian header), to the end of row `rows`."""
+    """GameMaker's QOI variant (magic 'fioq', little-endian header), to the end of row `rows`; the steps are
+    ported from UndertaleModTool's QoiConverter (GPL-3.0; THIRD_PARTY_NOTICES), 2026."""
     w, h, length = struct.unpack_from("<HHI", buf, 4)
     px, total = buf[12:12 + length], w * min(h, rows) * 4
     out = bytearray(total)
@@ -468,27 +489,90 @@ def baker_hash():
 
 
 def setup_message(path, game):
-    """The first time setup's line in the game's font as a message for SETUP_TARGET, or None (a line says why)."""
+    """The first time setup's messages in the game's font, or an empty list (a line says why)."""
     font = SETUP_FONT[game]
     wad = Wad(path)
     try:
         page_id, glyphs = font_glyphs(wad, font, 0 if game == "undertale" else 1)
-        if any(ord(c) not in glyphs for c in SETUP_LINE):
-            raise ValueError("%s lacks characters of it" % font)
-        rows = max(glyphs[ord(c)]["y"] + glyphs[ord(c)]["h"] for c in SETUP_LINE)
+        lines = [(SETUP_TARGET, SETUP_LINE)]
+        if game == "undertale":
+            lines.append((STILL_TARGET, STILL_LINE))
+        if any(ord(c) not in glyphs for _, text in lines for c in text):
+            raise ValueError("%s lacks characters of the setup text" % font)
+        rows = max(glyphs[ord(c)]["y"] + glyphs[ord(c)]["h"] for _, text in lines for c in text)
         page_w, page = wad.page_rows(page_id, rows)
     except ValueError as error:
         # The rest of the art doesn't depend on this line.
         print("Loading screen: no setup line (%s), so the bar alone while preparing" % error)
-        return None
+        return []
     finally:
         wad.close()
-    w, h, bits = render(SETUP_LINE, glyphs, page_w, page)
-    return struct.pack("<BBHHH", SETUP_TARGET, 0, w, h, 0) + bits
+    messages = []
+    for target, text in lines:
+        w, h, bits = render(text, glyphs, page_w, page)
+        messages.append(struct.pack("<BBHHH", target, 0, w, h, 0) + bits)
+    return messages
+
+
+def pack_enemy(target, rows):
+    """A message holding a sprite: `rows` are its rows of 5:6:5 colours (0, black or clear, not drawn: the picture's
+    screens are black). Its pixels go column by column, 2 bytes each; its width field is 8 times the sprite's width
+    and its height field twice its height, so a reader of 1-bit messages (z_loadscreen.c) finds its size the usual way
+    and passes over it; the flags byte says 16 bits a pixel; the last field is the sprite's top row in its little
+    screen (48 rows): centred there when alone, its foot on row 22 above the box (row 24)."""
+    w, h = len(rows[0]), len(rows)
+    alone = target == "alone"
+    return struct.pack("<BBHHH%dH" % (w * h), ENEMY_TARGET_ALONE if alone else ENEMY_TARGET_ABOVE, ENEMY_BITS, 8 * w,
+                       2 * h, (48 - h) // 2 if alone else 23 - h, *(rows[y][x] for x in range(w) for y in range(h)))
+
+
+def rgb565(rgb):
+    return (rgb[0] >> 3) << 11 | (rgb[1] >> 2) << 5 | rgb[2] >> 3
+
+
+def enemy_messages(path):
+    """The Options page's enemy as messages: each of ENEMIES cut from its frame to its ink."""
+    wad = Wad(path)
+    messages = []
+    try:
+        for place, name, frame, most_w, most_h in ENEMIES:
+            _, _, _, _, frames = sprite(wad, name)
+            t = frames[frame]
+            if t["tw"] != t["sw"] or t["th"] != t["sh"]:
+                raise ValueError("%s is scaled on its texture page" % name)
+            page_w, page = wad.page_rows(t["page"], t["sy"] + t["sh"])
+            ink = {}
+            for y in range(t["sh"]):
+                for x in range(t["sw"]):
+                    k = 4 * ((t["sy"] + y) * page_w + t["sx"] + x)
+                    if page[k + 3] >= 128:
+                        ink[t["tx"] + x, t["ty"] + y] = rgb565(page[k:k + 3])
+            if not ink:
+                raise ValueError("%s frame %d is empty" % (name, frame))
+            x0, y0 = min(x for x, _ in ink), min(y for _, y in ink)
+            w, h = max(x for x, _ in ink) - x0 + 1, max(y for _, y in ink) - y0 + 1
+            if w > most_w or h > most_h:
+                raise ValueError("%s is %dx%d, more than its place's %dx%d" % (name, w, h, most_w, most_h))
+            messages.append(pack_enemy(place, [[ink.get((x0 + x, y0 + y), 0) for x in range(w)] for y in range(h)]))
+    finally:
+        wad.close()
+    if 20 + sum((len(m) + 3) & ~3 for m in messages) > ENEMY_MOST_BYTES:
+        raise ValueError("the enemy's sprites are more than the picture reads")
+    return messages
+
+
+def pack_undertale(messages):
+    """UNDERTALE's loadscreen.bin from its messages, each padded to 4 bytes (no colours: the setup line has 1 bit a
+    pixel and the enemy's sprites their own). The head's last field is the second message's offset, where the Options
+    page's picture finds the enemy's sprite above the box (the first message is its sprite alone)."""
+    padded = [m + b"\0" * (-len(m) % 4) for m in messages]
+    second = 20 + len(padded[0]) if len(messages) > 1 and messages[0][0] == ENEMY_TARGET_ALONE else 0
+    head = struct.pack("<4sHHHHHHBBH", b"DTLS", FORMAT_VERSION, len(messages), 0, 0, 0, 0, 0, 0, second)
+    return head + b"".join(padded)
 
 
 def bake_undertale(folder, out):
-    """UNDERTALE's loadscreen.bin: the setup line alone (no palette, no dog)."""
+    """UNDERTALE's loadscreen.bin: the setup line and the Options page's enemy (no dog)."""
     revision, table = data_versions.load_table()
     path = next((os.path.join(folder, n) for n in ("data.win", "game.ios") if os.path.isfile(os.path.join(folder, n))), None)
     inputs = [(path, os.stat(path).st_size, os.stat(path).st_mtime_ns)] if path else []
@@ -506,20 +590,27 @@ def bake_undertale(folder, out):
             good, _, _ = data_versions.check_file(path, "undertale", "root", revision, table, {})
         except OSError:
             good = False
-    setup = setup_message(path, "undertale") if good else None
-    if setup is None:
+    setup = setup_message(path, "undertale") if good else []
+    enemy = []
+    if good:
+        try:
+            enemy = enemy_messages(path)
+        except (OSError, ValueError, IndexError) as error:
+            print("Options page: no enemy art (%s), so the picture draws its own" % error)
+    if not setup and not enemy:
         if not good:
             print("Loading screen: the UNDERTALE data is missing or not a known version, so the bar alone while preparing")
         open(stamp_path, "w", encoding="utf-8").write(stamp)
         return
-    head = struct.pack("<4sHHHHHHBBH", b"DTLS", FORMAT_VERSION, 1, 0, 0, 0, 0, 0, 0, 0)
-    body = head + setup + bytes(-len(setup) % 4)
+    body = pack_undertale(enemy + setup)
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with open(out + ".tmp", "wb") as f:
         f.write(body)
     os.replace(out + ".tmp", out)
     open(stamp_path, "w", encoding="utf-8").write(stamp)
-    print("Loading screen: the setup line, %d bytes" % len(body))
+    print("Loading screen: %s%s, %d bytes" % ("the setup line" if setup else "no setup line",
+                                              ", the Options page's enemy (%d sprites)" % len(enemy) if enemy else "",
+                                              len(body)))
 
 
 def bake(folder, out):
@@ -557,9 +648,7 @@ def bake(folder, out):
     for target, text in messages:
         w, h, bits = render(text, glyphs, page_w, page)
         blobs.append(struct.pack("<BBHHH", target, 0, w, h, 0) + bits)
-    setup = setup_message(root, "deltarune")
-    if setup:
-        blobs.append(setup)
+    blobs.extend(setup_message(root, "deltarune"))
     dog = None
     if os.path.isfile(ch3) and known(ch3, "chapter3_windows", revision, table, cache):
         dog = dog_frames(ch3)

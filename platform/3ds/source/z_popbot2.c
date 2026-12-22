@@ -117,8 +117,12 @@ PB_CODE static bool pb2Exists(Runner* runner, int32_t object) {
     return false;
 }
 
-// Whether popup k draws this frame, read before the frame's Draw events, without changing anything.
-PB_CODE static bool pb2Shows(Runner* runner, const CtrDialoguePolicy* policy, int32_t k, int32_t object) {
+static const char ptSpec[] = "spec";
+
+// Whether popup k draws this frame, read before Draw without changing anything.
+// A list-only loan admits floor/tape lists and regular storage, not the phone's PB_BOX.
+PB_CODE static bool pb2Shows(Runner* runner, const CtrDialoguePolicy* policy, int32_t k, int32_t object, bool onlyLists) {
+    if (onlyLists && (k == PB_MENU || k > PB_TAPES)) return false;
     Instance* inst;
     if (!pb2Alive(runner, object, &inst)) return false;
     if (k == PB_GOLD) return inst->active;
@@ -137,7 +141,15 @@ PB_CODE static bool pb2Shows(Runner* runner, const CtrDialoguePolicy* policy, in
     if (v.type == RVALUE_REAL) value = v.real;
     else if (v.type == RVALUE_INT32) value = v.int32;
     else return false;
-    if (k == PB_BOX) return value >= 3.0;
+    if (k == PB_BOX) {
+        if (!(value >= 3.0)) return false;
+        if (!onlyLists) return true;
+        if (!inst->active || pb2Exists(runner, policy->blockObjects[PB_OBJECT(PB_WRITER)])) return false;
+        slot = shgeti(ctx->varNameMap, (char*) ptSpec);
+        if (slot < 0) return false;
+        v = IntRValueHashMap_get(&inst->selfVars, ctx->varNameMap[slot].value);
+        return v.type == RVALUE_REAL ? v.real == 0.0 : v.type == RVALUE_INT32 && v.int32 == 0;
+    }
     if (k == PB_MENU) return value == 5.0;
     if (k == PB_CROSS) return inst->active && value == 1.0;
     return inst->active && value == 2.0 && !pb2Exists(runner, policy->blockObjects[PB_OBJECT(PB_WRITER)]);
@@ -151,23 +163,6 @@ PB_CODE static bool pb2Blocked(const CtrDialoguePolicy* policy, Runner* runner) 
     return false;
 }
 
-// Two transparent quads, at (0,0) and past the surface's far corner (presentDialogue clamps it to the corner):
-// the recording's bounds become the whole application surface, so it is drawn at half scale, unmoved.
-PB_CODE static void pb2Anchor(uint8_t* renderer, float at) {
-    uint8_t* op = CtrArray_add(renderer + Popbot_layout[L_OPS], Popbot_layout[L_OP_SIZE], 1);
-    if (op == nullptr) return;
-    memset(op, 0, Popbot_layout[L_OP_SIZE]);
-    const int32_t page = INT32_MIN; // REC_COLOR_PAGE; its colours stay 0, fully transparent
-    const float x[4] = {at, at + 1.0f, at + 1.0f, at}, y[4] = {at, at, at + 1.0f, at + 1.0f};
-    memcpy(op + Popbot_layout[L_OP_PAGE], &page, sizeof(page));
-    memcpy(op + Popbot_layout[L_OP_X], x, sizeof(x));
-    memcpy(op + Popbot_layout[L_OP_Y], y, sizeof(y));
-}
-
-// Never read: retain the original anchor's compiler dependency and order.
-// Its four-byte pointer is appended with this unit's ordinary late constants.
-static void (*const phKeep)(uint8_t*,float) __attribute__((used,section(".rodata.popuphome_in_text"))) = pb2Anchor;
-#line 167
 // The outermost drawSprite while a panel or the crossword is moved. The recorder answers per instance (dlgRedirecting
 // keeps its answer until another instance draws), and their Draw mixes the popup with drawing in the room: a panel
 // first draws itself on the wall (draw_sprite at its own x, y), then the floor list (moved), whose last draw is the
@@ -273,17 +268,19 @@ PB_CODE bool CtrPopbot2_allowed(const CtrDialoguePolicy* constPolicy, Runner* ru
     // Asked again in a frame already answered: that answer stands, and nothing opens, closes or moves mid-frame.
     if (policy->blockObjects[PB_FRAME] == runner->frameCount) return dialogue || (state & 1) != 0;
     policy->blockObjects[PB_FRAME] = runner->frameCount;
+    uint8_t* renderer = (uint8_t*) policy - Popbot_layout[L_POLICY];
+    bool CtrDlgtop_popupOnly(const Renderer*, bool dialogue);
+    bool onlyLists = CtrDlgtop_popupOnly((const Renderer*) renderer, dialogue);
     bool on[PB_FAMILIES];
     bool shows = false;
     for (int32_t k = 0; PB_FAMILIES > k; k++) {
         int32_t object = policy->blockObjects[PB_OBJECT(k)];
-        on[k] = object >= 0 && policy->objectCount > object && pb2Shows(runner, policy, k, object);
+        on[k] = object >= 0 && policy->objectCount > object && pb2Shows(runner, policy, k, object, onlyLists);
         shows |= on[k];
     }
     if (shows && pb2Blocked(policy, runner)) {
         for (int32_t k = 0; PB_FAMILIES > k; k++) on[k] = false;
     }
-    uint8_t* renderer = (uint8_t*) policy - Popbot_layout[L_POLICY];
     if (!pb2Hook(renderer, policy, on[PB_ELEV] || on[PB_FINAL] || on[PB_CROSS])) on[PB_ELEV] = on[PB_FINAL] = on[PB_CROSS] = false;
     shows = false;
     for (int32_t k = 0; PB_FAMILIES > k; k++) {
@@ -297,7 +294,6 @@ PB_CODE bool CtrPopbot2_allowed(const CtrDialoguePolicy* constPolicy, Runner* ru
         CtrPopupHome_anchor(renderer, 0.0f);
         CtrPopupHome_anchor(renderer, 4095.0f);
 
-#line 294
         state = state < INT32_MAX - 2 ? (state | 1) + 2 : state;
     } else if ((state & 1) != 0) {
         pb2Close(renderer, policy);
@@ -318,5 +314,29 @@ PB_CODE void CtrPopbot2_setDisplay(Renderer* renderer, const CtrDisplaySettings*
         pb2Close((uint8_t*) renderer, policy);
     }
     CtrRenderer_chainDisplayInputlate(renderer, settings);
+}
+
+// gosplit: __wrap_CtrDialogue_allowed's first call: this file's answer, or the Split Game Over room's admitted
+// writer (ctr_gameoverscreen.inc's CtrGameover_wordsAllowed). In the gosplit late area (late_reserve.ld), after every
+// earlier one, so z_popbot.c's and this file's code keep their places; the wrap's call is its only change.
+__attribute__((noinline, section(".text_gosplit"))) bool CtrPopbot2_gameoverAllowed(const CtrDialoguePolicy* policy,
+                                                                                   Runner* runner) {
+    bool CtrGameover_wordsAllowed(const Runner*);
+    return CtrPopbot2_allowed(policy, runner) || CtrGameover_wordsAllowed(runner);
+}
+
+// A fresh take may ask before Draw or during registration: no redirect bits,
+// frame cache, hooks or recording are changed by this query.
+__attribute__((noinline)) bool CtrPopbot2_listOpen(const Renderer* renderer) {
+    const CtrDialoguePolicy* policy = (const CtrDialoguePolicy*) ((const uint8_t*) renderer + Popbot_layout[L_POLICY]);
+    Runner* runner = renderer->runner;
+    if (policy->blockCount > PB_LIMIT || policy->redirect == nullptr || runner == nullptr ||
+        runner->instancesByObject == nullptr) return false;
+    for (int32_t k = PB_BOX; PB_TAPES >= k; k++) {
+        int32_t object = policy->blockObjects[PB_OBJECT(k)];
+        if (object >= 0 && object < policy->objectCount && pb2Shows(runner, policy, k, object, true))
+            return !pb2Blocked(policy, runner);
+    }
+    return false;
 }
 #endif

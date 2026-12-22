@@ -9,8 +9,20 @@
 
 #include "common.h"
 #include "ctr_gpu_queue.h"
-#include "log.h"
 
+#include "log.h"
+#ifdef CTRPORT_FALLSCAN
+#include "ctr_fallback.h"
+#define NOTE_LEAD_ARRIVAL(published, history) \
+    if ((published) == 3 && (history) != 3) CtrFallback_note(CTR_FALLBACK_LEAD_ARRIVAL);
+#else
+#define NOTE_LEAD_ARRIVAL(published, history)
+#endif
+#ifdef CTRPORT_BENCH_HELD
+#define CTR_MOVEHOLD_SWAP_TARGET "CtrBenchHeld_swap"
+#else
+#define CTR_MOVEHOLD_SWAP_TARGET "CtrMovehold_swapBody"
+#endif
 // citro3d flips a screen from its GX queue's finish callback, on libctru's GSP
 // event thread, and GSP shows the new buffer on the next vblank. That call is
 // wrapped (-Wl,--wrap=gfxScreenSwapBuffers, see CMakeLists.txt) so a frame the
@@ -28,7 +40,7 @@
 // flips have been shown (and let go here, see CtrPacer_screenReady). Held
 // flips are let go from the game screen's vblank callback (pacebot, end).
 // A frame is still shown after its CPU and GPU time together, though.
-// Low input delay is invariant (maintainer, 2026-10-28). A missed deadline
+// Low input delay is invariant. A missed deadline
 // drops or extends that picture; it never arms an extra vblank for later
 // pictures. Ordinary slots may realign after an actual late flip. Explicit
 // frame-skip and Auto display-rate choices keep their existing schedules.
@@ -43,7 +55,6 @@
 
 
 void __real_gfxScreenSwapBuffers(gfxScreen_t screen, bool hasStereo);
-#line 46
 void __wrap_gfxScreenSwapBuffers(gfxScreen_t screen, bool hasStereo);
 
 typedef struct {
@@ -79,6 +90,7 @@ typedef struct {
 
 static struct {
     bool ready;
+    bool aptHookRegistered;
     LightLock lock;
     float vblanksPerFrame;
     float carry;
@@ -104,16 +116,16 @@ static struct {
     bool doneRecorded;
     bool heldTop, heldTopStereo, heldBottom;
     uint32_t lastShown;
-    bool lastShownValid;
+    bool lastShownValid, adoptOut, adoptValid, adoptLevelMode; uint8_t adoptLevel, adoptScreen, adoptBlack;
     uint64_t endTick;
     // pacestress.txt: the most milliseconds the main thread is held up before
     // each frame's end (at random), and the generator's state.
     uint32_t stressMaxMs;
     uint32_t stressSeed;
-    // Retired adaptive-delay storage. Kept for layout/log compatibility only;
-    // delay is initialized/reset to zero and never becomes nonzero.
+    // Retired adaptive-delay storage, kept for layout/log compatibility: delay is initialized/reset to zero and never
+    // becomes nonzero. countedShown, in the retired inTimeRun's place: the vblank the last counted present was shown on.
     uint32_t delay;
-    uint32_t inTimeRun;
+    uint32_t countedShown;
     // Frames begun so far; a retired field; and whether this step's frame is of its level's cadence (CtrPacer_frameBegun).
     uint32_t frameIndex;
     uint32_t lateFrame;
@@ -162,12 +174,149 @@ static struct {
     PaceStats stats;
     // The flips since CtrPacer_init (CtrPacer_getFlipTotals).
     CtrFlipStats flipTotals;
+#if defined(CTRPORT_FRAMETRACE) || defined(CTRPORT_FIGHTGAL)
+    // Trace readers compare successive totals, not the counts in each [pace] report.
+    uint32_t loggedShifts;
+#endif
 } pace;
 
 // Adaptive late-flip trigger and recovery thresholds retired. No cushion.
 
+// Held counts ([pace]'s, the flip totals and their readers): UNDERTALE Old counts the vblank GSP took each present on
+// (CtrFramelead_presented, this file's end); elsewhere the prediction. Scheduling reads lastShown (now + 1) everywhere.
+#if defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS) && defined(__3DS__)
+void CtrFramelead_presented(int screen);
+#define PACER_ADOPTS 1
+#define PACER_PRESENTED(screen) CtrFramelead_presented(screen)
+#ifdef CTRPORT_HELDSLOW
+void CtrFramelead_replaced(int screen);
+#define PACER_REPLACED(screen) CtrFramelead_replaced(screen)
+#else
+#define PACER_REPLACED(screen) ((void)(screen))
+#endif
+// countedShown is the reporting endpoint; lastShown is only the scheduling endpoint.
+#define PACER_RATE_RESET(p) ((void)0)
+#else
+#define PACER_ADOPTS 0
+#define PACER_PRESENTED(screen) ((void) (screen))
+#define PACER_REPLACED(screen) ((void)(screen))
+// No adoption callback on these targets.
+#define PACER_RATE_RESET(p) ((p).countedShown = 0)
+#endif
+// utfade's door black (CtrPacer_utfadeBlack, below; UNDERTALE): the game screen's spare page, filled black, held
+// for its own vblank (due) apart from the frames' hold (holding, holdUntil, heldTop/heldBottom), from the room change
+// until the room's entry is done (z_utfade.c's CtrUtfade_roomEntered, after the entry prefetch). arming: its swap is
+// on its way through the frames' swap (CtrScreens_pacerSwap takes it); held: not yet given to GSP. Under the lock.
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+#define FADEFIX_COVER 1
+static struct {
+    bool arming, held;
+    uint8_t screen;
+    uint32_t due;
+} fadefixCover;
+static void fadefixCoverDue(uint32_t now);
+#endif
+// The scanout observer does not feed the scheduler. All state but the idle fast-path bit is under pace.lock.
+// On Old the new-room mark rides the queued present until adoption. Elsewhere we use the predicted
+// endpoint from flipTotals. The outgoing cover is cancelled before the new room can submit a frame.
+// A flip belongs to the span by the vblank its picture went up on, after the change frame's slot edge (spanEdge),
+// not by when it was counted: Old counts at adoption, and framelead starts a frame before its slot's vblank.
+static struct {
+    CtrBenchFlip recent[CTR_BENCH_FLIPS];
+    CtrFlipStats start;
+    uint32_t loadFrame, adoptRoom, spanEdge;
+#if !PACER_ADOPTS
+    uint32_t predictedSerial, predictedSum;
+#endif
+    bool active, changedThisFrame, roomPresent;
+} benchScan __attribute__((section(".bss.benchshown_late")));
 
+static __attribute__((noinline)) void benchFlipEnded(uint32_t vblanks, uint32_t arrivingLoad) {
+    bool arrival = arrivingLoad != 0 && arrivingLoad == benchScan.loadFrame;
+    if (vblanks != 0) {
+        uint32_t serial = pace.flipTotals.flips;
+#if PACER_ADOPTS
+        uint32_t edge = pace.countedShown; // the adopted edge flAdopted just counted
+#else
+        uint32_t edge = pace.lastShown; // the predicted edge of the swap just counted
+#endif
+        bool inSpan = arrival || 0 < (int32_t) (edge - benchScan.spanEdge);
+        uint32_t load = inSpan ? benchScan.loadFrame : 0;
+        benchScan.recent[serial % CTR_BENCH_FLIPS] = (CtrBenchFlip){serial, vblanks, load, edge, arrival};
+    }
+    if (arrival) benchScan.loadFrame = 0;
+}
 
+static inline uint32_t benchTakeRoomPresent(void) {
+    if (!benchScan.roomPresent) return 0;
+    benchScan.roomPresent = false;
+    return benchScan.loadFrame;
+}
+
+#if PACER_ADOPTS
+static void benchCatchAdoption(void);
+#endif
+
+void CtrPacer_benchFrameStart(bool active) {
+    if (!pace.ready || (!active && !__atomic_load_n(&benchScan.active, __ATOMIC_RELAXED))) return;
+    LightLock_Lock(&pace.lock);
+    if (active) {
+#if PACER_ADOPTS
+        if (benchScan.active) benchCatchAdoption();
+#else
+        if (!benchScan.active) {
+            benchScan.predictedSerial = pace.flipTotals.flips;
+            benchScan.predictedSum = (uint32_t) pace.flipTotals.sum;
+        }
+#endif
+        benchScan.start = pace.flipTotals;
+        benchScan.changedThisFrame = false;
+    } else {
+        benchScan.loadFrame = 0;
+        benchScan.adoptRoom = 0;
+        benchScan.roomPresent = false;
+    }
+    __atomic_store_n(&benchScan.active, active, __ATOMIC_RELAXED);
+    LightLock_Unlock(&pace.lock);
+}
+
+void CtrPacer_benchRoomChange(uint32_t frame) {
+    LightLock_Lock(&pace.lock);
+    if (benchScan.loadFrame == 0) {
+        // The room request arrives after Step. Retrospectively mark only flips since this frame's snapshot whose
+        // picture went up after this frame's slot edge; benchshownRead never consumes them before the next frame start.
+        benchScan.spanEdge = pace.slotStart;
+        uint32_t serial = pace.flipTotals.flips;
+        for (uint32_t n = 0; n < CTR_BENCH_FLIPS && serial != benchScan.start.flips; n++, serial--) {
+            CtrBenchFlip* flip = &benchScan.recent[serial % CTR_BENCH_FLIPS];
+            if (flip->serial == serial && flip->loadFrame == 0 && 0 < (int32_t) (flip->edge - benchScan.spanEdge))
+                flip->loadFrame = frame;
+        }
+    }
+    benchScan.loadFrame = frame;
+    benchScan.changedThisFrame = true;
+    benchScan.roomPresent = false;
+    LightLock_Unlock(&pace.lock);
+}
+
+void CtrPacer_readBenchFlips(CtrBenchFlipRead* out) {
+    LightLock_Lock(&pace.lock);
+    out->totals = benchScan.start;
+    memcpy(out->recent, benchScan.recent, sizeof(out->recent));
+    LightLock_Unlock(&pace.lock);
+}
+
+#if !PACER_ADOPTS
+// A screen handover accounts for the outgoing page inside the wrapped swap. Read after it, when both the
+// ordinary and handover paths have committed their counts. This wrapper runs only for accepted game swaps.
+static __attribute__((noinline)) void benchPredictedSwap(gfxScreen_t screen, bool stereo) {
+    __real_gfxScreenSwapBuffers(screen, stereo);
+    uint32_t serial = pace.flipTotals.flips, sum = (uint32_t) pace.flipTotals.sum;
+    benchFlipEnded(serial != benchScan.predictedSerial ? sum - benchScan.predictedSum : 0, benchTakeRoomPresent());
+    benchScan.predictedSerial = serial;
+    benchScan.predictedSum = sum;
+}
+#endif
 
 static inline uint32_t vblankCount(void) {
     return C3D_FrameCounter(0);
@@ -189,9 +338,10 @@ static void flip(gfxScreen_t screen, bool hasStereo, uint32_t now) {
     if (screen == GFX_TOP) {
         if (gspIsPresentPending(GFX_TOP)) {
             pace.stats.dropped++;
+            PACER_REPLACED(GFX_TOP);
         } else {
             uint32_t shownAt = now + 1;
-            if (pace.lastShownValid) {
+            if (!PACER_ADOPTS && pace.lastShownValid) {
                 uint32_t vblanks = shownAt - pace.lastShown;
                 if (vblanks > 0) {
                     pace.stats.shown[vblanks >= 4 ? 3 : vblanks - 1]++;
@@ -203,8 +353,14 @@ static void flip(gfxScreen_t screen, bool hasStereo, uint32_t now) {
                     }
                 }
             }
-            pace.lastShown = shownAt;
+            PACER_PRESENTED(GFX_TOP); pace.lastShown = shownAt;
             pace.lastShownValid = true;
+#if !PACER_ADOPTS
+            if (__builtin_expect(benchScan.active, false)) {
+                benchPredictedSwap(screen, hasStereo);
+                return;
+            }
+#endif
         }
     }
     __real_gfxScreenSwapBuffers(screen, hasStereo);
@@ -219,13 +375,12 @@ static void releaseHeld(uint32_t now, bool force) {
     pace.heldTop = pace.heldBottom = false;
 }
 
-// screens-port: the body is CtrScreens_pacerSwap (late code, at the end of this file), which counts the game
-// screen's flips. Main's start and size stay: one branch, then padding that never runs (goes in the compaction round).
-void __attribute__((naked, noinline)) __wrap_gfxScreenSwapBuffers(gfxScreen_t screen __attribute__((unused)),
-                                                                  bool hasStereo __attribute__((unused))) {
-    __asm__("b CtrArgui_pacerSwap\n\t.space 356");
+// Paints the interface over the page (ctr_argui.c), then CtrScreens_pacerSwap (at the end of this file) counts the
+// game screen's flips.
+void CtrArgui_pacerSwap(gfxScreen_t screen, bool hasStereo);
+void __wrap_gfxScreenSwapBuffers(gfxScreen_t screen, bool hasStereo) {
+    CtrArgui_pacerSwap(screen, hasStereo);
 }
-#line 251
 
 // Runs before the renderer's and citro3d's hooks (hooks run newest first),
 // so nothing is held while the HOME Menu captures the screens. The frame on
@@ -237,16 +392,30 @@ static void onAptEvent(APT_HookType hook, void* param) {
     if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONSLEEP) {
         LightLock_Lock(&pace.lock);
         releaseHeld(vblankCount(), true);
+        // The interrupted counting epoch cannot prove the first new-room present. Leave later holds visible.
+        benchScan.loadFrame = 0;
         pace.lastShownValid = false;
+        if (PACER_ADOPTS) { __atomic_store_n(&pace.adoptOut, false, __ATOMIC_RELAXED); pace.adoptValid = false; }
         LightLock_Unlock(&pace.lock);
-        CtrGpu_waitIdle();
+        CtrGpu_waitIdle(); CTR_PP_LIFECYCLE(); // presentpub: the spare given back before the renderer's restore
+        if (PACER_ADOPTS) {
+            LightLock_Lock(&pace.lock);
+            __atomic_store_n(&pace.adoptOut, false, __ATOMIC_RELAXED);
+            pace.adoptValid = false;
+            LightLock_Unlock(&pace.lock);
+        }
     }
 }
 
 void CtrPacer_onVBlank(void) {
     if (!pace.ready) return;
     LightLock_Lock(&pace.lock);
-    releaseHeld(vblankCount(), false);
+    uint32_t now = vblankCount();
+    releaseHeld(now, false);
+#ifdef FADEFIX_COVER
+    // A room entry finishing at this edge must not cancel the cover between the two releases.
+    if (fadefixCover.held && fadefixCover.screen == GFX_TOP) fadefixCoverDue(now);
+#endif
     LightLock_Unlock(&pace.lock);
 }
 
@@ -257,26 +426,32 @@ bool CtrPacer_screenReady(gfxScreen_t screen) {
     // change only under the lock.
     bool heldFlip = pace.holding && (screen == GFX_TOP ? pace.heldTop : pace.heldBottom);
     bool ready = !heldFlip && !gspIsPresentPending(screen);
+#ifdef FADEFIX_COVER
+    // A door's black still held is that page's picture until its vblank lets it go or the room's entry drops it.
+    ready = ready && !(fadefixCover.held && fadefixCover.screen == (uint8_t) screen);
+#endif
     LightLock_Unlock(&pace.lock);
     return ready;
 }
 
 u8* CtrPacer_backFramebuffer(gfxScreen_t screen, gfx3dSide_t side) {
-    if (pace.ready) LightLock_Lock(&pace.lock);
+    const bool lockReady = pace.ready;
+    if (lockReady) LightLock_Lock(&pace.lock);
     u8* fb = gfxGetFramebuffer(screen, side, nullptr, nullptr);
-    if (pace.ready) LightLock_Unlock(&pace.lock);
+    if (lockReady) LightLock_Unlock(&pace.lock);
     return fb;
 }
 
-u8* CtrPacer_shownFramebuffer(gfxScreen_t screen, gfx3dSide_t side, u16* width, u16* height) {
+__attribute__((optimize("Os"))) u8* CtrPacer_shownFramebuffer(gfxScreen_t screen, gfx3dSide_t side, u16* width, u16* height) {
     // With double buffering off for the call, libctru returns the buffer on
     // screen. A flip meanwhile (flips go through here, under the lock) would
     // swap nothing, and the next transfer would write the shown buffer.
-    if (pace.ready) LightLock_Lock(&pace.lock);
+    const bool lockReady = pace.ready;
+    if (lockReady) LightLock_Lock(&pace.lock);
     gfxSetDoubleBuffering(screen, false);
     u8* fb = gfxGetFramebuffer(screen, side, width, height);
     gfxSetDoubleBuffering(screen, true);
-    if (pace.ready) LightLock_Unlock(&pace.lock);
+    if (lockReady) LightLock_Unlock(&pace.lock);
     return fb;
 }
 
@@ -329,20 +504,26 @@ void CtrPacer_describeStall(char* out, size_t size) {
 }
 
 void CtrPacer_init(void) {
-    static aptHookCookie aptCookie;
     if (pace.ready) return;
     LightLock_Init(&pace.lock);
-    aptHook(&aptCookie, onAptEvent, nullptr);
     pace.vblanksPerFrame = 1.0f;
     C3D_FrameRate(60.0f);
     pace.ready = true;
+}
+
+void __attribute__((noipa, section(".text_pacerboot"))) CtrPacer_attachAptHook(void) {
+    static aptHookCookie aptCookie;
+    if (!pace.aptHookRegistered) {
+        aptHook(&aptCookie, onAptEvent, nullptr);
+        pace.aptHookRegistered = true;
+    }
 }
 
 void CtrPacer_setFrameRate(float fps) {
     pace.vblanksPerFrame = fps > 0.0f ? 60.0f / fps : 1.0f;
     pace.carry = 0.0f;
     pace.delay = 0;
-    pace.inTimeRun = 0;
+    PACER_RATE_RESET(pace); // The last picture remains on screen across a game-speed change.
     pace.stepInBeat = false;
 }
 
@@ -522,6 +703,7 @@ void CtrPacer_frameEnding(void) {
     LightLock_Lock(&pace.lock);
     // Anything still held belongs to an earlier frame.
     releaseHeld(vblankCount(), true);
+    if (benchScan.loadFrame != 0 && !benchScan.changedThisFrame) benchScan.roomPresent = true;
     pace.holding = pace.slotLength >= 2;
     pace.holdUntil = pace.slotStart + pace.slotLength - 1;
     pace.frameDue = pace.slotStart + pace.slotLength;
@@ -564,14 +746,22 @@ void CtrPacer_frameEnded(float gpuMs) {
     LightLock_Unlock(&pace.lock);
 }
 
+#ifdef ENABLE_WAD16
+void CtrGpu_logPaceWarnings(void);
+#else
+#define CtrGpu_logPaceWarnings CtrGpu_logShownWrites
+#endif
 void CtrPacer_logStats(void) {
     LightLock_Lock(&pace.lock);
     PaceStats s = pace.stats;
+#if defined(CTRPORT_FRAMETRACE) || defined(CTRPORT_FIGHTGAL)
+    pace.loggedShifts += s.shifted;
+#endif
     memset(&pace.stats, 0, sizeof(pace.stats));
     LightLock_Unlock(&pace.lock);
     CtrGpuPaceStats g;
     CtrGpu_takePaceStats(&g);
-    CtrGpu_logShownWrites();
+    CtrGpu_logPaceWarnings();
     if (s.frames == 0) return;
     double ms = 1.0 / CPU_TICKS_PER_MSEC;
     double frames = (double) s.frames;
@@ -621,9 +811,6 @@ void CtrPacer_logStats(void) {
 #define LEVEL_K_SAMPLES 8
 
 static const uint8_t levelPeriod[CTR_LEVEL_COUNT] __attribute__((no_reorder)) = { 1, 3, 2, 3 };
-// Never-read placeholder for the retired Auto delay limits. Keep the same
-// object, bytes and alignment so removing the policy does not move constants.
-static const uint8_t levelDelayMax[CTR_LEVEL_COUNT] __attribute__((used, no_reorder)) = { 1, 1, 3, 5 };
 
 static bool levelShows(int32_t level, uint32_t phase) {
     switch (level) {
@@ -850,7 +1037,6 @@ void CtrPacer_levelGpu(float gpuMs) {
 
 // Auto's display beat is unchanged. Its adaptive delay is retired too.
 static void levelCheckFlip(void) {
-    // Constant placement is declared above; the retired delay table is never read.
     LightLock_Lock(&pace.lock);
     if (pace.checkPending && pace.lastShownValid) {
         pace.checkPending = false;
@@ -964,9 +1150,10 @@ SCREENS_LATE void CtrScreens_pacerFlip(gfxScreen_t screen, bool hasStereo, uint3
     if (screen == (gfxScreen_t) CtrScreens_pacerGame) {
         if (gspIsPresentPending(screen)) {
             screensPace.stats.dropped++;
+            PACER_REPLACED(screen);
         } else {
             uint32_t shownAt = now + 1;
-            if (screensPace.lastShownValid) {
+            if (!PACER_ADOPTS && screensPace.lastShownValid) {
                 uint32_t vblanks = shownAt - screensPace.lastShown;
                 if (vblanks > 0) {
                     screensPace.stats.shown[vblanks >= 4 ? 3 : vblanks - 1]++;
@@ -980,12 +1167,29 @@ SCREENS_LATE void CtrScreens_pacerFlip(gfxScreen_t screen, bool hasStereo, uint3
                     }
                 }
             }
-            screensPace.lastShown = shownAt;
+            PACER_PRESENTED(screen); screensPace.lastShown = shownAt;
             screensPace.lastShownValid = true;
+#if !PACER_ADOPTS
+            if (__builtin_expect(benchScan.active, false)) {
+                benchPredictedSwap(screen, hasStereo);
+                return;
+            }
+#endif
         }
     }
     __real_gfxScreenSwapBuffers(screen, hasStereo);
 }
+
+#ifdef FADEFIX_COVER
+// A door's black held for its vblank (fadefixCover) goes to GSP from its screen's vblank callback once due, as a held
+// frame's flip does, and is counted as the game screen's present. Called with the lock held.
+SCREENS_LATE static void fadefixCoverDue(uint32_t now) {
+    if (fadefixCover.held && 0 <= (int32_t) (now - fadefixCover.due)) {
+        fadefixCover.held = false;
+        CtrScreens_pacerFlip((gfxScreen_t) fadefixCover.screen, false, now);
+    }
+}
+#endif
 
 SCREENS_LATE void CtrScreens_pacerSwap(gfxScreen_t screen, bool hasStereo) {
     extern __typeof__(pace) screensPace __asm__("pace");
@@ -1006,6 +1210,20 @@ SCREENS_LATE void CtrScreens_pacerSwap(gfxScreen_t screen, bool hasStereo) {
         screensPace.doneVblank = now;
         screensPace.doneValid = true;
     }
+#ifdef FADEFIX_COVER
+    if (game && fadefixCover.arming) {
+        // A door's black (CtrPacer_utfadeBlack): held for its own vblank, apart from the frames' hold, which the room change
+        // frame's end lets go (CtrPacer_frameEnding).
+        fadefixCover.arming = false;
+        if (0 > (int32_t) (now - fadefixCover.due)) {
+            fadefixCover.screen = (uint8_t) screen;
+            fadefixCover.held = true;
+            screensPace.stats.held++;
+        } else {
+            CtrScreens_pacerFlip(screen, hasStereo, now);
+        }
+    } else
+#endif
     if (screensPace.holding && 0 > (int32_t) (now - screensPace.holdUntil)) {
         if (screen == GFX_TOP) {
             screensPace.heldTop = true;
@@ -1047,9 +1265,10 @@ SCREENS_LATE void __wrap_CtrPacer_onVBlank(void) {
 void CtrScreens_pacerShow(gfxScreen_t screen);
 SCREENS_LATE void CtrScreens_pacerShow(gfxScreen_t screen) {
     extern __typeof__(pace) screensPace __asm__("pace");
-    if (screensPace.ready) LightLock_Lock(&screensPace.lock);
+    const bool lockReady = screensPace.ready;
+    if (lockReady) LightLock_Lock(&screensPace.lock);
     __real_gfxScreenSwapBuffers(screen, false);
-    if (screensPace.ready) LightLock_Unlock(&screensPace.lock);
+    if (lockReady) LightLock_Unlock(&screensPace.lock);
 }
 
 // The screen the game shows on: its flips are counted as the frames' from the next one. Call with nothing held (the
@@ -1062,31 +1281,37 @@ SCREENS_LATE void CtrPacer_setGameScreen(gfxScreen_t screen) {
     LightLock_Unlock(&screensPace.lock);
 }
 
-// Adaptive cushion prototype retired by owner ruling, 2026-10-28.
+// The adaptive cushion prototype is retired.
 // Its former wrapper options are rejected in CMake.
 // Historical prototype evidence cannot enter a shipping build.
 
 #include "ctr_frame_pacer_slots.inc"
 
-#ifdef CTRPORT_FRAMETRACE
+#if defined(CTRPORT_FRAMETRACE) || defined(CTRPORT_FIGHTGAL)
 // frametrace (z_frametrace.c; build.sh ... frametrace, test builds only): the pacer's state as a frame's Step begins.
 // out: slot start, slot length, delay, the vblank the last flip shows on, flips so far, shifts so far, the frame goes
-// unshown (skipping), the slot began a whole vblank late.
-__attribute__((section(".text.frametrace_late"))) void CtrPacer_ftState(uint32_t* out) {
+// unshown (skipping), the slot began a whole vblank late. The fight gallery's trace reads it too (its late text).
+#ifdef CTRPORT_FRAMETRACE
+__attribute__((section(".text.frametrace_late")))
+#else
+__attribute__((section(".text_fightgal")))
+#endif
+void CtrPacer_ftState(uint32_t* out) {
     LightLock_Lock(&pace.lock);
     out[0] = pace.slotStart;
     out[1] = pace.slotLength;
     out[2] = pace.delay;
     out[3] = pace.lastShown;
     out[4] = pace.flipTotals.flips;
-    out[5] = pace.stats.shifted;
+    out[5] = pace.loggedShifts + pace.stats.shifted;
     out[6] = pace.skipping;
     out[7] = pace.slotLate;
     LightLock_Unlock(&pace.lock);
 }
 #endif
+// main's numbering resumes here (the gallery's lines above), so release __LINE__ values stay put
 
-// ===[ pacebot: the game screen's vblanks (change pacer, late code) ]===
+// ===[ pacebot: the game screen's vblanks (late code) ]===
 //
 // GSP shows a screen's present from that screen's own vblank: VBlank0 the top, VBlank1 the bottom (docs/3ds-hardware.md,
 // "The bottom screen flips on its own vblank"). With the game on the bottom screen the pacer keeps to VBlank1, so a
@@ -1103,7 +1328,7 @@ __attribute__((section(".text.frametrace_late"))) void CtrPacer_ftState(uint32_t
 //   queue counts every vblank), as onVBlank0 counts before it lets the pacer flip. The top
 //   screen's release (CtrPacer_onVBlank's wrap above) stays as a no-op fallback: it finds nothing held past its vblank.
 //   Not the top screen's callback with the bottom count instead: on a New 3DS VBlank1's callback ran 0.03-0.16 ms
-//   after VBlank0's (pacer vbphase row, 10-14), so the two interrupts are near-simultaneous and a flip let go from
+//   after VBlank0's, so the two interrupts are near-simultaneous and a flip let go from
 //   VBlank0's callback could land on either side of VBlank1's (a vblank late or not); from VBlank1's own callback it
 //   always shows at the next bottom vblank.
 // - A screen change mid-game (the options menu) moves the schedule into the new screen's count: both count every
@@ -1152,6 +1377,9 @@ PACEBOT_TEXT static void pacebotOnVBlank1(void* data) {
     if (CtrScreens_pacerGame != GFX_TOP && pacebotPace.ready) {
         LightLock_Lock(&pacebotPace.lock);  // a bottom-to-top move may have rebased to the top clock meanwhile
         if (CtrScreens_pacerGame != GFX_TOP) pacebotRelease(__real_C3D_FrameCounter(1) + 1u, false);
+#ifdef FADEFIX_COVER
+        if (CtrScreens_pacerGame != GFX_TOP) fadefixCoverDue(__real_C3D_FrameCounter(1) + 1u);
+#endif
         LightLock_Unlock(&pacebotPace.lock);
     }
     pacebotQueueVBlank1(data);
@@ -1205,39 +1433,74 @@ PACEBOT_TEXT void __wrap_CtrPacer_setGameScreen(gfxScreen_t screen) {
     pacebotPace.doneVblank += shift;
     pacebotPace.displayDue += shift;
     pacebotPace.checkDue += shift;
+#ifdef FADEFIX_COVER
+    // A door's black not yet given to GSP belongs to the screen the game leaves: dropped, never shown there.
+    if (fadefixCover.screen != (uint8_t) screen) fadefixCover.held = false;
+#endif
     CtrScreens_pacerGame = (uint8_t) screen;
     pacebotPace.lastShownValid = false;
     LightLock_Unlock(&pacebotPace.lock);
 }
 
-// ===[ utfade: a door's room change shows black (change utfade, late code; UNDERTALE only) ]===
+#ifdef ENABLE_WAD16
+void CtrPacer_rephaseSkippedRoom(void);
+__attribute__((noinline, noipa, optimize("Os"), section(".text_gameoverwait")))
+void CtrPacer_rephaseSkippedRoom(void) {
+    extern __typeof__(pace) gameOverPace __asm__("pace");
+    LightLock_Lock(&gameOverPace.lock);
+    // The skipped frame used this vblank but submitted no picture. Make
+    // it the next target while it is still current. The stock wait then
+    // starts on that vblank and schedules the same two-vblank period.
+    if (gameOverPace.started && !gameOverPace.levelMode && !gameOverPace.catchUp &&
+        gameOverPace.slotLength == 2 && gameOverPace.vblanksPerFrame == 2.0f &&
+        vblankCount() == gameOverPace.slotStart)
+        gameOverPace.slotStart -= gameOverPace.slotLength;
+    LightLock_Unlock(&gameOverPace.lock);
+}
+#endif
+
+// ===[ utfade: a door's room change goes black only past PC's hold (late; UT only) ]===
 //
-// z_utfade.c calls this twice in a door's room change. fill true, before the room load: once the GPU is done and the
-// game screen shows the last frame's flip (none held, none pending), the screen's spare buffer is filled black and
-// goes through the frames' own swap (gfxScreenSwapBuffers, wrapped: CtrScreens_pacerSwap, which holds a flip while the
-// slot's hold lasts and lets the vblank callbacks flip it, on either screen), with this frame's slot held as
-// CtrPacer_frameEnding would hold it: the black shows on the vblank the frame would have shown on. fill false, after
-// the load: until the hold's last vblank (holdUntil) has begun, so the frame end's forced release can't show the black
-// early after a short load; from that vblank on, the vblank callback's release and the forced one both show it on the
-// next vblank. Not until it shows: the frame end's own work (the rest of the change, CtrRenderer_endFrame) would then
-// wait behind it, where it overlaps the black today (Azahar a712b495d: the next room 1-2 vblanks late). The
-// hold is set without the lock: the vblank callbacks only clear it, and only once holdUntil has gone by, when the swap
-// then flips at once, which shows the black on the same vblank. The black is this frame's own picture, so this frame
-// keeps catchUp set (the next slot wait sets it again; only CtrPacer_frameBegun reads it): frameBegun runs at the frame's
-// end, after the black has shown, and would otherwise take it for the frame before's late flip and move the schedule
-// by a slot (utfade-ft2 console rows: the next room's first frame 2 vblanks late after short loads). `pace` by its
-// assembler name, so the functions above keep their code.
+// z_utfade.c calls this twice in a door's room change. The change frame shows no picture of its own, so the last
+// fade-out frame (56 % dark on a plain door) stays up through the load, as PC holds it 4 vblanks before the new room's
+// first frame. fill true, before the room change: once the GPU is done and the game screen shows the last frame's flip
+// (none held, none pending), its spare page is filled black and goes through the frames' own swap (its paints), where
+// CtrScreens_pacerSwap gives it its own hold (fadefixCover, above), due on the vblank the new room's first frame shows
+// on when the load fits PC's hold (slotStart + 2 slots). That screen's vblank callback gives it to GSP once due
+// (fadefixCoverDue), under the pacer lock, only if the room's entry is still running then: fill false, once the entry
+// is done (z_utfade.c's CtrUtfade_roomEntered: after the room change, the change frame's end and the entry prefetch
+// main.c runs after that end), drops a black still held under the same lock, and its page is the next frame's to
+// write. Until then that screen isn't ready (CtrPacer_screenReady), so no transfer or wait takes the page. The frames'
+// hold is not the black's: the change frame's end (CtrPacer_frameEnding, which lets an earlier frame's held flip go and
+// sets the next hold) neither shows it early nor moves its vblank, and a skipped change frame changes nothing. So a new
+// room ready for PC's vblank is never kept from it (the decision is taken on that vblank, not the one before), and a
+// black shows one vblank after it, until the new room's first frame, only while the load and the entry prefetch
+// outlast PC's hold (a black dropped right after a fast load would let a long entry prefetch keep the fade frame
+// up, 39 vblanks on the door into room 96 and 27 on the one into 139). A black given
+// to GSP stays: the next frame's transfer waits for GSP to show it, as for any flip. A screen move (pacebot's
+// CtrPacer_setGameScreen) drops a black still held. No suspend or quit comes between the two calls: APT's hooks run
+// only in the main loop's aptMainLoop, after the entry. A black that showed is this frame's own picture, so this
+// frame keeps catchUp set (only CtrPacer_frameBegun reads it, at the frame's end; else it takes the black for the frame
+// before's late flip and moves the schedule). No fill at all when the change ends a game over (its
+// owner says so: CtrGameover_ownsBottom, the game-over target on the Bottom): it isn't a door, and its exit, which runs
+// after this fill (z_utfade.c's link calls game over's), restores the player's screen and moves the scanout back to the
+// Top before the load (z_layout.c's CtrLayout_gameoverRole), which would first wait for a held black.
+// The screen setting isn't asked: game over has set it to the Bottom until then. `pace` by its assembler name.
 #if defined(ENABLE_WAD16) && defined(__3DS__)
 void CtrPacer_utfadeBlack(bool fill);
-__attribute__((noinline, optimize("Os"), section(".text_utfade"))) void CtrPacer_utfadeBlack(bool fill) {
+__attribute__((noinline, noipa, used, optimize("Os"), section(".text_fadefix")))
+void CtrPacer_utfadeBlack(bool fill) {
     extern uint8_t CtrScreens_pacerGame;
+    bool CtrGameover_ownsBottom(void);
     extern __typeof__(pace) utfadePace __asm__("pace");
     gfxScreen_t screen = (gfxScreen_t) CtrScreens_pacerGame;
     if (!fill) {
-        // The game screen's vblanks (pacebot's wraps), as CtrPacer_waitForSlot waits.
-        while (0 > (int32_t) (vblankCount() - utfadePace.holdUntil)) gspWaitForEvent(GSPGPU_EVENT_VBlank0, false);
+        LightLock_Lock(&utfadePace.lock);
+        fadefixCover.held = false;
+        LightLock_Unlock(&utfadePace.lock);
         return;
     }
+    if (CtrGameover_ownsBottom()) return;
     CtrGpu_waitIdle();
     while (!CtrPacer_screenReady(screen)) CtrScreens_pacerWaitShown(screen, true);
     u16 w, h;
@@ -1245,17 +1508,16 @@ __attribute__((noinline, optimize("Os"), section(".text_utfade"))) void CtrPacer
     u32 bytes = (u32) w * h * 3u; // the game screen is BGR8 (ctr_renderer.c's screensMoveGame)
     memset(fb, 0, bytes);
     GSPGPU_FlushDataCache(fb, bytes);
-    utfadePace.holdUntil = utfadePace.slotStart + utfadePace.slotLength - 1;
-    // holdUntil in memory before holding (regaudit F6): the vblank callbacks run on libctru's GSP event thread, created
-    // on the app's own core (gspInit: core -2), so a compiler barrier is the whole ordering they need.
-    __asm__ volatile("" ::: "memory");
-    utfadePace.holding = true;
+    LightLock_Lock(&utfadePace.lock);
+    fadefixCover.due = utfadePace.slotStart + 2u * utfadePace.slotLength;
+    fadefixCover.arming = true; // taken by this swap's CtrScreens_pacerSwap
     utfadePace.catchUp = true;
+    LightLock_Unlock(&utfadePace.lock);
     gfxScreenSwapBuffers(screen, false);
 }
 #endif
 
-// ===[ pacealign: where a bench window's edges cut the pacer's numbers (change auditfixe, late code; UNDERTALE only) ]===
+// ===[ pacealign: where a bench window's edges cut the pacer's numbers (late code; UNDERTALE only) ]===
 //
 // The bench marks a window's opening in its step of the window's first frame A and its end in its step of the frame
 // after its last, B+1 (z_pacealign.c). The cut waits for that frame E's end, here: CtrRenderer_endFrame waits for the
@@ -1330,7 +1592,7 @@ __attribute__((noinline, noclone, noipa, section(".text_pacealign"))) void __wra
 }
 #endif
 
-// heldslow (change scanout, logaudit G1, 2026-11-08; UNDERTALE only, CTRPORT_HELDSLOW): a record of each game-screen
+// heldslow (UNDERTALE only, CTRPORT_HELDSLOW): a record of each game-screen
 // image that stayed up longer than its frames' slots planned, printed by z_heldslow.c every [perf] window.
 // - The frame's hand-over to the GPU (CtrHeldslow_transfer: ctr_gpu_queue.c's C3D_FrameEnd calls it by name for each
 //   screen's display transfer, on the main thread, after the frame before is done) notes, for the game screen, the
@@ -1341,7 +1603,7 @@ __attribute__((noinline, noclone, noipa, section(".text_pacealign"))) void __wra
 //   beat moved this frame (CtrPacer_frameEnding's due, one past its slot) less the one it moved the frame before. A
 //   frame skip's catch-up, a late frame, a room change's unshown frame and its load are not planned, so they make
 //   records. All of it is read then, on the main thread, never from the main thread's state when the GPU is done:
-//   by then the main thread may be in the next frame (c26rev7 F1).
+//   by then the main thread may be in the next frame.
 // - The frames' swap (CtrScreens_pacerSwap, wrapped: ctr_argui.c's branch to it is the only caller), when the GPU is
 //   done with the frame, takes that note for the flip that shows it (the next hand-over comes only after this swap).
 //   A swap with no new hand-over since the last has no plan and makes no record.
@@ -1359,9 +1621,9 @@ __attribute__((noinline, noclone, noipa, section(".text_pacealign"))) void __wra
 #define HS_CODE __attribute__((noinline, noipa, optimize("Os"), section(".text_heldslow")))
 
 typedef struct {
-    // The frame swapped to the game screen last (pending its flip) and the one on it, with their rooms.
-    uint32_t pendFrame, shownFrame;
-    int16_t pendRoom, shownRoom;
+    // Latest transfer and swap tags, plus Old's pending and prior adopted tags.
+    uint32_t pendFrame, shownFrame, priorFrame, adoptPlanned, adoptFrame;
+    int16_t pendRoom, shownRoom, priorRoom, adoptRoom;
     uint32_t pendPlanned;
     // The game screen's flip totals at its last flip.
     uint32_t flips;
@@ -1376,6 +1638,7 @@ typedef struct {
     uint32_t heldCount, heldMore;
     // Whether a flip of the game screen has come by since the state was made (the frame on it is known).
     bool primed;
+    bool adoptTagged, priorTagged;
     CtrHeldRecord held[CTR_HELD_RECORDS];
     // G2 (main thread only): the ticks at this frame's step, draw, audio and present marks; the slot start seen at the
     // last wait mark and that mark's tick; the slow frames kept since the last take, and how many more.
@@ -1396,19 +1659,44 @@ typedef struct {
     bool mhValid;
     uint8_t mhGame;
     uint32_t mhShown, mhFlips, mhPauses;
+#if defined(ENABLE_WAD16) && defined(CTRPORT_HAVE_TREMOR)
+    int32_t sansWatchRoom; // room index + 1, 0 when inactive
+    uint32_t sansEntered, sansShownFrame, sansShownAt;
+#endif
+#ifdef CTRPORT_PLAY_TEST_BOOT
+    uint32_t pendSeq, playWorkFrame, playWorkSeq, adoptSeq;
+    CtrHeldTiming playWork;
+    bool playWorkValid;
+    CtrHeldTimingQueue* playQueue;
+#endif
 } CtrHeldslowState;
 
 // NULL until the first game-screen swap; 1 if that allocation failed (nothing is recorded then).
 CtrHeldslowState* CtrHeldslow_state __attribute__((section(".data.heldslow_late"))) = NULL;
 Runner* CtrHeldslow_liveRunner(void); // main.c's liveRunner (its appended late text)
-#if defined(ENABLE_WAD16)
+#if defined(ENABLE_WAD16) && defined(CTRPORT_HAVE_TREMOR)
+void CtrHeldslow_realSwap(gfxScreen_t screen, bool hasStereo) __asm__("CtrSansMusic_finalSwap");
+#elif defined(ENABLE_WAD16)
 void CtrHeldslow_realSwap(gfxScreen_t screen, bool hasStereo) __asm__("CtrTap_finalSwap");
 #else
-#line 1426
 void CtrHeldslow_realSwap(gfxScreen_t screen, bool hasStereo) __asm__("__real_gfxScreenSwapBuffers");
 #endif
-#line 1426
 
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+#include "ctr_fpsbox.h"
+
+// The queue lock publishes this hand-over to the enabled FPS observer. A
+// reused image can have a new submission sequence and the same game step.
+__attribute__((noinline, noipa, optimize("Os"), section(".text_fpshonest")))
+bool CtrFpsbox_submission(uint32_t* sequence, uint32_t* step) {
+    extern __typeof__(CtrHeldslow_state) fpsHandOver __asm__("CtrHeldslow_state");
+    const CtrHeldslowState* s = fpsHandOver;
+    if (s == NULL || s == (CtrHeldslowState*) 1 || s->subRoom < 0) return false;
+    *sequence = s->subSeq;
+    *step = s->subFrame;
+    return true;
+}
+#endif
 void __real_CtrScreens_pacerSwap(gfxScreen_t screen, bool hasStereo);
 void __wrap_CtrScreens_pacerSwap(gfxScreen_t screen, bool hasStereo);
 void CtrHeldslow_swap(gfxScreen_t screen, bool hasStereo);
@@ -1416,6 +1704,40 @@ void CtrHeldslow_skipSlot(void);
 
 void CtrHeldslow_transfer(C3D_FrameBuf* frameBuf, gfxScreen_t screen, gfx3dSide_t side, u32 transferFlags);
 void CtrHeldslow_onApt(APT_HookType hook, void* param);
+
+#ifdef CTRPORT_PLAY_TEST_BOOT
+#define HS_PLAY __attribute__((noinline, noipa, optimize("Os"), section(".text_held_timing")))
+static inline uint16_t playTenths(double ms) {
+    double tenths = ms * 10.0 + 0.5;
+    return tenths >= UINT16_MAX ? UINT16_MAX : (uint16_t) tenths;
+}
+
+HS_PLAY void CtrHeldslow_playWork(double stepMs, double drawMs) {
+    CtrHeldslowState* s = CtrHeldslow_state;
+    if (s == NULL || s == (CtrHeldslowState*) 1 || s->playQueue == NULL) return;
+    Runner* runner = CtrHeldslow_liveRunner();
+    if (runner == NULL) return;
+    s->playWorkFrame = (uint32_t) runner->frameCount;
+    s->playWork.step = playTenths(stepMs);
+    s->playWork.draw = playTenths(drawMs);
+    s->playWorkValid = true;
+}
+
+HS_PLAY CtrHeldTimingQueue* CtrHeldslow_playQueue(void) {
+    CtrHeldslowState* s = CtrHeldslow_state;
+    return s == NULL || s == (CtrHeldslowState*) 1 ? NULL : s->playQueue;
+}
+
+// Bind Step/Draw to a submission sequence. The runner's frame number can be reused across sessions.
+HS_PLAY void CtrHeldslow_playSubmission(void) {
+    CtrHeldTimingQueue* queue = CtrHeldslow_playQueue();
+    if (queue == NULL) return;
+    CtrHeldslowState* s = CtrHeldslow_state;
+    queue->active.seq = s->playWorkSeq;
+    queue->active.timing = s->playWork;
+    s->playWorkSeq = 0;
+}
+#endif
 
 // The main thread's hand-over of a frame's display transfer (C3D_FrameEnd, after its wait for the frame before): for
 // the game screen's (left) one, the frame's note. The state is made at the first.
@@ -1434,12 +1756,16 @@ HS_CODE void CtrHeldslow_transfer(C3D_FrameBuf* frameBuf, gfxScreen_t screen, gf
                 LightLock_Unlock(&hsPace.lock);
                 s->subIndex = hsPace.frameIndex - 1;
                 s->subLength = length;
-                s->shownRoom = s->pendRoom = s->subRoom = -1;
-                CtrHeldslow_state = s;
+                s->shownRoom = s->pendRoom = s->subRoom = s->priorRoom = s->adoptRoom = -1;
+#ifdef CTRPORT_PLAY_TEST_BOOT
+                // Allocate once on the main thread before publishing the state. Failure leaves ordinary hold logging on.
+                s->playQueue = calloc(1, sizeof(*s->playQueue));
+#endif
+                __atomic_store_n(&CtrHeldslow_state, s, __ATOMIC_RELEASE);
                 // As the other hooks made after start-up (z_sleepflush.c's): no parameter; the hook reads the state.
                 aptHook(&s->aptCookie, CtrHeldslow_onApt, NULL);
             } else {
-                CtrHeldslow_state = (CtrHeldslowState*) 1;
+                __atomic_store_n(&CtrHeldslow_state, (CtrHeldslowState*) 1, __ATOMIC_RELEASE);
             }
         }
         if (s != NULL) {
@@ -1459,6 +1785,10 @@ HS_CODE void CtrHeldslow_transfer(C3D_FrameBuf* frameBuf, gfxScreen_t screen, gf
             s->subLevel = hsPace.levelMode;
             s->subAdj = adj;
             s->skips = 0;
+#ifdef CTRPORT_PLAY_TEST_BOOT
+            s->playWorkSeq = s->playWorkValid && runner != NULL && s->playWorkFrame == s->subFrame ? s->subSeq + 1u : 0;
+            s->playWorkValid = false;
+#endif
             // The GPU queue's lock (taken after this, before the GPU has the frame) hands it to the swap's thread.
             __atomic_store_n(&s->subSeq, s->subSeq + 1u, __ATOMIC_RELEASE);
         }
@@ -1478,6 +1808,9 @@ HS_CODE void __wrap_CtrScreens_pacerSwap(gfxScreen_t screen, bool hasStereo) {
             s->pendPlanned = s->subPlanned;
             s->pendFrame = s->subFrame;
             s->pendRoom = s->subRoom;
+#ifdef CTRPORT_PLAY_TEST_BOOT
+            s->pendSeq = seq;
+#endif
         } else {
             s->pendPlanned = UINT32_MAX;
         }
@@ -1485,8 +1818,8 @@ HS_CODE void __wrap_CtrScreens_pacerSwap(gfxScreen_t screen, bool hasStereo) {
     __real_CtrScreens_pacerSwap(screen, hasStereo);
 }
 
-// APT's suspends (the HOME Menu, from aptMainLoop on the main thread), sleeps (APT's own thread) and their ends: G2
-// counts no frame they fall in (CtrHeldslow_mark).
+// APT's suspends, sleeps and their ends, on the main thread (libctru apt.o: aptMainLoop+0x8 > aptHandleSleep, aptJump-
+// ToHomeMenu+0xd0 > aptWaitForWakeUp; aptEventHandler runs no hook): G2 counts no frame they fall in (CtrHeldslow_mark).
 HS_CODE void CtrHeldslow_onApt(APT_HookType hook, void* param) {
     (void) param;
     CtrHeldslowState* s = CtrHeldslow_state;
@@ -1509,38 +1842,194 @@ __asm__(".pushsection .text_heldslow,\"ax\",%progbits\n.global CtrHeldslow_swap\
         "CtrHeldslow_swap:\n\tb CtrHeldslow_swapBody\n.size CtrHeldslow_swap,4\n.popsection\n");
 #endif
 void CtrHeldslow_swapBody(gfxScreen_t screen, bool hasStereo);
+#ifdef CTRPORT_DRAWBASE_PMU
+void DrawBase_flip(uint32_t shown, uint32_t replacedBy, int32_t room, uint32_t fromVblank, uint32_t vblanks);
+#endif
+// Record at the point the interval is counted: latched adoption tags on Old, swap tags elsewhere.
+static inline __attribute__((always_inline)) void hsRecord(CtrHeldslowState* s, uint32_t from, uint32_t vblanks) {
+    uint32_t planned = PACER_ADOPTS ? s->adoptPlanned : s->pendPlanned;
+    uint32_t frame = PACER_ADOPTS ? s->adoptFrame : s->pendFrame;
+    int16_t room = PACER_ADOPTS ? s->adoptRoom : s->pendRoom;
+    uint32_t priorFrame = PACER_ADOPTS ? s->priorFrame : s->shownFrame;
+    int16_t priorRoom = PACER_ADOPTS ? s->priorRoom : s->shownRoom;
+#ifdef CTRPORT_DRAWBASE_PMU
+    DrawBase_flip(priorFrame, planned == UINT32_MAX ? 0 : frame, priorRoom, from, vblanks);
+#endif
+    if (vblanks > planned) {
+        if (CTR_HELD_RECORDS > s->heldCount) {
+            CtrHeldRecord* r = &s->held[s->heldCount++];
+            r->frame = frame;
+            r->room = room;
+            r->shownFrame = priorFrame;
+            r->shownRoom = priorRoom;
+            r->fromVblank = from;
+            r->vblanks = vblanks > 0xFFFFu ? 0xFFFFu : (uint16_t) vblanks;
+            r->planned = planned > 0xFFFFu ? 0xFFFFu : (uint16_t) planned;
+            r->ms = (uint32_t) (CtrStartup_elapsedUs() / 1000u);
+#ifdef CTRPORT_PLAY_TEST_BOOT
+            r->replacementSeq = PACER_ADOPTS ? s->adoptSeq : s->pendSeq;
+#endif
+        } else {
+            s->heldMore++;
+        }
+    }
+}
 
-// Called with the lock held, but for the swaps before the pacer is ready (which count no flips).
+#if PACER_ADOPTS
+#ifdef CTRPORT_BENCH_ADOPT
+// Store the actual counted adoption, not the swap or a sample of the main thread's frame.
+// Consecutive same-screen, same-duration gameplay flips extend a run. No allocation, I/O or unlocked writers.
+typedef struct {
+    uint32_t serial, source, replacement, edge, duration, screen, count;
+} BenchAdoptRun;
+static const char benchAdoptRunLine[] = "[bench-adopt/v1] run %lu %lu %lu %lu %lu %lu %lu\n";
+static struct {
+    BenchAdoptRun runs[1024];
+    uint32_t count;
+    bool armed, frozen, lost;
+} benchAdopt;
+
+static HS_CODE void benchAdoptRecord(uint32_t source, uint32_t replacement, uint32_t edge, uint32_t duration) {
+    if (benchAdopt.frozen) return;
+    uint32_t serial = pace.flipTotals.flips, screen = pace.adoptScreen;
+    if (benchAdopt.armed && benchAdopt.count != 0) {
+        BenchAdoptRun* run = &benchAdopt.runs[benchAdopt.count - 1];
+        if (source != 0 && run->source != 0 && replacement != 0 && run->replacement != 0 &&
+            serial == run->serial + run->count && source == run->source + run->count &&
+            replacement == run->replacement + run->count && screen == run->screen &&
+            duration == run->duration && edge == run->edge + duration * run->count) {
+            run->count++;
+            return;
+        }
+    }
+    if (!benchAdopt.armed) benchAdopt.count = 0; // retain one anchor before the opening snapshot
+    if (benchAdopt.count == sizeof(benchAdopt.runs) / sizeof(benchAdopt.runs[0])) {
+        benchAdopt.lost = true;
+        return;
+    }
+    benchAdopt.runs[benchAdopt.count++] = (BenchAdoptRun) {serial, source, replacement, edge, duration, screen, 1};
+}
+
+void CtrBenchAdopt_arm(void) {
+    LightLock_Lock(&pace.lock);
+    benchAdopt.armed = true;
+    LightLock_Unlock(&pace.lock);
+}
+
+void CtrBenchAdopt_dump(void) {
+    if (!pace.ready) return;
+    LightLock_Lock(&pace.lock);
+    // Once: a later wrapped exit call must not repeat the runs after their end record.
+    const uint32_t count = benchAdopt.armed && !benchAdopt.frozen ? benchAdopt.count : 0;
+    const bool lost = benchAdopt.lost;
+    benchAdopt.frozen = true;
+    LightLock_Unlock(&pace.lock);
+    if (count == 0) return;
+    for (uint32_t i = 0; i < count; i++) {
+        const BenchAdoptRun* run = &benchAdopt.runs[i];
+        logInfo(benchAdoptRunLine, (unsigned long) run->serial, (unsigned long) run->source,
+                (unsigned long) run->replacement, (unsigned long) run->edge, (unsigned long) run->duration,
+                (unsigned long) run->screen, (unsigned long) run->count);
+    }
+    logInfo("[bench-adopt/v1] end %lu %u\n", (unsigned long) count, (unsigned) lost);
+}
+#endif
+// Under the pacer's lock. A raw handover swap never tags an adoption.
+static HS_CODE void hsAdoptTag(void) {
+    CtrHeldslowState* s = __atomic_load_n(&CtrHeldslow_state, __ATOMIC_ACQUIRE);
+    if (s == NULL || s == (CtrHeldslowState*) 1) return;
+    s->adoptTagged = true;
+    s->adoptFrame = s->pendFrame;
+    s->adoptRoom = s->pendRoom;
+    s->adoptPlanned = s->pendPlanned;
+#ifdef CTRPORT_PLAY_TEST_BOOT
+    s->adoptSeq = s->pendSeq;
+#endif
+}
+
+static HS_CODE void hsAdopted(uint32_t from, uint32_t vblanks) {
+    CtrHeldslowState* s = __atomic_load_n(&CtrHeldslow_state, __ATOMIC_ACQUIRE);
+    if (s == NULL || s == (CtrHeldslowState*) 1) return;
+#ifdef CTRPORT_BENCH_ADOPT
+    if (vblanks != 0) {
+        bool tagged = s->adoptTagged && s->priorTagged && s->adoptPlanned != UINT32_MAX;
+        benchAdoptRecord(tagged ? s->priorFrame : 0, tagged ? s->adoptFrame : 0, from + vblanks, vblanks);
+    }
+#endif
+    if (s->adoptTagged && s->priorTagged && vblanks != 0) hsRecord(s, from, vblanks);
+    s->priorFrame = s->adoptFrame;
+    s->priorRoom = s->adoptRoom;
+    s->priorTagged = s->adoptTagged;
+    s->adoptTagged = false;
+}
+#endif
+
+// Main initializes the pacer before graphics startup. Wrapped game-screen swaps can count during loading.
 HS_CODE void CtrHeldslow_swapBody(gfxScreen_t screen, bool hasStereo) {
     extern __typeof__(pace) hsPace __asm__("pace");
     CtrHeldslowState* s = CtrHeldslow_state;
     if (s != NULL && s != (CtrHeldslowState*) 1 && screen == (gfxScreen_t) CtrScreens_pacerGame) {
-        uint32_t flips = hsPace.flipTotals.flips;
-        uint64_t sum = hsPace.flipTotals.sum;
-        uint32_t vblanks = (uint32_t) (sum - s->sum);
-        if (s->primed && flips == s->flips + 1 && vblanks > s->pendPlanned) {
-            if (CTR_HELD_RECORDS > s->heldCount) {
-                CtrHeldRecord* r = &s->held[s->heldCount++];
-                r->frame = s->pendFrame;
-                r->room = s->pendRoom;
-                r->shownFrame = s->shownFrame;
-                r->shownRoom = s->shownRoom;
-                r->fromVblank = hsPace.lastShown - vblanks;
-                r->vblanks = vblanks > 0xFFFFu ? 0xFFFFu : (uint16_t) vblanks;
-                r->planned = s->pendPlanned > 0xFFFFu ? 0xFFFFu : (uint16_t) s->pendPlanned;
-                r->ms = (uint32_t) (CtrStartup_elapsedUs() / 1000u);
-            } else {
-                s->heldMore++;
-            }
+        if (!PACER_ADOPTS) {
+            uint32_t flips = hsPace.flipTotals.flips;
+            uint64_t sum = hsPace.flipTotals.sum;
+            uint32_t vblanks = (uint32_t) (sum - s->sum);
+            if (s->primed && flips == s->flips + 1) hsRecord(s, hsPace.lastShown - vblanks, vblanks);
+            s->flips = flips;
+            s->sum = sum;
         }
-        s->flips = flips;
-        s->sum = sum;
         s->shownFrame = s->pendFrame;
         s->shownRoom = s->pendRoom;
         s->primed = true;
     }
     CtrHeldslow_realSwap(screen, hasStereo);
 }
+
+#if defined(ENABLE_WAD16) && defined(CTRPORT_HAVE_TREMOR)
+#define SANS_SWAP_CODE __attribute__((noinline, noipa, optimize("Os"), section(".text_sansmusic")))
+void CtrTap_finalSwap(gfxScreen_t screen, bool hasStereo);
+void CtrSansMusic_finalSwap(gfxScreen_t screen, bool hasStereo);
+void CtrSansMusic_watch(int32_t room, uint32_t entered);
+bool CtrSansMusic_battleShown(int32_t room, uint32_t current);
+
+SANS_SWAP_CODE void CtrSansMusic_watch(int32_t room, uint32_t entered) {
+    extern __typeof__(pace) shownPace __asm__("pace");
+    CtrHeldslowState* s = CtrHeldslow_state;
+    if (s == NULL || s == (CtrHeldslowState*) 1) return;
+    LightLock_Lock(&shownPace.lock);
+    s->sansWatchRoom = room + 1;
+    s->sansEntered = entered;
+    s->sansShownFrame = 0;
+    LightLock_Unlock(&shownPace.lock);
+}
+
+// The game-screen pacer holds its lock through the flip. Wait for a tagged packet that can be accepted by GSP;
+// a pending packet, a hand-over, or a frame from a previous visit cannot be the battle's first presentation.
+SANS_SWAP_CODE void CtrSansMusic_finalSwap(gfxScreen_t screen, bool hasStereo) {
+    extern __typeof__(pace) shownPace __asm__("pace");
+    CtrHeldslowState* s = CtrHeldslow_state;
+    bool witness = s != NULL && s != (CtrHeldslowState*) 1 && s->sansWatchRoom != 0 &&
+                   s->sansShownFrame == 0 && s->sansWatchRoom == s->shownRoom + 1 &&
+                   s->sansEntered < s->shownFrame && s->pendPlanned != UINT32_MAX &&
+                   screen == (gfxScreen_t) CtrScreens_pacerGame && shownPace.lastShownValid &&
+                   !gspIsPresentPending(screen);
+    CtrTap_finalSwap(screen, hasStereo);
+    if (witness) {
+        s->sansShownAt = shownPace.lastShown;
+        s->sansShownFrame = s->shownFrame;
+    }
+}
+
+SANS_SWAP_CODE bool CtrSansMusic_battleShown(int32_t room, uint32_t current) {
+    extern __typeof__(pace) shownPace __asm__("pace");
+    CtrHeldslowState* s = CtrHeldslow_state;
+    if (s == NULL || s == (CtrHeldslowState*) 1) return false;
+    LightLock_Lock(&shownPace.lock);
+    bool shown = s->sansWatchRoom == room + 1 && s->sansShownFrame != 0 && s->sansShownFrame <= current &&
+                 (int32_t) (C3D_FrameCounter(0) - s->sansShownAt) >= 0;
+    LightLock_Unlock(&shownPace.lock);
+    return shown;
+}
+#endif
 
 HS_CODE uint32_t CtrHeldslow_takeHeld(CtrHeldRecord* out, uint32_t* more) {
     extern __typeof__(pace) hsPace __asm__("pace");
@@ -1556,7 +2045,7 @@ HS_CODE uint32_t CtrHeldslow_takeHeld(CtrHeldRecord* out, uint32_t* more) {
     return count;
 }
 
-// heldslow G2 (change scanout, logaudit G2, 2026-11-08): a record of each frame whose main thread took over 33.4 ms, from
+// heldslow, slow frames: a record of each frame whose main thread took over 33.4 ms, from
 // its slot's start (pace.slotTick, the pacer's own "main" time) to the next frame's wait, split at main.c's watchdog
 // marks (its calls of CtrWatchdog_mark come here by name, CMakeLists.txt): before the step, the step, the draw, audio
 // and the room change, present and the frame's end. A frame that waited for no slot (CtrPacer_skipSlot's half rate
@@ -1592,7 +2081,7 @@ HS_CODE void CtrHeldslow_mark(const char* phase) {
     s->seenSlot = slot;
     s->lastWait = now;
     // A suspend (the HOME Menu), a sleep or their end since the last wait: the time blocked in them is no frame's
-    // work, so this frame makes no record (c26rev7 F3). The next counts from its own slot or this wait, after them.
+    // work, so this frame makes no record. The next counts from its own slot or this wait, after them.
     uint32_t pauses = __atomic_load_n(&s->pauses, __ATOMIC_ACQUIRE);
     if (pauses != s->seenPauses) {
         s->seenPauses = pauses;
@@ -1652,9 +2141,10 @@ HS_CODE void CtrHeldslow_takeBottom(uint32_t* outside, uint32_t* forced, bool* g
     *forced = __atomic_exchange_n(&s->bottomForced, 0u, __ATOMIC_RELAXED);
     *gaveUp = __atomic_load_n(&s->bottomGaveUp, __ATOMIC_RELAXED);
 }
+#else
 #endif // CTRPORT_HELDSLOW
 
-// ===[ movehold: the game picture a screen move kept up, counted as its frame's (change bonepulse, 11-09) ]===
+// ===[ movehold: the game picture a screen move kept up, counted as its frame's ]===
 //
 // (UNDERTALE only, late code.) A screen move (ctr_renderer.c's two moves, at an Options toggle) rebases the pacer to the
 // new game screen's vblanks (__wrap_CtrPacer_setGameScreen), which clears lastShownValid. The first frame flipped on
@@ -1662,10 +2152,10 @@ HS_CODE void CtrHeldslow_takeBottom(uint32_t* outside, uint32_t* forced, bool* g
 // screen to that first one (CtrScreens_pacerShow's handover presents of it in between), was in no [pace] bucket and
 // made no [held] record (bstoggle: frame 900, 75 ms, 0 counted flips at 901).
 // - Every swap from this file's flips comes here first: CMake points this file's __real_gfxScreenSwapBuffers here, and
-//   this goes on to heldslow's CtrHeldslow_swap. The flips count before they swap, with the lock held once the pacer
-//   is ready.
-// - At each game-screen swap while lastShownValid holds, heldslow's state keeps the screen, its shown vblank
-//   (lastShown), the flip totals and heldslow's suspend/sleep count.
+//   this goes on to heldslow's CtrHeldslow_swap. Non-Old counts before the swap; Old counts at adoption.
+//   Both hold the pacer's lock once it is ready.
+// - Non-Old keeps the screen, predicted shown vblank, flip totals and pauses at the last swap.
+//   Old rebases its observed adoption in CtrFramelead_presented instead.
 // - The first game flip after a rebase has lastShownValid again, unchanged totals, a different game screen and no
 //   suspend or sleep since. Its interval runs from the kept vblank, moved to the new screen's count by the two screens'
 //   frame counters now (as the rebase moves the schedule), to this flip's. It goes into the window's shown buckets and
@@ -1683,7 +2173,7 @@ void CtrMovehold_swapBody(gfxScreen_t screen, bool hasStereo);
 // function and its own functions keep their order.
 #ifdef __3DS__
 __asm__(".pushsection .text.movehold_late,\"ax\",%progbits\n.global CtrMovehold_swap\n.type CtrMovehold_swap,%function\n"
-        "CtrMovehold_swap:\n\tb CtrMovehold_swapBody\n.size CtrMovehold_swap,4\n.popsection\n");
+        "CtrMovehold_swap:\n\tb " CTR_MOVEHOLD_SWAP_TARGET "\n.size CtrMovehold_swap,4\n.popsection\n");
 #endif
 
 // countFlip's sums, kept here so the flips' own calls of it compile as before.
@@ -1694,12 +2184,12 @@ static MH_CODE void moveHoldCount(CtrFlipStats* f, uint32_t vblanks) {
     f->sumSq += (uint64_t) vblanks * vblanks;
 }
 
-// Called with the lock held, but for the swaps before the pacer is ready (which count nothing).
+// Wrapped swaps take the pacer lock during loading too. The loading screen swaps the top buffer directly.
 MH_CODE void CtrMovehold_swapBody(gfxScreen_t screen, bool hasStereo) {
     extern __typeof__(pace) mhPace __asm__("pace");
     CtrHeldslowState* s = CtrHeldslow_state;
     uint8_t game = CtrScreens_pacerGame;
-    if (s != NULL && s != (CtrHeldslowState*) 1 && mhPace.ready && mhPace.lastShownValid &&
+    if (!PACER_ADOPTS && s != NULL && s != (CtrHeldslowState*) 1 && mhPace.ready && mhPace.lastShownValid &&
         screen == (gfxScreen_t) game) {
         uint32_t pauses = __atomic_load_n(&s->pauses, __ATOMIC_ACQUIRE);
         uint32_t flips = mhPace.flipTotals.flips;
@@ -1731,7 +2221,7 @@ MH_CODE void CtrMovehold_swapBody(gfxScreen_t screen, bool hasStereo) {
 
 // ===[ bottomflip: the second screen's held flip on its own vblank, and both screens' real shown counts ]===
 //
-// (change bonepulse, 11-09; UNDERTALE only, late code; docs/3ds-hardware-2.md, "The bottom screen's held flip".)
+// (UNDERTALE only, late code; docs/3ds-hardware-2.md, "The bottom screen's held flip".)
 // With the game on top, a frame that also flips a double-buffered bottom screen has both flips held for the slot's
 // last vblank when it is done before it, and the top's vblank callback let both go
 // (releaseHeld). GSP applies a present at its own screen's vblank, and VBlank1 comes 0.02-1.36 ms after VBlank0
@@ -1749,43 +2239,20 @@ MH_CODE void CtrMovehold_swapBody(gfxScreen_t screen, bool hasStereo) {
 //   vblanks it stayed up (1/2/3/4+), judder (an interval 2 or more from the one before, a 3-then-1 pair) and presents
 //   replaced before they showed. One [screens] line per [pace] window that showed anything on the bottom screen. The
 //   top's counts are the real ones that the pacer's inferred shown counts stand for.
-// - State on the heap, made on the main thread when the renderer starts the pacer (CtrPacer_init), before the first
-//   frame, so every frame is covered; one pointer in the late data. A failed allocation leaves it off (old presents).
-//   (Before 11-09's review: made at the first [pace] window, so the first window's frames were not covered.)
+// - Main starts the pacer before graphics startup. During renderer setup the bottomflip wrapper allocates its
+//   state before the first frame. One late-data pointer holds it. If allocation fails, the usual presents continue.
+//   (Made at the first [pace] window instead, the state would not cover the first window's frames.)
 // Hooks are link wraps: gspPresentBuffer and gspIsPresentPending (libctru), the bottom's vblank callback's lock call
 // (CtrBottomPaint_vblank1Lock, ctr_gpu_queue.c's onVBlank1, after it counts the vblank), CtrGpu_takePaceStats
-// (CtrPacer_logStats's call, for the line) and CtrPacer_init (ctr_renderer.c's call, for the state; DELTARUNE's
+// (CtrPacer_logStats's call, for the line) and CtrPacer_init (called by CtrPacer_rendererInit for the state; DELTARUNE's
 // pixfix wraps it there, and this is UNDERTALE only). No existing body changes.
 #if defined(CTRPORT_BOTTOMFLIP) && defined(__3DS__)
 #include <stdlib.h>
 #define BF_CODE __attribute__((noinline, optimize("Os"), section(".text.bottomflip_late")))
 #define BF_CONST __attribute__((aligned(4), section(".rodata.bottomflip_in_text")))
 
-typedef struct {
-    uint32_t shown[4], judder, replaced, same;
-} CtrBfCounts;
-
-typedef struct {
-    // Presents per screen (any thread, atomic) and the count seen at the last bottom vblank.
-    uint32_t seq[2], seen[2];
-    // Bottom vblanks counted here; each screen's last shown one and the interval before.
-    uint32_t vblanks, lastShown[2], prevInterval[2];
-    bool lastShownValid[2];
-    // The kept bottom present (pace's lock held to change it).
-    bool kept;
-    unsigned keptSwap;
-    const void* keptA;
-    const void* keptB;
-    u32 keptStride, keptMode;
-    // Each screen's last presented buffer: a present of the same one is a single buffer's (the transfer, not the
-    // present, changes the picture).
-    const void* lastFb[2];
-    // The GSP event thread (seen at the bottom's vblank callback).
-    Thread gspThread;
-    // This window's counts (pace's lock held), and the held flips moved to the bottom's vblank.
-    CtrBfCounts counts[2];
-    uint32_t moved;
-} CtrBfState;
+#include "z_bottomflip.h" // CtrBfCounts, CtrBfState (the fight gallery's trace reads the counts too)
+// main's numbering again, after the struct block moved to z_bottomflip.h
 
 // NULL until the pacer starts; 1 if that allocation failed.
 CtrBfState* CtrBottomflip_state __attribute__((section(".data.bottomflip_late"))) = NULL;
@@ -1915,15 +2382,43 @@ BF_CODE void __wrap_CtrGpu_takePaceStats(CtrGpuPaceStats* out) {
 // The assembler alias keeps every pre-existing pacer body byte-identical.
 #if defined(ENABLE_WAD16) && defined(__3DS__)
 void* CtrPortmenu_copy(void* to, const void* from, size_t bytes);
+#include "ctr_bottomrgb8.h"
 __attribute__((noinline, noipa, optimize("Os"), section(".text.late.noticescroll_menucopy")))
 void* CtrPortmenu_copy(void* to, const void* from, size_t bytes) {
     extern __typeof__(pace) menuCopyPace __asm__("pace");
     menuCopyPace.catchUp = true;
-    return memcpy(to, from, bytes);
+    return CtrRgb8_copyMenu(to, from, bytes);
+}
+// The bottom can show either a single-buffered menu or a double-buffered
+// game in BGR8. Sample the page and restore its buffering under the flip lock.
+BOTTOMRGB8_CODE u8* CtrRgb8_peekShown(gfxScreen_t screen, gfx3dSide_t side, u16* width, u16* height) {
+    extern __typeof__(pace) capturePace __asm__("pace");
+    const bool lockReady = capturePace.ready;
+    if (lockReady) LightLock_Lock(&capturePace.lock);
+    u8* before = gfxGetFramebuffer(screen, side, NULL, NULL);
+    gfxSetDoubleBuffering(screen, false);
+    u8* shown = gfxGetFramebuffer(screen, side, width, height);
+    gfxSetDoubleBuffering(screen, before != shown);
+    if (lockReady) LightLock_Unlock(&capturePace.lock);
+    return shown;
+}
+// Console reclaim can receive the old LCD page or a packed text workspace.
+BOTTOMRGB8_CODE bool CtrRgb8_isBottomPage(const void* fb) {
+    extern __typeof__(pace) pagePace __asm__("pace");
+    const bool lockReady = pagePace.ready;
+    if (lockReady) LightLock_Lock(&pagePace.lock);
+    u8* before = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
+    gfxSetDoubleBuffering(GFX_BOTTOM, false);
+    u8* shown = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
+    gfxSetDoubleBuffering(GFX_BOTTOM, true);
+    u8* spare = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
+    gfxSetDoubleBuffering(GFX_BOTTOM, before != shown);
+    if (lockReady) LightLock_Unlock(&pagePace.lock);
+    return fb == shown || fb == spare;
 }
 #endif
 
-// stalecarry's reader of bottomflip's counts (change battlesplit, 11-13; UNDERTALE development builds only: CMake defines
+// stalecarry's reader of bottomflip's counts (UNDERTALE development builds only: CMake defines
 // CTRPORT_STALECARRY only without a release source URL; the probe is source/z_stalecarry.c). For one screen: its
 // presents, the presents seen shown, the bottom vblanks counted, the one its last present was seen shown at, whether
 // that one is valid, and its last presented buffer. False before bottomflip's state exists. Nothing above calls it.
@@ -1943,11 +2438,11 @@ bool CtrStale_bottomflip(unsigned screen, u32 out[6]) {
 }
 #endif
 
-// ===[ framelead: a frame's work starts frame_lead_ms before its slot's vblank (change stepdrift, 11-15; UNDERTALE) ]===
+// ===[ framelead: a frame's work starts frame_lead_ms before its slot's vblank (UNDERTALE) ]===
 //
-// maintainer's ruling 11-15 (audit decision 1, "Frame-start offset"): on the Old 3DS a frame may start its work a few ms
+// Frame-start offset: on the Old 3DS a frame may start its work a few ms
 // before the vblank that begins its slot, so every frame has that much more time before its flip is due, at the cost of
-// the same few ms of input delay, a constant (his 10-28 rule, "Low input delay is invariant", is kept: the lead never
+// the same few ms of input delay, a constant (input delay has to stay low and even, so frame_lead_ms never
 // changes with load). Only the wake moves. The slot, its hold (holdUntil), the flip and every count stay in vblanks
 // as before: the frame is still shown on the vblank it would have been shown on, or later only if it is late anyway.
 // - The slot wait (CtrPacer_waitForSlot, the 2:1 and fixed-rate frames; not Auto's CtrPacer_levelWait, not utfade's
@@ -1958,11 +2453,11 @@ bool CtrStale_bottomflip(unsigned screen, u32 out[6]) {
 //   as it would at the vblank, frame_lead_ms early. If the frame is already past that time it returns at once. No lead
 //   without a fresh stamp of the vblank before the target (after a suspend the counts stand still: a stamp over two
 //   vblanks old is stale), or with frame_lead_ms 0.
-// - r4 (c26rev6 FLR3-1): a vblank's callback can begin late, and r3 took its tick as the vblank's time, so a callback
-//   8 ms late moved the next wake 8 ms later: 2 ms after the target vblank at lead 6, where lead 0 starts on it. Now
+// - A vblank's callback can begin late. If its tick were taken as the vblank's time, a callback
+//   8 ms late would move the next wake 8 ms later: 2 ms after the target vblank at lead 6, where lead 0 starts on it. So
 //   (1) the stamp is an estimate a late callback can't move (flStamp: the earliest of the last time plus one vblank and
 //   this tick, rising at most 1 us a vblank); (2) the led wait also ends at the target vblank's callback, so a frame
-//   never starts later than it would without the lead (it then starts as it would, not armed); (3) each led wake is
+//   never starts later than it would with no lead (it then starts as it would, not armed); (3) each led wake is
 //   checked against its target vblank's time as that vblank's own callback leaves it (never after the callback began,
 //   whatever the estimate before it said): [lead]'s early and woke-after counts and the mean lead are that check's, and
 //   [lead] also gives the game screen's callbacks' most lateness past the estimate and how many were over 1 ms.
@@ -1974,31 +2469,31 @@ bool CtrStale_bottomflip(unsigned screen, u32 out[6]) {
 //   frame began early, so [pace]'s done and busy keep their meaning (from the slot's vblank: done over 2 vblanks is
 //   still a late flip); a frame woken after that vblank keeps its own start. A led frame can end, or its GPU finish,
 //   before that vblank: the pacer's elapsed times from the slot tick are unsigned, so each reader is shown a slot tick
-//   no later than its own time (c26rev7 FL-1): the slot wait's and Auto's level wait's busy (at their entry, before
+//   no later than its own time: the slot wait's and Auto's level wait's busy (at their entry, before
 //   they set the next slot's tick), [slow]'s frame time at main.c's "wait for frame" mark (for that call only: the
 //   tick, and heldslow's slot seen at that mark, are put back, so a 2:1 unshown frame after it still counts from that
 //   mark and the next slot wait from the vblank) and done at the game screen's swap (its copy, frameSlotTick, read
 //   once a frame). Such a frame's busy, [slow] time and done are 0 (it is not slow); none of them is ever before 0.
 //   [slow]'s parts of a led slow frame that began before its slot tick are "?" (heldslow keeps a part only from the
 //   slot tick on); its total is right.
-// UNDERTALE Old only (lead 11-15, N13): New and DELTARUNE build none of it (New's frames start on their vblank).
+// UNDERTALE Old only: New and DELTARUNE build none of it (New's frames start on their vblank).
 // frame_lead_ms 0-8 (settings.ini, kept by a save, or --ini for a run; out of range is not a known setting), else
-// FRAMELEAD_DEFAULT_MS, 6: the boards' pick (o3dsxl Sans, o2ds Undyne, creddodge; change stepdrift),
-// the 5-7 ms maintainer said yes to on 11-15. frame_lead_ms = 0 in settings.ini turns it off (his blind check). From N13
-// every Old timing row runs led unless it names frame_lead_ms, so a Step/Draw/GPU-done comparison across N12 and N13
+// FRAMELEAD_DEFAULT_MS, 6, picked from measurements (Old 3DS XL in Sans, Old 2DS in Undyne, creddodge).
+// frame_lead_ms = 0 in settings.ini turns it off.
+// Every Old timing row runs led unless it names frame_lead_ms, so a Step/Draw/GPU-done comparison
 // pins it (0 or 6) on both arms (queue_lint asks every Old row on a framelead build to name it).
 // Logged once at the first slot ("Frame lead: N ms")
 // and, while on, a [lead] line after each [pace] line: frames begun early, their mean lead, and wakes past their vblank.
-// Readers that need 2 vblanks + the lead: none in the pacer (done keeps its meaning, above). A frame's interval
-// (start to start) may now be up to 2 vblanks + the lead with no frame held; Step + Draw times are unchanged. The
+// Readers that need 2 vblanks + frame_lead_ms: none in the pacer (done keeps its meaning, above). A frame's interval
+// (start to start) may now be up to 2 vblanks + frame_lead_ms with no frame held; Step + Draw times are unchanged. The
 // boards (tools/analysis/ut_beta_board.py: held cause, sweep play bound and slot edge, tiers, a room change's held
-// vblanks) read the "Frame lead" line. Not changed (lead 11-15, #50): the bench's held-frame line picks frame F+1 over
-// F when F+1's interval is over 2 vblanks + 0.5 ms and F's (ctr_benchheld.inc, benchfix r7); with a lead it can name
-// F+1 for F's hold. Adding the lead there costs 16 B in each of two late inputs, which moved 268 late symbols (RO4,
-// price4-moved), so only the named frame can differ, never a count; at lead 0 nothing differs.
+// vblanks) read the "Frame lead" line. Not changed: the bench's held-frame line picks frame F+1 over
+// F when F+1's interval is over 2 vblanks + 0.5 ms and F's (ctr_benchheld.inc); with a lead it can name
+// F+1 for F's hold. Adding frame_lead_ms there costs 16 B in each of two late inputs, which moved 268 late symbols,
+// so it is left out: only the named frame can differ, never a count; at lead 0 nothing differs.
 // Links: CMakeLists.txt (framelead, UNDERTALE Old). Code and constants are placed per model (ctr_place.h; late-order.json
 // per_model, text only): on Old they are the AAC text slot's last input (aacout.cmake), the constants in it too
-// (UT_COLD_TEXT_CONST): an AAC rodata input after N8a's release-only reclaims fails check_devonly_aac. Its 100 B of
+// (UT_COLD_TEXT_CONST): an AAC rodata input after the release-only reclaims fails check_devonly_aac. Its 100 B of
 // state are carved from sdmigrate's placeholder after soulahead's (z_sdmigrate.c SM_CARVE_FRAMELEAD, late_reserve.ld),
 // so no late static moves.
 #if defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS) && defined(__3DS__)
@@ -2059,7 +2554,7 @@ static struct {
     ThreadFunc next[2];              // the callbacks the stamps run first
     void* main;                      // the main thread's TLS while it is in a slot wait with a lead (else null)
     LightEvent wake;                 // signalled by waitScreen's stamps while main is set: a led wait's end at its vblank
-    uint32_t leadTicks;              // the lead in ticks (0: off)
+    uint32_t leadTicks;              // frame_lead_ms in ticks (0: off)
     uint32_t target;                 // the count the main thread's next read reports, while armed
     uint32_t vblank;                 // this frame's slot vblank, estimated (tick, low word), when it was led
     uint32_t chkTarget, chkEdge, chkWake; // the check of a led wait: its target count, that vblank's time, its wake
@@ -2076,7 +2571,7 @@ static struct {
 _Static_assert(sizeof(fl) == 100 || sizeof(void*) != 4, "z_sdmigrate.c carves these 100 B from smSpare (SM_CARVE_FRAMELEAD)");
 
 #ifdef CTRPORT_FRAMELEAD_AUDIO
-// The audio lead-in (build.sh "leadaudio", test builds only; 11-15): how long before its picture each sound starts.
+// The audio lead (build.sh "leadaudio", test builds only): how long before its picture each sound starts.
 // A sound starts when a voice's first buffer is queued on a channel not playing (ndspChnWaveBufAdd, any thread; the
 // rest of a voice's buffers, within 2 ms on the same channel, and a playing stream's refills are not starts). Each
 // frame's end (CtrPacer_frameEnding, before its flip) marks the sounds queued so far as that frame's or earlier
@@ -2238,14 +2733,14 @@ static FL_TEXT bool flPhase(int screen, uint32_t tick, bool bootstrap, uint32_t*
 
 // A screen's vblank (GSP thread): its own callback first (it counts the vblank), then the stamp: the vblank's time,
 // then its count. Its callback can begin late (the GSP thread runs events in turn, behind higher priority threads and
-// other events' callbacks; c26rev6 FLR3-1), so the time is an estimate that a late callback can't move: the last
+// other events' callbacks), so the time is an estimate that a late callback can't move: the last
 // vblank's time plus one vblank, or this callback's tick if that is earlier (it never begins before its vblank), and
 // later by at most FL_RISE_TICKS (1 us) a vblank, so a lasting difference of the vblank's period from VBLANK_TICKS is
 // followed while one bounded late callback, or many, move it at most 1 us each. Bootstrap and ambiguous intervals
 // use an independent physical phase witness, then return to this same filter. A count that did not move is not
-// a vblank of the estimate's. Callbacks past
-// the estimate are logged ([lead]: the most, and the count over 1 ms). Then the check of a led wait takes its target
-// vblank's time, and a led wait is woken (CtrFramelead_waitEvent).
+// a vblank of the estimate's. Callbacks past the estimate are logged ([lead]: the most, and the count over 1 ms). Then
+// the check of a led wait takes its target vblank's time, and a led wait is woken (CtrFramelead_waitEvent).
+static FL_TEXT void flAdoptSeen(int screen); // UNDERTALE Old's held counts (CtrFramelead_presented, below)
 static FL_TEXT void flStamp(int screen, void* data) {
     extern uint8_t CtrScreens_pacerGame;
     // GSP callbacks are serial, but libctru's callback setter does not wait for an in-flight callback. Claim before
@@ -2256,7 +2751,7 @@ static FL_TEXT void flStamp(int screen, void* data) {
     extern __typeof__(pace) flaPace __asm__("pace");
     uint32_t shown = flaPace.lastShownValid ? flaPace.lastShown : 0u;
 #endif
-    fl.next[screen](data);
+    flAdoptSeen(screen); fl.next[screen](data); // flAdoptSeen before the count moves: this edge is the count + 1
     uint32_t count = flRealCounter(screen);
     uint32_t moved = count - fl.stampCount[screen];
     uint8_t published = moved != 0u ? (history == 3 ? 3 : 1) : history;
@@ -2275,7 +2770,7 @@ static FL_TEXT void flStamp(int screen, void* data) {
         if (!fl.leadTicks || !(history & 1u) || moved != 1u || late > (int32_t) FL_LATE_BOUND_TICKS) {
             published = fl.leadTicks && flPhase(screen, tick, history == 0, &edge);
             if (fl.leadTicks && !published) {
-                // At most one acquisition per callback. After four rejected acquisitions, the ruled r6
+                // At most one acquisition per callback. After four rejected acquisitions, the
                 // arrival policy resolves this hitch; a distinct later hitch may try physical phase again.
                 published = history >= 4 ? history + 2 : 4;
                 if (published == 10) published = 3;
@@ -2291,7 +2786,7 @@ static FL_TEXT void flStamp(int screen, void* data) {
                                      false, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
         if (published == 3 && history != 3)
             __atomic_fetch_or(&fl.logged, (uint8_t) (2u << screen), __ATOMIC_RELAXED);
-        if (moved != 0u && (published & 1u) && screen == fl.chkScreen && count == fl.chkTarget && !fl.chkGot) {
+        NOTE_LEAD_ARRIVAL(published, history) if (moved != 0u && (published & 1u) && screen == fl.chkScreen && count == fl.chkTarget && !fl.chkGot) {
             fl.chkEdge = fl.stampTick[screen];
             __dmb();
             fl.chkGot = true;
@@ -2310,6 +2805,103 @@ static FL_TEXT void flOnVBlank0(void* data) {
 static FL_TEXT void flOnVBlank1(void* data) {
     flStamp(1, data);
 }
+
+// UNDERTALE Old's held counts (PACER_ADOPTS; pace's lock held): the vblank GSP took each present on, not the one the
+// pacer predicted (a GPU finish just after an edge, before that edge's callback has counted it, is taken one vblank
+// later than predicted). A present the pacer counts stays out until its screen's own vblank callback finds GSP's
+// present-pending flag clear (flAdoptSeen, which runs before the counter moves), or the next present sees it
+// clear first. Both use count + 1. A move rebases the last adopted edge into the new screen's counter;
+// a pause drops history. The vblank count, lastShown and the schedule are untouched.
+#ifdef CTRPORT_BENCH_HELD
+static FL_TEXT uint8_t heldAdoptProof(int screen, bool continuous);
+static FL_TEXT void heldAdoptPublish(void);
+#endif
+static FL_TEXT uint32_t flAdopted(uint32_t shown) {
+    uint32_t vblanks = 0;
+    if (pace.adoptValid) {
+        vblanks = shown - pace.countedShown;
+        if (0 < (int32_t) vblanks) {
+            uint32_t level = pace.adoptLevel;
+            pace.stats.shown[vblanks >= 4 ? 3 : vblanks - 1]++;
+            countFlip(&pace.stats.flips, vblanks);
+            countFlip(&pace.flipTotals, vblanks);
+            if (pace.adoptLevelMode) {
+                countFlip(&pace.levelTotals.flips[level], vblanks);
+                if (vblanks > pace.levelTotals.maxVblanks[level]) pace.levelTotals.maxVblanks[level] = vblanks;
+            }
+#ifdef CTRPORT_BENCH_HELD
+            if (vblanks >= 3 && pace.adoptBlack) heldAdoptPublish();
+#endif
+        } else {
+            vblanks = 0;
+        }
+    }
+#ifdef CTRPORT_HELDSLOW
+    hsAdopted(pace.countedShown, vblanks);
+#endif
+    pace.countedShown = shown;
+    pace.adoptValid = true;
+    __atomic_store_n(&pace.adoptOut, false, __ATOMIC_RELEASE);
+    return vblanks;
+}
+
+// A bench frame can start after GSP adopted the swap but before its callback. Count that edge before the snapshot.
+static void benchCatchAdoption(void) {
+    if (pace.adoptOut && !gspIsPresentPending((gfxScreen_t) pace.adoptScreen)) {
+        uint32_t vblanks = flAdopted(flRealCounter(pace.adoptScreen) + 1u);
+        benchFlipEnded(vblanks, benchScan.adoptRoom);
+    }
+}
+
+// A screen's vblank callback (flStamp, GSP thread), before its count moves.
+static FL_TEXT void flAdoptSeen(int screen) {
+    if (!__atomic_load_n(&pace.adoptOut, __ATOMIC_ACQUIRE) || !pace.ready) return;
+    LightLock_Lock(&pace.lock);
+    if (pace.adoptOut && pace.adoptScreen == screen && !gspIsPresentPending((gfxScreen_t) screen)) {
+        uint32_t vblanks = flAdopted(flRealCounter(screen) + 1u);
+        if (__builtin_expect(benchScan.active, false)) benchFlipEnded(vblanks, benchScan.adoptRoom);
+    }
+    LightLock_Unlock(&pace.lock);
+}
+
+// A present the pacer counts (flip, CtrScreens_pacerFlip: pace's lock held, before its swap). It is not dropped, so the
+// one before on this screen is no longer pending: if no callback has seen it taken, its edge's callback has not run yet.
+// One still pending on the screen the game left stays uncounted.
+FL_TEXT void CtrFramelead_presented(int screen) {
+    if (pace.adoptOut && !gspIsPresentPending((gfxScreen_t) pace.adoptScreen)) {
+        uint32_t vblanks = flAdopted(flRealCounter(pace.adoptScreen) + 1u);
+        if (__builtin_expect(benchScan.active, false)) {
+            benchFlipEnded(vblanks, benchScan.adoptRoom);
+            benchScan.adoptRoom = benchTakeRoomPresent();
+        }
+    } else if (__builtin_expect(benchScan.active, false)) benchScan.adoptRoom = benchTakeRoomPresent();
+    bool moved = !pace.lastShownValid;
+    if (moved) {
+        if (pace.adoptValid && !pace.adoptOut && pace.adoptScreen != screen)
+            pace.countedShown += flRealCounter(screen) - flRealCounter(pace.adoptScreen);
+        else pace.adoptValid = false;
+    }
+    pace.adoptScreen = (uint8_t) screen;
+    pace.adoptLevel = (uint8_t) pace.flipLevel;
+    pace.adoptLevelMode = pace.levelMode;
+#ifdef CTRPORT_HELDSLOW
+    hsAdoptTag();
+#endif
+#ifdef CTRPORT_BENCH_HELD
+    pace.adoptBlack = heldAdoptProof(screen, !moved && pace.adoptValid);
+#endif
+    __atomic_store_n(&pace.adoptOut, true, __ATOMIC_RELEASE);
+}
+
+#ifdef CTRPORT_HELDSLOW
+FL_TEXT void CtrFramelead_replaced(int screen) {
+    if (pace.adoptOut && pace.adoptScreen == screen) {
+        hsAdoptTag();
+        if (__builtin_expect(benchScan.active, false) && benchScan.roomPresent)
+            benchScan.adoptRoom = benchTakeRoomPresent();
+    }
+}
+#endif
 
 // A callback change breaks this screen's edge history: its counter can miss even one physical edge (FLR4-1).
 // Also discard its pending wake check; a count in the next callback epoch is not that check's target edge.
@@ -2346,7 +2938,7 @@ static FL_TEXT void flSettle(void) {
 // pacebot's gspWaitForEvent link (the event is already the game screen's): in a led slot wait, with the count one
 // short of the slot's target and a fresh stamp of that count's vblank, wait until the lead before the next vblank
 // instead, and arm the count read. The wait also ends at the target vblank's callback, if that comes first: a frame
-// never starts later than it would without the lead (FLR3-1), and then starts as it would (not armed). Its wake is
+// never starts later than it would without leading, and then starts as it would (not armed). Its wake is
 // checked against the target vblank's time (flSettle).
 FL_TEXT void CtrFramelead_waitEvent(GSPGPU_Event id, bool nextEvent) {
     extern __typeof__(pace) flPace __asm__("pace");
@@ -2413,7 +3005,7 @@ FL_TEXT u32 CtrFramelead_frameCounter(int id) {
     return count;
 }
 
-// A reader's view of a slot tick (the slot's vblank, when its frame was led): no later than now (c26rev7 FL-1).
+// A reader's view of a slot tick (the slot's vblank, when its frame was led): no later than now.
 static FL_TEXT void flNotAhead(uint64_t* tick) {
     uint64_t now = svcGetSystemTick();
     if (0 > (int64_t) (now - *tick)) *tick = now;
@@ -2507,6 +3099,232 @@ FL_TEXT void FL_STATS_NAME(void) {
             (unsigned long) fla.dropped);
     memset(fla.bins, 0, sizeof(fla.bins));
     fla.count = fla.before = fla.over = fla.dropped = fla.maxTicks = 0;
+#endif
+}
+#endif
+
+#ifdef CTRPORT_SHOT_EPOCH
+#include "ctr_shotepoch_pacer.inc"
+#endif
+// main's numbering resumes here (the held counts' functions above), so later __LINE__ values stay put
+
+
+#if defined(CTRPORT_PACEALIGN) && defined(CTRPORT_HELDSLOW)
+#include "ctr_log.h"
+
+#define BENCH_CLOSE_TEXT __attribute__((noinline, noipa, optimize("Os"), section(".text_benchclose")))
+#define BENCH_CLOSE_RO __attribute__((section(".rodata_benchclose")))
+
+void CtrBench_logClosedPicture(uint32_t frame);
+void CtrHeldslow_logStats(void);
+
+static const char closingAnchor[] BENCH_CLOSE_RO = "[perf] frame %lu: bench final picture\n";
+static const char closingFlips[] BENCH_CLOSE_RO =
+    "[pace] 0 frames of %u vblanks: shown for 1/2/3/4+ vblanks %u/%u/%u/%u, %u never shown, "
+    "%u held for their vblank; bench final picture\n";
+
+BENCH_CLOSE_TEXT void CtrBench_logClosedPicture(uint32_t frame) {
+    extern __typeof__(pace) closePace __asm__("pace");
+    gfxScreen_t screen = (gfxScreen_t) CtrScreens_pacerGame;
+    // GPU work is complete. Let the ordinary blank callback submit a held
+    // swap and wait for the display to take it, on the active game screen.
+    for (unsigned blank = 0; blank < 4; blank++) {
+        if (CtrPacer_screenReady(screen) && (!PACER_ADOPTS || !__atomic_load_n(&pace.adoptOut, __ATOMIC_ACQUIRE))) break;
+        CtrScreens_pacerWaitShown(screen, true);
+    }
+    if (!CtrPacer_screenReady(screen)) return;
+    LightLock_Lock(&closePace.lock);
+    CtrHeldslowState* s = CtrHeldslow_state;
+    // heldslow tags submissions after Step increments frameCount. The
+    // replacement therefore has the current runner frame as its tag.
+    bool replaced = s != NULL && s != (CtrHeldslowState*) 1 && s->primed &&
+                    closePace.lastShownValid && s->shownFrame == frame && (!PACER_ADOPTS || !closePace.adoptOut);
+    uint32_t frames = closePace.stats.frames;
+    unsigned shown[4] = { closePace.stats.shown[0], closePace.stats.shown[1],
+                          closePace.stats.shown[2], closePace.stats.shown[3] };
+    unsigned planned = closePace.slotLength;
+    unsigned dropped = closePace.stats.dropped;
+    unsigned held = closePace.stats.held;
+    LightLock_Unlock(&closePace.lock);
+    // A skipped or unswapped replacement is not evidence about the hold.
+    if (!replaced) return;
+
+    bool console = CtrLog_consoleEnabled();
+    CtrLog_setConsoleEnabled(false);
+    logInfo(closingAnchor, (unsigned long) frame);
+    // A regular stats print can consume the last slot before its flip.
+    // The flip buckets can then still be nonempty with zero new slots.
+    if (frames == 0) logInfo(closingFlips, planned, shown[0], shown[1], shown[2], shown[3], dropped, held);
+    CtrHeldslow_logStats();
+    CtrLog_setConsoleEnabled(console);
+}
+#endif
+
+
+#include "ctr_open_files.h"
+
+#define PACER_BOOT_TEXT __attribute__((noipa, section(".text_pacerboot")))
+
+PACER_BOOT_TEXT void CtrPacer_bootAndTrackFiles(void) {
+    CtrPacer_init();
+    CtrOpenFiles_track();
+}
+
+#ifdef CTRPORT_CDTOPUP
+// cdtopup's clock (UNDERTALE only, CMakeLists.txt): read by colline_gm14.c's cdTopupStep on
+// the main thread, after this frame's slot wait (z_cdtopup.h). The picture is due at the vblank whose count is the
+// slot's start plus its length (CtrPacer_frameEnding's frameDue).
+// - UNDERTALE Old: that vblank's time from framelead's stamp of the game counter's last vblank (screen 0, whose count
+//   the slots are in), when the stamp is the counter's current vblank and no newer one is half-written (its count
+//   equals the real counter), else not exact.
+// - Otherwise: the slot's start tick plus its length. A frame starts on its slot's vblank unless it started late, which
+//   the caller sees in the late count and then leaves the top-up alone.
+#include "z_cdtopup.h"
+__attribute__((noinline, section(".text_cdtopup"))) void CtrPacer_cdtopupClock(CdtopupClock* clock) {
+    clock->end = (uint32_t) pace.endTick;
+    clock->late = pace.stats.late;
+    clock->exact = false;
+    clock->due = (uint32_t) pace.slotTick + pace.slotLength * (uint32_t) VBLANK_TICKS;
+#if defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS) && defined(__3DS__)
+    uint32_t target = pace.slotStart + pace.slotLength;
+    uint32_t count = fl.stampCount[0];
+    __dmb();
+    uint32_t tick = fl.stampTick[0];
+    __dmb();
+    uint32_t ahead = target - count;
+    if (count != 0 && count == fl.stampCount[0] && count == flRealCounter(0) && 4u >= ahead) {
+        clock->due = tick + ahead * (uint32_t) VBLANK_TICKS;
+        clock->exact = true;
+    }
+#endif
+}
+#endif
+
+#ifdef CTRPORT_PRESENTPUB
+// presentpub (ctr_frame_pacer.h, ctr_presentpub.h): the bottom's mode changed under the flip lock, after the pacer's
+// own drain: no bottom flip held for its slot and none GSP has not shown (bottomflip's kept flip counts as pending,
+// its gspIsPresentPending wrap). Giving back with the game moved off the top only drops the ownership: the mover set
+// the buffering (ctr_renderer.c's screens move, the game-over screen). The outcome is ctrPpApply's.
+__attribute__((noinline, noipa, section(".text_presentpub"))) int CtrPacer_presentpubSet(CtrPpOwner* owner, bool want, bool gxDrained) {
+    extern __typeof__(pace) ppPace __asm__("pace");
+    extern uint8_t CtrScreens_pacerGame;
+    const bool lockReady = ppPace.ready;
+    if (lockReady) LightLock_Lock(&ppPace.lock);
+    bool flips = ctrPpFlipsDrained(ppPace.holding && ppPace.heldBottom, gspIsPresentPending(GFX_BOTTOM));
+    int done = ctrPpApply(owner, want, gxDrained && flips, CtrScreens_pacerGame == GFX_TOP);
+    if (lockReady) LightLock_Unlock(&ppPace.lock);
+    return done;
+}
+// presentpub's hint drop (z_fpsghost_hintpage.c CtrTap_dropHint): the flip lock taken (true) and let go (false) around
+// its two steps, so no flip (a vblank's releaseHeld) lands between them. The caller holds the GX gate (gate, then pace).
+__attribute__((noinline, noipa, section(".text_presentpub"))) void CtrPacer_presentpubFlips(bool lock) {
+    extern __typeof__(pace) ppPace __asm__("pace");
+    if (!ppPace.ready) return;
+    if (lock) LightLock_Lock(&ppPace.lock);
+    else LightLock_Unlock(&ppPace.lock);
+}
+#endif
+
+#ifdef CTRPORT_BENCH_HELD
+extern uint32_t CtrBenchHeld_watch;
+void CtrBenchHeld_capture(uint32_t flip, bool bottom);
+uint8_t CtrBenchHeld_probe(bool bottom);
+void CtrBenchHeld_publish(uint32_t flip, uint8_t proof);
+void CtrBenchHeld_swap(gfxScreen_t screen, bool hasStereo);
+#ifndef CTRPORT_HELDSLOW
+void CtrBenchHeld_libctruSwap(gfxScreen_t screen, bool hasStereo) __asm__("__real_gfxScreenSwapBuffers");
+#endif
+
+static struct {
+    uint32_t watch, flip, sum;
+    gfxScreen_t screen;
+    bool counted;
+    uint32_t timingWindow, captures, maxTicks;
+    uint64_t totalTicks;
+} heldScanout __attribute__((section(".bss_heldblack_late,\"aw\",%nobits @")));
+
+void CtrBenchHeld_captureTiming(uint32_t window, uint64_t ticks[3]);
+__attribute__((noipa, optimize("Os"), section(".text_heldblack")))
+void CtrBenchHeld_captureTiming(uint32_t window, uint64_t ticks[3]) {
+    ticks[0] = ticks[1] = ticks[2] = 0;
+    if (!pace.ready) return;
+    LightLock_Lock(&pace.lock);
+    if (heldScanout.timingWindow == window) {
+        ticks[0] = heldScanout.captures;
+        ticks[1] = heldScanout.totalTicks;
+        ticks[2] = heldScanout.maxTicks;
+    }
+    LightLock_Unlock(&pace.lock);
+}
+
+#if PACER_ADOPTS
+// The outgoing page is intact before publication. Keep its proof with that adoption, not a previous interval ID.
+// A lower bound below three is not sampled; a later adoption's hold then has no black proof.
+static FL_TEXT uint8_t heldAdoptProof(int screen, bool continuous) {
+    uint32_t watch = __atomic_load_n(&CtrBenchHeld_watch, __ATOMIC_ACQUIRE);
+    bool sameWindow = heldScanout.watch != 0 && (heldScanout.watch & ~3u) == (watch & ~3u);
+    uint8_t proof = 0;
+    if (watch != 0 && continuous && screen == GFX_TOP && heldScanout.screen == screen && sameWindow &&
+        (int32_t)(flRealCounter(screen) + 1u - pace.countedShown) >= 3) {
+        uint32_t window = watch & ~3u;
+        if (heldScanout.timingWindow != window) {
+            heldScanout.timingWindow = window;
+            heldScanout.captures = heldScanout.maxTicks = 0;
+            heldScanout.totalTicks = 0;
+        }
+        uint32_t start = (uint32_t) svcGetSystemTick();
+        proof = CtrBenchHeld_probe(((watch | heldScanout.watch) & 2u) != 0);
+        uint32_t elapsed = (uint32_t) svcGetSystemTick() - start;
+        ++heldScanout.captures;
+        heldScanout.totalTicks += elapsed;
+        if (elapsed > heldScanout.maxTicks) heldScanout.maxTicks = elapsed;
+    }
+    heldScanout.watch = watch;
+    heldScanout.screen = (gfxScreen_t) screen;
+    return proof;
+}
+
+static FL_TEXT void heldAdoptPublish(void) {
+    uint32_t watch = __atomic_load_n(&CtrBenchHeld_watch, __ATOMIC_ACQUIRE);
+    if (watch != 0 && (watch & ~3u) == (heldScanout.watch & ~3u))
+        CtrBenchHeld_publish(pace.flipTotals.flips, pace.adoptBlack);
+}
+#endif
+
+// Non-Old counts at swap; Old binds its black proof to the pending adoption instead (heldAdoptProof).
+// Screen moves and uncounted swaps cannot establish an intact outgoing page.
+__attribute__((noinline, noipa, optimize("Os"), section(".text_heldblack")))
+void CtrBenchHeld_swap(gfxScreen_t screen, bool hasStereo) {
+    uint32_t watch = __atomic_load_n(&CtrBenchHeld_watch, __ATOMIC_ACQUIRE);
+    if (!PACER_ADOPTS && watch != 0 && pace.ready && screen == (gfxScreen_t) CtrScreens_pacerGame) {
+        uint32_t flip = pace.flipTotals.flips;
+        uint32_t sum = (uint32_t) pace.flipTotals.sum;
+        bool sameWindow = heldScanout.watch != 0 && (heldScanout.watch & ~3u) == (watch & ~3u);
+        if (screen == GFX_TOP && heldScanout.screen == screen && sameWindow && heldScanout.counted &&
+            flip - heldScanout.flip == 1 && sum - heldScanout.sum >= 3) {
+            uint32_t window = watch & ~3u;
+            if (heldScanout.timingWindow != window) {
+                heldScanout.timingWindow = window;
+                heldScanout.captures = heldScanout.maxTicks = 0;
+                heldScanout.totalTicks = 0;
+            }
+            uint32_t start = (uint32_t)svcGetSystemTick();
+            CtrBenchHeld_capture(flip, ((watch | heldScanout.watch) & 2u) != 0);
+            uint32_t elapsed = (uint32_t)svcGetSystemTick() - start;
+            ++heldScanout.captures;
+            heldScanout.totalTicks += elapsed;
+            if (elapsed > heldScanout.maxTicks) heldScanout.maxTicks = elapsed;
+        }
+        heldScanout.counted = !sameWindow || flip != heldScanout.flip;
+        heldScanout.watch = watch;
+        heldScanout.flip = flip;
+        heldScanout.sum = sum;
+        heldScanout.screen = screen;
+    }
+#ifdef CTRPORT_HELDSLOW
+    CtrMovehold_swapBody(screen, hasStereo);
+#else
+    CtrBenchHeld_libctruSwap(screen, hasStereo);
 #endif
 }
 #endif

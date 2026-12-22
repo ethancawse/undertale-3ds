@@ -1,4 +1,4 @@
-// Seam copies (change drawbatch; UNDERTALE only): one texture for a page draw whose texels span cache tiles.
+// Seam copies (UNDERTALE only): one texture for a page draw whose texels span cache tiles.
 // z_seamcopy.c keeps the copies; ctr_renderer.c's end draws from them (it says why). The copies live in their own
 // translation unit so that ctr_renderer.c's code and static data keep their places (GCC compiles a unit's functions,
 // and places their static guards, in an order its call graph decides).
@@ -21,8 +21,27 @@ typedef struct {
     uint8_t format;
     bool stale; // a tile it copied changed, or VRAM is wanted: not drawn from again
     bool checked; // test builds: its VRAM is out of the CPU's cache
+#ifdef CTRPORT_TWOCAM
+    uint8_t slot; // format table row, set when the copy is published
+#endif
     C3D_Tex tex;
 } SeamCopy;
+
+// The format tile [l][m] of copy k had when copied: what a draw from the copy checks the tile still has (seamTiles). In
+// the two-camera builds a copy may be mixed (z_seamcopy.c, "Mixed copies"), and each tile has its own; elsewhere all
+// are the copy's. CTR_SEAM_MIXED_ON: mixed copies may be made, so a region whose first tile is of 32 or 24 bits a texel
+// is asked for too (seamEmitRegionAsked leaves it to seamFits). TwoCam_h11Off: the A/B switch for this (twocam.c).
+#define CTR_SEAM_SLOTS 4
+#ifdef CTRPORT_TWOCAM
+typedef uint8_t SeamTileFormats[2][2];
+extern SeamTileFormats CtrSeam_formats[CTR_SEAM_SLOTS];
+extern uint32_t TwoCam_h11Off;
+#define CTR_SEAM_TILE_FORMAT(k, formats, l, m) ((formats)[l][m])
+#define CTR_SEAM_MIXED_ON ((TwoCam_h11Off & 1u) == 0u)
+#else
+#define CTR_SEAM_TILE_FORMAT(k, formats, l, m) ((k)->format)
+#define CTR_SEAM_MIXED_ON 0
+#endif
 
 // The copy holding page texels [x0, x1) x [y0, y1) (the draw's bounds, rounded out) for a draw in frame `frame`, made
 // now if need be; nullptr if there is none to be had (then the draw goes as before).
@@ -40,6 +59,9 @@ uint32_t CtrSeam_peakBytes(void);
 // CtrTextures_beginFrame, then the copies' care at a frame's start: idle and changed ones freed. ctr_renderer.c calls it
 // in CtrTextures_beginFrame's place.
 void CtrSeam_beginFrame(CtrTextureCache* cache, uint32_t frame);
+#ifdef CTRPORT_TWOCAM
+void CtrSeam_beginFrameCamera(CtrTextureCache* cache, uint32_t frame);
+#endif
 
 // Frees the copies of `cache`, then destroys it (the next link of CtrTextures_destroy's wrap chain).
 void CtrSeam_destroy(CtrTextureCache* cache);

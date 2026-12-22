@@ -1,4 +1,20 @@
 #include "runner.h"
+#include "step_exact.h"
+#if defined(ENABLE_WAD16) && defined(CTRPORT_EXACT_STEP) && !defined(ENABLE_VM_TRACING) && !defined(ENABLE_VM_GML_PROFILER)
+#include "step_angle.h"
+#undef VM_BEGIN_EVENT_RUN
+#undef VM_RUN_EVENT_IN_RUN
+#define VM_BEGIN_EVENT_RUN StepExact_beginAngleRun
+#define VM_RUN_EVENT_IN_RUN StepExact_runAngle
+#endif
+#ifdef CTRPORT_FLIGHT_PLAY
+#include "play/play_change.h"
+// Mettaton's yellow shots past PC's end (play/shot_life.inc): a collision pair with no precise test that is to pass.
+#define RUNNER_SHOT_APART(runner, a, b, boxA, boxB) \
+    (CtrPlay_stream(CtrPlay_flight(runner)) && CtrPlay_shotBoxesApart((a), (b), (boxA).top, (boxA).bottom, (boxB).top, (boxB).bottom))
+#else
+#define RUNNER_SHOT_APART(runner, a, b, boxA, boxB) false
+#endif
 #include "physics/physics.h"
 #include "data_win.h"
 #include "instance.h"
@@ -7,6 +23,9 @@
 #include "utils.h"
 #include "json_writer.h"
 #include "collision.h"
+#if defined(CTRPORT_EXACT_STEP) && !defined(ENABLE_VM_TRACING)
+#include "step_bbox.h"
+#endif
 #include "z_utlife.h"
 #include "z_utlife_collision.h"
 #include "video.h"
@@ -15,7 +34,12 @@
 #include "runner_layerfix_layout.inc" // layerfix: retained input slots
 #include "z_utexact_alarm.h"
 #include "z_depthmove.h" // depthmove: automatic layers' element lists (DELTARUNE)
-#line 13
+#include "z_composestep.h" // the composer's place after Begin Step (builds with the composer compiled in)
+#include "z_livelist.h" // livelist: the responders that have instances, per event slot (UNDERTALE)
+#include "z_borderrun.h" // the border run's hook in utkDrawRoom (UNDERTALE Old; empty elsewhere)
+#if defined(ENABLE_WAD16) && (defined(__3DS__) || defined(CTRPORT_SAVERESULT_HOST))
+#include "z_saveresult.h"
+#endif
 #include <stdint.h>
 #include "stdio_compat.h"
 #include <stdlib.h>
@@ -24,7 +48,28 @@
 #include "z_parity_restore.h"
 #include "debug_overlay.h"
 #include "gettime.h"
-#include "freewins_maps.h" // stb_ds.h, and round 5's parked maps
+#include "freewins_maps.h" // stb_ds.h, and the parked maps
+#ifdef CTRPORT_OMEGASTEP
+#include "play/omega_step.h" // Omega's knife SOUL knives' Step, native (the event runs below)
+#endif
+
+// M0a recorder hooks (src/cli/m0rec.c; builds with ENABLE_M0REC only). Declared here rather than by
+// including the recorder's header, so no kit build sees it; without the define every hook is nothing.
+#ifdef ENABLE_M0REC
+void M0Rec_codeEnter(Instance* instance, int32_t codeId);
+void M0Rec_codeExit(void);
+void M0Rec_instanceCreate(Instance* instance, double x, double y);
+void M0Rec_instanceDestroy(Instance* instance);
+void M0Rec_cull(uint32_t culler, float x0, float y0, float x1, float y1, bool out);
+void M0Rec_culledTile(RoomTile* tile, float offsetX, float offsetY);
+void M0Rec_restart(void); void M0Rec_afterBeginStep(void); void M0Rec_roomChange(int32_t room); // one line: runner.c keeps its line numbers
+#ifdef CTRPORT_M0REC
+RValue M0Rec_executeCode(VMContext* vm, int32_t codeId);
+#endif
+#define M0REC_HOOK(call) call
+#else
+#define M0REC_HOOK(call) ((void) 0)
+#endif
 
 // The runner's own work as lines of the GML profiler's report, between the code and builtins it runs: each zone's
 // time less theirs. Without the profiler on, a null check.
@@ -123,6 +168,9 @@ void Runner_addInstanceToObjectLists(Runner* runner, Instance* inst) {
         depth++;
     }
     if (inst->objectIndex >= 0 && dataWin->objt.count > (uint32_t) inst->objectIndex) {
+#ifdef LIVELIST_ON
+        if (arrlen(runner->instancesByExactObject[inst->objectIndex]) == 0) LiveList_born(runner, inst->objectIndex);
+#endif
         arrput(runner->instancesByExactObject[inst->objectIndex], inst);
     }
     SpatialGrid_markInstanceAsDirty(runner->spatialGrid, inst);
@@ -143,6 +191,11 @@ static bool removeInstanceFromList(Instance*** listPtr, Instance* inst) {
 }
 
 void Runner_removeInstanceFromObjectLists(Runner* runner, Instance* inst) {
+#ifdef CTRPORT_FLIGHT_PLAY
+    // instance_change removes the old object before installing its replacement.
+    // The other callers discard the instance entirely.
+    if (CtrPlay_flight(runner)) CtrPlay_forgetFlight(runner, inst);
+#endif
     DataWin* dataWin = runner->dataWin;
     int32_t currentObj = inst->objectIndex;
     int32_t depth = 0;
@@ -171,15 +224,15 @@ int32_t Runner_pushInstancesOfObject(Runner* runner, int32_t targetObjIndex) {
     int32_t base = (int32_t) arrlen(runner->instanceSnapshots);
 
     if (targetObjIndex == INSTANCE_ALL) {
-        int32_t instanceCount = (int32_t) arrlen(runner->instances);
+        int32_t instanceCount = (int32_t) arrlen(runner->instances); if (0 >= instanceCount) return base; // nothing to copy
         arrsetlen(runner->instanceSnapshots, base + instanceCount);
         memcpy(&runner->instanceSnapshots[base], runner->instances, (size_t) instanceCount * sizeof(Instance*));
+        // Room teardown clears freed instances' slots while later Cleanup events run: a snapshot then skips them.
+        if (runner->instanceSlotsCleared) { int32_t kept = base; repeat(instanceCount, i) if (runner->instances[i] != nullptr) runner->instanceSnapshots[kept++] = runner->instances[i]; arrsetlen(runner->instanceSnapshots, kept); }
         return base;
     }
-
     if (0 > targetObjIndex || (uint32_t) targetObjIndex >= runner->dataWin->objt.count)
         return base;
-
     Instance** source = runner->instancesByObject[targetObjIndex];
     int32_t sourceCount = (int32_t) arrlen(source);
 
@@ -197,16 +250,8 @@ void Runner_popInstanceSnapshot(Runner* runner, int32_t base) {
 
 int32_t Runner_pushInstancesForTarget(Runner* runner, int32_t target) {
     int32_t base = (int32_t) arrlen(runner->instanceSnapshots);
-    if (target >= 0 && 100000 > target) {
-        return Runner_pushInstancesOfObject(runner, target);
-    }
-    if (target == INSTANCE_ALL) {
-        int32_t total = (int32_t) arrlen(runner->instances);
-        if (0 >= total)
-            return base;
-        arrsetlen(runner->instanceSnapshots, base + total);
-        memcpy(&runner->instanceSnapshots[base], runner->instances, (size_t) total * sizeof(Instance*));
-        return base;
+    if ((target >= 0 && 100000 > target) || target == INSTANCE_ALL) {
+        return Runner_pushInstancesOfObject(runner, target); // all instances: one copy, shared
     }
     if (target >= INSTANCE_ID_BASE) {
         Instance* inst = RUNNER_INSTANCE_BY_ID(runner, target);
@@ -260,8 +305,15 @@ static void executeCode(Runner* runner, Instance* instance, int32_t codeId) { //
     setVMInstanceContext(vm, instance);
 
     // Execute
+#ifdef CTRPORT_M0REC
+    RValue result = M0Rec_executeCode(vm, codeId);
+    RValue_free(&result);
+#else
+    M0REC_HOOK(M0Rec_codeEnter(instance, codeId));
     RValue result = VM_executeCode(vm, codeId);
     RValue_free(&result);
+    M0REC_HOOK(M0Rec_codeExit());
+#endif
 
     // Restore instance context
     restoreVMInstanceContext(vm, savedInstance);
@@ -384,7 +436,7 @@ const char* Runner_getEventName(int32_t eventType, int32_t eventSubtype) {
 
 
 #if IS_WAD17_OR_HIGHER_ENABLED
-static void Runner_executeCallLaterCallback(VMContext* ctx, RValue callback) {
+static inline __attribute__((always_inline)) void Runner_executeCallLaterCallback(VMContext* ctx, RValue callback) { // Keep dispatch in the retained stepFrame input.
     if (ctx == nullptr) return;
 
     Instance* savedInstance = ctx->currentInstance;
@@ -540,7 +592,18 @@ void Runner_executeEventForAll(Runner* runner, int32_t eventType, int32_t eventS
         SlotResponderEntry* entries = ResolvedEventTable_slotEntries(table, slot, &entryCount);
         if (entryCount == 0) return;
 
+#ifdef LIVELIST_ON
+        // livelist: the same instance lists in the same order, less the responders that have had no instance.
+        uint32_t llCount = 0, llAt = 0;
+        const uint16_t* llList = LiveList_slot(runner, slot, &llCount);
+#endif
         repeat(entryCount, i) {
+#ifdef LIVELIST_ON
+            if (llList != nullptr) {
+                if (llAt >= llCount) break;
+                i = llList[llAt++];
+            }
+#endif
             int32_t concreteObj = entries[i].concreteObjectId;
             Instance** bucket = runner->instancesByExactObject[concreteObj];
             int32_t bucketCount = (int32_t) arrlen(bucket);
@@ -568,6 +631,9 @@ void Runner_executeEventForAll(Runner* runner, int32_t eventType, int32_t eventS
             VMEventRun run;
             int32_t runCodeId = -1;
             int32_t runOwner = -1;
+#ifdef CTRPORT_OMEGASTEP
+            int32_t omegaRunEnd = 0; // OmegaStep_take's knife run end in this snapshot
+#endif
             repeat(snapshotCount, i) {
                 Instance* inst = scratch[i];
                 if (!inst->active) continue;
@@ -583,6 +649,18 @@ void Runner_executeEventForAll(Runner* runner, int32_t eventType, int32_t eventS
                     runCodeId = codeId;
                     runOwner = ownerObjectIndex;
                 }
+#ifdef CTRPORT_OMEGASTEP
+                // omegastep (play/omega_step.c): Omega's knife SOUL knives' Step natively, this knife or, when nothing
+                // in it can differ, the knives' whole run at once (the runner's checks above hold for all of it).
+                if (__builtin_expect(codeId == OmegaStep_code, 0)) {
+                    int32_t taken = OmegaStep_take(runner, vm, scratch, i, snapshotCount, eventType, eventSubtype,
+                                                   ownerObjectIndex, &omegaRunEnd);
+                    if (taken > 0) {
+                        i += taken - 1;
+                        continue;
+                    }
+                }
+#endif
                 VM_RUN_EVENT_IN_RUN(vm, &run, inst);
             }
             if (runCodeId >= 0) VM_endEventRun(vm, &run);
@@ -623,7 +701,6 @@ void Runner_executeEventForAll(Runner* runner, int32_t eventType, int32_t eventS
 
 #if !defined(PLATFORM_3DS) || defined(ENABLE_WAD16)
 static void auditfixgIsolatedEvent(Runner* runner, int32_t eventType, int32_t eventSubtype);
-#line 618
 void Runner_setLives(Runner* runner, GMLReal value) {
     GMLReal old = runner->lives;
     runner->lives = value;
@@ -637,7 +714,6 @@ void Runner_setHealth(Runner* runner, GMLReal value) {
 }
 
 #else
-#line 618
 void Runner_setLives(Runner* runner, GMLReal value) {
     GMLReal old = runner->lives;
     runner->lives = value;
@@ -651,7 +727,6 @@ void Runner_setHealth(Runner* runner, GMLReal value) {
 }
 
 #endif
-#line 630
 // ===[ Background Scrolling & Drawing ]===
 
 void Runner_scrollBackgrounds(Runner* runner) {
@@ -1036,7 +1111,8 @@ void FreewinsMap_freeKey(char* key); SavedRoomState** FreewinsRoom_alloc(uint32_
 static void fireDrawSubtype(Runner* runner, Drawable* drawables, int32_t drawableCount, int32_t subtype) { FW_T(fwD0);
     if (!runner->drawEnabled) return;
     int32_t slot = EventSlotMap_lookup(&runner->eventSlotMap, EVENT_DRAW, subtype);
-    if (slot == -1) return; FW_N(14, drawableCount); uint64_t part = drawPassFirst(runner, slot, drawables, drawableCount); int32_t stop = (int32_t) (part >> 32);
+    if (slot == -1) return;
+    FW_N(14, drawableCount); uint64_t part = drawPassFirst(runner, slot, drawables, drawableCount); int32_t stop = (int32_t) (part >> 32);
     // drawPassFirst and drawPassMore (at this file's end): the part of the list whose entries can run the event
     for (int32_t i = (int32_t) part; drawableCount > i && (i != stop || drawPassMore(runner, slot, drawables[i - 1].instance)); ++i) {
         Drawable* d = &drawables[i];
@@ -1144,6 +1220,28 @@ static TILERUN_LATE bool legacyTileVisible(const float* cull, const RoomTile* ti
     if (y0 > cullY1 && y1 > cullY1) return false;
     if (cullY0 > y0 && cullY0 > y1) return false;
     return true;
+}
+
+#ifdef ENABLE_M0REC
+// The recorder sees each cull decision with the tile's box (M0REC_CULL_LEGACY_TILE = 1): a culled tile is never drawn,
+// so this is the only trace of it.
+#ifdef CTRPORT_M0REC
+__attribute__((noipa, section(".text_m0rec")))
+#endif
+static bool m0recLegacyTileVisible(const float* cull, const RoomTile* tile, float offsetX, float offsetY) {
+    bool visible = legacyTileVisible(cull, tile, offsetX, offsetY);
+    if (cull != nullptr) {
+        float x0 = (float) tile->x + offsetX, y0 = (float) tile->y + offsetY;
+        M0Rec_cull(1u, x0, y0, x0 + (float) tile->width * tile->scaleX, y0 + (float) tile->height * tile->scaleY, !visible);
+        if (!visible) M0Rec_culledTile((RoomTile*) tile, offsetX, offsetY);
+    }
+    return visible;
+}
+#define legacyTileVisible m0recLegacyTileVisible
+#endif
+
+static inline bool drawSkipsSelf(const Runner* runner) {
+    return runner->drawSkip.active && runner->drawSkip.skipSelf;
 }
 
 uint32_t Runner_tileAnimFrame(Runner* runner, const Background* tileset) {
@@ -1319,6 +1417,11 @@ static void rebuildDrawableCache(Runner* runner) {
         int32_t instanceCount = (int32_t) arrlen(runner->instances);
         repeat(instanceCount, i) {
             Instance* inst = runner->instances[i];
+#if !defined(PLATFORM_3DS)
+            // A null slot (room teardown clears each slot before it frees the instance, while later Cleanup events
+            // run; the fallbacks of drawbirthResume and the keep take this rebuild for one) has no entry.
+            if (inst == nullptr) continue;
+#endif
             Drawable d;
             ZERO_STRUCT(d);
             d.type = DRAWABLE_INSTANCE;
@@ -1392,34 +1495,51 @@ static void rebuildDrawableCache(Runner* runner) {
 }
 
 #if defined(ENABLE_WAD16) && defined(__3DS__)
-// battletouch's menu look (UNDERTALE, 11-14): the default draw's sprite call goes through drawSelfLook, which asks
+// battletouch's menu look (UNDERTALE): the default draw's sprite call goes through drawSelfLook, which asks
 // z_battletouch.c about the instance being drawn (ctr_battletouch_look.h; drawInstanceNormally sets currentInstance)
 // only while CtrBattletouch_menuHide is nonzero. BT_LOOK_HIDE leaves the draw out; a button draws its frame 0, plain
 // (orange) or in yellow ink: the game's own selected yellow (frame 1's, RGB565 (31, 63, 8) on the bottom screen) on
-// every lit texel, black kept black (lead 11-14). Three draws of frame 0: as the game gives it, then twice under bm_add
+// every lit texel, black kept black. Three draws of frame 0: as the game gives it, then twice under bm_add
 // with the colour cut to its green and its blue's 0x50 bits (c_white: (0, 255, 80)). The bottom screen reads the
 // orange (31, 30, 5), texels held at five bits: about (255, 123, 41). Its green is under half its red, so the second
 // add clamps green at 255 (any green from 85 up); blue comes to 41 + 2 x 41 x 80 / 255 = 67, the yellow's level (8:
-// 64 to 71, for an orange blue of 40 to 43); black adds nothing. (M' used the fog, which replaces every texel's RGB, the opaque black inside included: a flat
-// yellow rectangle, hiscase 11-14.) The added draws happen only under bm_normal, the buttons' (gpuSetBlendMode then
-// restores it exactly).
-// Release and dev builds keep it in battletouch's pad (.text_battletouchfill, at most 696 B with z_battletouch.c's);
-// touch-test builds, whose pad is 0, append it with the menus' code.
+// 64 to 71, for an orange blue of 40 to 43); black adds nothing. (Fog would replace every texel's RGB, the opaque
+// black inside included: a flat yellow rectangle.) The added draws happen only under bm_normal, the buttons'
+// (gpuSetBlendMode then restores it exactly).
 #include "ctr_battletouch_look.h"
+// Keep the original drawSelfLook call slot and choose its target once per room draw.
 #ifdef CTRPORT_TOUCH_TEST
 #define DRAW_SELF_LOOK_SECTION ".text_battletouchmenu"
 #else
 #define DRAW_SELF_LOOK_SECTION ".text_battletouchfill"
+#endif
+#ifdef __3DS__
+#define DRAW_SELF_ROUTE __attribute__((noipa)) BT_DRAW_ROUTE
+#define DRAW_SELF_BSS __attribute__((section(".bss_btdrag_route,\"aw\",%nobits @")))
+#else
+#define DRAW_SELF_ROUTE
+#define DRAW_SELF_BSS
+#endif
+static __typeof__(&CtrBattletouch_drawStockSprite) volatile drawSelfSprite DRAW_SELF_BSS;
+#ifdef __3DS__
+// Tail-dispatch using only the ABI scratch register. The sprite arguments and return address stay in place.
+static DRAW_SELF_ROUTE __attribute__((naked)) __typeof__(CtrBattletouch_drawStockSprite) drawSelfDispatch;
+static DRAW_SELF_ROUTE __attribute__((naked)) void drawSelfDispatch(
+    Renderer*, int32_t, int32_t, float, float, float, float, float, uint32_t, float) {
+    __asm__ volatile("ldr ip, 1f\n\tldr pc, [ip]\n\t1: .word drawSelfSprite");
+}
+#else
+#define drawSelfDispatch drawSelfSprite
 #endif
 #define DRAW_SELF_LOOK_CUT 0xAF00FFu // cleared for the adds (two BICs; a 0x50FF00 mask would load a literal)
 static __attribute__((noinline, noclone, optimize("Os"), section(DRAW_SELF_LOOK_SECTION))) void drawSelfLook(Renderer* renderer, int32_t spriteIndex, int32_t subimg, float x, float y, float xscale, float yscale, float rot, uint32_t color, float alpha) {
     uint32_t look = CtrBattletouch_menuHide != 0 ? CtrBattletouch_menuLook() : 0u;
     if ((look & BT_LOOK_HIDE) != 0) return;
     bool ink = look == BT_LOOK_FRAME0;
-    if (look != 0u) subimg = 0;
+    if (look != 0u) subimg = look == BT_LOOK_FRAME1 ? 1 : 0;
     bool add = ink && renderer->vtable->gpuGetBlendMode(renderer) == bm_normal;
     for (int32_t pass = 0;; pass++) { // one call site for the three draws
-        Renderer_drawSpriteExt(renderer, spriteIndex, subimg, x, y, xscale, yscale, rot, color, alpha);
+        drawSelfDispatch(renderer, spriteIndex, subimg, x, y, xscale, yscale, rot, color, alpha);
         if (!add) return;
         if (pass == 2) break;
         renderer->vtable->gpuSetBlendMode(renderer, bm_add);
@@ -1429,7 +1549,7 @@ static __attribute__((noinline, noclone, optimize("Os"), section(DRAW_SELF_LOOK_
 }
 
 // Renderer_drawSelf (renderer.h) with its sprite call through drawSelfLook; otherwise that function's text, token for
-// token (a host test checks it).
+// token (test_battletouch_hook.py checks it).
 static inline void drawSelfLooked(Renderer* renderer, Instance* instance) {
     if (0 > instance->spriteIndex) return;
 
@@ -1452,7 +1572,6 @@ static inline void drawSelfLooked(Renderer* renderer, Instance* instance) {
 #define DRAW_SELF Renderer_drawSelf
 #endif
 // The lines after keep their numbers (__LINE__ in the asserts' text below).
-#line 1369
 static void drawInstanceNormally(Runner* runner, Instance* inst) {
     if (runner->drawEnabled) {
         int32_t ownerObjectIndex = -1;
@@ -1461,7 +1580,7 @@ static void drawInstanceNormally(Runner* runner, Instance* inst) {
             int32_t skipClass = drawSkipClass(runner, inst);
             if (skipClass == DRAW_SKIP_SKIP) runner->drawSkip.skippedEvents++;
             else executeDrawEvent(runner, inst, DRAW_NORMAL, codeId, ownerObjectIndex, skipClass);
-        } else if (runner->drawSkip.active && runner->drawSkip.skipSelf) {
+        } else if (drawSkipsSelf(runner)) {
             // Drawing itself changes nothing but the frame, which won't be shown.
             runner->drawSkip.skippedSelf++;
         } else if (runner->renderer != nullptr) {
@@ -1479,11 +1598,34 @@ static void drawInstanceNormally(Runner* runner, Instance* inst) {
     }
 }
 
+#if defined(__3DS__) && defined(ENABLE_WAD16) && defined(CTRPORT_M0B) && defined(CTRPORT_FLIGHT_PLAY)
+// Called only by the composed G95 copy boundary. The runner's normal visibility filter stays unchanged.
+__attribute__((noipa, section(".text_playappend")))
+void Runner_drawG95HuffSide(Runner* runner, Instance* side) {
+    int32_t previousShader = Runner_pushLayerShader(runner, side->layer);
+    drawInstanceNormally(runner, side);
+    Runner_popLayerShader(runner, previousShader);
+}
+#endif
+
 static UTK_ROOM_DECLS
+#if defined(GM14_RULES_HOST)
+static void Utorder_depthWrite(Runner* runner, Instance* inst, int32_t depth); // this file's end
+#endif
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+static DRAW_SELF_ROUTE void drawRoomSpriteRoute(Runner* runner) {
+    drawSelfSprite = CtrBattletouch_ghostOwner != nullptr
+        ? CtrBattletouch_drawTrackpadSprite : CtrBattletouch_drawStockSprite;
+    UTK_DRAW_ROOM(runner);
+}
+#define DRAW_ROOM drawRoomSpriteRoute
+#else
+#define DRAW_ROOM UTK_DRAW_ROOM
+#endif
 
 void Runner_draw(Runner* runner) {
     RUNNER_ZONE_ENTER(runner, "<runner: draw>");
-    UTK_DRAW_ROOM(runner);
+    DRAW_ROOM(runner);
     RUNNER_ZONE_EXIT(runner);
 }
 static LAYERFIX_LATE void drawLayerInstances(Runner*, int32_t, int32_t, uint32_t); static LAYERFIX_LATE int32_t flushPendingDrawDepthChanges(Runner*, int32_t); static TILERUN_LATE int32_t drawLegacyTileRun(Runner*, Room*, int32_t, int32_t, DrawKey*); UTTC_DECL
@@ -1496,7 +1638,7 @@ static void drawRoom(Runner* runner) {
     // Draw non-foreground backgrounds (behind everything)
     if (!DataWin_isVersionAtLeast(runner->dataWin, 2, 0, 0, 0)) {
         runner->drawDepth = INT32_MAX;
-        drawGMS1Backgrounds(runner, false);
+        COMPOSE_UNOWNED(COMPOSE_UNOWNED_BACKGROUNDS) drawGMS1Backgrounds(runner, false); COMPOSE_UNOWNED(COMPOSE_UNOWNED_NONE)
         runner->drawDepth = DRAW_DEPTH_NONE;
     }
 
@@ -1551,7 +1693,7 @@ static void drawRoom(Runner* runner) {
 
         Drawable* d = &runner->cachedDrawables[i++];
         lastProcessedDrawKey = drawableKey(d);
-        runner->drawDepth = d->depth;
+        runner->drawDepth = d->depth; COMPOSE_DRAW_AT(runner, d, i);
 
         if (d->type == DRAWABLE_TILE) {
             // The whole run of tiles from here (drawLegacyTileRun, at the end of the file). The empty comment lines below
@@ -1593,7 +1735,7 @@ static void drawRoom(Runner* runner) {
             //
             //
             // keep every later line number (the __LINE__ of the checks further down) as it was.
-            if (runner->renderer != nullptr) i = UTTC_TILE_RUN(runner, room, i, drawableCount, &lastProcessedDrawKey);
+            COMPOSE_UNOWNED(COMPOSE_UNOWNED_TILES) if (runner->renderer != nullptr) i = UTTC_TILE_RUN(runner, room, i, drawableCount, &lastProcessedDrawKey); COMPOSE_UNOWNED(COMPOSE_UNOWNED_NONE)
         } else if (d->type == DRAWABLE_INSTANCE) {
             Instance* inst = d->instance;
             if (d->layerOrder != 0) continue;
@@ -1608,12 +1750,12 @@ static void drawRoom(Runner* runner) {
             // toggled from a Draw event that already ran this frame.
             ParticleSystem* particleSystem = Particles_systemGet(runner, d->particleSystemId);
             if (particleSystem == nullptr || !particleSystem->automaticDraw) continue;
-            Particles_drawSystem(runner, d->particleSystemId);
+            COMPOSE_UNOWNED(COMPOSE_UNOWNED_PARTICLES) Particles_drawSystem(runner, d->particleSystemId); COMPOSE_UNOWNED(COMPOSE_UNOWNED_NONE)
         } else if (d->type == DRAWABLE_LAYER) {
             // Re-resolve every iteration: a previous instance's Draw event may have called layer_create/layer_destroy and reallocated runner->runtimeLayers.
             RuntimeLayer* runtimeLayer = Runner_findRuntimeLayerById(runner, d->runtimeLayerId);
             if (runtimeLayer == nullptr || !runtimeLayer->visible) continue;
-            int32_t previousShader = Runner_pushLayerShader(runner, (int32_t) runtimeLayer->id);
+            COMPOSE_UNOWNED(COMPOSE_UNOWNED_LAYER) int32_t previousShader = Runner_pushLayerShader(runner, (int32_t) runtimeLayer->id);
             VMContext* ctx = runner->vmContext;
             Instance* savedInstance = ctx->currentInstance;
             int32_t savedEventType = ctx->currentEventType;
@@ -1631,7 +1773,7 @@ static void drawRoom(Runner* runner) {
             ctx->currentEventSubtype = savedEventSubtype;
             runtimeLayer = Runner_findRuntimeLayerById(runner, d->runtimeLayerId);
             if (runtimeLayer == nullptr) {
-                Runner_popLayerShader(runner, previousShader);
+                Runner_popLayerShader(runner, previousShader); COMPOSE_UNOWNED(COMPOSE_UNOWNED_NONE)
                 continue;
             }
             float layerOffsetX = runtimeLayer->xOffset;
@@ -1649,7 +1791,7 @@ static void drawRoom(Runner* runner) {
             // Regenerate the retained drawRoom tail pad after editing this path.
             runtimeLayer = Runner_findRuntimeLayerById(runner, d->runtimeLayerId);
             if (runtimeLayer == nullptr) {
-                Runner_popLayerShader(runner, previousShader);
+                Runner_popLayerShader(runner, previousShader); COMPOSE_UNOWNED(COMPOSE_UNOWNED_NONE)
                 continue;
             }
 
@@ -1777,15 +1919,15 @@ static void drawRoom(Runner* runner) {
             ctx->currentInstance = savedInstance;
             ctx->currentEventType = savedEventType;
             ctx->currentEventSubtype = savedEventSubtype;
-            Runner_popLayerShader(runner, previousShader);
+            Runner_popLayerShader(runner, previousShader); COMPOSE_UNOWNED(COMPOSE_UNOWNED_NONE)
         }
     }
 
-    runner->drawDepth = DRAW_DEPTH_NONE; drawableCount = flushPendingDrawDepthChanges(runner, drawableCount);
+    COMPOSE_DRAW_DONE(runner); runner->drawDepth = DRAW_DEPTH_NONE; drawableCount = flushPendingDrawDepthChanges(runner, drawableCount);
     fireDrawSubtype(runner, runner->cachedDrawables, drawableCount, DRAW_END);
 
     // Draw foreground backgrounds (in front of instances, behind GUI)
-    drawGMS1Backgrounds(runner, true);
+    COMPOSE_UNOWNED(COMPOSE_UNOWNED_FOREGROUNDS) drawGMS1Backgrounds(runner, true); COMPOSE_UNOWNED(COMPOSE_UNOWNED_NONE)
 }
 
 // Open a GUI-space draw pass and remember its parameters so surface_reset_target can restore the GUI target + projection when the surface stack pops back to empty mid-pass.
@@ -1805,6 +1947,9 @@ static void endGuiPass(Runner* runner) {
 }
 
 void Runner_drawGUI(Runner* runner, int32_t windowW, int32_t windowH, int32_t targetW, int32_t targetH) {
+#if defined(GM14_RULES_HOST)
+    if (Gm14Rules_on) Utorder_keep(runner); // the draw list's structure by key first (utorder, instance.h)
+#endif
     rebuildDrawableCacheIfDirty(runner);
     Drawable* drawables = runner->cachedDrawables;
     int32_t drawableCount = (int32_t) arrlen(drawables);
@@ -1822,8 +1967,8 @@ void Runner_drawGUI(Runner* runner, int32_t windowW, int32_t windowH, int32_t ta
         if (cursorSprite->textureCount > 0) {
             float cursorX = (float)(runner->mouse->normalizedX * guiW);
             float cursorY = (float)(runner->mouse->normalizedY * guiH);
-            Renderer_drawSpriteExt(runner->renderer, runner->cursorSprite, runner->cursorSpriteSubimage,
-                                   cursorX, cursorY, 1.0f, 1.0f, 0.0f, 0xFFFFFF, 1.0f);
+            COMPOSE_UNOWNED(COMPOSE_UNOWNED_CURSOR) Renderer_drawSpriteExt(runner->renderer, runner->cursorSprite, runner->cursorSpriteSubimage,
+                                   cursorX, cursorY, 1.0f, 1.0f, 0.0f, 0xFFFFFF, 1.0f); COMPOSE_UNOWNED(COMPOSE_UNOWNED_NONE)
             runner->cursorSpriteSubimage = (runner->cursorSpriteSubimage + 1) % (int32_t) cursorSprite->textureCount;
         }
     }
@@ -1837,6 +1982,9 @@ void Runner_drawGUI(Runner* runner, int32_t windowW, int32_t windowH, int32_t ta
 }
 
 void Runner_drawPre(Runner* runner, int32_t windowW, int32_t windowH) {
+#if defined(GM14_RULES_HOST)
+    if (Gm14Rules_on) Utorder_keep(runner); // the draw list's structure by key first (utorder, instance.h)
+#endif
     rebuildDrawableCacheIfDirty(runner);
     Drawable* drawables = runner->cachedDrawables;
     int32_t drawableCount = (int32_t) arrlen(drawables);
@@ -1848,6 +1996,9 @@ void Runner_drawPre(Runner* runner, int32_t windowW, int32_t windowH) {
 }
 
 void Runner_drawPost(Runner* runner, int32_t windowW, int32_t windowH) {
+#if defined(GM14_RULES_HOST)
+    if (Gm14Rules_on) Utorder_keep(runner); // the draw list's structure by key first (utorder, instance.h)
+#endif
     rebuildDrawableCacheIfDirty(runner);
     Drawable* drawables = runner->cachedDrawables;
     int32_t drawableCount = (int32_t) arrlen(drawables);
@@ -1939,7 +2090,11 @@ void Runner_drawViews(Runner* runner, int32_t gameW, int32_t gameH, bool debugSh
                 if (!renderer->vtable->surfaceExists(renderer, view->surfaceId))
                     continue;
 
-                Runner_surfaceSetTarget(runner, view->surfaceId);
+                // Refused (Runner_surfaceSetTarget logs why): left out like a gone surface, so nothing clears or draws
+                // into another target and no other stack entry is popped.
+                int32_t depth = Runner_surfaceStackDepth(runner);
+                if (!Runner_surfaceSetTarget(runner, view->surfaceId))
+                    continue;
 
                 if (runner->drawBackgroundColor)
                     renderer->vtable->clearScreen(renderer, runner->currentRoom->backgroundColor, 1.0f);
@@ -1952,7 +2107,8 @@ void Runner_drawViews(Runner* runner, int32_t gameW, int32_t gameH, bool debugSh
 
                 renderer->vtable->flush(renderer);
 
-                Runner_surfaceResetTarget(runner);
+                // The view's own entry comes off, with anything its Draw events left above it (logged).
+                Runner_surfaceUnwind(runner, depth);
                 anyViewRendered = true;
                 continue;
             }
@@ -1961,10 +2117,10 @@ void Runner_drawViews(Runner* runner, int32_t gameW, int32_t gameH, bool debugSh
             expandViewAxis(camera->viewX, camera->viewWidth, gameW, widescreenBaseW, &viewX, &viewW);
             expandViewAxis(camera->viewY, camera->viewHeight, gameH, widescreenBaseH, &viewY, &viewH);
             applyFreeCamera(runner, &viewX, &viewY, &viewW, &viewH);
-            int32_t portX = (int32_t) ((float) view->portX * runner->displayScaleX + 0.5f);
-            int32_t portY = (int32_t) ((float) view->portY * runner->displayScaleY + 0.5f);
-            int32_t portW = (int32_t) ((float) view->portWidth * runner->displayScaleX + 0.5f);
-            int32_t portH = (int32_t) ((float) view->portHeight * runner->displayScaleY + 0.5f);
+            int32_t portX = scaleViewPort(view->portX, runner->displayScaleX);
+            int32_t portY = scaleViewPort(view->portY, runner->displayScaleY);
+            int32_t portW = scaleViewPort(view->portWidth, runner->displayScaleX);
+            int32_t portH = scaleViewPort(view->portHeight, runner->displayScaleY);
             float viewAngle = camera->viewAngle;
 
             runner->viewCurrent = (int32_t) vi;
@@ -1973,7 +2129,7 @@ void Runner_drawViews(Runner* runner, int32_t gameW, int32_t gameH, bool debugSh
 
             Runner_draw(runner);
 
-            if (debugShowCollisionMasks) DebugOverlay_drawCollisionMasks(runner);
+            COMPOSE_UNOWNED(COMPOSE_UNOWNED_MASKS) if (debugShowCollisionMasks) DebugOverlay_drawCollisionMasks(runner); COMPOSE_UNOWNED(COMPOSE_UNOWNED_NONE)
 
             renderer->vtable->endView(renderer);
 
@@ -2005,7 +2161,7 @@ void Runner_drawViews(Runner* runner, int32_t gameW, int32_t gameH, bool debugSh
 
         Runner_draw(runner);
 
-        if (debugShowCollisionMasks) DebugOverlay_drawCollisionMasks(runner);
+        COMPOSE_UNOWNED(COMPOSE_UNOWNED_MASKS) if (debugShowCollisionMasks) DebugOverlay_drawCollisionMasks(runner); COMPOSE_UNOWNED(COMPOSE_UNOWNED_NONE)
 
         renderer->vtable->endView(renderer);
 
@@ -2030,7 +2186,7 @@ static Instance* createAndInitInstance(Runner* runner, int32_t instanceId, int32
 
     GameObject* objDef = &dataWin->objt.objects[objectIndex];
 
-    Instance* inst = CD_INSTANCE_CREATE(instanceId, objectIndex, x, y);
+    Instance* inst = CD_INSTANCE_CREATE(instanceId, objectIndex, x, y); COMPOSE_INSTANCE_CREATED(runner, inst);
     inst->roomIndex = runner->currentRoomIndex;
     if (runner->createCounts != nullptr) runner->createCounts[objectIndex]++;
 
@@ -2054,6 +2210,7 @@ static Instance* createAndInitInstance(Runner* runner, int32_t instanceId, int32
     }
 #endif
 
+    M0REC_HOOK(M0Rec_instanceCreate(inst, (double) x, (double) y));
     return inst;
 }
 
@@ -2076,9 +2233,9 @@ static Instance** takePersistentInstances(Runner* runner) {
             }
 #endif
 
-            // The spatial grid is recreated per room, so any cell coordinates the instance was tracking belong to the old grid and must not be reused.
-            arrsetlen(inst->collisionCells, 0);
-            inst->spatialGridDirty = false;
+            // The spatial grid is recreated per room, so its cells and dirty mark belong to the old grid. They are forgotten
+            // below, after every Clean Up: a later one can still mark it there (sprite_set_offset) or sync it into cells, and
+            // a mark left set would keep it out of the new grid (SpatialGrid_markInstanceAsDirty returns on a marked one).
 
             arrput(carriedPersistent, inst);
         } else {
@@ -2092,7 +2249,7 @@ static Instance** takePersistentInstances(Runner* runner) {
             // Clear the slot before freeing the instance so any nested destroy/cleanup code cannot
             // accidentally dereference a stale pointer that remains in runner->instances during room transitions.
             Runner_executeCleanupEvent(runner, inst);
-            runner->instances[i] = nullptr;
+            runner->instances[i] = nullptr; runner->instanceSlotsCleared = true; // later Cleanups' readers skip it
             hmdel(runner->instancesById, inst->instanceId);
             Runner_removeInstanceFromObjectLists(runner, inst);
             SpatialGrid_removeInstance(runner->spatialGrid, inst);
@@ -2107,11 +2264,11 @@ static Instance** takePersistentInstances(Runner* runner) {
             Instance_free(inst);
             arrdel(carriedPersistent, carriedIndex);
         } else {
-            ++carriedIndex;
+            arrsetlen(inst->collisionCells, 0); inst->spatialGridDirty = false; ++carriedIndex; // enters the new grid once
         }
     }
     arrfree(runner->instances);
-    runner->instances = nullptr;
+    runner->instances = nullptr; runner->instanceSlotsCleared = false; // the list with cleared slots is gone
 
     // The per-object lists referenced both the freed non-persistents and the carried persistents; clear them entirely.
     // Persistents are re-added when they return via returnPersistentInstances, and room-local instances are added as they get created.
@@ -2201,6 +2358,9 @@ static void initRoom(Runner* runner, int32_t roomIndex) {
 
     runner->currentRoom = room;
     runner->currentRoomIndex = roomIndex;
+#ifdef CTRPORT_FLIGHT_PLAY
+    CtrPlay_enterRoom(runner);
+#endif
     Physics_initRoom(runner);
     runner->viewsEnabled = (room->flags & 1) != 0;
     // Tile set, runtime layers, and instance list all change when entering a room.
@@ -2602,6 +2762,9 @@ static void initRoom(Runner* runner, int32_t roomIndex) {
 
 // Cleans up the runner state, used when freeing the Runner or when restarting the Runner
 static void cleanupState(Runner* runner) {
+#ifdef CTRPORT_SAVERESULT
+    CtrSaveresult_forget(runner);
+#endif
     Physics_free(runner);
     // Drop VM-side RValue holders (globals, stack, call frames) BEFORE freeing any Instance memory. This way any RVALUE_STRUCT refs decrement against still-live struct memory; otherwise we'd free a struct here and then have VM_free's later VM_reset try to decRef a dangling pointer.
     if (runner->vmContext != nullptr) {
@@ -2838,6 +3001,9 @@ static void cleanupState(Runner* runner) {
 // ===[ Public API ]===
 
 void Runner_reset(Runner* runner) {
+#ifdef CTRPORT_FLIGHT_PLAY
+    CtrPlay_reset(runner);
+#endif
     // This actually sets the default runner values, used for initialization and restarting
     Video_closeAll(runner);
     cleanupState(runner);
@@ -2888,6 +3054,16 @@ void Runner_reset(Runner* runner) {
     arrsetlen(runner->cachedDrawables, 0);
     runner->drawableListStructureDirty = true;
     runner->drawableListSortDirty = false;
+    // The new game's first events draw to the application surface, as at boot, whatever an unbalanced surface_set_target
+    // left bound (game_restart runs them before the next frame).
+    if (runner->surfaceStack[0] != -1) {
+        runner->renderer->vtable->flush(runner->renderer);
+        // An accepted backend doesn't refuse the application surface; if one does, the new game would draw into the
+        // leaked target, so it stops here instead.
+        bool bound = runner->renderer->vtable->setRenderTarget(runner->renderer, runner->applicationSurfaceId, true);
+        requireMessage(bound, "game_restart: the renderer refused the application surface as the target");
+        repeat(MAX_SURFACES, i) runner->surfaceStack[i] = -1;
+    }
 }
 
 static int compareTargetObjectIndexAscending(const void *a, const void *b) {
@@ -3092,6 +3268,9 @@ Runner* Runner_create(DataWin* dataWin, VMContext* vm, Renderer* renderer, FileS
 
     Runner* runner = (Runner *)safeCalloc(1, sizeof(Runner));
     runner->dataWin = dataWin;
+#if defined(GM14_RULES_HOST)
+    Gm14Rules_on = !DataWin_isVersionAtLeast(dataWin, 2, 0, 0, 0); // the GameMaker 1.x rules (instance.h)
+#endif
     runner->vmContext = vm;
     runner->renderer = renderer;
     runner->fileSystem = fileSystem;
@@ -3209,7 +3388,7 @@ Runner* Runner_create(DataWin* dataWin, VMContext* vm, Renderer* renderer, FileS
     {
     repeat(shlen(vm->builtinMap), i) {
         bool isRegistered = shgeti(vm->codeIndexByName, vm->builtinMap[i].key) != -1;
-        // Builtins named gml_Script_* are native versions of game scripts, registered on purpose (vm_builtins.c).
+        // Builtins named gml_Script_* stand in for game scripts, registered on purpose (vm_builtins.c).
         bool isNativeScript = strncmp(vm->builtinMap[i].key, "gml_Script_", 11) == 0;
         if (isRegistered && !isNativeScript) {
             logWarn("Runner: Builtin function %s has the same name as a GML script! The script may be a compatibility script provided by GM:S 2+, and the game may have issues due to the builtin overriding it!\n", vm->builtinMap[i].key);
@@ -3234,7 +3413,7 @@ Runner* Runner_create(DataWin* dataWin, VMContext* vm, Renderer* renderer, FileS
 static inline void dispatchInstanceCreationEvents(Runner* runner, Instance* inst) {
     inst->createEventFired = true;
     Runner_executeEvent(runner, inst, EVENT_PRECREATE, 0);
-    Runner_executeEvent(runner, inst, EVENT_CREATE, 0);
+    Runner_executeEvent(runner, inst, EVENT_CREATE, 0); COMPOSE_INSTANCE_MADE(runner, inst);
 }
 
 Instance* Runner_createStruct(Runner* runner) { VM_TYPED_CENSUS(122);
@@ -3246,9 +3425,30 @@ Instance* Runner_createStruct(Runner* runner) { VM_TYPED_CENSUS(122);
     return s;
 }
 
+static inline Instance* createScriptInstance(Runner* runner, int32_t objectIndex, GMLReal x, GMLReal y) {
+#ifdef CTRPORT_FLIGHT_PLAY
+    bool flight = ctrPlayFlightRunner == runner && CtrPlay_beforeCreate(runner, objectIndex, &x, &y);
+#endif
+    Instance* inst = createAndInitInstance(runner, runner->nextInstanceId++, objectIndex, x, y);
+#ifdef CTRPORT_FLIGHT_PLAY
+    if (flight) CtrPlay_trackBirth(runner, inst);
+    if (CtrPlay_stream(CtrPlay_flight(runner))) CtrPlay_reactionBirth(runner, inst);
+#if defined(CTRPORT_PLAY_TEST) && !defined(__3DS__)
+    const CtrPlayFight* fight = CtrPlay_entryFight(runner);
+    if (fight && fight->group == 45 &&
+        strcmp(runner->dataWin->objt.objects[objectIndex].name, "blt_dummymissle") == 0) {
+        Instance* creator = runner->vmContext->currentInstance;
+        logInfo("G45 missile birth at %d instance %u from %u at %.3f %.3f\n", (int)runner->frameCount,
+                (unsigned)inst->instanceId, creator ? (unsigned)creator->instanceId : 0, (double)x, (double)y);
+    }
+#endif
+#endif
+    return inst;
+}
+
 Instance* Runner_createInstance(Runner* runner, GMLReal x, GMLReal y, int32_t objectIndex) {
     if (isObjectDisabled(runner, objectIndex)) return nullptr;
-    Instance* inst = createAndInitInstance(runner, runner->nextInstanceId++, objectIndex, x, y);
+    Instance* inst = createScriptInstance(runner, objectIndex, x, y);
     Runner_moveInstanceToDepthLayer(runner, inst, inst->depth);
     dispatchInstanceCreationEvents(runner, inst);
     return inst;
@@ -3257,7 +3457,7 @@ Instance* Runner_createInstance(Runner* runner, GMLReal x, GMLReal y, int32_t ob
 // Same as Runner_createInstance, but sets depth BEFORE firing Create events so scripts like scr_depth can override.
 Instance* Runner_createInstanceWithDepth(Runner* runner, GMLReal x, GMLReal y, int32_t objectIndex, int32_t depth) {
     if (isObjectDisabled(runner, objectIndex)) return nullptr;
-    Instance* inst = createAndInitInstance(runner, runner->nextInstanceId++, objectIndex, x, y);
+    Instance* inst = createScriptInstance(runner, objectIndex, x, y);
     inst->depth = depth;
     Runner_moveInstanceToDepthLayer(runner, inst, depth);
     Runner_executeEvent(runner, inst, EVENT_PRECREATE, 0);
@@ -3271,7 +3471,7 @@ Instance* Runner_createInstanceWithLayer(Runner* runner, GMLReal x, GMLReal y, i
         logWarn("Runner: instance_create_layer: Layer ID %d not found!\n", layerId);
         return nullptr;
     }
-    Instance* inst = createAndInitInstance(runner, runner->nextInstanceId++, objectIndex, x, y);
+    Instance* inst = createScriptInstance(runner, objectIndex, x, y);
     inst->layer = layerId;
     inst->depth = rl->depth;
     Runner_addInstanceLayerElement(runner, layerId, inst->instanceId);
@@ -3279,12 +3479,25 @@ Instance* Runner_createInstanceWithLayer(Runner* runner, GMLReal x, GMLReal y, i
     return inst;
 }
 
-Instance* Runner_copyInstance(Runner* runner, Instance* source, bool performEvent) {
-    requireNotNull(source);
+static inline Instance* copyInstance(Runner* runner, Instance* source, bool performEvent, GMLReal x, GMLReal y, bool at) {
     if (isObjectDisabled(runner, source->objectIndex)) return nullptr;
 
-    Instance* inst = createAndInitInstance(runner, runner->nextInstanceId++, source->objectIndex, source->x, source->y);
+    Instance* inst = createAndInitInstance(runner, runner->nextInstanceId++, source->objectIndex, x, y);
     Instance_copyFields(source, inst);
+    if (at) {
+        inst->x = inst->xstart = inst->xprevious = x;
+        inst->y = inst->ystart = inst->yprevious = y;
+        inst->outsideRoom = false;
+#if defined(CTRPORT_M0B) || defined(ENABLE_M0REC)
+        inst->xprevious2 = x;
+        inst->yprevious2 = y;
+        inst->anglePrevious = inst->imageAngle;
+        inst->prevSaves = 0;
+#endif
+    }
+#ifdef CTRPORT_FLIGHT_PLAY
+    if (CtrPlay_flight(runner)) CtrPlay_copyFlight(runner, source, inst);
+#endif
     PhysicsEngine_destroyBody(inst->physicsBody);
     inst->physicsBody = nullptr;
     Physics_initInstance(runner, inst);
@@ -3305,6 +3518,18 @@ Instance* Runner_copyInstance(Runner* runner, Instance* source, bool performEven
     return inst;
 }
 
+Instance* Runner_copyInstance(Runner* runner, Instance* source, bool performEvent) {
+    requireNotNull(source);
+    return copyInstance(runner, source, performEvent, source->x, source->y, false);
+}
+
+#ifdef CTRPORT_FLIGHT_PLAY
+Instance* Runner_copyInstanceAt(Runner* runner, Instance* source, GMLReal x, GMLReal y) {
+    Instance* inst = copyInstance(runner, source, false, x, y, true);
+    if (inst) COMPOSE_INSTANCE_MADE(runner, inst);
+    return inst;
+}
+#endif
 void Runner_setGameArgs(Runner* runner, char** argv, int32_t argc) {
     repeat(arrlen(runner->gameArgs), i) free(runner->gameArgs[i]);
     arrfree(runner->gameArgs);
@@ -3343,7 +3568,6 @@ static void clearDestroyedInstanceReferences(Runner* runner, Instance* destroyed
     }
 }
 #endif
-#line 3246
 
 void Runner_executeCleanupEvent(Runner* runner, Instance* inst) {
     if (inst->cleanupEventFired) return;
@@ -3355,10 +3579,24 @@ void Runner_destroyInstance(MAYBE_UNUSED Runner* runner, Instance* inst, bool ru
     // We check this to avoid a infinite loop if "inst" is destroyed within a event destroy event
     if (inst->destroyed)
         return;
-    inst->destroyed = true;
+#ifdef COMPOSE_G45_RAIN
+    if (runDestroyEvent && __builtin_expect(CtrM0b_g45RainWatch, 0) && CtrM0b_deferG45Rain(runner, inst)) return;
+#endif
+
+#ifdef CTRPORT_FLIGHT_PLAY
+    if (runDestroyEvent && CtrPlay_flight(runner) && (CtrPlay_destroyKeeps(runner, inst) || (ctrPlayLifeRunner == runner && CtrPlay_lifeKeeps(runner, inst)))) return;
+#endif
+    inst->destroyed = true; COMPOSE_INSTANCE_DESTROYED(runner, inst);
+#ifdef CTRPORT_FLIGHT_PLAY
+    if (CtrPlay_flight(runner)) CtrPlay_countFlightDestruction(runner, inst);
+#endif
+    M0REC_HOOK(M0Rec_instanceDestroy(inst));
     if (runDestroyEvent)
         Runner_executeEvent(runner, inst, EVENT_DESTROY, 0);
     Runner_executeCleanupEvent(runner, inst);
+#ifdef CTRPORT_FLIGHT_PLAY
+    if (CtrPlay_flight(runner)) CtrPlay_forgetFlight(runner, inst);
+#endif
     // A destroyed instance must ALWAYS be not active
     // If a destroyed instance is active, then well, something went VERY wrong
     inst->active = false;
@@ -3478,6 +3716,9 @@ void Runner_setRuntimeLayerDepth(Runner* runner, RuntimeLayer* layer, int32_t de
 }
 
 void Runner_moveInstanceToDepthLayer(Runner* runner, Instance* inst, int32_t depth) {
+#if defined(GM14_RULES_HOST)
+    if (Gm14Rules_on) Utorder_depthWrite(runner, inst, depth); // the new key (utorder, this file's end)
+#endif
     RUNNER_ZONE_ENTER(runner, "<runner: depth layers>");
     moveInstanceToDepthLayer(runner, inst, depth);
     RUNNER_ZONE_EXIT(runner);
@@ -3638,7 +3879,6 @@ void Runner_cleanupDestroyedInstances(Runner* runner) {
             extern void Utdust_deferDestroyed(Runner* runner, Instance* inst);
             Utdust_deferDestroyed(runner, inst);
 #else
-#line 3532
             Runner_removeInstanceFromObjectLists(runner, inst);
             SpatialGrid_markInstanceAsDirty(runner->spatialGrid, inst);
             Runner_removeInstanceLayerElement(runner, inst->instanceId);
@@ -3646,7 +3886,6 @@ void Runner_cleanupDestroyedInstances(Runner* runner) {
             Instance_free(inst);
             // Cached drawables hold raw Instance* that we just freed; force a rebuild before the next draw.
 #endif
-#line 3538
             runner->drawableListStructureDirty = true;
         }
     }
@@ -3654,7 +3893,6 @@ void Runner_cleanupDestroyedInstances(Runner* runner) {
 #if defined(ENABLE_WAD16) && defined(__3DS__) && !defined(ENABLE_WAD17)
     { extern void Utdust_flushDestroyed(Runner* runner); Utdust_flushDestroyed(runner); }
 #endif
-#line 3542
     removeEmptyAutomaticLayers(runner);
 }
 
@@ -3795,7 +4033,6 @@ static int32_t mostSpecificCollisionTarget(Runner* runner, Instance* self, Insta
 // Preserve the baseline callback helper and its warm slot.
 __attribute__((noinline))
 #endif
-#line 3678
 static void executeCollisionEvent(Runner* runner, Instance* self, Instance* other, int32_t targetObjectIndex, int32_t codeId, int32_t ownerObjectIndex) {
     if (isEventBlockedByPendingRoom(runner, self, EVENT_COLLISION))
         return;
@@ -3825,7 +4062,17 @@ static void executeCollisionEvent(Runner* runner, Instance* self, Instance* othe
     }
 #endif
 
+#if defined(CTRPORT_PLAY_TEST) && defined(CTRPORT_FLIGHT_PLAY) && !defined(__3DS__)
+    int32_t hpSlot = CtrPlay_madDummyHpSlot(runner, other);
+    double beforeHp = hpSlot < 0 ? 0 : RValue_toReal(Instance_getSelfVar(other, hpSlot));
+#endif
     executeCode(runner, self, codeId);
+#if defined(CTRPORT_PLAY_TEST) && defined(CTRPORT_FLIGHT_PLAY) && !defined(__3DS__)
+    if (hpSlot >= 0)
+        logInfo("G45 boss contact at %d from %d instance %u, position %.2f %.2f, HP %.0f to %.0f\n",
+            (int)runner->frameCount, (int)self->objectIndex, (unsigned)self->instanceId,
+            (double)self->x, (double)self->y, beforeHp, (double)RValue_toReal(Instance_getSelfVar(other, hpSlot)));
+#endif
 
     // Restore event context
     vm->currentEventType = savedEventType;
@@ -3988,51 +4235,41 @@ void Runner_getMouseRoomPosition(Runner* runner, GMLReal* outX, GMLReal* outY) {
     float displayScaleX, displayScaleY;
     Runner_computeViewDisplayScale(runner, gameW, gameH, &displayScaleX, &displayScaleY);
 
-    // Find the view whose (FBO-space) port rect contains the cursor; fall back to the first enabled view, then to a default mapping when no views are enabled.
-    // Native runner rule (GR_Window_Views_Convert): count enabled views that render directly to screen (view_surface_id == -1).
-    // If any exist, map via the one whose port contains the cursor (or fall through to the last one tried).
-    // If ALL enabled views have a surface bound, use room-space mapping, since the game is manually compositing those surfaces onto the window.
-    bool viewsEnabled = runner->viewsEnabled;
-    int32_t screenViewCount = 0;
-    int32_t pickedViewIndex = -1;
-    int32_t lastScreenViewIndex = -1;
-    if (viewsEnabled) {
+    // Keep the native first-hit/last-tried order among invertible screen views.
+    // Surface-bound views are composited by the game, not picked as window ports.
+    bool hasScreenView = false;
+    const GMLCamera* pickedCamera = nullptr;
+    int32_t portX = 0, portY = 0, portW = 0, portH = 0;
+    if (runner->viewsEnabled) {
         repeat(MAX_VIEWS, vi) {
-            RuntimeView* v = &runner->views[vi];
-            if (!v->enabled || v->surfaceId != -1) continue;
-            screenViewCount++;
-            lastScreenViewIndex = (int32_t) vi;
-            int32_t portX = (int32_t) ((float) v->portX * displayScaleX + 0.5f);
-            int32_t portY = (int32_t) ((float) v->portY * displayScaleY + 0.5f);
-            int32_t portW = (int32_t) ((float) v->portWidth * displayScaleX + 0.5f);
-            int32_t portH = (int32_t) ((float) v->portHeight * displayScaleY + 0.5f);
-            if (fboX >= portX && fboX < portX + portW && fboY >= portY && fboY < portY + portH) {
-                pickedViewIndex = (int32_t) vi;
-                break;
-            }
+            RuntimeView* view = &runner->views[vi];
+            if (!view->enabled || view->surfaceId != -1) continue;
+            hasScreenView = true;
+
+            const GMLCamera* camera = Runner_getCameraForView(runner, (int32_t) vi);
+            if (camera == nullptr || camera->viewWidth <= 0 || camera->viewHeight <= 0) continue;
+            int32_t scaledW = scaleViewPort(view->portWidth, displayScaleX);
+            int32_t scaledH = scaleViewPort(view->portHeight, displayScaleY);
+            if (scaledW <= 0 || scaledH <= 0) continue;
+
+            pickedCamera = camera;
+            portX = scaleViewPort(view->portX, displayScaleX);
+            portY = scaleViewPort(view->portY, displayScaleY);
+            portW = scaledW;
+            portH = scaledH;
+            if (fboX >= portX && fboX < (double) portX + portW && fboY >= portY && fboY < (double) portY + portH) break;
         }
-        if (pickedViewIndex < 0) pickedViewIndex = lastScreenViewIndex;
     }
 
-    // The port (screen rect) stays on the view, but the world rect comes from the view's assigned camera (it scrolls as the camera follows its target).
-    RuntimeView* pickedView = (pickedViewIndex >= 0) ? &runner->views[pickedViewIndex] : nullptr;
-    GMLCamera* pickedCamera = (pickedViewIndex >= 0) ? Runner_getCameraForView(runner, pickedViewIndex) : nullptr;
-
-    if (pickedView != nullptr && pickedCamera != nullptr && pickedView->portWidth > 0 && pickedView->portHeight > 0 && pickedCamera->viewWidth > 0 && pickedCamera->viewHeight > 0) {
-        // Apply the SAME widescreen view expansion the renderer uses in Runner_drawViews, so the inverse mapping matches the pixels actually drawn.
+    if (pickedCamera != nullptr) {
+        // Expand the logical camera rectangle for the widescreen mode.
         int32_t widescreenBaseW = gameW - runner->widescreenExtraWidth;
         int32_t widescreenBaseH = gameH - runner->widescreenExtraHeight;
         int32_t viewX, viewY, viewW, viewH;
         expandViewAxis(pickedCamera->viewX, pickedCamera->viewWidth, gameW, widescreenBaseW, &viewX, &viewW);
         expandViewAxis(pickedCamera->viewY, pickedCamera->viewHeight, gameH, widescreenBaseH, &viewY, &viewH);
 
-        // Scale the picked view's port into FBO space exactly as Runner_drawViews does.
-        int32_t portX = (int32_t) ((float) pickedView->portX * displayScaleX + 0.5f);
-        int32_t portY = (int32_t) ((float) pickedView->portY * displayScaleY + 0.5f);
-        int32_t portW = (int32_t) ((float) pickedView->portWidth * displayScaleX + 0.5f);
-        int32_t portH = (int32_t) ((float) pickedView->portHeight * displayScaleY + 0.5f);
-
-        // Map the cursor through the inverse of the view's world->clip projection (the same matrix the renderer draws with): cursor -> NDC within the port -> world.
+        // Convert the scaled port coordinates to clip space, then invert the logical 2D camera transform.
         Matrix4f worldToClip, clipToWorld;
         Matrix4f_viewProjection(&worldToClip, (float) viewX, (float) viewY, (float) viewW, (float) viewH, pickedCamera->viewAngle);
         Matrix4f_inverse(&clipToWorld, &worldToClip);
@@ -4043,12 +4280,12 @@ void Runner_getMouseRoomPosition(Runner* runner, GMLReal* outX, GMLReal* outY) {
         Matrix4f_transformPoint(&clipToWorld, ndcX, ndcY, &worldX, &worldY);
         *outX = (GMLReal) worldX;
         *outY = (GMLReal) worldY;
-    } else if (viewsEnabled && screenViewCount == 0) {
-        // No enabled view renders to screen (all redirect to surfaces). Mouse is in room space.
+    } else if (runner->viewsEnabled && !hasScreenView) {
+        // No enabled view is assigned to screen; use room space for manual surface composition.
         *outX = (GMLReal) (runner->mouse->normalizedX * runner->currentRoom->width);
         *outY = (GMLReal) (runner->mouse->normalizedY * runner->currentRoom->height);
     } else {
-        // No views enabled: the renderer maps the FBO directly to world, shifted by the widescreen origin offset (matches the fullscreen path in Runner_drawViews).
+        // Views are disabled or there was no invertible screen view: use the FBO coordinates and widescreen offset.
         *outX = (GMLReal) (fboX - runner->widescreenExtraWidth / 2);
         *outY = (GMLReal) (fboY - runner->widescreenExtraHeight / 2);
     }
@@ -4235,11 +4472,26 @@ static int sortInstancesByObjectIndexThenInstanceIdAscending(const void* element
 // The sorted target list of dispatchCollisionEvents, kept across self instances (see there).
 static Instance** collisionTargets = nullptr;
 
+// Recheck the current sprites after the solid pair's events and motion. On 3DS, UNDERTALE needs this test out of
+// line to fit the retained collision slot; DELTARUNE needs it inline to keep the same linker inputs.
+#if !defined(__GNUC__)
+#define COLLISION_RECHECK_FN static inline
+#elif !defined(ENABLE_WAD16) || !defined(__3DS__)
+#define COLLISION_RECHECK_FN static inline __attribute__((always_inline))
+#else
+#define COLLISION_RECHECK_FN static NOINLINE
+__attribute__((noipa, section(".text.late.parity_collision")))
+#endif
+COLLISION_RECHECK_FN bool collisionRecheckNeedsPrecise(DataWin* dataWin, Instance* self, Instance* other) {
+    Sprite* sprSelf2 = Collision_getSprite(dataWin, self);
+    Sprite* sprOther2 = Collision_getSprite(dataWin, other);
+    return (sprSelf2 != nullptr && sprSelf2->sepMasks == 1) || (sprOther2 != nullptr && sprOther2->sepMasks == 1) || Collision_obbNeedsSAT(sprSelf2, self) || Collision_obbNeedsSAT(sprOther2, other);
+}
+
 #if defined(ENABLE_WAD16) && defined(__GNUC__)
 // Keep the moved post-callback guard within the retained warm slot.
 __attribute__((optimize("no-thread-jumps")))
 #endif
-#line 4117
 static void dispatchCollisionEvents(Runner* runner) {
     DataWin* dataWin = runner->dataWin;
     // Iterate only the objects that have any collision event in their parent chain.
@@ -4270,6 +4522,12 @@ static void dispatchCollisionEvents(Runner* runner) {
         int32_t selfSnapBase = (int32_t) arrlen(runner->instanceSnapshots);
         arrsetlen(runner->instanceSnapshots, selfSnapBase + selfBucketCount);
         memcpy(&runner->instanceSnapshots[selfSnapBase], selfBucket, (size_t) selfBucketCount * sizeof(Instance*));
+#ifdef CTRPORT_FLIGHT_PLAY
+        // Omega's lifetimes (play/omega_life.h): the instances PC removed or hid touch nothing (their snapshot slots
+        // become an inactive stand-in, which the walk skips as it skips any inactive instance).
+        if (__builtin_expect(ctrPlayLifeRunner == runner, 0))
+            CtrPlay_lifeFilter(runner, selfObjIdx, &runner->instanceSnapshots[selfSnapBase], selfBucketCount);
+#endif
 
 #if defined(ENABLE_WAD16)
         UtlifeCollisionCursor cursor = {
@@ -4285,7 +4543,6 @@ static void dispatchCollisionEvents(Runner* runner) {
             FlattenedCollisionEvent* evt = cursor.evt;
             int32_t targetObjIndex = (int32_t) evt->targetObjectIndex;
 #else
-#line 4148
         repeat(selfBucketCount, si) {
             Instance* self = runner->instanceSnapshots[selfSnapBase + si];
             if (!self->active || self->physicsBody) continue;
@@ -4303,7 +4560,6 @@ static void dispatchCollisionEvents(Runner* runner) {
                     continue;
 
 #endif
-#line 4164
                 // Iterate only the descendant-inclusive list for the target object via a private copy, so nested user code (collision handlers calling instance_exists, with (...), etc.) can push/pop their own snapshots without corrupting this iteration.
                 // The copy is only remade at the start of a list walk, never during one.
 #if defined(ENABLE_WAD16)
@@ -4311,7 +4567,6 @@ static void dispatchCollisionEvents(Runner* runner) {
 #else
                 if (targetsObj != targetObjIndex || targetsEpoch != hitEpoch) {
 #endif
-#line 4167
                     int32_t snapBase = Runner_pushInstancesOfObject(runner, targetObjIndex);
                     int32_t count = (int32_t) arrlen(runner->instanceSnapshots) - snapBase;
                     arrsetlen(collisionTargets, count);
@@ -4326,7 +4581,11 @@ static void dispatchCollisionEvents(Runner* runner) {
                 int32_t targetCount = (int32_t) arrlen(collisionTargets);
 
                 repeat(targetCount, targetIdx) {
-#line 4181
+#if defined(ENABLE_WAD16) && !defined(ENABLE_VM_TRACING)
+                    // Pass over in one call the run of targets the tests below would skip (z_hitcheck.c).
+                    targetIdx = Hitcheck_skipTargets(runner, self, collisionTargets, targetIdx, targetCount);
+                    if (targetIdx >= targetCount) break;
+#endif
                     Instance* other = collisionTargets[targetIdx];
                     if (!other->active) continue;
                     if (other == self) continue;
@@ -4336,6 +4595,12 @@ static void dispatchCollisionEvents(Runner* runner) {
 
                     // Compute bboxes
                     if (selfDirty) {
+#if defined(CTRPORT_EXACT_STEP) && !defined(ENABLE_VM_TRACING)
+                        // Only use a box already computed in this epoch. Keep self dirty so a
+                        // later target can still request its exact box.
+                        if (other == boxOwner && boxEpoch == hitEpoch &&
+                            StepExact_rotatedCollisionMiss(runner, self, &boxOfOwner)) continue;
+#endif
                         bboxSelf = Collision_hitBBox(runner, self);
                         sprSelf = Collision_getSprite(dataWin, self);
                         selfDirty = false;
@@ -4382,7 +4647,7 @@ static void dispatchCollisionEvents(Runner* runner) {
                         if (traceThisPair) logInfo("  precise=%s (selfSepMasks=%d otherSepMasks=%d)\n", preciseHit ? "hit" : "miss", sprSelf ? (int32_t)sprSelf->sepMasks : -1, sprOther ? (int32_t)sprOther->sepMasks : -1);
 #endif
                         if (!preciseHit) continue;
-                    }
+                    } else if (RUNNER_SHOT_APART(runner, self, other, bboxSelf, bboxOther)) continue;
 
                     // Collision detected! If either instance is solid, restore both to xprevious/yprevious.
                     bool hadSolid = self->solid || other->solid;
@@ -4390,6 +4655,9 @@ static void dispatchCollisionEvents(Runner* runner) {
 #ifdef ENABLE_VM_TRACING
                         if (traceThisPair) logInfo("  solid-restore: self.solid=%d other.solid=%d self=(%g,%g)->(%g,%g) other=(%g,%g)->(%g,%g)\n", self->solid, other->solid, self->x, self->y, self->xprevious, self->yprevious, other->x, other->y, other->xprevious, other->yprevious);
 #endif
+#if defined(CTRPORT_EXACT_STEP) && !defined(ENABLE_VM_TRACING)
+                        StepExact_restoreSolidPositions(runner, self, other);
+#else
                         self->x = self->xprevious;
                         self->y = self->yprevious;
                         if (self->pathIndex >= 0) self->pathPosition = self->pathPositionPrevious;
@@ -4398,6 +4666,7 @@ static void dispatchCollisionEvents(Runner* runner) {
                         if (other->pathIndex >= 0) other->pathPosition = other->pathPositionPrevious;
                         SpatialGrid_markInstanceAsDirty(runner->spatialGrid, self);
                         SpatialGrid_markInstanceAsDirty(runner->spatialGrid, other);
+#endif
                     }
 
                     // We don't need to call "SpatialGrid_markInstanceAsDirty" here because *technically* just because a collision happened, doesn't mean that the instances have moved
@@ -4450,19 +4719,22 @@ static void dispatchCollisionEvents(Runner* runner) {
                                 bool aabbMiss2 = bboxSelf2.left >= bboxOther2.right || bboxOther2.left >= bboxSelf2.right || bboxSelf2.top >= bboxOther2.bottom || bboxOther2.top >= bboxSelf2.bottom;
                                 bool stillColliding = false;
                                 if (!aabbMiss2) {
-                                    Sprite* sprSelf2 = Collision_getSprite(dataWin, self);
-                                    Sprite* sprOther2 = Collision_getSprite(dataWin, other);
-                                    bool needsPrecise2 = (sprSelf2 != nullptr && sprSelf2->sepMasks == 1) || (sprOther2 != nullptr && sprOther2->sepMasks == 1) || Collision_obbNeedsSAT(sprSelf2, self) || Collision_obbNeedsSAT(sprOther2, other);
+                                    // The first test's rule on the pair as it now is (collisionRecheckNeedsPrecise),
+                                    // out of line.
+                                    bool needsPrecise2 = collisionRecheckNeedsPrecise(dataWin, self, other);
                                     if (needsPrecise2) {
                                         stillColliding = Collision_hitPair(runner, self, other, bboxSelf2, bboxOther2);
                                     } else {
-                                        stillColliding = true;
+                                        stillColliding = !RUNNER_SHOT_APART(runner, self, other, bboxSelf2, bboxOther2);
                                     }
                                 }
                                 if (stillColliding) {
     #ifdef ENABLE_VM_TRACING
                                     if (traceThisPair) logInfo("  post-event re-revert: still colliding, restoring self=(%g,%g)->(%g,%g) other=(%g,%g)->(%g,%g)\n", self->x, self->y, self->xprevious, self->yprevious, other->x, other->y, other->xprevious, other->yprevious);
     #endif
+#if defined(CTRPORT_EXACT_STEP) && !defined(ENABLE_VM_TRACING)
+                                    StepExact_restoreSolidPositions(runner, self, other);
+#else
                                     self->x = self->xprevious;
                                     self->y = self->yprevious;
                                     if (self->pathIndex >= 0) self->pathPosition = self->pathPositionPrevious;
@@ -4471,6 +4743,7 @@ static void dispatchCollisionEvents(Runner* runner) {
                                     if (other->pathIndex >= 0) other->pathPosition = other->pathPositionPrevious;
                                     SpatialGrid_markInstanceAsDirty(runner->spatialGrid, self);
                                     SpatialGrid_markInstanceAsDirty(runner->spatialGrid, other);
+#endif
                                 }
                             }
                         }
@@ -4483,7 +4756,6 @@ static void dispatchCollisionEvents(Runner* runner) {
 #if defined(ENABLE_WAD16)
                     if (cursor.eventFirst && (!self->active || self->objectIndex != cursor.object)) break;
 #endif
-#line 4334
                 }
 #if !defined(ENABLE_WAD16)
             }
@@ -4494,14 +4766,6 @@ static void dispatchCollisionEvents(Runner* runner) {
     }
 }
 
-// parity: retain the original collision slot after outlining traversal (utlife B).
-// Subsection 1 follows the function's return and literal pool; no execution
-// reaches the tail. DR keeps its original body and needs no padding.
-#if defined(ENABLE_WAD16) && defined(CTRPORT_LAYERFIX_RELEASE_LAYOUT) && defined(__3DS__) && defined(__GNUC__)
-__asm__(".pushsection .text.dispatchCollisionEvents,\"ax\",%progbits\n.subsection 1\n.org 3112, 0\n.popsection\n");
-#endif
-
-#line 4342
 // ===[ View Following + Clamping ]===
 // Single-axis follow with border-based scrolling, room clamping, and speed limit.
 static int32_t followAxis(int32_t viewPos, int32_t viewSize, int32_t targetPos, uint32_t border, int32_t speed, int32_t roomSize) {
@@ -4581,6 +4845,10 @@ static void dispatchOutsideRoomEvents(Runner* runner) {
 
     int32_t roomWidth = (int32_t) runner->currentRoom->width;
     int32_t roomHeight = (int32_t) runner->currentRoom->height;
+#ifdef CTRPORT_FLIGHT_PLAY
+    float knifeBottom = 0.0f;
+    int32_t knife = ctrPlayLifeRunner != runner && CtrPlay_flight(runner) ? CtrPlay_knifeExit(runner, &knifeBottom) : -1;
+#endif
 
     repeat(entryCount, s) {
         int32_t objIdx = entries[s].concreteObjectId;
@@ -4592,6 +4860,12 @@ static void dispatchOutsideRoomEvents(Runner* runner) {
         int32_t ownerObjectIndex = -1;
         int32_t codeId = ResolvedEventTable_lookup(table, objIdx, outsideSlot, &ownerObjectIndex);
         if (0 > codeId) continue;
+        int32_t roomBottom = roomHeight;
+#ifdef CTRPORT_FLIGHT_PLAY
+        // Omega's lifetimes (play/omega_life.h): the object's lower bound, PC's own receipts taken first.
+        if (ctrPlayLifeRunner == runner)
+            roomBottom = CtrPlay_lifeOutside(runner, objIdx, bucket, bucketCount, roomWidth, roomHeight);
+#endif
 
         // Snapshot the bucket: an Outside Room handler can spawn/destroy/instance_change.
         int32_t snapshotBase = (int32_t) arrlen(runner->instanceSnapshots);
@@ -4611,20 +4885,37 @@ static void dispatchOutsideRoomEvents(Runner* runner) {
                 outside = false;
             } else {
 #endif
-#line 4443
             InstanceBBox bbox = UTLIFE_OUTSIDE_ROOM_BBOX(runner, inst);
+            float roomTop = 0;
+#ifdef CTRPORT_FLIGHT_PLAY
+            if (CtrPlay_flight(runner)) roomTop = CtrPlay_roomTop(runner, inst);
+#endif
             if (bbox.valid) {
-                outside = (0 > bbox.right || bbox.left > roomWidth || 0 > bbox.bottom || bbox.top > roomHeight);
+                outside = (0 > bbox.right || bbox.left > roomWidth || roomTop > bbox.bottom);
             } else {
-                outside = (0 > inst->x || inst->x > roomWidth || 0 > inst->y || inst->y > roomHeight);
+                outside = (0 > inst->x || inst->x > roomWidth || roomTop > inst->y);
+            }
+            if (!outside) {
+                outside = (bbox.valid ? bbox.top : inst->y) > roomBottom;
+#ifdef CTRPORT_FLIGHT_PLAY
+                // Only the admitted G45 knife leaves by its trailing ink, not its hit mask.
+                if (objIdx == knife) outside = CtrPlay_knifeBelow(runner, inst, knifeBottom, outside);
+#endif
             }
 #if defined(ENABLE_WAD16) && defined(__3DS__) && !defined(ENABLE_WAD17)
             }
 #endif
-#line 4449
 
             if (outside && !inst->outsideRoom) {
+#ifdef COMPOSE_ASR_STAR
+                // Only the runner's Outside Room dispatch can issue this receipt, never an event_perform lookalike.
+                bool star = CtrM0b_asrWatch && objIdx == COMPOSE_ASR_CHILD;
+                if (star) CtrM0b_asrOutside(runner, inst);
+#endif
                 Runner_executeResolvedEvent(runner, inst, EVENT_OTHER, OTHER_OUTSIDE_ROOM, codeId, ownerObjectIndex);
+#ifdef COMPOSE_ASR_STAR
+                if (star) CtrM0b_asrOutside(runner, nullptr);
+#endif
                 if (runner->pendingRoom >= 0) {
                     arrsetlen(runner->instanceSnapshots, snapshotBase);
                     return;
@@ -4764,18 +5055,25 @@ static void persistRoomState(Runner* runner, int32_t roomIndex) {
 void Runner_handlePendingRoomChange(Runner* runner) {
     // Handle game restart
     if (runner->pendingRoom <= ROOM_RESTARTGAME) { // game_restart (RESTART_EXACT) or a bench's fresh start
+#ifdef CTRPORT_SAVERESULT
+        CtrSaveresult_forget(runner);
+#endif
         { void Restartexact_end(Runner* runner, int32_t pending); Restartexact_end(runner, runner->pendingRoom); } // (end)
         // Free the currently-loaded non-eager room before reset so lazyLoadRooms stays steady-state.
         if (runner->dataWin->lazyLoadRooms && runner->currentRoom != nullptr && !runner->currentRoom->eagerlyLoaded) {
             DataWin_freeRoomPayload(runner->currentRoom);
         }
-        { void Restartexact_restart(Runner* runner); Restartexact_restart(runner); } // the reset, the first room
+        { void Rxpersist_restart(Runner* runner); Rxpersist_restart(runner); } // the rooms' flags, the reset, the first room
         // (game_restart keeps what the PC runner keeps: this file's end)
+        M0REC_HOOK(M0Rec_restart());   // the composer's interval ends here (record format 2.2 RESTART)
         return;
     }
 
     // Handle room transition
     if (runner->pendingRoom >= 0) {
+#ifdef CTRPORT_SAVERESULT
+        CtrSaveresult_forget(runner);
+#endif
         int32_t oldRoomIndex = runner->currentRoomIndex;
         Room* oldRoom = runner->currentRoom;
         const char* oldRoomName = oldRoom->name;
@@ -4784,7 +5082,7 @@ void Runner_handlePendingRoomChange(Runner* runner) {
         int32_t newRoomIndex = runner->pendingRoom;
         runner->pendingRoom = -1;
 
-        // Fire Room End for all instances
+        M0REC_HOOK(M0Rec_roomChange(newRoomIndex)); // Fire Room End for all instances (the recorder opens their step first: format 2.8 STEP_BEGIN.room)
         Runner_executeEventForAll(runner, EVENT_OTHER, OTHER_ROOM_END);
         require(runner->dataWin->room.count > (uint32_t) newRoomIndex);
         const char* newRoomName = runner->dataWin->room.rooms[newRoomIndex].name;
@@ -5002,6 +5300,9 @@ static void stepFrame(Runner* runner);
 
 void Runner_step(Runner* runner) {
     RUNNER_ZONE_ENTER(runner, "<runner: step>");
+#ifdef CTRPORT_FLIGHT_PLAY
+    if (__builtin_expect(ctrPlayLifeRunner == runner, 0)) CtrPlay_lifeBeforeStep(runner);
+#endif
     stepFrame(runner);
     RUNNER_ZONE_EXIT(runner);
 }
@@ -5029,7 +5330,7 @@ static void stepFrame(Runner* runner) {
         Instance* inst = runner->instances[i];
         if (i >= prevSaved) {
             if (inst->active) {
-                inst->xprevious = inst->x;
+                INSTANCE_SAVE_HISTORY(inst); inst->xprevious = inst->x;
                 inst->yprevious = inst->y;
                 inst->pathPositionPrevious = inst->pathPosition;
             }
@@ -5071,7 +5372,7 @@ static void stepFrame(Runner* runner) {
                 for (; animCount > prevSaved; prevSaved++) {
                     Instance* rest = runner->instances[prevSaved];
                     if (rest->active) {
-                        rest->xprevious = rest->x;
+                        INSTANCE_SAVE_HISTORY(rest); rest->xprevious = rest->x;
                         rest->yprevious = rest->y;
                         rest->pathPositionPrevious = rest->pathPosition;
                     }
@@ -5120,10 +5421,11 @@ static void stepFrame(Runner* runner) {
     }
 
 #if IS_WAD17_OR_HIGHER_ENABLED
-    // Tick call_later timers.
+    // Tick only timers present at phase entry. A callback can append more for the next step.
     {
         VMContext* ctx = runner->vmContext;
-        repeat((int32_t) arrlen(runner->callLaterEntries), i) {
+        const size_t count = arrlenu(runner->callLaterEntries);
+        for (size_t i = 0; i < count; ++i) {
             CallLaterEntry* entry = &runner->callLaterEntries[i];
             if (!entry->active) continue;
 
@@ -5141,21 +5443,35 @@ static void stepFrame(Runner* runner) {
                     Runner_executeCallLaterCallback(ctx, entry->callback);
                 }
 
+                // Registration can move the array; self-cancellation marks it inactive but leaves its reference here.
+                entry = &runner->callLaterEntries[i];
                 entry->executing = false;
-                if (!entry->repeat) {
+                if (!entry->active || !entry->repeat) {
                     entry->active = false;
                     RValue_free(&entry->callback);
                 }
             }
         }
+
+        // Callbacks can cancel earlier entries or newly appended ones. Only compact once none is executing,
+        // keeping the registration order and the original handles of all surviving timers.
+        CallLaterEntry* entries = runner->callLaterEntries;
+        const size_t total = arrlenu(entries);
+        size_t live = 0;
+        for (size_t i = 0; i < total; ++i) {
+            if (!entries[i].active) continue;
+            if (live != i) entries[live] = entries[i];
+            ++live;
+        }
+        if (live != total) arrsetlen(runner->callLaterEntries, live);
     }
 #endif
 
     // Execute Begin Step for all instances
     RUNNER_PHASE(runner, "<runner: begin step>");
-    Runner_executeEventForAll(runner, EVENT_STEP, STEP_BEGIN);
+    Runner_executeEventForAll(runner, EVENT_STEP, STEP_BEGIN); M0REC_HOOK(M0Rec_afterBeginStep()); COMPOSE_AFTER_BEGIN_STEP(runner); // a PRESS probe's press: before any Step
     RUNNER_PHASE(runner, "<runner: alarms>");
-    // Alarm membership is frozen at the phase's entry (change alarmbirth; maintainer 2026-11-01: a fix, always on). An
+    // Alarm membership is frozen at the phase's entry (always on). An
     // instance created while this phase runs (IDs come from the monotonic nextInstanceId) keeps the values Create and
     // its creator assigned and counts down from the next step's alarm phase on, as the PC runners do
     // (docs/research/game-internals.md, "Alarm phase"). The per-bucket snapshot below alone admitted a newborn whose
@@ -5163,7 +5479,6 @@ static void stepFrame(Runner* runner) {
     // __builtin_expect keeps the skip off the fall-through path: +16 B of stepFrame (UNDERTALE) where a register-held
     // cutoff cost +72 B through reallocation across the loop nest.
     volatile uint32_t alarmBirthCutoff = runner->nextInstanceId;
-#line 4982
 
     // Process alarms. Outer loop is over alarm slots (matching the native runner's HandleAlarm), and for each slot we walk only the objects in the event table's bySlot range and only those objects' exact instance buckets. Idle instances are further skipped via activeAlarmMask.
     repeat(GML_ALARM_COUNT, alarmIdx) {
@@ -5173,7 +5488,21 @@ static void stepFrame(Runner* runner) {
         uint32_t entryCount;
         SlotResponderEntry* entries = ResolvedEventTable_slotEntries(table, alarmSlot, &entryCount);
 
+#ifdef LIVELIST_ON
+        // livelist: the loop goes from one listed responder to the next. An alarm's code can give an object its first
+        // instance (LiveList_epoch moves); from then on the rest of this slot's responders are all read.
+        uint32_t llCount = 0, llAt = 0;
+        const uint16_t* llList = LiveList_slot(runner, alarmSlot, &llCount);
+        uint32_t llEpoch = LiveList_epoch;
+#endif
         repeat(entryCount, s) {
+#ifdef LIVELIST_ON
+            if (llList != nullptr) {
+                if (LiveList_epoch != llEpoch) llList = nullptr;
+                else if (llAt >= llCount) break;
+                else s = llList[llAt++];
+            }
+#endif
             int32_t objIdx = entries[s].concreteObjectId;
             Instance** bucket = runner->instancesByExactObject[objIdx];
             int32_t bucketCount = (int32_t) arrlen(bucket);
@@ -5184,24 +5513,22 @@ static void stepFrame(Runner* runner) {
             int32_t codeId = ResolvedEventTable_lookup(table, objIdx, alarmSlot, &ownerObjectIndex);
             if (0 > codeId) continue;
 
-            // Snapshot the bucket before dispatch: alarm code can call instance_change/instance_destroy/instance_create which mutate the live bucket. Instances created during this phase are skipped by the phase-entry cutoff above, not by the snapshot.
-            int32_t snapshotBase = (int32_t) arrlen(runner->instanceSnapshots);
-            arrsetlen(runner->instanceSnapshots, snapshotBase + bucketCount);
-            memcpy(&runner->instanceSnapshots[snapshotBase], bucket, (size_t) bucketCount * sizeof(Instance*));
+            // Ticking only changes alarm fields. Walk the live bucket until a callback can mutate it.
+            Instance** cursor = bucket;
+            int32_t snapshotBase = -1;
+            int32_t firstSaved = 0;
 
             repeat(bucketCount, i) {
-                Instance* inst = runner->instanceSnapshots[snapshotBase + i];
+                Instance* inst = *cursor++;
                 if (!inst->active) continue;
                 uint16_t bit = (uint16_t) (1u << alarmIdx);
 #if IS_WAD17_OR_HIGHER_ENABLED
-                // DELTARUNE: the birth test joins the active-bit test in one branch. GCC lays the loop out 20 B shorter
-                // than without the test; stepFrameTail below keeps the 20 B, so no later symbol moves (Old hot pins).
+                // DELTARUNE: the birth test joins the active-bit test in one branch.
                 if (__builtin_expect(((inst->activeAlarmMask & bit) == 0) | (inst->instanceId >= alarmBirthCutoff), 1)) continue;
 #else
                 if ((inst->activeAlarmMask & bit) == 0) continue;
                 if (__builtin_expect(inst->instanceId >= alarmBirthCutoff, 0)) continue;
 #endif
-#line 5012
 
 #ifdef ENABLE_VM_TRACING
                 GameObject* object = &runner->dataWin->objt.objects[inst->objectIndex];
@@ -5221,11 +5548,21 @@ static void stepFrame(Runner* runner) {
                     }
 #endif
 
+                    // Freeze the unvisited suffix once, before the first callback with work left.
+                    if (snapshotBase < 0 && i + 1 < bucketCount) {
+                        firstSaved = i + 1;
+                        int32_t left = bucketCount - firstSaved;
+                        snapshotBase = (int32_t) arrlen(runner->instanceSnapshots);
+                        arrsetlen(runner->instanceSnapshots, snapshotBase + left);
+                        memcpy(&runner->instanceSnapshots[snapshotBase], cursor, (size_t) left * sizeof(*cursor));
+                    }
                     Runner_executeResolvedEvent(runner, inst, EVENT_ALARM, alarmIdx, codeId, ownerObjectIndex);
+                    // Nested dispatch can move the snapshot arena, even if it restores its length.
+                    if (i + 1 < bucketCount) cursor = &runner->instanceSnapshots[snapshotBase + (i + 1 - firstSaved)];
                 }
             }
 
-            arrsetlen(runner->instanceSnapshots, snapshotBase);
+            if (snapshotBase >= 0) arrsetlen(runner->instanceSnapshots, snapshotBase);
         }
     }
 
@@ -5249,7 +5586,8 @@ static void stepFrame(Runner* runner) {
 
     if (RunnerKeyboard_check(kb, VK_NOKEY)) Runner_executeEventForAll(runner, EVENT_KEYBOARD, VK_NOKEY);
     if (RunnerKeyboard_checkPressed(kb, VK_NOKEY)) Runner_executeEventForAll(runner, EVENT_KEYPRESS, VK_NOKEY);
-    if (RunnerKeyboard_checkReleased(kb, VK_NOKEY)) Runner_executeEventForAll(runner, EVENT_KEYRELEASE, VK_NOKEY); FW_ACC(0, fwS0); FW_T(fwS1);
+    if (RunnerKeyboard_checkReleased(kb, VK_NOKEY)) Runner_executeEventForAll(runner, EVENT_KEYRELEASE, VK_NOKEY);
+    FW_ACC(0, fwS0); FW_T(fwS1);
 
     // Tick timelines
     tickTimelines(runner); FW_ACC(1, fwS1); FW_T(fwS2);
@@ -5258,7 +5596,13 @@ static void stepFrame(Runner* runner) {
 
     // Execute Normal Step for all instances
     RUNNER_PHASE(runner, "<runner: normal step>");
+#ifdef CTRPORT_FLIGHT_PLAY
+    if (CtrPlay_flight(runner)) CtrPlay_madDummyMotion(runner, G45_BEFORE_STEP);
+#endif
     Runner_executeEventForAll(runner, EVENT_STEP, STEP_NORMAL);
+#ifdef CTRPORT_FLIGHT_PLAY
+    if (CtrPlay_flight(runner)) CtrPlay_flightMotion(runner, G45_BEFORE_MOTION);
+#endif
 
     dispatchSpriteMessages(runner, spriteMessages);
     arrfree(spriteMessages);
@@ -5286,7 +5630,7 @@ static void stepFrame(Runner* runner) {
             } else if (inst->speed != 0.0f) {
                 inst->speed = ns;
             }
-            Instance_computeComponentsFromSpeed(inst);
+            STEP_COMPUTE_COMPONENTS(runner, inst);
         }
 
         // Gravity: add velocity in gravity_direction (HTML5: AddTo_Speed)
@@ -5297,13 +5641,11 @@ static void stepFrame(Runner* runner) {
             extern void Utdust_applyGravity(Instance* inst);
             Utdust_applyGravity(inst);
 #else
-#line 5101
             GMLReal gravDirRad = inst->gravityDirection * (M_PI / 180.0);
             inst->hspeed += (float) (inst->gravity * clampFloat(GMLReal_cos(gravDirRad)));
             inst->vspeed -= (float) (inst->gravity * clampFloat(GMLReal_sin(gravDirRad)));
             Instance_computeSpeedFromComponents(inst);
 #endif
-#line 5105
         }
 
         // Path adaptation (HTML5: Adapt_Path, runs after friction/gravity, before x+=hspeed). adaptPath returns
@@ -5322,6 +5664,9 @@ static void stepFrame(Runner* runner) {
         }
     }
 
+#ifdef CTRPORT_FLIGHT_PLAY
+    if (CtrPlay_flight(runner)) CtrPlay_flightMotion(runner, G45_AFTER_MOTION);
+#endif
     Physics_step(runner);
 
     // Dispatch outside room events
@@ -5429,6 +5774,9 @@ static void stepFrame(Runner* runner) {
     // Dispatch collision events
     RUNNER_PHASE(runner, "<runner: collisions>");
     if (!runner->physics) dispatchCollisionEvents(runner);
+#ifdef CTRPORT_FLIGHT_PLAY
+    if (CtrPlay_flight(runner)) CtrPlay_madDummyCottonFinishStep(runner);
+#endif
 
     // Execute End Step for all instances
     RUNNER_PHASE(runner, "<runner: end step>");
@@ -5476,26 +5824,80 @@ static int32_t findStackTop(Runner* runner) {
     return -1;
 }
 
+// A pushed surface freed since (Runner_surfaceFree). It keeps its slot, so the surface_reset_target paired with its push
+// still pops it, but it is never bound or named again: its id may already belong to a new surface.
+#define SURFACE_STACK_FREED INT32_MIN
+
+// The bound entry at or below slot `from`: the nearest one not freed, or -1 for the base (the application surface, or
+// the GUI pass's target inside one).
+static int32_t findBoundEntry(Runner* runner, int32_t from) {
+    while (from >= 0 && runner->surfaceStack[from] == SURFACE_STACK_FREED) from--;
+    return from;
+}
+
+// Binds stack entry `entry` (-1: the base) with the projection it had: the base's GUI projection inside a GUI pass, and a
+// surface's own or, if Runner_guiSizeChanged gave it one, the GUI projection. False: refused, nothing changed (logged).
+static bool bindStackEntry(Runner* runner, int32_t entry) {
+    Renderer* renderer = runner->renderer;
+    int32_t target = entry == -1 ? runner->applicationSurfaceId : runner->surfaceStack[entry];
+    renderer->vtable->flush(renderer);
+    if (!renderer->vtable->setRenderTarget(renderer, target, entry == -1)) {
+        logWarn("Runner: surface %d refused as the target (UNEXPECTED)\n", target);
+        return false;
+    }
+    if (!runner->inGuiPass) return true;
+    if (entry == -1) {
+        // Inside Pre Draw / Post Draw / Draw GUI the base target is the GUI pass target with the GUI projection, not the room view.
+        // (See GameMaker-HTML5's g_InGUI_Zone)
+        renderer->vtable->beginGUI(renderer, runner->guiPassW, runner->guiPassH, 0, 0, runner->guiPassPortW, runner->guiPassPortH, runner->guiPassTarget);
+    } else if ((runner->surfaceStackGuiProjection >> entry) & 1u) {
+        renderer->vtable->setGuiProjection(renderer, runner->guiPassW, runner->guiPassH, runner->guiPassPortW, runner->guiPassPortH, true);
+    }
+    return true;
+}
+
 void Runner_guiSizeChanged(Runner* runner) {
     if (!runner->inGuiPass || runner->renderer == nullptr) return;
     int32_t guiW = runner->guiWidth > 0 ? runner->guiWidth : runner->guiPassPortW;
     int32_t guiH = runner->guiHeight > 0 ? runner->guiHeight : runner->guiPassPortH;
     runner->guiPassW = guiW;
     runner->guiPassH = guiH;
-    int32_t top = findStackTop(runner);
+    int32_t top = findBoundEntry(runner, findStackTop(runner));
     bool renderingToUserSurface = (top != -1 && runner->surfaceStack[top] != runner->applicationSurfaceId);
+    if (renderingToUserSurface) runner->surfaceStackGuiProjection |= 1u << top;
     runner->renderer->vtable->setGuiProjection(runner->renderer, guiW, guiH, runner->guiPassPortW, runner->guiPassPortH, renderingToUserSurface);
 }
 
 bool Runner_surfaceSetTarget(Runner* runner, int32_t surfaceID) {
     if (runner->renderer == nullptr) return false;
 
+    // No surface has a negative id; -1 (application_surface where it has no real id) would also read as an empty slot,
+    // so its push could never be popped.
+    if (0 > surfaceID) {
+        logWarn("Runner: surface_set_target(%d) refused (UNEXPECTED): not a surface id\n", surfaceID);
+        return false;
+    }
+    // Before the first frame (the first room's Create, Game Start, Room Start and Step events) there is no application
+    // surface yet, so nothing a reset or a free could bind again: the push would leave the surface bound for good.
+    if (!runner->surfaceBaseReady) {
+        logWarn("Runner: surface_set_target(%d) refused (UNEXPECTED): no application surface before the first frame\n", surfaceID);
+        return false;
+    }
     int32_t slot = findFreeStackSlot(runner);
-    if (slot == -1) return false;
+    if (slot == -1) {
+        logWarn("Runner: surface_set_target(%d) refused (UNEXPECTED): the surface stack is full (%d)\n", surfaceID, MAX_SURFACES);
+        return false;
+    }
 
-    runner->surfaceStack[slot] = surfaceID;
     runner->renderer->vtable->flush(runner->renderer);
-    return runner->renderer->vtable->setRenderTarget(runner->renderer, surfaceID, false);
+    if (!runner->renderer->vtable->setRenderTarget(runner->renderer, surfaceID, false)) {
+        // The renderer kept its target, so the stack keeps its top: no surface_reset_target pairs with this call.
+        logWarn("Runner: surface_set_target(%d) refused (UNEXPECTED): the renderer can't bind it\n", surfaceID);
+        return false;
+    }
+    runner->surfaceStack[slot] = surfaceID;
+    runner->surfaceStackGuiProjection &= ~(1u << slot);
+    return true;
 }
 
 bool Runner_surfaceResetTarget(Runner* runner) {
@@ -5504,24 +5906,83 @@ bool Runner_surfaceResetTarget(Runner* runner) {
     int32_t top = findStackTop(runner);
     if (top == -1) return false;
 
-    runner->surfaceStack[top] = -1;
-    runner->renderer->vtable->flush(runner->renderer);
-
-    int32_t newTop = findStackTop(runner);
-    int32_t newTarget = newTop == -1 ? runner->applicationSurfaceId : runner->surfaceStack[newTop];
-    runner->renderer->vtable->setRenderTarget(runner->renderer, newTarget, newTop == -1);
-    if (newTop == -1 && runner->inGuiPass) {
-        // Inside Pre Draw / Post Draw / Draw GUI the base target is the GUI pass target with the GUI projection, not the room view.
-        // (See GameMaker-HTML5's g_InGUI_Zone)
-        runner->renderer->vtable->beginGUI(runner->renderer, runner->guiPassW, runner->guiPassH, 0, 0, runner->guiPassPortW, runner->guiPassPortH, runner->guiPassTarget);
+    // A freed entry was never left bound (Runner_surfaceFree bound the one below it), so it just goes. Otherwise the
+    // entry below is bound first; if that is refused, the popped surface stays bound and on the stack.
+    if (runner->surfaceStack[top] != SURFACE_STACK_FREED && !bindStackEntry(runner, findBoundEntry(runner, top - 1))) {
+        logWarn("Runner: surface_reset_target refused (UNEXPECTED): surface %d stays the target\n", runner->surfaceStack[top]);
+        return false;
     }
+    runner->surfaceStack[top] = -1;
     return true;
 }
 
 int32_t Runner_surfaceGetTarget(Runner* runner) {
-    int32_t top = findStackTop(runner);
+    int32_t top = findBoundEntry(runner, findStackTop(runner));
     if (top == -1) return runner->applicationSurfaceId;
     return runner->surfaceStack[top];
+}
+
+int32_t Runner_surfaceStackDepth(Runner* runner) {
+    return findStackTop(runner) + 1;
+}
+
+void Runner_surfaceUnwind(Runner* runner, int32_t depth) {
+    int32_t top = findStackTop(runner);
+    if (depth > top) return;
+    if (top > depth)
+        logWarn("Runner: %d surface_set_target calls left unpaired by a view's Draw (UNEXPECTED)\n", top - depth);
+    // One bind, straight to what stays bound below the entries going (unless a free already bound it); the stack
+    // changes only once the renderer has taken it.
+    int32_t below = findBoundEntry(runner, depth - 1);
+    if (findBoundEntry(runner, top) != below) {
+        // A live entry or the base: an accepted backend refuses neither. If one does, the stack can't name what the
+        // next Draw would draw into, so the game stops here, before any.
+        bool bound = bindStackEntry(runner, below);
+        requireMessage(bound, "a pass's surface target can't be ended: the renderer refused the target below it");
+    }
+    for (int32_t i = depth; top >= i; i++) runner->surfaceStack[i] = -1;
+}
+
+bool Runner_surfaceFree(Runner* runner, int32_t surfaceID) {
+    Renderer* renderer = runner->renderer;
+    // The application surface's lifetime is the runner's (the backends ignore its free), so its entries stay valid.
+    if (surfaceID != runner->applicationSurfaceId && renderer->vtable->surfaceExists(renderer, surfaceID)) {
+        int32_t bound = findBoundEntry(runner, findStackTop(runner));
+        if (bound != -1 && runner->surfaceStack[bound] == surfaceID) {
+            int32_t below = bound - 1;
+            while (below >= 0 && (runner->surfaceStack[below] == SURFACE_STACK_FREED || runner->surfaceStack[below] == surfaceID)) below--;
+            if (!bindStackEntry(runner, below)) {
+                logWarn("Runner: surface_free(%d) refused (UNEXPECTED): it stays the target\n", surfaceID);
+                return false;
+            }
+        }
+        repeat(MAX_SURFACES, i) {
+            if (runner->surfaceStack[i] == surfaceID) runner->surfaceStack[i] = SURFACE_STACK_FREED;
+        }
+    }
+    renderer->vtable->surfaceFree(renderer, surfaceID);
+    return true;
+}
+
+void Runner_destroyCamera(Runner* runner, int32_t id) {
+    // Only user cameras (logical ids past the reserved default-camera range) can be destroyed; default room cameras are not.
+    if (id < MAX_DEFAULT_ROOM_CAMERAS || MAX_CAMERAS <= id) return;
+    runner->userCameras[id - MAX_DEFAULT_ROOM_CAMERAS].allocated = false;
+    // Nothing may name it once camera_create can hand the id out again: not a view, not a persistent room's saved view
+    // (restored on return), not the active camera. The active projection's matrices stay as they are.
+    repeat(MAX_VIEWS, vi) {
+        if (runner->views[vi].cameraId == id) runner->views[vi].cameraId = -1;
+    }
+    repeat(runner->dataWin->room.count, roomIndex) {
+        SavedRoomState* state = runner->savedRoomStates[roomIndex];
+        if (state == nullptr) continue;
+        repeat(MAX_VIEWS, vi) {
+            if (state->views[vi].cameraId == id) state->views[vi].cameraId = -1;
+        }
+    }
+    Renderer* renderer = runner->renderer;
+    if (renderer->cameraCurrent == id) renderer->cameraCurrent = -1;
+    if (renderer->vtable->cameraDestroyed != nullptr) renderer->vtable->cameraDestroyed(renderer, id);
 }
 
 void Runner_beginFrame(
@@ -5535,12 +5996,24 @@ void Runner_beginFrame(
 ) {
     Renderer* renderer = runner->renderer;
 
-    // The application surface (FBO) is sized to defaultWindowWidth x defaultWindowHeight.
-    // It is a bit hard to understand, but here's how it works:
-    // The Port X/Port Y controls the position of the game viewport within the application surface.
-    // The Port W/Port H controls the size of the game viewport within the application surface.
-    // Think of it like if you had an image (or... well, a framebuffer) and you are "pasting" it over the application surface.
-    // And the Port W/Port H are scaled by the window size too (set by the GEN8 chunk)
+    // A backend keeping its old attachment can report the accepted render extent here, without changing the
+    // game's logical application size. Resolve it before computing any viewport or input geometry.
+    runner->renderGameW = (uint32_t) gameW;
+    runner->renderGameH = (uint32_t) gameH;
+    runner->applicationSurfaceId = renderer->vtable->ensureApplicationSurface(renderer, gameW, gameH);
+    runner->surfaceBaseReady = true;
+    int32_t acceptedW = (int32_t) runner->renderGameW;
+    int32_t acceptedH = (int32_t) runner->renderGameH;
+    if (acceptedW < gameW) {
+        int32_t extra = runner->widescreenExtraWidth - (gameW - acceptedW);
+        runner->widescreenExtraWidth = extra > 0 ? extra : 0;
+    }
+    if (acceptedH < gameH) {
+        int32_t extra = runner->widescreenExtraHeight - (gameH - acceptedH);
+        runner->widescreenExtraHeight = extra > 0 ? extra : 0;
+    }
+    gameW = acceptedW;
+    gameH = acceptedH;
     Runner_computeViewDisplayScale(runner, gameW, gameH, &runner->displayScaleX, &runner->displayScaleY);
 
     // Calculate viewport (letterboxing) in screen coordinates for mouse mapping
@@ -5557,9 +6030,6 @@ void Runner_beginFrame(
     runner->viewportY = (windowH - scaledH) / 2;
     runner->viewportW = scaledW;
     runner->viewportH = scaledH;
-    runner->renderGameW = gameW;
-    runner->renderGameH = gameH;
-    runner->applicationSurfaceId = renderer->vtable->ensureApplicationSurface(renderer, gameW, gameH);
     renderer->vtable->beginFrame(renderer, gameW, gameH, framebufferW, framebufferH);
 }
 
@@ -5927,6 +6397,9 @@ char* Runner_dumpStateJson(Runner* runner) {
 void Runner_free(Runner* runner) {
     if (runner == nullptr) return;
 
+#ifdef CTRPORT_FLIGHT_PLAY
+    CtrPlay_detach(runner);
+#endif
     cleanupState(runner);
     free(runner->drawSkip.classes);
     runner->drawSkip.classes = nullptr;
@@ -5974,6 +6447,9 @@ void Runner_free(Runner* runner) {
     runner->instanceSnapshots = nullptr;
     arrfree(runner->eventDispatchInstances);
     runner->eventDispatchInstances = nullptr;
+#ifdef LIVELIST_ON
+    LiveList_free(runner);
+#endif
     ResolvedEventTable_free(&runner->eventTable);
     EventSlotMap_destroy(&runner->eventSlotMap);
     shfree(runner->assetsByName);
@@ -6012,7 +6488,7 @@ void Runner_free(Runner* runner) {
             runner->newVertexFormat->pNative = nullptr;
         }
         if (runner->newVertexFormat->format != nullptr) {
-            free(runner->newVertexFormat->format);
+            arrfree(runner->newVertexFormat->format); // an stb_ds array (vertexFormatAddElement's arrsetlen)
             runner->newVertexFormat->format = nullptr;
         }
         free(runner->newVertexFormat);
@@ -6053,7 +6529,6 @@ void Runner_free(Runner* runner) {
     // The 3DS adapter redirects this terminal free, preserving the C graph.
     free(runner);
 #endif
-#line 5849
 }
 
 // Mutation bookkeeping is appended to preserve existing diagnostic source lines.
@@ -6246,7 +6721,7 @@ void Runner_finishChapterUnload(DataWin* dataWin) {
 // CtrUtk_plainAt: the same draw from the corners on, in the same order, with the context set as the full way sets it.
 // Anything CtrUtk_plainAt can't do goes the full way. The GMS2 layer branch isn't here: UNDERTALE's data is GMS1, which
 // has no layers, and a GMS2 game or a room with runtime layers goes to drawRoom.
-#if defined(UTK_PLAIN_RUNS)
+#if defined(UTK_RULES)
 void CtrUtk_armPlain(Renderer* renderer);
 bool CtrUtk_plainReady(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale,
                        float angleDeg, uint32_t color, float alpha);
@@ -6337,6 +6812,7 @@ static inline __attribute__((always_inline)) bool utkSameDraw(const Instance* a,
            utkBits((float) a->imageAlpha) == utkBits((float) b->imageAlpha);
 }
 
+#if defined(UTK_PLAIN_RUNS)
 // After the armed draw of inst: whether it went straight to the renderer's plain draw (Renderer_drawSelf's arguments).
 static __attribute__((noinline, section(".text.late.utkill"))) bool utkPlainReady(Runner* runner, const Instance* inst) {
     Renderer* renderer = runner->renderer;
@@ -6403,7 +6879,8 @@ static __attribute__((noinline, section(".text.late.utkill"))) bool utkRunDraw(R
 #define UTK_BATCH 64
 static __attribute__((noinline, section(".text.late.utflpk"))) int32_t utflTurnBatch(Runner* runner, Instance* inst, UtkPlainRun* run, int32_t i, int32_t drawableCount); static __attribute__((noinline, section(".text.late.utkill"))) int32_t utkRunBatch(Runner* runner, Instance* inst, UtkPlainRun* run, int32_t i,
                                                                                     int32_t drawableCount) {
-    if (0 > run->objectIndex) return utflTurnBatch(runner, inst, run, i, drawableCount); if (!utkSamePlain(run, inst)) {
+    if (0 > run->objectIndex) return utflTurnBatch(runner, inst, run, i, drawableCount);
+    if (!utkSamePlain(run, inst)) {
         run->on = false;
         return -1;
     }
@@ -6416,13 +6893,14 @@ static __attribute__((noinline, section(".text.late.utflpk"))) int32_t utflTurnB
     for (int32_t j = i; drawableCount > j && UTK_BATCH > n; j++) {
         const Drawable* e = &list[j];
         if (e->type != DRAWABLE_INSTANCE || e->layerOrder != 0 || UTSW_IS_SPAN(e)) break;
+        COMPOSE_COPY_CUTS(runner, e)
         const Instance* q = e->instance;
         if (!q->active || !q->visible) continue;
         if (!utkSamePlain(run, q)) break;
         xy[2 * n] = (float) q->x, xy[2 * n + 1] = (float) q->y;
         at[n++] = j;
     }
-    int32_t k = CtrUtk_plainBatch(runner->renderer, xy, n);
+    COMPOSE_BATCH_AT(at); int32_t k = CtrUtk_plainBatch(runner->renderer, xy, n); COMPOSE_BATCH_AT(nullptr);
     if (StateHash_hashing()) {
         for (int32_t g = 0; k > g; g++) utkHashRunDraw(runner, list[at[g]].instance);
     }
@@ -6439,6 +6917,23 @@ static __attribute__((noinline, section(".text.late.utflpk"))) int32_t utflTurnB
 // An armed draw that doesn't prove plain stops the object's arms for the frame only the second time: the first draw
 // of an item smart smoothing hasn't judged yet goes the full way (utkCoarse), which judges it, so the next instance
 // with that item can prove plain. Monster dust's pixels show a new subimage each frame for their first 12 frames.
+// The Asriel port's Original batch (NH_ASR_ORIG_BATCH, ctr_neonx.h): a run of
+// one object's default draws drawn by CtrAsrOrig_drawBatch (ctr_neonx_render.inc), where its emitter is built (the
+// renderer's NEONX_ACTIVE). A release runs it; compose_asriel_spike without bit 1 is the stock path.
+#if defined(UTK_PLAIN_RUNS) && defined(CTRPORT_M0B) && defined(CTRPORT_TWOCAM) && defined(ENABLE_WAD16) && !defined(CTRPORT_DRAWCHECK)
+#define NH_ORIG_BATCH_ON 1
+typedef struct {
+    float    x, y, xs, ys, angle, alpha;
+    uint32_t color;
+} NhOrigItem;
+extern uint32_t CtrAsr_spikeOff;
+bool CtrBattlesplit_plainRuns(const Renderer* renderer);
+bool CtrAsrOrig_canRun(Renderer* renderer, const Instance* owner, int32_t tpagIndex);
+int32_t CtrAsrOrig_drawBatch(Renderer* renderer, int32_t tpagIndex, float originX, float originY,
+                             const NhOrigItem* items, int32_t count);
+static __attribute__((noinline, section(".text.late.utflpk"))) int32_t nhOrigBatchRun(Runner* runner, Instance* inst, UtkPlainRun* run,
+                                                                                       int32_t i, int32_t drawableCount);
+#endif
 static __attribute__((noinline, section(".text.late.utflpk"))) bool utflTurnKey(Runner* runner, const Instance* inst, const Instance* next, UtkPlainRun* run); static __attribute__((noinline, section(".text.late.utkill"))) void utkDrawArmed(Runner* runner, Instance* inst, const Instance* next,
                                                                                   UtkPlainRun* run) {
     bool arm = (utkBits((float) inst->imageAngle) << 1) != 0 && inst->spriteIndex == next->spriteIndex && !utkSameDraw(inst, next) && utflTurnKey(runner, inst, next, run);
@@ -6447,18 +6942,96 @@ static __attribute__((noinline, section(".text.late.utflpk"))) bool utflTurnKey(
         if (arm) utkPlainKey(run, inst);
         else run->noRunObject = inst->objectIndex;
     }
+#ifdef CTRPORT_M0B
+    if (arm) CtrM0b_armProbe = M0B_PROBE_ARMED;
+#endif
     if (arm) CtrUtk_armPlain(runner->renderer);
     int32_t previousShader = Runner_pushLayerShader(runner, inst->layer);
     drawInstanceNormally(runner, inst);
     Runner_popLayerShader(runner, previousShader);
     if (arm) {
         if (utkPlainReady(runner, inst) && previousShader == -1) run->on = true;
+#ifdef CTRPORT_M0B
+        else if (previousShader == -1 && CtrM0b_armProbe == M0B_PROBE_CULLED)
+            CtrM0b_deferArm(runner->frameCount);
+#endif
         else if (run->armFailObject == inst->objectIndex) run->noRunObject = inst->objectIndex;
         else run->armFailObject = inst->objectIndex;
+#ifdef CTRPORT_M0B
+        CtrM0b_armProbe = M0B_PROBE_IDLE;
+#endif
     }
+#if defined(NH_ORIG_BATCH_ON)
+    if (!run->on && (CtrAsr_spikeOff & 2u) == 0u && runner->drawEnabled && !drawSkipsSelf(runner) &&
+        previousShader == -1 && runner->renderer != nullptr &&
+        inst->objectIndex >= 0 && inst->spriteIndex >= 0 && inst->spriteIndex == next->spriteIndex &&
+        (int32_t) inst->imageIndex == (int32_t) next->imageIndex && inst->layer == next->layer &&
+        fabsf((float) inst->imageXscale) <= 2.5f && fabsf((float) inst->imageYscale) <= 2.5f &&
+        CtrBattlesplit_plainRuns(runner->renderer) && !utkHasDrawEvent(runner, inst->objectIndex)) {
+        int32_t ti = Renderer_resolveTPAGIndex(runner->renderer->dataWin, inst->spriteIndex, (int32_t) inst->imageIndex);
+        if (ti < 0) return;
+        // The terminal's owner-specific wrappers see the same Draw context as DRAW_SELF.
+        VMContext* ctx = runner->vmContext;
+        Instance* savedInstance = ctx->currentInstance;
+        int32_t savedEventType = ctx->currentEventType;
+        ctx->currentInstance = inst;
+        ctx->currentEventType = EVENT_DRAW;
+        bool canRun = CtrAsrOrig_canRun(runner->renderer, inst, ti);
+        ctx->currentInstance = savedInstance;
+        ctx->currentEventType = savedEventType;
+        if (canRun) {
+            run->objectIndex = (int32_t) (0x80000000u | (uint32_t) inst->objectIndex);
+            run->spriteIndex = inst->spriteIndex;
+            run->subimg = (int32_t) inst->imageIndex;
+            run->layer = inst->layer;
+            run->on = true;
+            if (run->noRunObject == inst->objectIndex) run->noRunObject = -1;
+        }
+    }
+#endif
 }
+#endif
 
 #if defined(UTSW_ON)
+typedef struct {
+    float xy[2 * UTK_BATCH];
+    Instance* instance;
+    float xs[UTK_BATCH]; // origdust: each pixel's stretch (CtrUtk_plainBatchWide)
+} UtswPlainBatch;
+// origdust (appended late code): monster dust's wide pixels (z_utkill_swarm.c's wideXscale).
+bool CtrBattlesplit_plainRuns(const Renderer* renderer);
+int32_t CtrUtk_plainBatchWide(Renderer* renderer, const float* xy, const float* xs, int32_t n);
+int32_t Utsw_shown(Runner* runner, const UtswPixel* p, int32_t n);
+static __attribute__((noinline, section(".text_origdust"))) bool utswWideReady(Runner* runner, const Instance* inst);
+
+#if defined(CTRPORT_TWOCAM)
+// The span puts its draw instance beside its positions so the batch call can pass both in one pointer.
+static __attribute__((noinline, section(".text_twocam"))) int32_t utswPlainBatch(Renderer* renderer, const UtswPlainBatch* batch,
+                                                                              int32_t count) {
+    TWOCAM_BATCH_INST(batch->instance);
+    int32_t drawn = CtrUtk_plainBatch(renderer, batch->xy, count);
+    TWOCAM_BATCH_INST(nullptr);
+    return drawn;
+}
+#else
+#define utswPlainBatch(renderer, batch, count) CtrUtk_plainBatch((renderer), (batch)->xy, (count))
+#endif
+// A wide run in a camera frame (ctr_m0b_twocam.inc's end): CtrBattlesplit_plainRuns is false in every camera frame,
+// so CtrM0b_twocamWide says whether the cameras take the run, each later pixel at its own stretch. The run's first
+// draw goes through the camera entries and may put the frame back on its full entries (m0bTcFall), so the run asks
+// again at each batch; if they fell, nothing is drawn here (the next pixel the full way, and the run ends). Not in a
+// drawcheck build, whose records are each pixel's own draw (the per-position way's).
+#if defined(CTRPORT_TWOCAM) && !defined(CTRPORT_DRAWCHECK)
+bool CtrM0b_twocamWide(Renderer* renderer);
+int32_t CtrM0b_twocamWideBatch(Renderer* renderer, const float* xy, const float* xs, int32_t n, Instance* one);
+static __attribute__((noinline, section(".text_twocam"))) int32_t utswCamWideBatch(Renderer* renderer, UtswPlainBatch* batch, int32_t count) {
+    return CtrM0b_twocamWide(renderer) ? CtrM0b_twocamWideBatch(renderer, batch->xy, batch->xs, count, batch->instance) : 0;
+}
+#define UTSW_TC_WIDE(renderer) CtrM0b_twocamWide(renderer)
+#else
+#define utswCamWideBatch(renderer, batch, count) 0
+#define UTSW_TC_WIDE(renderer) false
+#endif
 // A span of the dust swarm (z_utkill_swarm.c): its pixels' draws, in order, as the loop draws a run of instances of an
 // object with no Draw event (utkDrawArmed, utkRunBatch, utkRunDraw): each subimage's first pixel armed and drawn the
 // full way, the rest through CtrUtk_plainBatch while it can, the one it can't through utkRunDraw. Each draw is
@@ -6469,54 +7042,73 @@ static __attribute__((noinline, section(".text.late.utflpk"))) bool utflTurnKey(
 #define UTSW_DRAW_SPAN utswDrawSpan
 static __attribute__((noinline, section(".text.late.utswarm"))) void utswDrawSpan(Runner* runner, const Drawable* d, UtkPlainRun* run) {
     int32_t n = 0;
-    Instance* inst = nullptr;
-    const UtswPixel* p = Utsw_span(d, &n, &inst);
+    UtswPlainBatch batch;
+    batch.instance = nullptr;
+    const UtswPixel* p = Utsw_span(d, &n, &batch.instance);
     run->on = false;
-    if (n == 0 || !inst->active || !inst->visible) return;
-    float xy[2 * UTK_BATCH]; p += n - 1; // drawn newest (last) first, as the list orders equal depths (utorder)
+    n = Utsw_shown(runner, p, n); // without the births this pass leaves behind its cursor (z_utkill_swarm.c)
+    if (n == 0 || !batch.instance->active || !batch.instance->visible) return;
+    p += n - 1; // drawn newest (last) first, as the list orders equal depths (utorder)
     int32_t k = 0;
+#define UTSW_SAME(j) ((int32_t) p[-(j)].imageIndex == sub && (wide || p[-(j)].wideXscale == wx))
     while (n > k) {
-        Utsw_place(inst, &p[-k]);
-        int32_t sub = (int32_t) p[-k].imageIndex;
+        Utsw_place(batch.instance, &p[-k]);
+        int32_t sub = (int32_t) p[-k].imageIndex; uint8_t wx = p[-k].wideXscale;
+        // origdust: a run of wide pixels (a stretch, wx), where nothing routes the runs (plain Original:
+        // CtrBattlesplit_plainRuns, CtrUtk_plainBatchWide) or the cameras take it (CtrM0b_twocamWide: wideCams,
+        // utswCamWideBatch), is a subimage's pixels whatever their stretch, each drawn at its own, and one it can't draw
+        // goes the full way and ends the run. Any other run keeps one stretch and goes through CtrUtk_plainBatch and its
+        // wrappers: every run of narrow dust as before.
+        const bool wideOrig = wx != 0 && runner->renderer != nullptr && CtrBattlesplit_plainRuns(runner->renderer);
+        const bool wideCams = wx != 0 && runner->renderer != nullptr && !wideOrig && UTSW_TC_WIDE(runner->renderer), wide = wideOrig || wideCams;
         // utkDrawArmed: arm when the next pixel has the same draw (no Draw event: swBind's event check)
-        bool arm = n > k + 1 && (int32_t) p[-(k + 1)].imageIndex == sub && inst->objectIndex != run->noRunObject &&
-                   runner->renderer != nullptr;
+        bool arm = n > k + 1 && UTSW_SAME(k + 1) && batch.instance->objectIndex != run->noRunObject && runner->renderer != nullptr;
         if (arm) {
-            utkPlainKey(run, inst);
+            utkPlainKey(run, batch.instance);
             CtrUtk_armPlain(runner->renderer);
         }
-        int32_t previousShader = Runner_pushLayerShader(runner, inst->layer);
-        drawInstanceNormally(runner, inst);
+        int32_t previousShader = Runner_pushLayerShader(runner, batch.instance->layer);
+        drawInstanceNormally(runner, batch.instance);
         Runner_popLayerShader(runner, previousShader);
         if (arm) {
-            if (utkPlainReady(runner, inst) && previousShader == -1) run->on = true;
-            else if (run->armFailObject == inst->objectIndex) run->noRunObject = inst->objectIndex;
-            else run->armFailObject = inst->objectIndex;
+            if ((wide ? utswWideReady(runner, batch.instance) : utkPlainReady(runner, batch.instance)) && previousShader == -1) run->on = true;
+            else if (run->armFailObject == batch.instance->objectIndex) run->noRunObject = batch.instance->objectIndex;
+            else run->armFailObject = batch.instance->objectIndex;
         }
         k++;
-        // utkRunBatch for the run's next pixels (all the run's draw but the position)
-        while (run->on && n > k && (int32_t) p[-k].imageIndex == sub) {
+        // utkRunBatch for the run's next pixels (all the run's draw but the position, and when wide the stretch)
+        while (run->on && n > k && UTSW_SAME(k)) {
             int32_t m = 0;
-            while (UTK_BATCH > m && n > k + m && (int32_t) p[-(k + m)].imageIndex == sub) {
-                xy[2 * m] = p[-(k + m)].x, xy[2 * m + 1] = p[-(k + m)].y;
+            while (UTK_BATCH > m && n > k + m && UTSW_SAME(k + m)) {
+                batch.xy[2 * m] = p[-(k + m)].x, batch.xy[2 * m + 1] = p[-(k + m)].y;
+                batch.xs[m] = p[-(k + m)].wideXscale != 0 ? (float) p[-(k + m)].wideXscale : 1.0f;
                 m++;
             }
-            int32_t got = CtrUtk_plainBatch(runner->renderer, xy, m);
+            int32_t got = !wide ? utswPlainBatch(runner->renderer, &batch, m)
+                          : wideCams ? utswCamWideBatch(runner->renderer, &batch, m) : CtrUtk_plainBatchWide(runner->renderer, batch.xy, batch.xs, m);
             if (StateHash_hashing()) {
                 for (int32_t g = 0; got > g; g++) {
-                    Utsw_place(inst, &p[-(k + g)]);
-                    utkHashRunDraw(runner, inst);
+                    Utsw_place(batch.instance, &p[-(k + g)]);
+                    utkHashRunDraw(runner, batch.instance);
                 }
             }
             k += got;
             if (got != m) {
-                Utsw_place(inst, &p[-k]);
-                utkRunDraw(runner, inst, run);
+                Utsw_place(batch.instance, &p[-k]);
+                if (wide) { // utkRunDraw's last resort draws at the run's first stretch: the full way, and the run ends
+                    run->on = false;
+                    int32_t shader = Runner_pushLayerShader(runner, batch.instance->layer);
+                    drawInstanceNormally(runner, batch.instance);
+                    Runner_popLayerShader(runner, shader);
+                } else {
+                    utkRunDraw(runner, batch.instance, run);
+                }
                 k++;
             }
         }
         run->on = false;
     }
+#undef UTSW_SAME
 }
 #else
 #define UTSW_DRAW_SPAN(runner, d, run) ((void) 0)
@@ -6538,7 +7130,7 @@ typedef struct {
     uint8_t* seen;  // stb_ds: per runner->instances entry, found in the list
 } UtkKeep;
 
-static UtkKeep utkKeep __attribute__((section(".bss.late.utkill")));
+static UtkKeep utkKeep UTK_DATA(section(".bss.late.utkill"));
 
 // compareDrawables
 static inline __attribute__((always_inline)) int utkCompareDrawables(const Drawable* a, const Drawable* b) {
@@ -6675,7 +7267,7 @@ static inline __attribute__((always_inline)) bool utkKeepTry(Runner* runner) {
 
 // The keep, or an empty list with the structure flag still set for the rebuild. Also called at the end of the step's
 // cleanup (z_utdust.c), so the destroyed leave the list there instead of a rebuild in Runner_drawPre.
-bool Utk_keepDrawList(Runner* runner) __attribute__((noinline, section(".text.late.utkill")));
+bool Utk_keepDrawList(Runner* runner) UTK_FN(noinline, section(".text.late.utkill"));
 bool Utk_keepDrawList(Runner* runner) {
     if (utkKeepTry(runner)) return true;
     arrsetlen(runner->cachedDrawables, 0);
@@ -6683,12 +7275,12 @@ bool Utk_keepDrawList(Runner* runner) {
 }
 
 // rebuildDrawableCacheIfDirty, keeping the list when it can (a depth change still takes the sort pass after a keep)
-static __attribute__((noinline, section(".text.late.utkill"))) void utkRebuildIfDirty(Runner* runner) {
+static UTK_FN(noinline, section(".text.late.utkill")) void utkRebuildIfDirty(Runner* runner) {
     UTORDER_KEEP(runner); // the keep (or the full rebuild by key, utorder) if the structure changed
     rebuildDrawableCacheIfDirty(runner);
 }
 
-// change asrfight (D, review decision 2026-10-30): on UNDERTALE Old, utkDrawRoom leaves out the draws that the builder's key
+// On UNDERTALE Old, utkDrawRoom leaves out the draws that the builder's key
 // (tools/aot/dskip.py, private build input) proves hidden: a star burst's new ring stars, drawn upright in their first
 // frame under the opaque core of the big star drawn after them. The key (object, depth) is two words in utkDskipTail,
 // so this code is the same whatever the key; the no-key words (-1, 0) match no instance.
@@ -6697,7 +7289,7 @@ static __attribute__((noinline, section(".text.late.utkill"))) void utkRebuildIf
 extern const int32_t utkDskipKey[2] __asm__("utkDskipKey");
 #endif
 extern bool utkPcLater; static int32_t utkPcResume(Runner* runner, int32_t i, const DrawKey* last); static int32_t drawbirthResume(Runner* runner, int32_t i, const DrawKey* last); // pcorder, this file's end
-static __attribute__((noinline, section(".text.late.utkill"))) void utkDrawRoom(Runner* runner) {
+static UTK_FN(noinline, section(".text.late.utkill")) void utkDrawRoom(Runner* runner) {
     if (DataWin_isVersionAtLeast(runner->dataWin, 2, 0, 0, 0) || arrlen(runner->runtimeLayers) != 0) {
         drawRoom(runner);
         return;
@@ -6709,7 +7301,7 @@ static __attribute__((noinline, section(".text.late.utkill"))) void utkDrawRoom(
 
     // Draw non-foreground backgrounds (behind everything)
     runner->drawDepth = INT32_MAX;
-    drawGMS1Backgrounds(runner, false);
+    COMPOSE_UNOWNED(COMPOSE_UNOWNED_BACKGROUNDS) drawGMS1Backgrounds(runner, false); COMPOSE_UNOWNED(COMPOSE_UNOWNED_NONE)
     runner->drawDepth = DRAW_DEPTH_NONE;
 
     fireDrawSubtype(runner, runner->cachedDrawables, drawableCount, DRAW_BEGIN);
@@ -6759,12 +7351,12 @@ static __attribute__((noinline, section(".text.late.utkill"))) void utkDrawRoom(
 
         Drawable* d = &runner->cachedDrawables[i++];
         lastProcessedDrawKey = utkDrawableKey(d);
-        runner->drawDepth = d->depth;
+        runner->drawDepth = d->depth; COMPOSE_COPY_ENDS(runner, d, run.on) COMPOSE_DRAW_AT(runner, d, i);
 
         if (d->type == DRAWABLE_TILE) {
             // The whole run of tiles from here, as drawRoom draws it (drawLegacyTileRun; utkDrawableKey is its key).
             run.on = false;
-            if (runner->renderer != nullptr) i = UTTC_TILE_RUN(runner, room, i, drawableCount, &lastProcessedDrawKey);
+            COMPOSE_UNOWNED(COMPOSE_UNOWNED_TILES) if (runner->renderer != nullptr) i = UTTC_TILE_RUN(runner, room, i, drawableCount, &lastProcessedDrawKey); COMPOSE_UNOWNED(COMPOSE_UNOWNED_NONE)
         } else if (d->type == DRAWABLE_INSTANCE) {
             Instance* inst = d->instance;
             if (d->layerOrder != 0) continue;
@@ -6774,11 +7366,12 @@ static __attribute__((noinline, section(".text.late.utkill"))) void utkDrawRoom(
             }
             // Filter inactive/invisible instances at draw time so the cache doesn't need invalidation when those flags toggle.
             if (!inst->active || !inst->visible) continue;
-#if defined(DSKIP_ON)
+#if defined(DSKIP_ON) && !defined(CTRPORT_BORDERRUN) // UNDERTALE Old's border run build makes this test in BORDER_RUN_SKIP
             // A first-frame star under the big star: left out as an invisible instance is.
             if (inst->objectIndex == utkDskipKey[0] && inst->depth == utkDskipKey[1] && inst->imageAngle == 0) continue;
 #endif
-
+            if (BORDER_RUN_SKIP(runner, inst, run)) continue; // dskip's star or the border run's next wall (z_borderrun.c)
+#if defined(UTK_PLAIN_RUNS)
             if (run.on) {
                 int32_t next = utkRunBatch(runner, inst, &run, i, drawableCount);
                 if (next >= 0) {
@@ -6799,6 +7392,9 @@ static __attribute__((noinline, section(".text.late.utkill"))) void utkDrawRoom(
                 utkDrawArmed(runner, inst, runner->cachedDrawables[i].instance, &run);
                 continue;
             }
+#else
+            (void) run; // the 3DS batching's state
+#endif
             int32_t previousShader = Runner_pushLayerShader(runner, inst->layer);
             drawInstanceNormally(runner, inst);
             Runner_popLayerShader(runner, previousShader);
@@ -6806,68 +7402,29 @@ static __attribute__((noinline, section(".text.late.utkill"))) void utkDrawRoom(
             run.on = false;
             ParticleSystem* particleSystem = Particles_systemGet(runner, d->particleSystemId);
             if (particleSystem == nullptr || !particleSystem->automaticDraw) continue;
-            Particles_drawSystem(runner, d->particleSystemId);
+            COMPOSE_UNOWNED(COMPOSE_UNOWNED_PARTICLES) Particles_drawSystem(runner, d->particleSystemId); COMPOSE_UNOWNED(COMPOSE_UNOWNED_NONE)
         } else {
             // DRAWABLE_LAYER: GMS2 only (see above).
             run.on = false;
         }
     }
 
-    runner->drawDepth = DRAW_DEPTH_NONE; drawableCount = flushPendingDrawDepthChanges(runner, drawableCount);
+    COMPOSE_DRAW_DONE(runner); runner->drawDepth = DRAW_DEPTH_NONE; drawableCount = flushPendingDrawDepthChanges(runner, drawableCount);
     if (utkPcLater) { utkPcLater = false; runner->drawableListStructureDirty = runner->drawableListSortDirty = true; } // pcorder: Draw End reads the instances; then the keep and the sort (a key rewritten at the same depth leaves the keep nothing to flag)
     fireDrawSubtype(runner, runner->cachedDrawables, drawableCount, DRAW_END);
     // Draw foreground backgrounds (in front of instances, behind GUI)
-    drawGMS1Backgrounds(runner, true);
+    COMPOSE_UNOWNED(COMPOSE_UNOWNED_FOREGROUNDS) drawGMS1Backgrounds(runner, true); COMPOSE_UNOWNED(COMPOSE_UNOWNED_NONE)
 }
 #if defined(DSKIP_ON)
-// The key's words, then zero bytes that make utkDrawRoom's growth (68 B, GCC 16.1.0 Release) and this tail a multiple
-// of 32. GCC places the tail before utkRebuildIfDirty and utkDrawRoom; the late code after utkDrawRoom keeps its
-// cache-line phase (docs/3ds-hardware.md, late-code phase pads). Never executed.
+// The key's words. Never executed.
 #include "dskip_key.inc"
 #define DSKIP_STR2(x) #x
 #define DSKIP_STR(x) DSKIP_STR2(x)
-#define DSKIP_PAD ".space 20"
 __attribute__((naked, used, section(".text.late.utkill"))) static void utkDskipTail(void) {
-    __asm__("utkDskipKey: .word " DSKIP_STR(DSKIP_OBJECT) ", " DSKIP_STR(DSKIP_DEPTH) "\n " DSKIP_PAD);
+    __asm__(".global utkDskipKey\nutkDskipKey: .word " DSKIP_STR(DSKIP_OBJECT) ", " DSKIP_STR(DSKIP_DEPTH)); // global: z_borderrun.c reads it
 }
 #endif
-// change utflames (tilerun): utkDrawRoom's tile branch is a call to drawLegacyTileRun now, 64 B shorter; these zero bytes
-// after it in .text.late.utkill keep the late code after it where it was. Never executed or referenced. The same on Old
-// and New (GCC 16.1.0 Release).
-#if defined(__GNUC__)
-#define TILERUN_UTK_PAD ".space 64"
-// utkDrawRoomTail (these 64 B) went in argcheck's UT late-text reclaim, a ruled layout event;
-// the late code after it moved down (tools/analysis/check_shrink_layout.py). Lines kept: __LINE__.
-
 #endif
-#endif
-#if defined(__3DS__) && defined(NDEBUG) && !defined(ENABLE_VM_GML_PROFILER) && defined(ENABLE_WAD16)
-// utdust, retained slots: Runner_cleanupDestroyedInstances and stepFrame are shorter now that their destroyed-
-// instance and gravity work is in z_utdust.c (late code). These zero bytes, in each function's own input section and
-// defined after it, keep every later symbol at main's address. Never executed or referenced
-// (tools/analysis/check_utdust_slots.py). UNDERTALE only (Policy E); the same on Old and New (GCC 16.1.0 Release).
-#define UTDUST_CLEANUP_TAIL ".space 80"
-#if defined(UTSW_ON)
-#define UTDUST_STEP_TAIL ".space 84" // vispar motion entry guard shrinks the qualified body 4 B; retain its full slot
-#else
-#define UTDUST_STEP_TAIL ".space 68" // 172 B less stepFrame's Utdust_insideRoom call (utkill)
-#endif
-__attribute__((naked, used, section(".text.Runner_cleanupDestroyedInstances"))) static void Runner_cleanupDestroyedInstancesTail(void) {
-    __asm__(UTDUST_CLEANUP_TAIL);
-}
-__attribute__((naked, used, section(".text.stepFrame"))) static void stepFrameTail(void) {
-    __asm__(UTDUST_STEP_TAIL);
-}
-#endif
-#if defined(__3DS__) && defined(NDEBUG) && IS_WAD17_OR_HIGHER_ENABLED
-// alarmbirth + vispar, DELTARUNE retained slot: joined alarm and motion tests shorten stepFrame 24 B (Release, Old
-// and New). These zero bytes, in stepFrame's own input section and defined after it, keep every later symbol at the
-// stage address. Never executed or referenced (tools/analysis/check_vispar_motion_layout.py).
-__attribute__((naked, used, section(".text.stepFrame"))) static void stepFrameTail(void) {
-    __asm__(".space 24");
-}
-#endif
-#line 6654
 #if defined(UTSW_ON)
 // The monster dust: utkDrawRoom's list rebuild, then the dust swarm's entries merged in (z_utkill_swarm.c).
 static void utswRebuildIfDirty(Runner* runner) {
@@ -6917,17 +7474,6 @@ DRSTEP_LATE void Runner_clearInstanceRefsLate(Runner* runner, uint32_t instanceI
     }
 }
 
-// Runner_destroyInstance lost the inlined loop and shrank on the DELTARUNE release targets (nm -S). It keeps its slot,
-// so that nothing after it moves: the padding is subsection 1 of its own section, after its code and literal pool,
-// outside its symbol size (as drawRoom's slot in runner_layerfix_layout.inc, under the same release-layout gate;
-// proven by tools/analysis/check_drstep_layout.py).
-#if defined(CTRPORT_LAYERFIX_RELEASE_LAYOUT) && defined(__3DS__) && defined(__GNUC__)
-#define DRSTEP_DESTROY_SLOT_PAD 220
-#define DRSTEP_STR2(x) #x
-#define DRSTEP_STR(x) DRSTEP_STR2(x)
-__asm__(".pushsection .text.Runner_destroyInstance,\"ax\",%progbits\n.subsection 1\n.space " DRSTEP_STR(DRSTEP_DESTROY_SLOT_PAD)
-        "\n.popsection\n");
-#endif
 #endif
 
 // A run of consecutive tiles in the draw list, from the one drawRoom (or utkDrawRoom) just took (i - 1): its tile
@@ -6989,13 +7535,13 @@ static TILERUN_LATE int32_t drawLegacyTileRun(Runner* runner, Room* room, int32_
         }
         if (i >= drawableCount || runner->cachedDrawables[i].type != DRAWABLE_TILE) break;
         d = &runner->cachedDrawables[i++];
-        runner->drawDepth = d->depth;
+        COMPOSE_TILE_AT(runner, d, i); runner->drawDepth = d->depth;
     }
     if (d != first) *lastProcessedDrawKey = drawableKey(d);
     return i;
 }
 
-// ===[ Turned runs (change utflowey) ]===
+// ===[ Turned runs ]===
 // Mettaton's opera (room_fire_operatest) holds hundreds of obj_cherrypetal instances in a row of the draw list (one
 // made each frame, none destroyed): one object with no Draw event, the same sprite, scale, blend and alpha, but each
 // with its own image_angle, so utkSameDraw never armed a run and every petal went the whole way: drawInstanceNormally's
@@ -7048,6 +7594,10 @@ bool utflTurnKey(Runner* runner, const Instance* inst, const Instance* next, Utk
 // Returns the next i: after the last one drawn, or at one CtrUtk_turnedAt couldn't draw (the run is over and the loop
 // draws it). -1 when inst's draw isn't the run's or inst couldn't be drawn (the run is over and inst goes the loop's way).
 int32_t utflTurnBatch(Runner* runner, Instance* inst, UtkPlainRun* run, int32_t i, int32_t drawableCount) {
+#if defined(NH_ORIG_BATCH_ON)
+    if (((uint32_t) run->objectIndex & 0x40000000u) == 0u)
+        return nhOrigBatchRun(runner, inst, run, i, drawableCount);
+#endif
     if (!utflTurnSame(run, inst)) {
         run->on = false;
         return -1;
@@ -7076,6 +7626,7 @@ int32_t utflTurnBatch(Runner* runner, Instance* inst, UtkPlainRun* run, int32_t 
         for (; drawableCount > j; j++) {
             const Drawable* e = &list[j];
             if (e->type != DRAWABLE_INSTANCE || e->layerOrder != 0 || UTSW_IS_SPAN(e)) break;
+            COMPOSE_COPY_CUTS(runner, e)
             if (!e->instance->active || !e->instance->visible) continue;
             if (utflTurnSame(run, e->instance)) q = e->instance;
             break;
@@ -7084,9 +7635,61 @@ int32_t utflTurnBatch(Runner* runner, Instance* inst, UtkPlainRun* run, int32_t 
         at = j;
     }
 }
+#if defined(NH_ORIG_BATCH_ON)
+static __attribute__((noinline, section(".text.late.utflpk"))) int32_t nhOrigBatchRun(Runner* runner, Instance* inst, UtkPlainRun* run,
+                                                                                       int32_t i, int32_t drawableCount) {
+    int32_t objId = (int32_t) ((uint32_t) run->objectIndex & 0x3FFFFFFFu);
+    if (!runner->drawEnabled || drawSkipsSelf(runner) || inst->objectIndex != objId || inst->spriteIndex != run->spriteIndex ||
+        (int32_t) inst->imageIndex != run->subimg || inst->layer != run->layer) {
+        run->on = false;
+        return -1;
+    }
+    Renderer* renderer = runner->renderer;
+    int32_t ti = Renderer_resolveTPAGIndex(renderer->dataWin, run->spriteIndex, run->subimg);
+    if (ti < 0) { run->on = false; return -1; }
+    const Sprite* sp = &renderer->dataWin->sprt.sprites[run->spriteIndex];
+    float ox = (float) sp->originX, oy = (float) sp->originY;
+    NhOrigItem items[UTK_BATCH];
+    int32_t at[UTK_BATCH];
+    items[0].x = (float) inst->x; items[0].y = (float) inst->y;
+    items[0].xs = (float) inst->imageXscale; items[0].ys = (float) inst->imageYscale;
+    items[0].angle = (float) inst->imageAngle; items[0].alpha = (float) inst->imageAlpha;
+    items[0].color = inst->imageBlend;
+    at[0] = i - 1;
+    int32_t n = 1;
+    const Drawable* list = runner->cachedDrawables;
+    for (int32_t j = i; drawableCount > j && UTK_BATCH > n; j++) {
+        const Drawable* e = &list[j];
+        if (e->type != DRAWABLE_INSTANCE || e->layerOrder != 0 || UTSW_IS_SPAN(e)) break;
+        const Instance* q = e->instance;
+        if (!q->active || !q->visible) continue;
+#if defined(DSKIP_ON)
+        if (q->objectIndex == utkDskipKey[0] && q->depth == utkDskipKey[1] && q->imageAngle == 0) continue;
+#endif
+        if (q->objectIndex != objId || q->spriteIndex != run->spriteIndex ||
+            (int32_t) q->imageIndex != run->subimg || q->layer != run->layer) break;
+        items[n].x = (float) q->x; items[n].y = (float) q->y;
+        items[n].xs = (float) q->imageXscale; items[n].ys = (float) q->imageYscale;
+        items[n].angle = (float) q->imageAngle; items[n].alpha = (float) q->imageAlpha;
+        items[n].color = q->imageBlend;
+        at[n++] = j;
+    }
+    int32_t k = CtrAsrOrig_drawBatch(renderer, ti, ox, oy, items, n);
+    if (StateHash_hashing()) {
+        for (int32_t g = 0; k > g; g++) utkHashRunDraw(runner, list[at[g]].instance);
+    }
+    if (k == n) return at[n - 1] + 1;
+    run->on = false;
+    if (k == 0) {
+        run->noRunObject = objId;
+        return -1;
+    }
+    return at[k];
+}
+#endif
 #endif
 
-// ===[ Draw passes with no instance, or one, that can answer (change freewins) ]===
+// ===[ Draw passes with no instance, or one, that can answer ]===
 // fireDrawSubtype runs a Draw subtype's event on the draw list's instances, in the list's order, whose object (itself
 // or a parent) has that event. Every instance in runner->instances is in instancesByExactObject under its current
 // object index from its creation (or its room's load, its return as a persistent, instance_change, the dust swarm's
@@ -7147,10 +7750,12 @@ static FREEWINS_LATE uint64_t drawPassFirst(Runner* runner, int32_t slot, const 
 #endif
     Instance* only = drawPassOnly(runner, slot);
     if (only == (Instance*) 1) return DRAW_PASS_PART(0, -1);
-    DPRANK_PAD; // dprank (runner.h): keeps this function's size, so nothing after it in this section moves
+#ifdef CTRPORT_DPRANK_DIAG
+    dprankRunner = runner;
+#endif
     return drawPassFind(only, drawables, n);
 }
-// dprank (change uthunt, GO 2026-10-31; runner.h): the draw pass's one responder entry for drawPassFirst. The scan
+// dprank (runner.h): the draw pass's one responder entry for drawPassFirst. The scan
 // walked the list from the start (28 B an entry, a room's tiles first: 1,078 in snowpuzz) for every Draw Begin/End,
 // GUI, Pre and Post pass with exactly one responder instance, every frame. Each instance is in the list once, so the
 // entry at the instance's draw rank, when it holds the instance, is the entry the scan finds. A stale or unset rank
@@ -7198,18 +7803,15 @@ static FREEWINS_LATE int32_t drawPassSkipClass(Runner* runner, const Instance* i
     if (skipClass == DRAW_SKIP_SKIP) runner->drawSkip.skippedEvents++;
     return skipClass;
 }
-// fireDrawSubtype's split part (fireDrawSubtype.part.0) keeps main's size (660 B on every release target, nm -S)
-// and place with the draw skip class in drawPassSkipClass and the scan's bounds from drawPassFirst and drawPassMore,
-// so that nothing after it moves (proven by tools/analysis/check_freewins_layout.py).
 
-// Saved room states on first use (change freewins, win 4). Runner_reset allocated a SavedRoomState (1,976 B) for every
+// Saved room states on first use. Runner_reset allocated a SavedRoomState (1,976 B) for every
 // room (UNDERTALE 336 rooms = 649 KB of heap, DELTARUNE chapter 5 487 KB), though only a persistent room ever keeps
 // anything in one. runner->savedRoomStates now holds one state pointer a room (nullptr until used), then one
 // "initialized" flag byte a room, and a state is allocated (zeroed, as Runner_reset's calloc left it) the first time
 // it is needed: when a persistent room is left (persistRoomState), or entered again after a visit that saved nothing.
-// Round 3's late code (this block and vm_builtins.c's FreewinsMap_*; z_btnprompt.c's Btnprompt_isSlot in
-// .text.freewins_r3_late, outside late_reserve.ld's .text.late.* catch-all) has its own section, placed after round 2's
-// late code so that nothing moves.
+// The late code here (this block and vm_builtins.c's FreewinsMap_*; z_btnprompt.c's Btnprompt_isSlot in
+// .text.freewins_r3_late, outside late_reserve.ld's .text.late.* catch-all) has its own section, placed after the
+// earlier late code so that nothing moves.
 #if defined(PLATFORM_3DS) && defined(__GNUC__)
 #define FREEWINS_ROOM_LATE __attribute__((noinline, section(".text.late.freewins3")))
 #else
@@ -7258,26 +7860,15 @@ FREEWINS_ROOM_LATE void FreewinsRoom_free(Runner* runner) {
         free(state);
     }
 }
-// The functions that changed keep base's size and place (retained slots, proven by
-// tools/analysis/check_freewins_layout.py), so nothing after them moves: each one's padding is subsection 1 of its own
-// section, after its code and literal pool, outside its symbol size. Sizes by nm -S, the same on every release target:
-// initRoom 6,260 B = 6,240 + 20 (DELTARUNE 6,292 = 6,272 + 20), cleanupState 3,360 = 3,172 + 188 (DELTARUNE 3,716 =
-// 3,528 + 188), Runner_reset 580 = 516 + 64, Runner_handlePendingRoomChange (persistRoomState inlined) 1,092 = 1,088 + 4.
-#if defined(PLATFORM_3DS) && defined(__GNUC__)
-__asm__(".pushsection .text.initRoom,\"ax\",%progbits\n.subsection 1\n.space 20\n.popsection\n"
-        FREEWINS_CLEANUP_PAD_ASM
-        ".pushsection .text.Runner_reset,\"ax\",%progbits\n.subsection 1\n.space 64\n.popsection\n"
-        ".pushsection .text.Runner_handlePendingRoomChange,\"ax\",%progbits\n.subsection 1\n.space 4\n.popsection\n");
-#endif
-#if defined(UTORDER_ON) && defined(UTK_PLAIN_RUNS)
-// utorder (change credfix, review decision 2026-10-27; UNDERTALE on the 3DS): the draw list's structure brought up to date
+#if defined(UTORDER_ON) && defined(UTK_RULES)
+// utorder (UNDERTALE on the 3DS): the draw list's structure brought up to date
 // with each instance entry's order its draw order key (UTORDER_KEY, platform/3ds/source/z_utorder.c). The keep
 // (Utk_keepDrawList) already orders by key; when it fails, rebuildDrawableCache's full rebuild (which orders instances
 // by id) runs here, then each instance entry takes its key, the list is sorted again (entries never tie) and the draw
 // ranks are recorded again. utkRebuildIfDirty calls it, and z_utorder.c before Runner_drawPre, drawPost and drawGUI,
 // so rebuildDrawableCache's full rebuild by id never stands in UNDERTALE (its sort-only pass still runs, on the keys
 // the list holds). A GameMaker 2 game leaves the failed keep's structure flag to rebuildDrawableCacheIfDirty.
-__attribute__((noinline, section(".text.late.utorder"))) void Utorder_keep(Runner* runner) {
+UTK_FN(noinline, section(".text.late.utorder")) void Utorder_keep(Runner* runner) {
     if (!runner->drawableListStructureDirty || Utk_keepDrawList(runner)) return;
     if (DataWin_isVersionAtLeast(runner->dataWin, 2, 0, 0, 0)) return;
     rebuildDrawableCache(runner);
@@ -7289,16 +7880,6 @@ __attribute__((noinline, section(".text.late.utorder"))) void Utorder_keep(Runne
 }
 #endif
 
-// simplefix (2026-10-28): this file's out-of-line Collision_computeBBox rounds its edges through z_bboxround.c's
-// Collision_bboxRound (CTRPORT_BBOX_ROUND, CMakeLists.txt) and shrank from 1,588 to 996 B on every release target
-// (nm -S). It keeps its slot, so that nothing after it moves: the padding is subsection 1 of its own section, after its
-// code and literal pool, outside its symbol size (as Runner_destroyInstance's in runner.c; proven by
-// tools/analysis/check_simplefix_layout.py).
-// colexact: section-relative .org retains that 1,588 B extent as the corrected body changes size.
-#if defined(CTRPORT_LAYERFIX_RELEASE_LAYOUT) && defined(CTRPORT_BBOX_ROUND) && defined(__3DS__) && defined(__GNUC__)
-__asm__(".pushsection .text.Collision_computeBBox,\"ax\",%progbits\n.subsection 1\n.org 1588, 0\n.popsection\n");
-#endif
-
 // colexact: grid/overlay share the retained warm bbox; do not duplicate its
 // generic rotated/fallback body in late text. This wrapper does not inline it.
 #if defined(ENABLE_WAD16) && defined(__3DS__) && !defined(USE_FLOAT_REALS)
@@ -7308,7 +7889,7 @@ InstanceBBox Colexact_sharedBBox(Runner* runner, Instance* inst) {
 }
 #endif
 
-// ===[ uttc: the tile pre-filter (change uthunt T1, GO 2026-10-31; UNDERTALE 3DS only) ]===
+// ===[ uttc: the tile pre-filter (UNDERTALE 3DS only) ]===
 // drawLegacyTileRun tests every tile of a run against the view rectangle: 600 to 1,894 tiles a frame in the big
 // rooms, of which the 320x240 view shows a fifth. Here each depth's tiles have bitmaps by 128 px column and row band
 // of the room (without the layer offset), built once per room, and a run visits only the tiles of the bands the view
@@ -7516,7 +8097,7 @@ static int32_t uttcDrawTileRun(Runner* runner, Room* room, int32_t i, int32_t dr
         if (i >= drawableCount || list[i].type != DRAWABLE_TILE) return i;
         d = &list[i++];
         *lastProcessedDrawKey = drawableKey(d);
-        runner->drawDepth = d->depth;
+        COMPOSE_TILE_AT(runner, d, i); runner->drawDepth = d->depth;
     }
 stock:
     return drawLegacyTileRun(runner, room, i, drawableCount, lastProcessedDrawKey);
@@ -7547,28 +8128,18 @@ static DPRANK_TAIL void dprankCount(int kind, int32_t n) {
 }
 #endif
 
-// cpugen L1 (lead GO 2026-11-01): executeCode keeps the caller's VM stack values in a 4-value buffer in its own frame
+// cpugen: executeCode keeps the caller's VM stack values in a 4-value buffer in its own frame
 // instead of safeMalloc + free whenever a nested event runs from code with a non-empty VM stack (every instance_create
 // from code: UNDERTALE's Omega Flowey ending runs 30 such Creates a frame, always with 1 value). More than 4 values still
 // go to the heap. Exact: the same bytes are saved and restored in the same order; only where they wait differs. The
-// body shrank (UNDERTALE 460 -> 456 B, DELTARUNE 492 -> 488 B, nm -S): the "top <= VM_STACK_SIZE" hint (the stack is an
-// array of that many slots, so a larger top has already written past it) lets GCC drop safeMalloc's size-0 test, and the
-// heap path is marked unlikely. Not -Os: there GCC aligns string constants to 1 byte, so the malloc failure message got
-// a second copy in a new .rodata.str1.1 and every later .rodata constant moved (+40 B). It keeps its slot, so nothing
-// after it moves: the padding is subsection 1 of its own section, after its code and literal pool, outside its symbol
-// size (as Collision_computeBBox's above; proven by tools/analysis/check_cpugen_slot.py --func executeCode).
+// "top <= VM_STACK_SIZE" hint (the stack is an array of that many slots, so a larger top has already written past it)
+// lets GCC drop safeMalloc's size-0 test, and the heap path is marked unlikely. Not -Os: there GCC aligns string
+// constants to 1 byte, so the malloc failure message got a second copy in a new .rodata.str1.1 (+40 B).
 // The frame grows by the 64 B buffer: each nested event level on the game thread's 32 KiB stack costs 64 B more.
-#if defined(CTRPORT_LAYERFIX_RELEASE_LAYOUT) && defined(__3DS__) && defined(__GNUC__)
-#if defined(ENABLE_WAD17)
-__asm__(".pushsection .text.executeCode,\"ax\",%progbits\n.subsection 1\n.org 492, 0\n.popsection\n");
-#else
-__asm__(".pushsection .text.executeCode,\"ax\",%progbits\n.subsection 1\n.org 460, 0\n.popsection\n");
-#endif
-#endif
 
-// restartexact (change restartexact, 2026-11-01; both games): game_restart as UNDERTALE 1.08's and DELTARUNE's own
-// runners do it, proved on them with the pcref harness (our restartexact notes have the objects and
-// scripts seen). The builtin asks for RESTART_EXACT (vm_builtins.h's end). The bench's restart and its return to the
+// restartexact (both games): game_restart as UNDERTALE 1.08's and DELTARUNE's own runners do it, checked against
+// those runners on the PC with test objects and scripts. The builtin asks for RESTART_EXACT (vm_builtins.h's end).
+// The bench's restart and its return to the
 // game ask for the older code and get the fresh start they always had (Runner_reset, then Runner_initFirstRoom: a boot
 // without reading data.win again), so every bench scene still starts from the same state.
 //
@@ -7581,6 +8152,8 @@ __asm__(".pushsection .text.executeCode,\"ax\",%progbits\n.subsection 1\n.org 46
 // - keeps every global variable and does not run DELTARUNE's global init scripts again; keeps ds_* structures (their
 //   ids too), buffers, surfaces and added sprites (this runner never freed those three), the game speed, health and
 //   the instance id counter (new instances continue from it); score goes to 0, lives to -1;
+// - forgets every room's saved state and puts each room's persistent flag back to its data.win value (a room the game
+//   made persistent before the restart loads fresh after it, and its objects' Create events run again);
 // - then builds the first room and fires Game Start and Room Start, as at boot. The random seed is not set again.
 // So UNDERTALE's time controller finds its text tables in globals and skips building them again (~300 ms of the black
 // screen after Omega Flowey), and DELTARUNE keeps its d3d camera, chroma-key surfaces and draw colour from boot.
@@ -7655,9 +8228,27 @@ RESTARTEXACT_LATE void Restartexact_restart(Runner* runner) {
     Runner_executeEventForAll(runner, EVENT_OTHER, OTHER_ROOM_START);
 }
 
-#if defined(UTK_PLAIN_RUNS)
-// ===[ pcorder (change omegaflowey, drawonce rev 3 after change parity's native traversal oracle, R156; UNDERTALE, 3DS) ]===
-// GameMaker 1.4 walks a Draw pass in the order the pass began with (parity's native runs, 26 cases, confirmed):
+// rxpersist (both games, both restarts): before Restartexact_restart, every room's
+// persistent flag goes back to its data.win value. Runner_reset drops the saved room states, but the game's
+// run-time changes stayed, so a room the game made persistent before the restart was saved on its first exit after
+// it and restored, mid-event, on re-entry. The PC runner forgets them (pcref: the room's objects are created again).
+// The benchmark starts with a fresh boot and reads the flags from data.win too.
+// Late code appended (late_reserve.ld): Runner_handlePendingRoomChange's call target is the only change elsewhere.
+#if defined(__3DS__) && defined(__GNUC__)
+#define RXPERSIST_LATE __attribute__((noinline, section(".text_rxpersist")))
+#else
+#define RXPERSIST_LATE NOINLINE
+#endif
+void Rxpersist_restart(Runner* runner);
+RXPERSIST_LATE void Rxpersist_restart(Runner* runner) {
+    Room* rooms = runner->dataWin->room.rooms;
+    for (uint32_t i = 0; runner->dataWin->room.count > i; i++) rooms[i].persistent = rooms[i].persistentData;
+    Restartexact_restart(runner);
+}
+
+#if defined(UTK_RULES)
+// ===[ pcorder (UNDERTALE, 3DS) ]===
+// GameMaker 1.4 walks a Draw pass in the order the pass began with (confirmed on the native runner, 26 cases):
 // - a depth change during Draw moves nothing in the pass: an instance not yet drawn that goes behind the cursor is
 //   still drawn at its old place, one already drawn is not drawn again, one moved ahead is not drawn early;
 // - a new instance goes in at its creation depth in front of that depth's instances, and is drawn this pass only if
@@ -7673,13 +8264,13 @@ RESTARTEXACT_LATE void Restartexact_restart(Runner* runner) {
 // object), then the keep (Utorder_keep before Draw Post and GUI) takes the new keys and the next frame's sort pass the
 // new depths and keys. The sort flag is set again there because the setter rewrites a key in place on a clean list: a
 // depth that changes and comes back in one Draw leaves an entry with its old depth and a new key, which the keep does
-// not flag (first rev 3 build: the list stayed out of order for hundreds of frames). Where the count of
+// not flag (the list would then stay out of order for hundreds of frames). Where the count of
 // the list's tiles or drawn particle systems changed under it (tile_add, tile_delete, part_system_create or _destroy
 // during Draw) or more than 64 instances are new (a swarm materialized), the old way: the rebuild, the re-sort and the
 // saved key.
 // Code and statics in sections of their own (late_reserve.ld), after every late input already linked.
-#define PCORDER_TEXT __attribute__((noinline, optimize("Os"), section(".text_omegaflowey_pcorder")))
-bool utkPcLater __attribute__((section(".bss_omegaflowey_pcorder,\"aw\",%nobits @")));
+#define PCORDER_TEXT UTK_FN(noinline, optimize("Os"), section(".text_omegaflowey_pcorder"))
+bool utkPcLater UTK_DATA(section(".bss_omegaflowey_pcorder,\"aw\",%nobits @"));
 
 // The resume index; the list's length when nothing is left to draw.
 static PCORDER_TEXT int32_t utkPcResume(Runner* runner, int32_t i, const DrawKey* last) {
@@ -7704,7 +8295,7 @@ static PCORDER_TEXT int32_t utkPcResume(Runner* runner, int32_t i, const DrawKey
         // The new instances, each in front of its creation depth's instances, in the order they were made (a later one
         // in front of an earlier one at the same depth). The place is found with a key before every other: the
         // instance's own key may be newer than a later birth's, after a depth write that came back (GameMaker 1.4
-        // put it in at its birth and moves it after the pass; c26rev R156c F1).
+        // put it in at its birth and moves it after the pass).
         Instance** live = runner->instances;
         int32_t liveCount = (int32_t) arrlen(live), births = 0;
         repeat(liveCount, k) {
@@ -7763,18 +8354,6 @@ old:
     }
     return n;
 }
-
-// utkDrawRoom lost its inline resume search (GCC 16.1.0 Release, nm -S: 0x514 -> 0x454 Old, 0x4d0 -> 0x42c New) and is
-// the last function of its section: the padding is subsection 1 of that section, after its code and literal pool, so
-// the section keeps its size and nothing after it moves.
-#if defined(__3DS__) && defined(__GNUC__) && (defined(CTRPORT_TARGET_O3DS) || defined(CTRPORT_TARGET_N3DS))
-#if defined(CTRPORT_TARGET_O3DS)
-#define PCORDER_PAD "192"
-#else
-#define PCORDER_PAD "164"
-#endif
-__asm__(".pushsection .text.late.utkill,\"ax\",%progbits\n.subsection 1\n.space " PCORDER_PAD "\n.popsection\n");
-#endif
 #endif
 
 #if !defined(PLATFORM_3DS) || defined(ENABLE_WAD16)
@@ -7798,9 +8377,12 @@ static NOINLINE void auditfixgIsolatedEvent(Runner* runner, int32_t eventType, i
 // depth changed away and back immediately before the transfer request.
 // Sort the saved array before initRoom rebuilds both live and object lists;
 // persistent arrivals and new births retain their existing append paths.
-__attribute__((noipa, section(".text.late.parity")))
+UTK_FN(noipa, section(".text.late.parity"))
 static SavedRoomState* ParityRestore_entry(Runner* runner, int32_t roomIndex) {
     SavedRoomState* state = FreewinsRoom_entry(runner, roomIndex);
+#if defined(GM14_RULES_HOST)
+    if (!Gm14Rules_on) return state; // a GameMaker 2 game's saved order stays
+#endif
     // Non-persistent rooms return only a flag byte, not a full state.
     if (!runner->dataWin->room.rooms[roomIndex].persistent || !state->initialized) return state;
     Instance** list = state->instances;
@@ -7822,15 +8404,64 @@ static SavedRoomState* ParityRestore_entry(Runner* runner, int32_t roomIndex) {
 #endif
 
 
-// R397b: qualified normal-Draw birth admission, appended after frozen S7.
+// Qualified normal-Draw birth admission, appended after frozen S7.
 // The original helper and its slot stay unchanged; its caller redirects here.
 // Keep the old helper for unsupported list mutations, before any insertion.
-#if defined(UTK_PLAIN_RUNS)
-#define DRAWBIRTH_TEXT __attribute__((noinline, optimize("Os"), section(".text.late.drawbirth")))
+#if defined(UTK_RULES)
+#if !defined(PLATFORM_3DS)
+// The host's census of the mid-Draw list changes whose GameMaker 1.4 order nobody has measured (DRAWFB_*),
+// at each resume: a count change of the list's tiles or drawn particle systems, or a null slot, takes the old way
+// (the rebuild, the pass on after the saved key); a tile or drawn system replaced at the same count, or one whose
+// depth changed, keeps the pass's list as it began, where a rebuild would order it by the room's tiles and systems
+// as they are now. The rule waits on a PC control and stays as it is; each case is counted (Drawfb_counts) and logged
+// on stderr, "drawfb: frame F room R <kind>", for a state-hash sweep to find (tools/analysis/statehash_sweep.py).
+enum { DRAWFB_TILE_COUNT, DRAWFB_PARTICLE_COUNT, DRAWFB_NULL_SLOT, DRAWFB_TILE_CHANGED, DRAWFB_PARTICLE_CHANGED, DRAWFB_KINDS };
+uint32_t Drawfb_counts[DRAWFB_KINDS]; // how many resumes found each kind
+static NOINLINE void Drawfb_census(Runner* runner, const Drawable* list, int32_t n) {
+    static const char* const kinds[DRAWFB_KINDS] = {"tile-count", "particle-count", "null-slot", "tile-changed",
+                                                    "particle-changed"};
+    Room* room = runner->currentRoom;
+    if (room == nullptr) return;
+    bool seen[DRAWFB_KINDS] = {false};
+    ParticleSystem* pool = runner->particleSystemPool;
+    int32_t poolCount = (int32_t) arrlen(pool), parts = 0;
+    uint32_t tiles = 0;
+    // An entry that is not what a rebuild would make of the room now (utkKeepTry's test between frames).
+    repeat(n, j) {
+        const Drawable* d = &list[j];
+        if (d->type == DRAWABLE_TILE) {
+            tiles++;
+            if ((uint32_t) d->tileIndex >= room->tileCount || room->tiles[d->tileIndex].tileDepth != d->depth)
+                seen[DRAWFB_TILE_CHANGED] = true;
+        } else if (d->type == DRAWABLE_PARTICLE_SYSTEM) {
+            parts++;
+            int32_t id = d->particleSystemId;
+            if (0 > id || id >= poolCount || !pool[id].used || !pool[id].automaticDraw || pool[id].depth != d->depth)
+                seen[DRAWFB_PARTICLE_CHANGED] = true;
+        }
+    }
+    repeat(poolCount, p) if (pool[p].used && pool[p].automaticDraw) parts--;
+    seen[DRAWFB_TILE_COUNT] = tiles != room->tileCount;
+    seen[DRAWFB_PARTICLE_COUNT] = parts != 0;
+    repeat(arrlen(runner->instances), k) if (runner->instances[k] == nullptr) seen[DRAWFB_NULL_SLOT] = true;
+    // The old way rebuilds the whole list: a change then is no longer kept.
+    if (seen[DRAWFB_TILE_COUNT] || seen[DRAWFB_PARTICLE_COUNT] || seen[DRAWFB_NULL_SLOT])
+        seen[DRAWFB_TILE_CHANGED] = seen[DRAWFB_PARTICLE_CHANGED] = false;
+    repeat(DRAWFB_KINDS, k) {
+        if (!seen[k]) continue;
+        Drawfb_counts[k]++;
+        fprintf(stderr, "drawfb: frame %d room %d %s\n", runner->frameCount, (int) runner->currentRoomIndex, kinds[k]);
+    }
+}
+#endif
+#define DRAWBIRTH_TEXT UTK_FN(noinline, optimize("Os"), section(".text.late.drawbirth"))
 static DRAWBIRTH_TEXT int32_t drawbirthResume(Runner* runner, int32_t i, const DrawKey* last) {
     Room* room = runner->currentRoom;
     Drawable* list = runner->cachedDrawables;
     int32_t n = (int32_t) arrlen(list);
+#if !defined(PLATFORM_3DS)
+    Drawfb_census(runner, list, n); // the host's count of the changes the pass's list may not keep (above)
+#endif
     if (runner->drawableListStructureDirty) {
         // As many tiles and drawn particle systems as the list holds, else the old way. With the same counts every tile
         // entry's index is in range, and the particle system draw checks its system itself.
@@ -7849,7 +8480,7 @@ static DRAWBIRTH_TEXT int32_t drawbirthResume(Runner* runner, int32_t i, const D
         // The new instances, each in front of its creation depth's instances, in the order they were made (a later one
         // in front of an earlier one at the same depth). The place is found with a key before every other: the
         // instance's own key may be newer than a later birth's, after a depth write that came back (GameMaker 1.4
-        // put it in at its birth and moves it after the pass; c26rev R156c F1).
+        // put it in at its birth and moves it after the pass).
         Instance** live = runner->instances;
         int32_t liveCount = (int32_t) arrlen(live), births = 0;
         repeat(liveCount, k) {
@@ -7897,5 +8528,241 @@ static DRAWBIRTH_TEXT int32_t drawbirthResume(Runner* runner, int32_t i, const D
 
 old:
     return utkPcResume(runner, i, last);
+}
+#endif
+
+#if defined(GM14_RULES_HOST)
+// utorder off the 3DS (instance.h): the flag, the counter, and the depth write's step, which
+// platform/3ds/source/z_utorder.c's wrap of Runner_moveInstanceToDepthLayer makes on the 3DS (the VM's depth
+// write calls it only when the value differs; the runner's own calls pass the depth the instance has).
+bool Gm14Rules_on;
+int32_t Utorder_counter;
+
+static void Utorder_depthWrite(Runner* runner, Instance* inst, int32_t depth) {
+    if (depth == inst->depth) return;
+    // Its entry takes the new key where the list holds it at its draw rank (the setter's sort pass then moves it);
+    // otherwise the keep finds it (a structure change).
+    int32_t key = inst->drawElementOrder = --Utorder_counter, rank = inst->drawRank;
+    Drawable* list = runner->cachedDrawables;
+    if (!runner->drawableListStructureDirty && 0 <= rank && (int32_t) arrlen(list) > rank &&
+        list[rank].type == DRAWABLE_INSTANCE && list[rank].instance == inst && !UTSW_IS_SPAN(&list[rank]))
+        list[rank].order = key;
+    else
+        runner->drawableListStructureDirty = true;
+}
+#endif
+
+#if defined(ENABLE_WAD16) && defined(__3DS__) && !defined(ENABLE_WAD17)
+// asgstep8 (UNDERTALE on the 3DS): the step's cleanup brings the draw list up
+// to date without the keep's two passes over every instance and every entry, when it can do so exactly. The keep
+// (Utk_keepDrawList, above) hashes every live instance, matches each list entry to one, drops the rest, adds the
+// instances it didn't match (newest first, sorted) and merges them in, then records every draw rank. Here each live
+// instance is matched to the entry at its own draw rank instead (the rank the last keep, sort or rebuild recorded):
+// - the entry there is the instance's, with its key: the keep's match (a depth or object the entry doesn't have sets
+//   the sort flag, as there);
+// - the entry there is the instance's with an older key (a depth write while the structure flag was set): the keep
+//   drops that entry and adds the instance anew, and so does this;
+// - none: a new instance, added as the keep adds it (at most UTKFAST_MAX new and UTKFAST_MAX gone).
+// The destroyed ones of this cleanup leave by the entry at the rank each had when it was handed to utdust (recorded by
+// the wrap of Utdust_deferDestroyed below, before any is freed; compared by pointer, never read). Every entry must be
+// matched, dropped or destroyed, which the count proves (matched + dropped + destroyed = entries): then the entries
+// kept are exactly the keep's, with no tile, particle system, span or stale entry among them (a room with tiles or
+// automatic particle systems is refused: the keep needs their entries). The new ones are sorted and merged exactly as
+// the keep does it, and the ranks recorded from the first entry that moved (every entry before it is at its recorded
+// rank). So the list, the ranks, the rank count and both flags are the keep's, or nothing changes and the keep runs.
+// Reached through the link wraps of Utdust_deferDestroyed (runner.o's call) and Utk_keepDrawList (z_utdust.o's call,
+// at the end of every cleanup that destroyed or made an instance), so no code that existed changes. Code, constants
+// and statics in the unit's appended late sections (.text_asgstep8, .rodata_asgstep8, .bss_asgstep8).
+#define UTKFAST_CODE __attribute__((noinline, section(".text_asgstep8")))
+#define UTKFAST_BSS __attribute__((section(".bss_asgstep8,\"aw\",%nobits @")))
+#define UTKFAST_MAX 16
+
+typedef struct {
+    Instance* inst;
+    int32_t rank;
+} UtkFastDead;
+
+static struct {
+    int32_t deadN;                    // handed to utdust since the last keep (more than UTKFAST_MAX: the keep runs)
+    UtkFastDead dead[UTKFAST_MAX];    // the first UTKFAST_MAX of them, each with its draw rank then
+#if defined(UTKFAST_COUNT)
+    int32_t room;                     // development builds: per room, fast keeps and keeps, logged at the room's end
+    uint32_t count[2];
+#endif
+} utkFast UTKFAST_BSS;
+
+void __real_Utdust_deferDestroyed(Runner* runner, Instance* inst);
+void __wrap_Utdust_deferDestroyed(Runner* runner, Instance* inst) UTKFAST_CODE;
+void __wrap_Utdust_deferDestroyed(Runner* runner, Instance* inst) {
+    int32_t n = utkFast.deadN;
+    if (UTKFAST_MAX > n) {
+        utkFast.dead[n].inst = inst;
+        utkFast.dead[n].rank = inst->drawRank;
+        utkFast.deadN = n + 1;
+    } else {
+        utkFast.deadN = UTKFAST_MAX + 1;
+    }
+    __real_Utdust_deferDestroyed(runner, inst);
+}
+
+#if defined(UTK_PLAIN_RUNS)
+// The list as Utk_keepDrawList's keep leaves it, with the destroyed of utkFast.dead gone; false, having changed
+// nothing, when that isn't sure.
+static bool utkFastKeep(Runner* runner) UTKFAST_CODE;
+static bool utkFastKeep(Runner* runner) {
+    Room* room = runner->currentRoom;
+    Instance** live = runner->instances;
+    int32_t liveCount = (int32_t) arrlen(live);
+    int32_t deadN = utkFast.deadN;
+    // The keep's own refusals, and the rooms whose list holds more than instances.
+    if (room == nullptr || liveCount > 0x1000 || arrlen(runner->runtimeLayers) != 0 ||
+        arrlenu(runner->pendingDrawDepthChanges) != 0 || deadN > UTKFAST_MAX || room->tileCount != 0)
+        return false;
+    ParticleSystem* pool = runner->particleSystemPool;
+    int32_t poolCount = (int32_t) arrlen(pool);
+    repeat(poolCount, p) {
+        if (pool[p].used && pool[p].automaticDraw) return false;
+    }
+
+    Drawable* list = runner->cachedDrawables;
+    int32_t listLen = (int32_t) arrlen(list);
+    // The destroyed ones' entries (each once).
+    int32_t gone[UTKFAST_MAX];
+    int32_t goneN = 0, first = listLen;
+    repeat(deadN, i) {
+        int32_t r = utkFast.dead[i].rank;
+        if (0 > r || r >= listLen || list[r].type != DRAWABLE_INSTANCE || list[r].instance != utkFast.dead[i].inst)
+            continue;
+        bool twice = false;
+        repeat(goneN, k) twice |= gone[k] == r;
+        if (twice) continue;
+        gone[goneN++] = r;
+        if (first > r) first = r;
+    }
+    // Each live instance: the entry at its rank, or new.
+    int32_t born[UTKFAST_MAX];
+    int32_t bornN = 0, matched = 0;
+    bool sortDirty = false;
+    repeat(liveCount, i) {
+        Instance* inst = live[i];
+        if (inst == nullptr) return false;
+        int32_t r = inst->drawRank;
+        if (0 <= r && listLen > r && list[r].instance == inst && list[r].type == DRAWABLE_INSTANCE) {
+            if (list[r].order == UTORDER_KEY(inst)) {
+                if (list[r].depth != inst->depth || list[r].objectIndex != inst->objectIndex) sortDirty = true;
+                matched++;
+                continue;
+            }
+            if (goneN == UTKFAST_MAX) return false;
+            gone[goneN++] = r;
+            if (first > r) first = r;
+        }
+        if (bornN == UTKFAST_MAX) return false;
+        born[bornN++] = (int32_t) i;
+    }
+    if (matched + goneN != listLen) return false;
+
+    // The new ones as the keep adds them: newest first (UTORDER_ADD_AT), then sorted by the same insertion.
+    Drawable add[UTKFAST_MAX];
+    int32_t added = bornN;
+    repeat(added, a) {
+        Instance* inst = live[born[added - 1 - a]];
+        Drawable* d = &add[a];
+        memset(d, 0, sizeof(*d));
+        d->type = DRAWABLE_INSTANCE;
+        d->depth = inst->depth;
+        d->instance = inst;
+        d->order = UTORDER_KEY(inst);
+        d->objectIndex = inst->objectIndex;
+    }
+    for (int32_t j = 1; added > j; j++) {
+        if (0 >= utkCompareDrawables(&add[j - 1], &add[j])) continue;
+        Drawable x = add[j];
+        int32_t lo = 0, hi = j;
+        while (hi > lo) {
+            int32_t mid = lo + (hi - lo) / 2;
+            if (0 > utkCompareDrawables(&x, &add[mid])) hi = mid; else lo = mid + 1;
+        }
+        memmove(&add[lo + 1], &add[lo], (size_t) (j - lo) * sizeof(Drawable));
+        add[lo] = x;
+    }
+
+    // Everything is decided: the destroyed ones' entries go, the new ones are merged in from the back.
+    repeat(goneN, k) list[gone[k]].instance = nullptr;
+    int32_t kept = first;
+    for (int32_t j = first; listLen > j; j++) {
+        if (list[j].instance == nullptr) continue;
+        if (kept != j) list[kept] = list[j];
+        kept++;
+    }
+    arrsetlen(runner->cachedDrawables, kept + added);
+    list = runner->cachedDrawables;
+    if (added != 0) {
+        int32_t at = kept;
+        if (kept != 0 && utkCompareDrawables(&list[kept - 1], &add[0]) > 0) {
+            int32_t h = kept - 1, b = added - 1, w = kept + added - 1;
+            while (b >= 0) {
+                if (h >= 0 && utkCompareDrawables(&list[h], &add[b]) > 0) list[w--] = list[h--];
+                else list[w--] = add[b--];
+            }
+            at = w + 1;
+        } else {
+            memcpy(&list[kept], add, (size_t) added * sizeof(Drawable));
+        }
+        if (first > at) first = at;
+    }
+    int32_t count = kept + added;
+    for (int32_t j = first; count > j; j++) list[j].instance->drawRank = j;
+    runner->drawRankCount = count;
+    if (sortDirty) runner->drawableListSortDirty = true;
+    runner->drawableListStructureDirty = false;
+    return true;
+}
+
+#if defined(UTKFAST_COUNT)
+static const char utkFastLogRoom[] __attribute__((section(".rodata_asgstep8"))) =
+    "asgstep8: room %d draw list fast=%lu keep=%lu\n";
+#endif
+
+bool __real_Utk_keepDrawList(Runner* runner);
+bool __wrap_Utk_keepDrawList(Runner* runner) UTKFAST_CODE;
+bool __wrap_Utk_keepDrawList(Runner* runner) {
+    bool fast = utkFastKeep(runner);
+    utkFast.deadN = 0;
+#if defined(UTKFAST_COUNT)
+    if (runner->currentRoomIndex != utkFast.room) {
+        if (utkFast.count[0] != 0 || utkFast.count[1] != 0)
+            logInfo(utkFastLogRoom, (int) utkFast.room, (unsigned long) utkFast.count[0],
+                    (unsigned long) utkFast.count[1]);
+        utkFast.room = runner->currentRoomIndex;
+        utkFast.count[0] = utkFast.count[1] = 0;
+    }
+    utkFast.count[fast ? 0 : 1]++;
+#endif
+    return fast || __real_Utk_keepDrawList(runner);
+}
+#endif
+#endif
+
+#if defined(UTSW_ON)
+// origdust (appended late code, late_reserve.ld): utkPlainReady's question for a span's armed draw
+// where the run may change stretch (utswDrawSpan's wide runs), asked of CtrUtk_wideReady (ctr_renderer.c).
+bool CtrUtk_wideReady(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale,
+                      float angleDeg, uint32_t color, float alpha);
+static __attribute__((noinline, section(".text_origdust"))) bool utswWideReady(Runner* runner, const Instance* inst) {
+    Renderer* renderer = runner->renderer;
+    int32_t tpagIndex = -1;
+    float originX = 0.0f, originY = 0.0f;
+    if (inst->spriteIndex >= 0) {
+        tpagIndex = Renderer_resolveTPAGIndex(renderer->dataWin, inst->spriteIndex, (int32_t) inst->imageIndex);
+        if (tpagIndex >= 0) {
+            const Sprite* sprite = &renderer->dataWin->sprt.sprites[inst->spriteIndex];
+            originX = (float) sprite->originX;
+            originY = (float) sprite->originY;
+        }
+    }
+    return CtrUtk_wideReady(renderer, tpagIndex, (float) inst->x, (float) inst->y, originX, originY, (float) inst->imageXscale,
+                            (float) inst->imageYscale, (float) inst->imageAngle, inst->imageBlend, (float) inst->imageAlpha) &&
+           tpagIndex >= 0;
 }
 #endif

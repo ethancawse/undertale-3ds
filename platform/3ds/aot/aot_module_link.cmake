@@ -15,7 +15,17 @@
 # listed in <elf>.typed-left-out.txt. (aot_typed.c, from a typed list, and aot_typed_bind.c are always linked.)
 #
 # -D inputs: CC, ARCH, LDSCRIPT, REGION (bytes), MAIN_ELF, WRAPS, MAP, ELF, MODULE, OBJECTS, COMMON, TABLE_C, NM,
-# OBJCOPY, SIZE, PART. List inputs are joined with "|".
+# OBJCOPY, SIZE, PART. List inputs are joined with "|". AOTM_STEP_TIMEOUT (seconds, default 300) bounds each tool call.
+#
+# Every tool call is bounded and logged: DELTARUNE builds have sat 3-5.5 h after a module's first
+# link had written its ELF and map, with this script waiting and no child process left. A call that gives no answer
+# in AOTM_STEP_TIMEOUT seconds prints one "AOTM STEP TIMEOUT" line naming the step, the module and the time, and runs
+# once more (every step here may run again: the link and objcopy rewrite their outputs, nm and size only read); a
+# second timeout stops the build. Each call's start, end (epoch seconds), step and result go to <elf>.steps.txt.
+# What a timeout ends (devkitPro's MSYS cmake 4.4.4): kwsys signals the step's
+# own MSYS child by its MSYS PID, which can't be reused before cmake reaps that child (MSYS skips any PID still
+# in use), and then walks MSYS processes whose recorded parent is that PID. Native Windows processes are never
+# in that walk, so none of them (supervisors, Python, Azahar) can be hit.
 
 foreach(v CC LDSCRIPT REGION MAIN_ELF MAP ELF MODULE OBJECTS COMMON TABLE_C NM OBJCOPY SIZE PART)
     if(NOT DEFINED ${v} OR "${${v}}" STREQUAL "")
@@ -25,6 +35,42 @@ endforeach()
 foreach(v ARCH WRAPS OBJECTS COMMON)
     string(REPLACE "|" ";" ${v} "${${v}}")
 endforeach()
+if(NOT DEFINED AOTM_STEP_TIMEOUT)
+    set(AOTM_STEP_TIMEOUT 300)
+endif()
+set(steps_log "${ELF}.steps.txt")
+file(WRITE "${steps_log}" "")
+
+# Runs one tool call, named step in the log; sets step_rc, step_out and step_err in the caller's scope.
+function(aotm_step step)
+    cmake_parse_arguments(ARG "" "WORKING_DIRECTORY" "COMMAND" ${ARGN})
+    set(dir "")
+    if(ARG_WORKING_DIRECTORY)
+        set(dir WORKING_DIRECTORY "${ARG_WORKING_DIRECTORY}")
+    endif()
+    foreach(attempt 1 2)
+        string(TIMESTAMP start "%s")
+        execute_process(COMMAND ${ARG_COMMAND} ${dir} RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err
+            TIMEOUT ${AOTM_STEP_TIMEOUT})
+        string(TIMESTAMP end "%s")
+        math(EXPR seconds "${end} - ${start}")
+        file(APPEND "${steps_log}"
+             "start ${start} end ${end} seconds ${seconds} step ${step} attempt ${attempt} rc ${rc}\n")
+        if(NOT rc MATCHES "timeout")
+            break()
+        elseif(attempt EQUAL 1)
+            message(NOTICE "AOTM STEP TIMEOUT: module ${PART} step ${step} gave no answer in ${seconds} s (limit "
+                           "${AOTM_STEP_TIMEOUT} s); running it once more (steps in ${steps_log})")
+        else()
+            message(FATAL_ERROR "AOTM STEP TIMEOUT: module ${PART} step ${step} gave no answer in ${seconds} s, the "
+                                "second time (limit ${AOTM_STEP_TIMEOUT} s); the module is not linked (steps in "
+                                "${steps_log})")
+        endif()
+    endforeach()
+    set(step_rc "${rc}" PARENT_SCOPE)
+    set(step_out "${out}" PARENT_SCOPE)
+    set(step_err "${err}" PARENT_SCOPE)
+endfunction()
 
 # The generated files in their order (aot_gen_<n>, n ascending), then the typed-region files in theirs (aot_typed_<n>);
 # aot_table.c's object and any others go with COMMON. gen is both, in the order they may be left out from the end.
@@ -80,18 +126,18 @@ function(link_module n region)
         string(APPEND rsp "\"${rel}\"\n")
     endforeach()
     file(WRITE "${ELF}.objects" "${rsp}")
-    execute_process(
+    aotm_step("link ${n} files"
         COMMAND "${CC}" ${ARCH} -nostdlib -nostartfiles "-Wl,-T,${LDSCRIPT}" "-Wl,--defsym=__aotm_region_size=${region}"
                 "-Wl,--just-symbols=${MAIN_ELF}" ${numeric_import} -Wl,--use-blx -Wl,--gc-sections ${WRAPS} "-Wl,-Map=${MAP}" -o "${ELF}"
                 "@${ELF}.objects"
-        WORKING_DIRECTORY "${elf_dir}"
-        RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE out)
-    if(NOT rc EQUAL 0)
-        message(FATAL_ERROR "Linking AOT module ${PART} failed (${rc}):\n${out}")
+        WORKING_DIRECTORY "${elf_dir}")
+    if(NOT step_rc EQUAL 0)
+        message(FATAL_ERROR "Linking AOT module ${PART} failed (${step_rc}):\n${step_out}${step_err}")
     endif()
-    execute_process(COMMAND "${NM}" "${ELF}" RESULT_VARIABLE rc OUTPUT_VARIABLE syms ERROR_VARIABLE err)
-    if(NOT rc EQUAL 0 OR NOT syms MATCHES "([0-9a-fA-F]+) [A-Za-z] __aotm_bss_end[\r\n]")
-        message(FATAL_ERROR "AOT module ${PART}: can't read __aotm_bss_end from ${ELF}: ${err}")
+    aotm_step("nm module" COMMAND "${NM}" "${ELF}")
+    set(syms "${step_out}")
+    if(NOT step_rc EQUAL 0 OR NOT syms MATCHES "([0-9a-fA-F]+) [A-Za-z] __aotm_bss_end[\r\n]")
+        message(FATAL_ERROR "AOT module ${PART}: can't read __aotm_bss_end from ${ELF}: ${step_err}")
     endif()
     set(end_hex "${CMAKE_MATCH_1}")
     if(NOT syms MATCHES "([0-9a-fA-F]+) [A-Za-z] aotModuleHeader[\r\n]")
@@ -103,7 +149,10 @@ endfunction()
 
 # Text, data and bss of one object, from size's Berkeley output.
 function(object_size obj outvar)
-    execute_process(COMMAND "${SIZE}" "${obj}" RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_QUIET)
+    get_filename_component(name "${obj}" NAME)
+    aotm_step("size ${name}" COMMAND "${SIZE}" "${obj}")
+    set(rc "${step_rc}")
+    set(out "${step_out}")
     set(bytes 0)
     if(rc EQUAL 0 AND out MATCHES "\n[ \t]*([0-9]+)[ \t]+([0-9]+)[ \t]+([0-9]+)")
         math(EXPR bytes "${CMAKE_MATCH_1} + ${CMAKE_MATCH_2} + ${CMAKE_MATCH_3}")
@@ -158,7 +207,9 @@ if(keep LESS gen_count)
             continue()
         endif()
         list(GET gen ${i} obj)
-        execute_process(COMMAND "${NM}" --defined-only "${obj}" OUTPUT_VARIABLE syms ERROR_QUIET)
+        get_filename_component(name "${obj}" NAME)
+        aotm_step("nm ${name}" COMMAND "${NM}" --defined-only "${obj}")
+        set(syms "${step_out}")
         string(REGEX MATCHALL "[A-Za-z] aot[ts]_[0-9]+_[0-9A-F]+" defs "${syms}")
         foreach(def IN LISTS defs)
             string(REGEX REPLACE "^[A-Za-z] " "" region "${def}")
@@ -193,7 +244,9 @@ if(keep LESS gen_files)
     math(EXPR last "${gen_files} - 1")
     foreach(i RANGE ${keep} ${last})
         list(GET gen ${i} obj)
-        execute_process(COMMAND "${NM}" --defined-only "${obj}" OUTPUT_VARIABLE syms ERROR_QUIET)
+        get_filename_component(name "${obj}" NAME)
+        aotm_step("nm ${name}" COMMAND "${NM}" --defined-only "${obj}")
+        set(syms "${step_out}")
         string(REGEX MATCHALL "[A-Za-z] aotf_[0-9]+" defs "${syms}")
         foreach(def IN LISTS defs)
             string(REGEX REPLACE "^[A-Za-z] " "" fn "${def}")
@@ -215,7 +268,7 @@ else()
     file(REMOVE "${report}")
 endif()
 
-execute_process(COMMAND "${OBJCOPY}" -O binary "${ELF}" "${MODULE}" RESULT_VARIABLE rc ERROR_VARIABLE err)
-if(NOT rc EQUAL 0)
-    message(FATAL_ERROR "objcopy of AOT module ${PART} failed: ${err}")
+aotm_step("objcopy" COMMAND "${OBJCOPY}" -O binary "${ELF}" "${MODULE}")
+if(NOT step_rc EQUAL 0)
+    message(FATAL_ERROR "objcopy of AOT module ${PART} failed: ${step_err}")
 endif()

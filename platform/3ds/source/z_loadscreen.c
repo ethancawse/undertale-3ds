@@ -14,7 +14,7 @@
 // the thread goes idle before the game's first frame), and CtrWatchdog_stop (error screens and exit: the thread
 // ends). Nothing runs per game frame. The thread is made once, at the first load, and kept idle between loads.
 //
-// The bar's progress: each phase's expected time on the Old 3DS (an o3DS UNDERTALE launch, 2026-10-21: parse
+// The bar's progress: each phase's expected time on the Old 3DS (an o3DS UNDERTALE launch: parse
 // 2449 ms, vm 197, bytecode cache 276, file system 297, runner 559, first room 1160), the size-bound phases scaled by
 // the data.win's size, all of them by how fast this load's finished phases went. A phase that runs over creeps on;
 // the bar never moves back and stops at 97% until the room is ready.
@@ -41,8 +41,7 @@
 #include "runner.h"
 #include "sandbox_file_system.h"
 #include "vm.h"
-#include "ctr_r216_ut.h" // R216: UNDERTALE only (R216_PICK, R216_UT)
-#line 44
+#include "ctr_r216_ut.h" // UNDERTALE only (R216_PICK, R216_UT)
 
 #define LS_CODE __attribute__((noinline, section(".text.late.loadscreen")))
 #define LS_RO __attribute__((section(".rodata.loadscreen_in_text")))
@@ -57,7 +56,6 @@
 // The dog on its rope: lsDrawDog hands over to lsDogDraw (end of file; see the note there).
 #define LS_DOG_HOOK(c, frame) { register u8* a0 __asm__("r0") = (c)->fb; register uint32_t a1 __asm__("r1") = (c)->rows; register int32_t a2 __asm__("r2") = (c)->scale; register uint32_t a3 __asm__("r3") = (c)->bpp << 16 | (uint32_t) (frame); __asm__ volatile ("bl lsDogDraw\n\tb 1f\n\t.space 128\n1:" : "+r"(a0), "+r"(a1), "+r"(a2), "+r"(a3) : : "ip", "lr", "memory", "cc"); if ((frame) < 0) lsRect((c), 0, 0, 0, 0, 0); return; }
 #endif
-#line 55
 
 #define LS_SCREEN_W 400
 #define LS_SCREEN_H 240
@@ -77,7 +75,7 @@ static const uint16_t lsPerMb10[P_COUNT] LS_RO = { 0, 0, 389, 0, 31, 91, 0, 89, 
 static const uint8_t lsMeasured[P_COUNT] LS_RO = { 0, 0, 1, 0, 1, 1, 0, 1, 1 };
 
 #ifdef ENABLE_WAD16
-// UNDERTALE: one copy of the path, global; main.c's boot log and z_smalltext.c read it too (freebytes 2026-10-31).
+// UNDERTALE: one copy of the path, global; main.c's boot log and z_smalltext.c read it too.
 #define lsSettingsPath LoadScreen_settingsPath
 extern const char lsSettingsPath[(sizeof(CTRPORT_GAME_DIR "/settings.ini") + 3u) & ~3u];
 const char lsSettingsPath[(sizeof(CTRPORT_GAME_DIR "/settings.ini") + 3u) & ~3u] LS_RO = CTRPORT_GAME_DIR "/settings.ini";
@@ -167,6 +165,7 @@ extern uint8_t CtrScreens_game;
 #include "ctr_display.h"
 #include "ctr_launch_args.h"
 #define LG_CODE __attribute__((noinline,noipa,section(".text.late.dlgtop")))
+#define BB_TEXT __attribute__((noinline, noipa, section(".text_bootbar_late")))
 bool Loadgame_prepare(void); bool CtrDimlight_prepare(void);
 void Loadgame_packFallback(const DataWin* dataWin);
 static GSPGPU_FramebufferFormat Loadgame_format(gfxScreen_t);
@@ -175,8 +174,12 @@ void Loadgame_swap(gfxScreen_t,bool);
 static void Loadgame_present(int32_t,int32_t,bool);
 static void Loadgame_layout(void);
 static void Loadgame_saveShot(const LsCanvas*,uint32_t);
+static bool psJoining __attribute__((section(".bss_bootbar_late,\"aw\",%nobits @")));
+static void psJoinTick(void);
+static void psSetupLines(const LsCanvas* c);
+static void psFinishUnlock(LightLock* lock);
+static void psQuitThreadFree(Thread thread);
 #endif
-#line 163
 // ===[ Drawing ]===
 
 CTR_H1_LS("utloop") static void lsRect(const LsCanvas* c, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rgb) {
@@ -219,14 +222,13 @@ CTR_H1_LS("aotlhelp") static void lsClear(const LsCanvas* c) {
     for (size_t i = 0; pixels > i; i++) p[i] = 0xFFu;
 }
 #endif
-#line 198
 
 
 #ifdef ENABLE_WAD16
 CTR_H1_LS("utstall") __attribute__((used,noipa)) static void lsDrawText(const LsCanvas* c) {
 #if !LS_DELTARUNE
-    // UNDERTALE never loads chapter text (lsPickText is DELTARUNE-only).
-    (void)c;
+    // UNDERTALE has no chapter text (lsPickText is DELTARUNE-only): a first time setup's line instead (none warm).
+    psSetupLines(c);
     return;
 #else
     if (ls.text == nullptr) return;
@@ -256,7 +258,6 @@ CTR_H1_LS("utstall") static void lsDrawText(const LsCanvas* c) {
     }
 }
 #endif
-#line 209
 
 
 #ifdef ENABLE_WAD16
@@ -298,7 +299,6 @@ LS_CODE static void lsDrawDog(const LsCanvas* c, int32_t frame) {
     }
 }
 #endif
-#line 225
 
 
 #ifdef ENABLE_WAD16
@@ -338,7 +338,6 @@ CTR_H1_LS("utstall") static void lsDrawEye(gfx3dSide_t side, bool full, int32_t 
     if (out != nullptr) *out = c;
 }
 #endif
-#line 243
 
 
 CTR_H1_LS("bxreview") static void lsPut32(uint8_t* p, uint32_t v) {
@@ -466,7 +465,6 @@ LS_CODE static void lsPresent(int32_t fillW, int32_t frame, bool force) {
     __real_gfxScreenSwapBuffers(GFX_TOP, stereo);
 }
 #endif
-#line 330
 
 
 // ===[ Progress ]===
@@ -565,7 +563,13 @@ CTR_H1_LS("utstall") static void lsStep(bool force) {
     lsPresent((int32_t) ((uint32_t) ls.fillMax * ls.shown / 1000u), frame, force);
 }
 #endif
-#line 415
+
+#ifdef ENABLE_WAD16
+BB_TEXT static void psLoaderStep(void) {
+    if (psJoining) psJoinTick();
+    else lsStep(false);
+}
+#endif
 
 
 LS_CODE static void lsThread(void* arg) {
@@ -573,7 +577,13 @@ LS_CODE static void lsThread(void* arg) {
     while (!ls.quit) {
         LightLock_Lock(&ls.lock);
         bool active = ls.running && !ls.paused;
-        if (active) lsStep(false);
+        if (active) {
+#ifdef ENABLE_WAD16
+            psLoaderStep();
+#else
+            lsStep(false);
+#endif
+        }
         LightLock_Unlock(&ls.lock);
         if (active) LightEvent_WaitTimeout(&ls.wake, LS_TICK_NS);
         else LightEvent_Wait(&ls.wake);
@@ -793,7 +803,6 @@ CTR_H1_LS("utloop") static void lsBegin(uint32_t load, const char* path) {
     LightEvent_Signal(&ls.wake);
 }
 #endif
-#line 606
 
 
 static uint32_t lsLoads LS_BSS;
@@ -828,7 +837,6 @@ CTR_H1_LS("end") static void lsPause(bool paused) {
     LightLock_Unlock(&ls.lock);
     if (!paused) LightEvent_Signal(&ls.wake);
 }
-
 // The room is ready: the full bar, then the thread idles until the next load.
 #ifdef ENABLE_WAD16
 CTR_H1_LS("utloop") static void lsFinish(void) {
@@ -843,7 +851,7 @@ CTR_H1_LS("utloop") static void lsFinish(void) {
         lsDraw(ls.fillMax, ls.frame < 0 ? 0 : ls.frame, true);
     }
     ls.running = false;
-    LightLock_Unlock(&ls.lock);
+    psFinishUnlock(&ls.lock);
     logInfo(lsLogDone, (unsigned) ls.load, (unsigned) lsMs(ls.loadStart, now), (unsigned) ls.pictures, (unsigned) before,
             (unsigned) ls.actual[P_BOOT], (unsigned) ls.actual[P_HASH], (unsigned) ls.actual[P_PARSE],
             (unsigned) ls.actual[P_PACK], (unsigned) ls.actual[P_VM], (unsigned) ls.actual[P_FS],
@@ -869,7 +877,6 @@ CTR_H1_LS("utloop") static void lsFinish(void) {
             (unsigned) ls.actual[P_GAP], (unsigned) ls.actual[P_RUNNER], (unsigned) ls.actual[P_ROOM]);
 }
 #endif
-#line 659
 
 
 // The first load's notes: the log wasn't open when they were made.
@@ -890,7 +897,7 @@ CTR_H1_LS("relprep") static void lsQuit(void) {
     LightLock_Unlock(&ls.lock);
     LightEvent_Signal(&ls.wake);
     threadJoin(ls.thread, U64_MAX);
-    threadFree(ls.thread);
+    R216_PICK(psQuitThreadFree, threadFree)(ls.thread);
     ls.thread = nullptr;
     ls.enabled = false;
 }
@@ -904,11 +911,10 @@ void __wrap_CtrPack_setDataWinPath(const char* path);
 DataWin* __real_DataWin_parse(const char* filePath, DataWinParserOptions options);
 DataWin* __wrap_DataWin_parse(const char* filePath, DataWinParserOptions options);
 void __real_CtrPackScreen_run(const DataWin* dataWin);
-void __wrap_CtrPackScreen_run(const DataWin* dataWin); R216_UT(void CtrFirstboot_packRun(const DataWin* dataWin);) // firstboot: file end; used in UNDERTALE only (DELTARUNE calls lsPackRun)
+void __wrap_CtrPackScreen_run(const DataWin* dataWin); R216_UT(void CtrDrop_packRun(const DataWin* dataWin); void CtrFirstboot_packRun(const DataWin* dataWin);)
 #ifndef ENABLE_WAD16 // UNDERTALE calls CtrFirstboot_packRun instead (codediet B removed its lsPackRun)
 __attribute__((noinline, noipa, section(".text.late.packscreen"))) static void lsPackRun(const DataWin* dataWin);
 #endif
-#line 694
 VMContext* __real_VM_create(DataWin* dataWin);
 VMContext* __wrap_VM_create(DataWin* dataWin);
 FileSystem* __real_SandboxFileSystem_create(FileSystem* real, FileSystem* bundleOnly);
@@ -921,7 +927,7 @@ extern const char ctrSdLegacyDir[];
 int CtrSdMigrate_run(const char* legacyParent, int mode);
 
 CTR_H1_LS("loadtime") bool __wrap_C3D_Init(size_t cmdBufSize) {
-    // The retired SD folder move (z_sdmigrate.c): a stub since 2026-10-27, kept so this code does not move.
+    // The retired SD folder move (z_sdmigrate.c): a stub, kept so this code does not move.
     CtrSdMigrate_run(ctrSdLegacyDir, 0777);
     bool ok = __real_C3D_Init(cmdBufSize);
     lsLoads = 1;
@@ -960,7 +966,7 @@ CTR_H1_LS("utstall") DataWin* __wrap_DataWin_parse(const char* filePath, DataWin
 
 LS_CODE void __wrap_CtrPackScreen_run(const DataWin* dataWin) {
     lsPause(true);
-    R216_PICK(CtrFirstboot_packRun, lsPackRun)(dataWin); // firstboot (UNDERTALE): the setup with a moving bar
+    R216_PICK(CtrDrop_packRun, lsPackRun)(dataWin); // UNDERTALE's missing credits page precedes texture setup.
     lsPhase(P_VM);
     lsPause(false);
 }
@@ -1213,11 +1219,10 @@ __attribute__((noinline, section(".text.late.zzzz_builderxreview"))) void CtrLoa
 // line"): the loading screen as it is, its bar showing the preparation's real progress, and under the bar one line in
 // the game's own font, "First time setup. Please wait.": UNDERTALE's fnt_maintext, DELTARUNE's fnt_main
 // under its INITIALIZING CHAPTER text and dog. The line is cut from the player's files when the game is built
-// (tools/aot/loadscreen_art.py: the message for target 255 in loadscreen.bin; UNDERTALE's file holds only that line).
-// Without it the bar shows alone. B still starts the game at once and leaves the rest to the background packing, but
-// the screen no longer offers it: each page not prepared yet stalls the game when first drawn. With the loading screen
-// off (loading_screen = 0, or the game on the bottom screen) ctr_texture_pack_screen.c's console-font screen runs as
-// before.
+// (tools/aot/loadscreen_art.py: target 255 in loadscreen.bin). UNDERTALE also shows "Still loading..." (target 252)
+// if the visible bar hasn't grown for ten seconds. A key press cannot skip UNDERTALE's setup, because the remaining
+// pages would stall the game when first drawn. With the loading screen off, ctr_texture_pack_screen.c's console-font
+// screen runs instead.
 //
 // The preparation is CtrPackScreen_run's, with the same log lines. Its loop runs on the game thread, which draws the
 // screen itself, under the loading screen's lock, while __wrap_CtrPackScreen_run keeps that screen's thread paused (its
@@ -1237,6 +1242,9 @@ __attribute__((noinline, section(".text.late.zzzz_builderxreview"))) void CtrLoa
 #include "ctr_texture_pack.h"
 #include "ctr_watchdog.h"
 #include "gettime.h"
+#ifdef ENABLE_WAD16
+#include "ctr_firstboot_fill.h"
+#endif
 
 #define PS_CODE __attribute__((noinline, noipa, section(".text.late.packscreen")))
 #define PS_RO __attribute__((section(".rodata.packscreen_in_text")))
@@ -1261,7 +1269,8 @@ PS_STR(psSdArchive, "SD archive");
 PS_STR(psStdio, "stdio");
 PS_STR(psLogReady, "Textures: %u of %u pages ready (%u packed now) in %.1f s%s; heap peak %.1f MB, %u waits for memory, %u pages "
                    "left to the background\n");
-PS_STR(psSkipped, ", the rest in the background");
+// Retain the frozen loader's string slot on UT; only DR still uses this suffix.
+static const char psSkipped[32] PS_RO __attribute__((used)) = ", the rest in the background";
 PS_STR(psLogWritten, "Textures: wrote %.1f MB of cache files in %.1f s on the SD card, %.2f MB/s; threads waited %.1f s to write\n");
 PS_STR(psLogScreen, "Loading screen: first time setup with %s, %u pictures\n");
 PS_STR(psWithLine, "its line");
@@ -1271,16 +1280,33 @@ PS_STR(psMagic, "DTLS");
 PS_STR(psRomfsName, "romfs");
 PS_STR(psArtPath, "romfs:/loadscreen.bin");
 PS_STR(psReadBinary, "rb");
+#define BB_STR(name, text) static const char name[] __attribute__((section(".rodata.late.dlgtop"))) = text
+BB_STR(psArtUnavailable, "Loading screen: setup line unavailable in loadscreen.bin; using the bar alone\n");
+BB_STR(psWorkerUnavailable, "Textures: could not start first time setup worker; deferring texture preparation\n");
 #endif
 
 // The setup line's bits (in loadscreen.bin), and UNDERTALE's loadscreen.bin, read for the setup and freed after it.
 static const uint8_t* psLine PS_BSS;
 static uint32_t psLineW PS_BSS, psLineH PS_BSS;
 static uint8_t* psOwned PS_BSS;
+#ifdef ENABLE_WAD16
+static const uint8_t* psStillLine __attribute__((section(".bss_bootbar_late,\"aw\",%nobits @")));
+static uint32_t psStillW __attribute__((section(".bss_bootbar_late,\"aw\",%nobits @")));
+static uint32_t psStillH __attribute__((section(".bss_bootbar_late,\"aw\",%nobits @")));
+static FbStill psStill __attribute__((section(".bss_bootbar_late,\"aw\",%nobits @")));
+static bool psArtTried __attribute__((section(".bss_bootbar_late,\"aw\",%nobits @")));
+#endif
 
 // The message for target 255 in a loadscreen.bin (its format: lsReadArt).
+#ifdef ENABLE_WAD16
+BB_TEXT static void psFindSetupLines(const uint8_t* art, uint32_t size) {
+#else
 PS_CODE static void psFindLine(const uint8_t* art, uint32_t size) {
+#endif
     psLine = nullptr;
+#ifdef ENABLE_WAD16
+    psStillLine = nullptr;
+#endif
     if (art == nullptr || size < 20 || memcmp(art, psMagic, 4) != 0 || (art[4] | art[5] << 8) != 1) return;
     uint32_t colours = art[16], count = art[6] | (uint32_t) art[7] << 8, at = 20 + ((colours * 3 + 3) & ~3u);
     for (uint32_t i = 0; count > i && size >= at + 8; i++) {
@@ -1290,14 +1316,32 @@ PS_CODE static void psFindLine(const uint8_t* art, uint32_t size) {
         if (art[at] == PS_LINE_TARGET && w > 0 && h > 0) {
             psLine = art + at + 8;
             psLineW = w, psLineH = h;
+#ifndef ENABLE_WAD16
             return;
+#endif
         }
+#ifdef ENABLE_WAD16
+        if (art[at] == 252u && w > 0 && h > 0) {
+            psStillLine = art + at + 8;
+            psStillW = w, psStillH = h;
+        }
+#endif
         at += 8 + ((bytes + 3) & ~3u);
     }
 }
+#ifdef ENABLE_WAD16
+PS_CODE static void psFindLine(const uint8_t* art, uint32_t size) {
+    psFindSetupLines(art, size);
+}
+#endif
 
 #if !LS_DELTARUNE
-// UNDERTALE reads no loading screen art otherwise: its loadscreen.bin holds only the setup line.
+BB_TEXT static size_t psReadFull(void* out, size_t size, FILE* f) {
+    return fread(out, 1, size, f) == size ? size : 0;
+}
+
+// UNDERTALE reads no loading screen art otherwise: its loadscreen.bin holds the setup line, after the 3DS Options
+// page's two enemy sprites when the build had them (z_battletouch.c, o3Enemy), which psFindLine passes over.
 PS_CODE static void psReadArt(void) {
     CtrRomfs_init(psRomfsName);
     struct stat st;
@@ -1305,14 +1349,14 @@ PS_CODE static void psReadArt(void) {
     FILE* f = fopen(psArtPath, psReadBinary);
     if (f == nullptr) return;
     psOwned = malloc((size_t) st.st_size);
-    uint32_t size = psOwned != nullptr ? (uint32_t) fread(psOwned, 1, (size_t) st.st_size, f) : 0;
+    uint32_t size = psOwned != nullptr ? (uint32_t) psReadFull(psOwned, (size_t) st.st_size, f) : 0;
     fclose(f);
     psFindLine(psOwned, size);
 }
 #endif
 
 // lsRect's copy (DELTARUNE). UNDERTALE calls lsRect itself: the two bodies are byte-identical, and UNDERTALE Old's
-// late text is the budget that binds (freebytes 2026-10-31, 204 B).
+// late text is the budget that binds (204 B).
 #if !LS_DELTARUNE
 #define psRect lsRect
 #else
@@ -1354,6 +1398,15 @@ PS_CODE static void psBits(const LsCanvas* c, const uint8_t* bits, uint32_t w, u
 
 // lsDrawEye with the setup line under the bar.
 #ifdef ENABLE_WAD16
+BB_TEXT static void psSetupLines(const LsCanvas* c) {
+    int32_t width = ls.firstBelow ? 320 : 400;
+    int32_t y = ls.barY + ls.barH + PS_LINE_GAP;
+    if (psLine != nullptr) psBits(c, psLine, psLineW, psLineH, (width - (int32_t) psLineW) / 2, y);
+    if (psStill.visible && psStillLine != nullptr)
+        psBits(c, psStillLine, psStillW, psStillH, (width - (int32_t) psStillW) / 2,
+               y + (psLine != nullptr ? psLineH + 6 : 0));
+}
+
 PS_CODE static void psDrawEye(gfx3dSide_t side, bool full, int32_t fillW, int32_t frame, LsCanvas* out) {
     u16 width = 0, height = 0;
     GSPGPU_FramebufferFormat format = Loadgame_format(GFX_TOP);
@@ -1364,8 +1417,7 @@ PS_CODE static void psDrawEye(gfx3dSide_t side, bool full, int32_t fillW, int32_
         if (ls.text != nullptr) psBits(&c, ls.text, ls.textW, ls.textH, ls.textX, ls.textY);
         psRect(&c, ls.barX, ls.barY, ls.barW, ls.barH, 0xFFFFFFu);
         psRect(&c, ls.barX + ls.frameT, ls.barY + ls.frameT, ls.barW - 2 * ls.frameT, ls.barH - 2 * ls.frameT, 0);
-        if (psLine != nullptr)
-            psBits(&c, psLine, psLineW, psLineH, ((ls.firstBelow ? 320 : 400) - (int32_t) psLineW) / 2, ls.barY + ls.barH + PS_LINE_GAP);
+        psSetupLines(&c);
     }
     psRect(&c, ls.fillX, ls.fillY, fillW, ls.fillH, 0xFFFFFFu);
     psRect(&c, ls.fillX + fillW, ls.fillY, ls.fillMax - fillW, ls.fillH, 0);
@@ -1422,7 +1474,6 @@ PS_CODE static void psDrawEye(gfx3dSide_t side, bool full, int32_t fillW, int32_
     if (out != nullptr) *out = c;
 }
 #endif
-#line 1173
 
 
 PS_CODE static void psPut32(uint8_t* p, uint32_t v) {
@@ -1475,7 +1526,6 @@ PS_CODE static void psSaveShot(const LsCanvas* c, uint32_t ms) {
     fclose(f);
 }
 #endif
-#line 1448
 
 
 // The picture's key for the dog: lsDogDraw's own frame (the trailer's animation time, 133 ms for Chapter 3's dog; every
@@ -1503,6 +1553,14 @@ PS_CODE static int32_t psDogKey(uint32_t ms) {
 
 // lsPresent's way: what changed, into the back buffer, then shown. Under the lock, the thread paused.
 #ifdef ENABLE_WAD16
+BB_TEXT static void psLoadShot(const LsCanvas* shot) {
+    uint32_t ms = (uint32_t) ((svcGetSystemTick() - ls.loadStart) / LS_TICKS_PER_MS);
+    if (ms >= ls.shots[ls.shotNext]) {
+        Loadgame_saveShot(shot, ls.shots[ls.shotNext]);
+        ls.shotNext++;
+    }
+}
+
 PS_CODE static void psPresent(int32_t fillW, int32_t frame) {
     GSPGPU_FramebufferFormat format = Loadgame_format(GFX_TOP);
     if (format != GSP_BGR8_OES && format != GSP_RGBA8_OES) return;
@@ -1530,13 +1588,7 @@ PS_CODE static void psPresent(int32_t fillW, int32_t frame) {
     ls.fillW = fillW;
     ls.frame = frame;
     ls.pictures++;
-    if (ls.shotNext < ls.shotCount) {
-        uint32_t ms = (uint32_t) ((svcGetSystemTick() - ls.loadStart) / LS_TICKS_PER_MS);
-        if (ms >= ls.shots[ls.shotNext]) {
-            Loadgame_saveShot(&shot, ls.shots[ls.shotNext]);
-            ls.shotNext++;
-        }
-    }
+    if (ls.shotNext < ls.shotCount) psLoadShot(&shot);
     lsSwapTop(GFX_TOP, stereo);
 }
 #else
@@ -1577,14 +1629,12 @@ PS_CODE static void psPresent(int32_t fillW, int32_t frame) {
     __real_gfxScreenSwapBuffers(GFX_TOP, stereo);
 }
 #endif
-#line 1277
 
 
 // __wrap_CtrPackScreen_run's call, the loading screen's thread paused: CtrPackScreen_run inside the loading screen.
-// (codediet B, 11-09) UNDERTALE's copy was here: unused since firstboot's CtrFirstboot_packRun took its call
+// UNDERTALE's copy was here: unused since firstboot's CtrFirstboot_packRun took its call
 // (R216_PICK above), its bytes are now the packscreen hole (late_reserve.ld). DELTARUNE keeps its own.
 #ifndef ENABLE_WAD16
-#line 1387
 PS_CODE static void lsPackRun(const DataWin* dataWin) {
     if (!ls.running) {
         __real_CtrPackScreen_run(dataWin);
@@ -1691,7 +1741,6 @@ PS_CODE static void lsPackRun(const DataWin* dataWin) {
     logInfo(psLogScreen, line ? psWithLine : psWithoutLine, (unsigned) (ls.pictures - pictures));
 }
 #endif
-#line 1384
 
 
 // DR chapter preflight deliberately bypasses the digest-consumer wrap chain. Cached receipts cause no
@@ -1867,9 +1916,8 @@ bool Loadgame_delayFirst(bool force) {
 }
 #endif
 
-#ifdef ENABLE_WAD16 // SCOURS4-005: UNDERTALE only (ctr_r216_ut.h)
-#line 1559
-// SCOURS4-005: the crash report's halt and the gate it closes (R188e..R188i; R216b: on the 1.0 layout). Every draw of
+#ifdef ENABLE_WAD16 // UNDERTALE only (ctr_r216_ut.h)
+// The crash report's halt and the gate it closes (on the 1.0 layout too). Every draw of
 // the bar (lsStep on its thread, lsFinish on the game's, and the setup bar's psPresent in lsPackRun on the game's, all
 // under ls.lock) goes through lsDraw or psDraw, which start one only while no halt has come, by putting the thread's
 // TLS pointer in lsGate, and clear it after the draw's last swap (or its early return); bit 0 is the halt's. The halt
@@ -1881,7 +1929,7 @@ bool Loadgame_delayFirst(bool force) {
 // after the first refusal is stuck: the crash screen paints over it). No ls.lock, no join: the faulting thread may
 // hold the lock (then none will start). UNDERTALE's bar still draws through Loadgame_present and swaps through
 // Loadgame_swap (the bar on the bottom screen when the game is there). At the file's end so no __LINE__ above it
-// moves; own sections, appended in late_reserve.ld after every other late input. UNDERTALE only (R216d).
+// moves; own sections, appended in late_reserve.ld after every other late input. UNDERTALE only.
 #define LS_HALT_TEXT __attribute__((noinline, section(".text_lshalt")))
 static uintptr_t lsGate __attribute__((section(".bss.lshalt_late")));
 
@@ -1912,13 +1960,13 @@ LS_HALT_TEXT bool CtrLoadscreen_halt(void) {
     return drawing == 0;
 }
 
-// R188e: whether a bar draw is live now, without waiting (argcrashPaintGated asks this each frame while its crash
+// Whether a bar draw is live now, without waiting (argcrashPaintGated asks this each frame while its crash
 // screen is over a stuck draw, and calls the halt again only once that draw has ended).
 LS_HALT_TEXT bool CtrLoadscreen_drawing(void) {
     return (__atomic_load_n(&lsGate, __ATOMIC_ACQUIRE) & ~(uintptr_t) 1) != 0;
 }
 
-// R188f: lsPresent's and psPresent's swap. Once the halt has come (a crash report is painting, or about to), the bar
+// lsPresent's and psPresent's swap. Once the halt has come (a crash report is painting, or about to), the bar
 // shows nothing more: a draw still live then, one the crash screen took over from a second later included, skips its
 // swap. Its pixel writes already under way can still land in the buffer it was given (the crash screen's, once
 // painted); its loadshot.txt picture can still be written; it can't swap, present or start another draw.
@@ -1929,7 +1977,7 @@ __attribute__((noipa)) LS_HALT_TEXT static void lsSwapTop(gfxScreen_t screen, bo
 #endif
 
 #ifdef ENABLE_WAD16
-// ===[ firstboot: the first time setup keeps its bar moving (review decision 11-08, A then B; UNDERTALE) ]===
+// ===[ firstboot: the first time setup keeps its bar moving (UNDERTALE) ]===
 //
 // lsPackRun's UNDERTALE setup, with two changes. __wrap_CtrPackScreen_run calls this instead (R216_PICK); lsPackRun
 // keeps its slot and bytes, no longer called in UNDERTALE (used). DELTARUNE is unchanged: there the dog moves, and
@@ -1942,26 +1990,63 @@ __attribute__((noipa)) LS_HALT_TEXT static void lsSwapTop(gfxScreen_t screen, bo
 //    bar goes on from there through the VM, the files, the runner and the room instead of holding at 97% for 8.5 s.
 // At the file's end, so no __LINE__ above moves; its own section, appended in late_reserve.ld after the last late
 // input. State on the stack and in ls only.
-#include "ctr_firstboot_fill.h"
 void CtrPackWorker_firstbootWork(CtrPackWorker* worker, uint32_t slack, uint64_t* done, uint64_t* inHand); // ctr_texture_pack.c's end
 
-// bootbar (change toolfix, fix-bootbar-setup-restart-1114; UNDERTALE): the bar never goes back when the first time
+// bootbar (UNDERTALE): the bar never goes back when the first time
 // setup starts. The setup's bar used to start from empty, wherever the load's bar stood: after a first boot's version
 // hash (no builder receipt) the load's bar was at 141 px of 150 and the setup's began at 0. Now:
 // 1. A whole data.win hash (bbHashProgress, a link of CtrDataVersion_check's chain) means a first boot, whose setup
 //    follows: its expected time (FB_FIRST_MS, scaled by the load's speed like every phase) joins the load's
 //    expectation while the hash and the parse run, so their time no longer takes the bar near full.
 // 2. The setup's bar goes on from where the load's bar stands (bbRange), to a point between there and LS_CAP by
-//    expected time (the setup's against the load's rest after it), and is drawn there (bbDraw); a skipped setup's load
-//    bar goes on from what was drawn (bbStats). CtrFirstboot_packRun keeps its size and code: only three call targets
-//    change. Own sections (.text_bootbar_late, .bss_bootbar_late), appended in late_reserve.ld.
-#define BB_TEXT __attribute__((noinline, section(".text_bootbar_late")))
+//    expected time (the setup's against the load's rest after it), and is drawn there (bbDraw); the load's bar
+//    goes on from what was drawn (bbStats). Own sections (.text_bootbar_late, .bss_bootbar_late).
+// 3. boothold: a page (CtrLoadscreen_bootNotice) is the player's time, not the load's.
 static struct {
     void (*progress)(void); // the chain's progress callback, called on
     uint32_t held;          // ms added to base[P_PACK] by a whole-file hash
     uint32_t from, to;      // the setup bar's span, per mille of the load's bar
     uint32_t drawn;         // the setup bar's last fill, per mille
+    uint64_t pageAt;        // when the page showing now came up during a load; 0: none
 } bb __attribute__((section(".bss_bootbar_late,\"aw\",%nobits @")));
+
+// Called on the game thread only, before confirmed cold work. The paused pack path already owns the display.
+// No receipt/payload probing here: warm callers must not signal setup. The loader's next generation repaints both pages.
+BB_TEXT static void psSetupBegin(void) {
+    if (!ls.running || psArtTried) return;
+    bool paused = ls.paused;
+    if (!paused) lsPause(true);
+    psArtTried = true;
+    psReadArt();
+    if (psLine == nullptr) {
+        psStillLine = nullptr;
+        free(psOwned);
+        psOwned = nullptr;
+        logWarn(psArtUnavailable);
+    }
+    if (!paused) lsPause(false);
+}
+
+// boothold: z_dropnotice.c's pages (the unfamiliar-data warning, the missing credits page, every notice page) open and
+// close through here, on the game thread. While one shows, the player reads; the load does nothing. The current
+// phase's clock skips the page, so the bar's estimate (lsTarget), the phase times and the speed ratio leave it out:
+// the "version" figure in lsLogDone is the data.win check and its hash, the "textures" one the setup and its checks.
+// The load's total there (lsMs from loadStart) stays the wall clock, pages included, as do loadshot.txt's times.
+// The game thread changes phases, and it is in the page, so no phase starts between the two calls.
+void CtrDimlight_bootNotice(bool show);
+BB_TEXT void CtrLoadscreen_bootNotice(bool show) {
+    if (show) {
+        bb.pageAt = ls.running ? svcGetSystemTick() : 0;
+        CtrDimlight_bootNotice(true);
+        return;
+    }
+    CtrDimlight_bootNotice(false);
+    if (bb.pageAt == 0) return;
+    LightLock_Lock(&ls.lock);
+    ls.phaseStart += svcGetSystemTick() - bb.pageAt;
+    LightLock_Unlock(&ls.lock);
+    bb.pageAt = 0;
+}
 
 BB_TEXT static void bbHashProgress(void) {
     if (bb.held == 0) {
@@ -1969,8 +2054,30 @@ BB_TEXT static void bbHashProgress(void) {
         ls.base[P_PACK] += FB_FIRST_MS;
         bb.held = FB_FIRST_MS;
         LightLock_Unlock(&ls.lock);
+        psSetupBegin();
     }
     bb.progress();
+}
+
+// With drawing shut down: lsFinish under ls.lock, or lsQuit after joining the loader.
+BB_TEXT static void psSetupDone(void) {
+    if (!psArtTried) return;
+    psArtTried = false;
+    psLine = nullptr;
+    psStillLine = nullptr;
+    free(psOwned);
+    psOwned = nullptr;
+}
+
+// Release with drawing shut down. These replace the same-signature calls in the retained loader slots.
+BB_TEXT static void psFinishUnlock(LightLock* lock) {
+    psSetupDone();
+    LightLock_Unlock(lock);
+}
+
+BB_TEXT static void psQuitThreadFree(Thread thread) {
+    threadFree(thread); // lsQuit joined it already.
+    psSetupDone();
 }
 
 BB_TEXT CtrDataVersionResult CTR_DATAVERSION_BOOTBAR(const char* path, const char* game, const char* part,
@@ -1993,7 +2100,10 @@ BB_TEXT static uint32_t bbRange(uint64_t now) {
     if (to > LS_CAP) to = LS_CAP;
     uint32_t from = ls.shown < LS_CAP ? ls.shown : LS_CAP;
     uint64_t setup = (uint64_t) FB_FIRST_MS * ls.ratio / 1000u;
-    uint64_t rest = to > 0 ? (uint64_t) lsMs(ls.loadStart, now) * (1000u - to) / to : 0; // the load's time after it
+    // The load's expected time after it, as its bar counts it. (The wall clock since the load began counted a page
+    // held open before the setup, the missing credits one included, and left the setup a few pixels.)
+    uint64_t rest = 0;
+    for (int32_t p = P_PACK + 1; P_COUNT > p; p++) rest += lsExpected(p, 0);
     uint32_t end = from + (uint32_t) ((uint64_t) (LS_CAP - from) * setup / (setup + rest));
     if (end < to) end = to;
     bb.from = from;
@@ -2002,19 +2112,24 @@ BB_TEXT static uint32_t bbRange(uint64_t now) {
     return end;
 }
 
-// packRun's psDraw: its fill (0..px, px standing for bb.to) drawn from bb.from on.
-BB_TEXT static void bbDraw(int32_t fillW, int32_t frame) {
-    uint32_t px = (uint32_t) ls.fillMax * bb.to / 1000u;
-    uint32_t f = px > 0 ? (uint32_t) fillW * 1000u / px : 1000u; // per mille of the setup's span
-    if (f > 1000u) f = 1000u;
+// FbFill works in the actual available pixels rather than a second virtual bar scaled into those pixels.
+BB_TEXT static void bbDraw(int32_t fillW, int32_t frame, uint32_t ms) {
     uint32_t start = (uint32_t) ls.fillMax * bb.from / 1000u;
-    uint32_t w = start + (px - start) * f / 1000u;
-    if (ls.fillMax > 0) bb.drawn = (w * 1000u + (uint32_t) ls.fillMax - 1u) / (uint32_t) ls.fillMax; // >= w px again
+    uint32_t w = start + (uint32_t) fillW;
+    if (ls.fillMax > 0) bb.drawn = (w * 1000u + (uint32_t) ls.fillMax - 1u) / (uint32_t) ls.fillMax;
+    if (FbStill_step(&psStill, true, ms, w)) ls.gen++;
     psDraw((int32_t) w, frame);
 }
 
-// packRun's CtrPackWorker_memoryStats, right after it hands the load's bar on: a skipped setup's bar goes on from what
-// was drawn, never below.
+// The last page's completion marker can still be in flight after its page counts as done.
+// Reuse the existing loading thread during the join, under the same paint lock.
+BB_TEXT static void psJoinTick(void) {
+    bbDraw((int32_t) ((uint32_t) ls.fillMax * bb.to / 1000u - (uint32_t) ls.fillMax * bb.from / 1000u),
+           0, lsMs(ls.loadStart, svcGetSystemTick()));
+}
+
+// After setup hands the load's bar on, never below the last drawn width.
+// A real shutdown can leave the setup incomplete.
 BB_TEXT static void bbStats(CtrPackWorker* worker, uint32_t* waits, uint32_t* deferred) {
     LightLock_Lock(&ls.lock);
     if (ls.shown < bb.drawn) ls.shown = bb.drawn;
@@ -2022,7 +2137,10 @@ BB_TEXT static void bbStats(CtrPackWorker* worker, uint32_t* waits, uint32_t* de
     CtrPackWorker_memoryStats(worker, waits, deferred);
 }
 
-__attribute__((noinline, noipa, section(".text_firstboot"))) void CtrFirstboot_packRun(const DataWin* dataWin) {
+// The retained loader compiler reorders named format arrays. Materialize each
+// address independently, not a shared section anchor plus derived ADD offsets.
+__attribute__((noinline, noipa, optimize("no-section-anchors"), section(".text_firstboot")))
+void CtrFirstboot_packRun(const DataWin* dataWin) {
     if (!ls.running) {
         Loadgame_packFallback(dataWin);
         return;
@@ -2030,10 +2148,19 @@ __attribute__((noinline, noipa, section(".text_firstboot"))) void CtrFirstboot_p
     CtrPack_init();
     CtrPackKey key = CtrPack_keyFor(dataWin);
     if (CtrPack_isComplete(&key, dataWin->txtr.count)) return;
+    psSetupBegin();
+    // The warning has closed. Let the loading thread show the line during worker acquisition, then retake the
+    // display for the foreground texture bar. The wrap still owns the pack path's final resume.
+    lsPause(false);
     CtrPackWorker* worker = CtrPackWorker_start(dataWin, &key, true);
-    if (worker == nullptr) return;
+    lsPause(true);
+    if (worker == nullptr) {
+        logWarn(psWorkerUnavailable);
+        return;
+    }
 
     uint64_t start = nowNanos();
+    uint64_t displayStart = svcGetSystemTick();
     uint64_t totalWork = 0;
     for (uint32_t i = 0; i < dataWin->txtr.count; i++) {
         const Texture* texture = &dataWin->txtr.textures[i];
@@ -2041,13 +2168,12 @@ __attribute__((noinline, noipa, section(".text_firstboot"))) void CtrFirstboot_p
             totalWork += (uint64_t) texture->blobSize + FB_PAGE_SLACK; // the worker's packable pages (CtrPackWorker_start)
     }
     uint32_t done = 0, total = 0, built = 0, pictures = ls.pictures;
-    bool skipped = false;
     double bytesWritten = 0, writingMs = 0, waitingMs = 0;
-    psReadArt();
     bool line = psLine != nullptr;
     logInfo(psLogThreads, (unsigned) CtrPackWorker_threadCount(worker));
     CtrLog_flush();
     LightLock_Lock(&ls.lock);
+    psStill = (FbStill){0};
     ls.gen++;
     // B: the first boot's files phase, then where the load's bar will stand once the setup is done (its own phase,
     // the textures, counts only its short expected time there). The setup's bar ends at that point.
@@ -2055,16 +2181,11 @@ __attribute__((noinline, noipa, section(".text_firstboot"))) void CtrFirstboot_p
     uint32_t range = bbRange(svcGetSystemTick()); // bootbar: from the load's bar on
     if (range > LS_CAP) range = LS_CAP;
     LightLock_Unlock(&ls.lock);
-    uint32_t px = (uint32_t) ls.fillMax * range / 1000u;
+    uint32_t px = (uint32_t) ls.fillMax * range / 1000u - (uint32_t) ls.fillMax * bb.from / 1000u;
     FbFill fill = {0};
     u64 lastDisplay = 0;
     while (aptMainLoop()) {
         CtrWatchdog_mark(psWatchPhase);
-        hidScanInput();
-        if (hidKeysDown() & KEY_B) {
-            skipped = true;
-            break;
-        }
         CtrPackResult result;
         while (CtrPackWorker_poll(worker, &result)) {
             if (result.built) {
@@ -2095,32 +2216,44 @@ __attribute__((noinline, noipa, section(".text_firstboot"))) void CtrFirstboot_p
             // A: the work done and in hand, from the worker, every 33 ms at most.
             uint64_t doneWork = 0, inHand = 0;
             CtrPackWorker_firstbootWork(worker, FB_PAGE_SLACK, &doneWork, &inHand);
-            uint32_t ms = (uint32_t) ((nowNanos() - start) / 1000000u);
+            uint32_t ms = (uint32_t) ((tick - displayStart) / LS_TICKS_PER_MS);
             uint32_t fillW = FbFill_step(&fill, doneWork, inHand, totalWork, total, px, ms, last);
             LightLock_Lock(&ls.lock);
             int32_t frame = psDogKey((uint32_t) ((tick - ls.loadStart) / LS_TICKS_PER_MS));
-            bbDraw((int32_t) fillW, frame);
+            bbDraw((int32_t) fillW, frame, lsMs(ls.loadStart, tick));
             LightLock_Unlock(&ls.lock);
             lastDisplay = tick;
         }
         if (last) break;
         gspWaitForVBlank();
     }
-    // B: the load's bar goes on from where the setup's ended (a skipped setup: from its fill so far).
-    LightLock_Lock(&ls.lock);
-    ls.shown = px > 0 ? range * fill.px / px : range;
-    LightLock_Unlock(&ls.lock);
+    // Hand the actual bar position on. Only the completed setup reaches the intended end.
+    bool joining = done >= total;
+    if (joining) {
+        LightLock_Lock(&ls.lock);
+        ls.shown = range;
+        psJoining = true;
+        ls.paused = false;
+        LightLock_Unlock(&ls.lock);
+        LightEvent_Signal(&ls.wake);
+    }
     uint32_t memoryWaits = 0, deferred = 0;
     bbStats(worker, &memoryWaits, &deferred);
     CtrPackWorker_stop(worker);
     CtrQoi_releaseWorkspace();
-    psLine = nullptr;
-    free(psOwned);
-    psOwned = nullptr;
+    if (joining) {
+        LightLock_Lock(&ls.lock);
+        ls.paused = true;
+        psJoining = false;
+        LightLock_Unlock(&ls.lock);
+    }
+    // The line stays until the load's end (psSetupDone): the bytecode copy and the rest of a first boot follow.
+    psStillLine = nullptr;
+    psStill = (FbStill){0};
     // The heap is never trimmed (ctr_memory.c), so its arena is the peak so far.
     struct mallinfo mi = mallinfo();
     logInfo(psLogReady, (unsigned) (done - deferred), (unsigned) total, (unsigned) built, (double) (nowNanos() - start) / 1e9,
-            skipped ? psSkipped : psNothing, (double) mi.arena / (1024.0 * 1024.0), (unsigned) memoryWaits, (unsigned) deferred);
+            psNothing, (double) mi.arena / (1024.0 * 1024.0), (unsigned) memoryWaits, (unsigned) deferred);
     if (built > 0) {
         logInfo(psLogWritten, bytesWritten / (1024.0 * 1024.0), writingMs / 1000.0,
                 writingMs > 0 ? bytesWritten / (1024.0 * 1024.0) / (writingMs / 1000.0) : 0.0, waitingMs / 1000.0);
@@ -2172,4 +2305,9 @@ BF_COVER_CODE void CtrLoadscreen_gameTransfer(C3D_FrameBuf* fb, gfxScreen_t scre
     CtrHeldslow_transfer(fb, screen, side, flags);
 }
 #endif // CTRPORT_NO_BOTTOMFRAME
+#endif
+
+#ifdef ENABLE_WAD16
+__asm__(".global CtrDrop_loadscreenPause\n.set CtrDrop_loadscreenPause, lsPause");
+__asm__(".global CtrLoadscreen_beginSetup\n.set CtrLoadscreen_beginSetup, psSetupBegin");
 #endif

@@ -1,0 +1,2298 @@
+{
+ "format": 1,
+ "game": "undertale",
+ "plays": [
+  {
+   "id": "UT.G24.play",
+   "room": "room_battle",
+   "group": 24,
+   "group_var": "battlegroup",
+   "ruling": "Declared change d80ac75bd3b2dedd",
+   "hinge": {
+    "min": 0,
+    "max": 160
+   },
+   "value": {
+    "object": "obj_lesserdoge",
+    "var": "mercymod",
+    "step": 50,
+    "m_per_row": 8
+   },
+   "writes": {
+    "var": "msg",
+    "scope": "global",
+    "index": 0,
+    "calls": [
+     "scr_gettext"
+    ]
+   },
+   "compose": {
+    "pins": [
+     {
+      "path": [
+       "compose",
+       "replaces_mode"
+      ],
+      "is": 1
+     },
+     {
+      "path": [
+       "compose",
+       "top_row"
+      ],
+      "is": 57
+     },
+     {
+      "path": [
+       "compose",
+       "planes"
+      ],
+      "is": {
+       "dog_top": {
+        "panel": "top",
+        "dy": "top_row"
+       },
+       "dog_return": {
+        "panel": "both",
+        "dy": -57,
+        "rows": [
+         57,
+         null
+        ]
+       }
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "resolvers"
+      ],
+      "is": [
+       {
+        "id": "UT.G24.dog-body",
+        "objects": [
+         "obj_lesserdoge",
+         "obj_lesserdogetail"
+        ],
+        "event": "any",
+        "kind": "fixed",
+        "place": "dog_top"
+       },
+       {
+        "id": "UT.G24.neck-return",
+        "objects": [
+         "obj_lesserdogehead"
+        ],
+        "site": {
+         "function": "ossafe_fill_rectangle",
+         "nth": 3
+        },
+        "kind": "fixed",
+        "place": "dog_return"
+       },
+       {
+        "id": "UT.G24.head-return",
+        "objects": [
+         "obj_lesserdogehead"
+        ],
+        "site": {
+         "function": "draw_sprite_ext"
+        },
+        "kind": "fixed",
+        "place": "dog_return"
+       },
+       {
+        "id": "UT.G24.head",
+        "objects": [
+         "obj_lesserdogehead"
+        ],
+        "kind": "fixed",
+        "place": "dog_top"
+       }
+      ]
+     },
+     {
+      "path": [
+       "compose",
+       "arena"
+      ],
+      "is": {
+       "space": "layer",
+       "lift": {
+        "probe": "dog_lift"
+       }
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "probes",
+       {
+        "name": "dog_lift"
+       },
+       "rows"
+      ],
+      "is": {
+       "centre": [
+        "box_top",
+        "box_bottom"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 240,
+       "missing": {
+        "last": 40
+       }
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "probes",
+       {
+        "name": "box_top"
+       }
+      ],
+      "is": {
+       "name": "box_top",
+       "object": "obj_uborder",
+       "anchor": "y",
+       "sample": "after_step"
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "probes",
+       {
+        "name": "box_bottom"
+       }
+      ],
+      "is": {
+       "name": "box_bottom",
+       "object": "obj_dborder",
+       "anchor": "y",
+       "sample": "after_step"
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "classes",
+       0,
+       "objects"
+      ],
+      "is": [
+       "obj_lesserdoge",
+       "obj_lesserdogetail",
+       "obj_lesserdogehead"
+      ]
+     },
+     {
+      "path": [
+       "compose",
+       "classes",
+       0,
+       "above_row0"
+      ],
+      "is": "show"
+     },
+     {
+      "scene": {
+       "room": "*"
+      },
+      "path": [
+       "compose",
+       "resolvers",
+       {
+        "id": "UT.all.hud"
+       }
+      ],
+      "is": {
+       "id": "UT.all.hud",
+       "event": "any",
+       "objects": [
+        "obj_battlecontroller",
+        "obj_hpname",
+        "obj_heart",
+        "obj_purpleheart",
+        "obj_heart_pl",
+        "obj_btparent"
+       ],
+       "kind": "call_bounds",
+       "at": "seam",
+       "then": "hud",
+       "else": "next",
+       "unknown": "hud"
+      }
+     }
+    ],
+    "absent": [
+     [
+      "compose",
+      "seam"
+     ],
+     [
+      "compose",
+      "close_seam"
+     ],
+     [
+      "compose",
+      "phases"
+     ],
+     [
+      "compose",
+      "follow"
+     ]
+    ]
+   },
+   "lifts": {
+    "dog_lift": {
+     "probe": "dog_lift",
+     "table": "SCR_BORDERSETUP",
+     "selector": "border",
+     "value": 0
+    }
+   },
+   "groups": {
+    "top": {
+     "rows": 57
+    },
+    "box": {
+     "rows": 297,
+     "hinge": 1,
+     "lift": "dog_lift"
+    },
+    "bottom": {
+     "rows": 297,
+     "hinge": 1
+    }
+   },
+   "sites": [
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">=",
+     "pc": 400,
+     "ordinal": 1,
+     "group": "top"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">=",
+     "pc": 700,
+     "ordinal": 1,
+     "group": "top"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">=",
+     "pc": 1640,
+     "ordinal": 1,
+     "group": "box"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">=",
+     "pc": 1740,
+     "ordinal": 1,
+     "group": "box"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">=",
+     "pc": 2190,
+     "ordinal": 1,
+     "group": "box"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">=",
+     "pc": 2340,
+     "ordinal": 1,
+     "group": "bottom"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">=",
+     "pc": 2640,
+     "ordinal": 1,
+     "group": "bottom"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">",
+     "pc": 340,
+     "ordinal": 1,
+     "group": "top"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">",
+     "pc": 390,
+     "ordinal": 1,
+     "group": "top"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">",
+     "pc": 440,
+     "ordinal": 1,
+     "group": "top"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">",
+     "pc": 490,
+     "ordinal": 1,
+     "group": "top"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">",
+     "pc": 540,
+     "ordinal": 1,
+     "group": "top"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">",
+     "pc": 590,
+     "ordinal": 1,
+     "group": "top"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">",
+     "pc": 640,
+     "ordinal": 1,
+     "group": "top"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">",
+     "pc": 900,
+     "ordinal": 1,
+     "group": "top"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">",
+     "pc": 1640,
+     "ordinal": 1,
+     "group": "box"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">",
+     "pc": 2190,
+     "ordinal": 1,
+     "group": "box"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">",
+     "pc": 2240,
+     "ordinal": 1,
+     "group": "bottom"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">=",
+     "pc": 2640,
+     "ordinal": 2,
+     "group": "bottom"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">=",
+     "pc": 2690,
+     "ordinal": 1,
+     "group": "bottom"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Alarm_6",
+     "op": ">",
+     "pc": 390,
+     "ordinal": 1,
+     "group": "top"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Alarm_6",
+     "op": ">",
+     "pc": 440,
+     "ordinal": 1,
+     "group": "top"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Alarm_6",
+     "op": ">",
+     "pc": 490,
+     "ordinal": 1,
+     "group": "top"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Alarm_6",
+     "op": ">",
+     "pc": 540,
+     "ordinal": 1,
+     "group": "top"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Alarm_6",
+     "op": ">",
+     "pc": 590,
+     "ordinal": 1,
+     "group": "top"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Alarm_6",
+     "op": ">",
+     "pc": 640,
+     "ordinal": 1,
+     "group": "top"
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Alarm_6",
+     "op": ">",
+     "pc": 690,
+     "ordinal": 1,
+     "group": "top"
+    }
+   ],
+   "never": [
+    {
+     "entry": "gml_Object_obj_lesserdoge_Destroy_0",
+     "op": ">",
+     "pc": 99,
+     "ordinal": 1
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Destroy_0",
+     "op": ">=",
+     "pc": 150,
+     "ordinal": 1
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Destroy_0",
+     "op": ">",
+     "pc": 500,
+     "ordinal": 1
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Destroy_0",
+     "op": ">",
+     "pc": 2600,
+     "ordinal": 1
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Alarm_6",
+     "op": "==",
+     "pc": 102,
+     "ordinal": 1
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Alarm_6",
+     "op": ">",
+     "pc": 10,
+     "ordinal": 1
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Alarm_6",
+     "op": ">",
+     "pc": 90,
+     "ordinal": 1
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Alarm_6",
+     "op": ">",
+     "pc": 190,
+     "ordinal": 1
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Alarm_6",
+     "op": ">",
+     "pc": 340,
+     "ordinal": 1
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">",
+     "pc": 250,
+     "ordinal": 1
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">=",
+     "pc": 40,
+     "ordinal": 1
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">=",
+     "pc": 200,
+     "ordinal": 1
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": "==",
+     "pc": 0,
+     "ordinal": 1
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">",
+     "pc": 40,
+     "ordinal": 1
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">",
+     "pc": 90,
+     "ordinal": 1
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">",
+     "pc": 140,
+     "ordinal": 1
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">",
+     "pc": 190,
+     "ordinal": 1
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">",
+     "pc": 240,
+     "ordinal": 1
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">",
+     "pc": 290,
+     "ordinal": 1
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "op": ">",
+     "pc": 100,
+     "ordinal": 1
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_Step_0",
+     "read": 1,
+     "add": 50
+    },
+    {
+     "entry": "gml_Object_obj_lesserdoge_KeyPress_74",
+     "read": 1,
+     "add": 25
+    },
+    {
+     "entry": "gml_Object_obj_lesserdogehead_Draw_0",
+     "op": ">",
+     "pc": 500,
+     "ordinal": 1
+    },
+    {
+     "entry": "gml_Object_obj_lesserdogehead_Draw_0",
+     "read": 1
+    },
+    {
+     "entry": "gml_Object_obj_lesserdogehead_Draw_0",
+     "read": 2
+    },
+    {
+     "entry": "gml_Object_obj_lesserdogehead_Draw_0",
+     "read": 3
+    },
+    {
+     "entry": "gml_Object_obj_lesserdogehead_Draw_0",
+     "read": 4
+    },
+    {
+     "entry": "gml_Object_obj_lesserdogehead_Draw_0",
+     "read": 5
+    },
+    {
+     "entry": "gml_Object_obj_lesserdogehead_Draw_0",
+     "read": 6
+    },
+    {
+     "entry": "gml_Object_obj_lesserdogehead_Draw_0",
+     "read": 7
+    },
+    {
+     "entry": "gml_Script_scr_itemuseb",
+     "op": "<",
+     "pc": 60,
+     "ordinal": 1
+    },
+    {
+     "entry": "gml_Script_scr_mercystandard",
+     "read": 1
+    },
+    {
+     "entry": "gml_Object_obj_dogeBtail_Step_1",
+     "read": 1
+    },
+    {
+     "entry": "gml_Object_obj_moldessa_Step_0",
+     "op": "<",
+     "pc": 90,
+     "ordinal": 1
+    }
+   ]
+  },
+  {
+   "id": "UT.G20.flight",
+   "room": "room_battle",
+   "group": 20,
+   "group_var": "battlegroup",
+   "ruling": "Declared change b64c95fc70828021",
+   "hinge": {
+    "min": 0,
+    "max": 160
+   },
+   "compose": {
+    "pins": [
+     {
+      "path": [
+       "compose",
+       "top_row"
+      ],
+      "is": 25
+     },
+     {
+      "path": [
+       "compose",
+       "line"
+      ],
+      "is": 125
+     },
+     {
+      "path": [
+       "compose",
+       "arena"
+      ],
+      "is": {
+       "space": "layer",
+       "lift": 40
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "planes"
+      ],
+      "is": {
+       "ghost": {
+        "panel": "top",
+        "dx": -2,
+        "dy": "top_row"
+       },
+       "grid": {
+        "panel": "top",
+        "dy": "top_row"
+       },
+       "hud_view": {
+        "panel": "bottom",
+        "dy": {
+         "rows": "hud_rows",
+         "plus": 0
+        }
+       }
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "classes"
+      ],
+      "is": [
+       {
+        "objects": [
+         "blt_crybullet",
+         "blt_streambullet"
+        ],
+        "class": "hazard",
+        "top_copy": "stream",
+        "case": "UT.G20.flight.corridor",
+        "ruling": "Declared change 61188a6aad6f3b28"
+       }
+      ]
+     },
+     {
+      "path": [
+       "compose",
+       "resolvers"
+      ],
+      "is": [
+       {
+        "id": "UT.G20.departure",
+        "objects": [
+         "obj_napstablook"
+        ],
+        "event": "any",
+        "kind": "fixed",
+        "place": "ghost",
+        "class": "actor",
+        "case": "UT.G20.flight.departure",
+        "linger": "to_panel_edge",
+        "linger_most": 1,
+        "ruling": "Declared change 8d5a9933594f37ef"
+       },
+       {
+        "id": "UT.G20.hat",
+        "objects": [
+         "blt_crybullet2",
+         "blt_blookhat"
+        ],
+        "event": "any",
+        "kind": "fixed",
+        "place": "ghost",
+        "class": "actor",
+        "case": "UT.G20.hat Declared placement a16218e0737232da"
+       },
+       {
+        "id": "UT.G20.falling-flash",
+        "objects": [
+         "blt_gen"
+        ],
+        "created_by": "blt_crybullet",
+        "event": "any",
+        "kind": "fixed",
+        "place": "arena",
+        "class": "hazard",
+        "top_copy": "stream",
+        "case": "UT.G20.flight.corridor",
+        "ruling": "Declared change 3eff298b030d39de"
+       },
+       {
+        "id": "UT.G20.stream-flash",
+        "objects": [
+         "blt_gen"
+        ],
+        "created_by": "blt_streambullet",
+        "event": "any",
+        "kind": "fixed",
+        "place": "arena",
+        "class": "hazard",
+        "top_copy": "stream",
+        "case": "UT.G20.flight.corridor",
+        "ruling": "Declared change 3eff298b030d39de"
+       },
+       {
+        "id": "UT.G20.hat-flash",
+        "objects": [
+         "blt_gen"
+        ],
+        "created_by": "blt_crybullet2",
+        "event": "any",
+        "kind": "fixed",
+        "place": "ghost",
+        "class": "actor",
+        "case": "UT.G20.hat Declared placement a94f3a463229110a"
+       },
+       {
+        "id": "UT.G20.body",
+        "objects": [
+         "obj_blconsm",
+         "obj_blconwdflowey",
+         "obj_dmgwriter"
+        ],
+        "event": "any",
+        "kind": "fixed",
+        "place": "ghost"
+       },
+       {
+        "id": "UT.G20.hud",
+        "event": "any",
+        "objects": [
+         "obj_battlecontroller",
+         "obj_hpname",
+         "obj_heart",
+         "obj_purpleheart",
+         "obj_heart_pl",
+         "obj_btparent"
+        ],
+        "kind": "call_bounds",
+        "at": "seam",
+        "then": "hud_view",
+        "else": "next",
+        "unknown": "hud_view"
+       },
+       {
+        "id": "UT.G20.grid",
+        "objects": [
+         "obj_battlebg"
+        ],
+        "kind": "fixed",
+        "place": {
+         "place": "grid",
+         "rows": [
+          0,
+          null
+         ]
+        }
+       },
+       {
+        "id": "UT.G20.writer",
+        "objects": [
+         "obj_base_writer"
+        ],
+        "call": "text",
+        "kind": "call_bounds",
+        "at": "line",
+        "then": "arena",
+        "else": "ghost",
+        "unknown": "arena"
+       }
+      ]
+     },
+     {
+      "path": [
+       "compose",
+       "probes"
+      ],
+      "is": [
+       {
+        "name": "hud_y",
+        "object": "obj_hpname",
+        "anchor": "y",
+        "sample": "after_step"
+       },
+       {
+        "name": "hud_rows",
+        "rows": {
+         "row": "hud_y",
+         "against": "view",
+         "less": 200.5,
+         "least": -240,
+         "under": 0,
+         "most": 240,
+         "missing": 0
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "flight": {
+    "timer_global": "turntimer",
+    "dx": -4,
+    "base_rows": 175,
+    "room_per_row": 2,
+    "deadlines": [
+     {
+      "creator": "obj_napstablook",
+      "generator": "obj_crygen1",
+      "pc_frames": 140,
+      "launches": {
+       "eye_y": [
+        154,
+        164
+       ],
+       "vx": [
+        -6.1,
+        3.9
+       ]
+      },
+      "fastest": {
+       "eye_y": 164,
+       "box_top": 250,
+       "vx": -6.1,
+       "vy": 4,
+       "gravity": 0.4,
+       "friction": 0.4
+      }
+     },
+     {
+      "creator": "obj_napstablook",
+      "generator": "obj_crygen2",
+      "pc_frames": 170,
+      "fastest": {
+       "eye_y": 162,
+       "box_top": 250,
+       "vx": 0.4,
+       "vy": 2,
+       "gravity": 0.2,
+       "friction": 0
+      }
+     }
+    ],
+    "births": [
+     {
+      "creator": "obj_crygen1",
+      "object": "blt_crybullet",
+      "position": "translate"
+     },
+     {
+      "creator": "obj_crygen2",
+      "object": "blt_streambullet",
+      "position": "translate"
+     },
+     {
+      "creator": "blt_crybullet",
+      "object": "blt_gen",
+      "position": "inherit"
+     },
+     {
+      "creator": "blt_streambullet",
+      "object": "blt_gen",
+      "position": "inherit"
+     }
+    ],
+    "reentry": [
+     {
+      "object": "blt_streambullet",
+      "lip": "obj_uborder",
+      "approach": [
+       2,
+       1
+      ],
+      "hidden": [
+       13,
+       10
+      ]
+     },
+     {
+      "object": "blt_crybullet",
+      "lip": "obj_uborder",
+      "twin": false,
+      "accel": [
+       2,
+       5
+      ],
+      "hidden": [
+       13,
+       10
+      ],
+      "scale": [
+       0.8,
+       1.2
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "UT.ROOM.floweybattle.pellets",
+   "room": "room_floweybattle",
+   "group": null,
+   "ruling": "Declared change f8db52c7c1e5de18",
+   "hinge": {
+    "min": 0,
+    "max": 160
+   },
+   "compose": {
+    "pins": [
+     {
+      "path": [
+       "compose",
+       "top_row"
+      ],
+      "is": 31
+     },
+     {
+      "path": [
+       "compose",
+       "arena"
+      ],
+      "is": {
+       "space": "layer",
+       "lift": {
+        "probe": "box_lift"
+       }
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "probes",
+       {
+        "name": "box_lift"
+       },
+       "rows"
+      ],
+      "is": {
+       "centre": [
+        "box_top",
+        "box_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 80,
+       "missing": {
+        "last": 40
+       }
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "probes",
+       {
+        "name": "box_top"
+       }
+      ],
+      "is": {
+       "name": "box_top",
+       "object": "obj_uborder",
+       "anchor": "y",
+       "sample": "after_step"
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "probes",
+       {
+        "name": "box_bot"
+       }
+      ],
+      "is": {
+       "name": "box_bot",
+       "object": "obj_dborder",
+       "anchor": "y",
+       "sample": "after_step"
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "resolvers"
+      ],
+      "is": [
+       {
+        "id": "UT.ROOM.floweybattle.hud",
+        "event": "any",
+        "objects": [
+         "obj_floweydraw"
+        ],
+        "kind": "call_bounds",
+        "at": "seam",
+        "then": "hud",
+        "else": "next",
+        "unknown": "hud"
+       },
+       {
+        "id": "UT.ROOM.floweybattle.pellets",
+        "event": "any",
+        "objects": [
+         "obj_friendlypellet"
+        ],
+        "kind": "fixed",
+        "place": "arena"
+       }
+      ]
+     }
+    ],
+    "absent": [
+     [
+      "compose",
+      "planes"
+     ]
+    ]
+   },
+   "flight": {
+    "dx": 0,
+    "fit": {
+     "top": 36,
+     "bottom": 118,
+     "box_top": 250,
+     "box_bottom": 385
+    },
+    "births": [
+     {
+      "creator": "obj_floweybattle1",
+      "object": "obj_friendlypellet",
+      "position": "translate"
+     }
+    ]
+   }
+  },
+  {
+   "id": "UT.G95.escape",
+   "room": "room_battle",
+   "group": 95,
+   "group_var": "battlegroup",
+   "ruling": "Declared change fc85ea3b496f8346",
+   "hinge": {
+    "min": 0,
+    "max": 160
+   },
+   "compose": {
+    "pins": [
+     {
+      "path": [
+       "compose",
+       "probes",
+       {
+        "name": "sans_lift"
+       },
+       "rows",
+       "zero_while"
+      ],
+      "is": "sans_escape"
+     },
+     {
+      "path": [
+       "compose",
+       "arena",
+       "space"
+      ],
+      "is": "tall"
+     },
+     {
+      "path": [
+       "compose",
+       "arena",
+       "lift"
+      ],
+      "is": {
+       "probe": "sans_lift"
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "resolvers",
+       {
+        "id": "UT.G95.arena-hazards"
+       },
+       "place"
+      ],
+      "is": "arena"
+     },
+     {
+      "path": [
+       "compose",
+       "resolvers",
+       {
+        "id": "UT.G95.footer"
+       },
+       "place"
+      ],
+      "is": "hud"
+     }
+    ]
+   },
+   "flight": {
+    "dy": -68,
+    "births": [
+     {
+      "creator": "obj_sansb_body",
+      "object": "obj_emptyborder_s",
+      "companion": "obj_heart"
+     }
+    ]
+   }
+  },
+  {
+   "id": "UT.G45.flight",
+   "room": "room_battle",
+   "group": 45,
+   "group_var": "battlegroup",
+   "ruling": "Declared change ca8a6b5552a580d4",
+   "hinge": {
+    "min": 0,
+    "max": 160
+   },
+   "compose": {
+    "pins": [
+     {
+      "path": [
+       "compose",
+       "planes",
+       "dummy"
+      ],
+      "is": {
+       "panel": "top",
+       "dy": {
+        "rows": "home_rows",
+        "plus": 194
+       }
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "top_row"
+      ],
+      "is": 54
+     },
+     {
+      "path": [
+       "compose",
+       "arena"
+      ],
+      "is": {
+       "space": "layer",
+       "lift": {
+        "probe": "box_lift"
+       }
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "probes",
+       {
+        "name": "box_lift"
+       },
+       "rows"
+      ],
+      "is": {
+       "centre": [
+        "box_top",
+        "box_bottom"
+       ],
+       "against": "view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 120,
+       "missing": {
+        "last": 40
+       }
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "probes",
+       {
+        "name": "home_rows"
+       },
+       "rows"
+      ],
+      "is": {
+       "row": "boss_home",
+       "against": "view",
+       "less": -99.5,
+       "least": -240,
+       "under": -240,
+       "most": 240,
+       "missing": 140
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "probes",
+       {
+        "name": "boss_home"
+       },
+       "anchor"
+      ],
+      "is": "ystart"
+     },
+     {
+      "path": [
+       "compose",
+       "resolvers",
+       {
+        "id": "UT.G45.dummy"
+       },
+       "place"
+      ],
+      "is": "dummy"
+     },
+     {
+      "path": [
+       "compose",
+       "classes",
+       {
+        "case": "UT.G45.hinge"
+       },
+       "objects"
+      ],
+      "is": [
+       "blt_dummyshot",
+       "blt_dummymissle",
+       "blt_crybullet2"
+      ]
+     },
+     {
+      "path": [
+       "compose",
+       "classes",
+       {
+        "case": "UT.G45.hinge"
+       },
+       "top_copy"
+      ],
+      "is": "stream"
+     },
+     {
+      "path": [
+       "compose",
+       "resolvers",
+       {
+        "id": "UT.G45.knife"
+       },
+       "place"
+      ],
+      "is": "arena"
+     },
+     {
+      "path": [
+       "compose",
+       "resolvers",
+       {
+        "id": "UT.G45.knife"
+       },
+       "top_copy"
+      ],
+      "is": "stream"
+     }
+    ]
+   },
+   "flight": {
+    "timer_global": "turntimer",
+    "dx": 0,
+    "base_rows": 158,
+    "room_per_row": 2,
+    "deadlines": [],
+    "placement": [
+     "obj_maddummy",
+     "obj_maddum_drawer"
+    ],
+    "actor_floor": {
+     "owner": "obj_maddum_drawer",
+     "entry": "gml_Object_obj_maddum_drawer_Draw_0",
+     "sha256": "79b9be2a0d4290c401065983f19bf5a232b814dd6e795135582e413349c6c494",
+     "offsets": [
+      1372,
+      1456
+     ]
+    },
+    "close": {
+     "owner": "obj_maddummy",
+     "generator": "blt_dummybullet",
+     "entry": "gml_Object_obj_maddummy_Step_0",
+     "offset": 19644,
+     "sha256": "d4c458ebfc6a7831faf701af7f05f1d40e3117c1e2b422ae578ed7faba39a41b",
+     "selector": "con2",
+     "attack": 2,
+     "distance": 184.5,
+     "initial_speed": 1,
+     "acceleration": 0.15
+    },
+    "births": [
+     {
+      "creator": "obj_maddummy",
+      "object": "blt_dummybullet",
+      "position": "inherit"
+     },
+     {
+      "creator": "blt_dummybullet",
+      "object": "blt_dummyshot",
+      "position": "inherit"
+     },
+     {
+      "creator": "blt_dummybullet",
+      "object": "blt_dummymissle",
+      "position": "inherit"
+     },
+     {
+      "creator": "obj_maddummy",
+      "object": "blt_dummyknife",
+      "position": "inherit"
+     },
+     {
+      "creator": "obj_maddummy",
+      "object": "blt_crybullet2",
+      "position": "translate"
+     },
+     {
+      "creator": "blt_crybullet2",
+      "object": "blt_gen",
+      "position": "inherit"
+     }
+    ]
+   }
+  },
+  {
+   "id": "UT.G140.gate",
+   "room": "room_battle",
+   "group": 140,
+   "group_var": "battlegroup",
+   "ruling": "Declared change a6711dcce50aa2d7",
+   "hinge": {
+    "min": 0,
+    "max": 160
+   },
+   "compose": {
+    "pins": [
+     {
+      "path": [
+       "compose",
+       "values",
+       "enemy_fade_frames"
+      ],
+      "is": 10
+     },
+     {
+      "path": [
+       "compose",
+       "switches",
+       "fade_shape"
+      ],
+      "is": "crossfade"
+     },
+     {
+      "path": [
+       "compose",
+       "planes"
+      ],
+      "is": {
+       "enemy": {
+        "panel": "top",
+        "dy": "top_row",
+        "rows": [
+         0,
+         "band"
+        ],
+        "alpha_mode": "group"
+       },
+       "paper_fall": {
+        "panel": "bottom",
+        "dy": 0,
+        "rows": [
+         0,
+         240
+        ]
+       }
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "resolvers"
+      ],
+      "is": [
+       {
+        "id": "UT.G140.flash",
+        "objects": [
+         "obj_flasher"
+        ],
+        "kind": "cover",
+        "slack": 1,
+        "then": "fill",
+        "else": "band"
+       },
+       {
+        "id": "UT.G140.damage-number-gone",
+        "event": "any",
+        "objects": [
+         "obj_dmgwriter"
+        ],
+        "when": "damage_number_gone",
+        "kind": "fixed",
+        "place": "none"
+       },
+       {
+        "id": "UT.G140.damage-number-creation",
+        "objects": [
+         "obj_dmgwriter"
+        ],
+        "when": "cmd_target_creation",
+        "kind": "fixed",
+        "place": "arena"
+       },
+       {
+        "id": "UT.G140.slash-creation",
+        "objects": [
+         "obj_slice"
+        ],
+        "when": "cmd_target_creation",
+        "kind": "fixed",
+        "place": "arena"
+       },
+       {
+        "id": "UT.G140.damage-number",
+        "objects": [
+         "obj_dmgwriter"
+        ],
+        "kind": "fixed",
+        "place": "band"
+       },
+       {
+        "id": "UT.G140.creations",
+        "objects": [
+         "obj_doodlebug_body",
+         "obj_doodlebug"
+        ],
+        "kind": "fixed",
+        "place": "arena"
+       },
+       {
+        "id": "UT.G140.creation-attack",
+        "objects": [
+         "obj_doodleball",
+         "obj_doodlebullet"
+        ],
+        "kind": "fixed",
+        "place": "arena"
+       },
+       {
+        "id": "UT.G140.paper-rest",
+        "when": "!sorry_low",
+        "phase": [
+         "return",
+         "fade_in",
+         "box_return",
+         "move_back"
+        ],
+        "objects": [
+         "obj_sorry_trashball"
+        ],
+        "created_by": "obj_sorrybody",
+        "kind": "fixed",
+        "place": "arena",
+        "class": "hazard",
+        "top_copy": "never",
+        "linger": "past_row_240",
+        "ruling": "Declared change 8b60555a0c028834"
+       },
+       {
+        "id": "UT.G140.paper",
+        "objects": [
+         "obj_sorry_trashball"
+        ],
+        "created_by": "obj_sorrybody",
+        "kind": "fixed",
+        "place": "arena",
+        "linger": "past_row_240",
+        "linger_most": 32
+       },
+       {
+        "id": "UT.G140.paper-fall",
+        "objects": [
+         "obj_sorry_trashball"
+        ],
+        "kind": "fixed",
+        "place": "paper_fall",
+        "class": "hazard",
+        "top_copy": "never",
+        "linger": "past_row_240",
+        "ruling": "Declared change 23e9a2b52a9926ab"
+       },
+       {
+        "id": "UT.G140.leaving",
+        "event": "any",
+        "when": "sorry_leaving",
+        "objects": [
+         "obj_blconwideslave",
+         "obj_vaporized_new",
+         "obj_whtpxlgrav"
+        ],
+        "kind": "fixed",
+        "place": "enemy"
+       },
+       {
+        "id": "UT.G140.writer-leaving",
+        "event": "any",
+        "when": "sorry_leaving",
+        "objects": [
+         "obj_base_writer"
+        ],
+        "kind": "pieces",
+        "pieces": [
+         {
+          "place": "enemy",
+          "rows": [
+           0,
+           {
+            "least": [
+             240,
+             {
+              "probe": "box_top"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "place": "arena",
+          "rows": [
+           {
+            "least": [
+             240,
+             {
+              "probe": "box_top"
+             }
+            ]
+           },
+           null
+          ]
+         }
+        ]
+       },
+       {
+        "id": "UT.G140.bubble",
+        "event": "any",
+        "objects": [
+         "obj_blconwideslave"
+        ],
+        "kind": "fixed",
+        "place": "enemy",
+        "copy": "rest"
+       },
+       {
+        "id": "UT.G140.writer",
+        "event": "any",
+        "objects": [
+         "obj_base_writer"
+        ],
+        "kind": "pieces",
+        "pieces": [
+         {
+          "place": "enemy",
+          "copy": "rest",
+          "rows": [
+           0,
+           {
+            "least": [
+             240,
+             {
+              "probe": "box_top"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "place": "arena",
+          "rows": [
+           {
+            "least": [
+             240,
+             {
+              "probe": "box_top"
+             }
+            ]
+           },
+           null
+          ]
+         }
+        ]
+       },
+       {
+        "id": "UT.G140.enemy",
+        "event": "any",
+        "objects": [
+         "obj_sorrybody",
+         "obj_sosorry"
+        ],
+        "kind": "fixed",
+        "place": "enemy"
+       }
+      ]
+     },
+     {
+      "path": [
+       "compose",
+       "probes",
+       {
+        "name": "sorry_descent_turn"
+       },
+       "latch",
+       "clear"
+      ],
+      "is": [
+       {
+        "when": "!cmd_committed"
+       }
+      ]
+     }
+    ],
+    "absent": [
+     [
+      "compose",
+      "phases",
+      "fade_out",
+      "hold"
+     ],
+     [
+      "compose",
+      "phases",
+      "move",
+      "hold"
+     ],
+     [
+      "compose",
+      "phases",
+      "fade_in",
+      "hold"
+     ],
+     [
+      "compose",
+      "phases",
+      "move_back",
+      "hold"
+     ]
+    ]
+   },
+   "flight": {
+    "gate": {
+     "owner": "obj_sosorry",
+     "entry": "gml_Object_obj_sosorry_Step_0",
+     "offset": 592,
+     "sha256": "65bc04ec80d0ebe2499ff66dd5cf3b9e6ba18a2987765d5e76f97e0207e20554",
+     "latch": "sorry_descent_turn",
+     "most": 120,
+     "phase": {
+      "object": "obj_sorrybody",
+      "var": "siner"
+     }
+    }
+   }
+  },
+  {
+   "id": "UT.ROOM.floweyx.hingespeed",
+   "room": "room_floweyx",
+   "group": null,
+   "ruling": "Declared change 0b66ca7ec7eb34e0",
+   "hinge": {
+    "min": 0,
+    "max": 160
+   },
+   "compose": {
+    "pins": [
+     {
+      "path": [
+       "band"
+      ],
+      "is": 240
+     },
+     {
+      "path": [
+       "lift"
+      ],
+      "is": 0
+     },
+     {
+      "path": [
+       "compose",
+       "default"
+      ],
+      "is": "view"
+     },
+     {
+      "path": [
+       "compose",
+       "planes",
+       "view"
+      ],
+      "is": {
+       "panel": "both",
+       "dy": 0,
+       "rows": [
+        0,
+        null
+       ]
+      }
+     }
+    ]
+   },
+   "flight": {
+    "transit": {
+     "k": [
+      13,
+      10
+     ],
+     "directions": [
+      "down"
+     ],
+     "while": {
+      "object": "obj_flowey_master",
+      "var": "dcon",
+      "equals": 0
+     }
+    },
+    "births": [
+     {
+      "creator": "obj_spinbullet_huge_gen",
+      "object": "obj_spinbullet_huge"
+     }
+    ]
+   }
+  },
+  {
+   "id": "UT.ROOM.papdate.inspectbox",
+   "room": "room_papdate",
+   "group": null,
+   "ruling": "Declared change 40982896d4d19a98",
+   "hinge": {
+    "min": 0,
+    "max": 160
+   },
+   "compose": {
+    "pins": [
+     {
+      "path": [
+       "compose",
+       "seam"
+      ],
+      "is": 240
+     },
+     {
+      "path": [
+       "compose",
+       "arena"
+      ],
+      "is": {
+       "space": "layer"
+      }
+     }
+    ]
+   },
+   "nudge": {
+    "object": "obj_papdate",
+    "entry": "gml_Object_obj_papdate_Step_0",
+    "global": "idealborder",
+    "index": 2,
+    "delta": -1,
+    "sites": [
+     {
+      "op": "+",
+      "pc": 35,
+      "ordinal": 1
+     },
+     {
+      "op": "-",
+      "pc": 35,
+      "ordinal": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "UT.G80.shotspeed",
+   "room": "room_battle",
+   "group": 80,
+   "group_var": "battlegroup",
+   "ruling": "Declared change 60a0edb64aae75dd",
+   "hinge": {
+    "min": 0,
+    "max": 160
+   },
+   "compose": {
+    "pins": [
+     {
+      "path": [
+       "band"
+      ],
+      "is": 125
+     },
+     {
+      "path": [
+       "compose",
+       "arena"
+      ],
+      "is": {
+       "space": "layer",
+       "lift": 40
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "follow"
+      ],
+      "is": {
+       "id": "UT.G80G81.glide",
+       "catch_up": true,
+       "planes": [
+        "arena"
+       ],
+       "landed": "native_bottom",
+       "hinge": "console",
+       "enemy": {
+        "plane": "enemy",
+        "landed": {
+         "panel": "bottom",
+         "dy": 0,
+         "rows": [
+          0,
+          240
+         ]
+        }
+       }
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "resolvers",
+       {
+        "id": "UT.G80.shot-stretch"
+       }
+      ],
+      "is": {
+       "id": "UT.G80.shot-stretch",
+       "when": "!ex_live",
+       "objects": [
+        "obj_heartshot"
+       ],
+       "kind": "two_endpoint",
+       "from": {
+        "probe": "robot",
+        "as": "band"
+       },
+       "to": {
+        "probe": "box_top",
+        "as": "arena"
+       },
+       "before": {
+        "place": "band",
+        "rows": [
+         0,
+         null
+        ]
+       }
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "phases",
+       "box_descent",
+       "start"
+      ],
+      "is": [
+       "ex_speech_started",
+       {
+        "not": "ex_ending"
+       },
+       {
+        "any": [
+         "ex_attack_turn",
+         "b3_attack_turn"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "flight": {
+    "transit": {
+     "k": [
+      13,
+      10
+     ],
+     "directions": [
+      "up"
+     ],
+     "while": {
+      "object": "obj_mettatonb_third",
+      "var": "turns",
+      "equals": 1
+     },
+     "stretch": "UT.G80.shot-stretch",
+     "stream": "obj_mettattackgen",
+     "extend": "top_edge",
+     "reactions": [
+      {
+       "creator": "obj_blackbox_pl",
+       "object": "obj_brokenpiece"
+      },
+      {
+       "creator": "obj_mettfodder",
+       "object": "obj_brokenpiece"
+      },
+      {
+       "creator": "obj_plusbomb",
+       "object": "obj_plusbomb_explosion"
+      }
+     ]
+    },
+    "births": [
+     {
+      "creator": "obj_heart",
+      "object": "obj_heartshot"
+     },
+     {
+      "creator": "obj_heart_pl",
+      "object": "obj_heartshot"
+     }
+    ]
+   }
+  },
+  {
+   "id": "UT.G57.shotspeed",
+   "room": "room_battle",
+   "group": 57,
+   "group_var": "battlegroup",
+   "ruling": "Declared change 7c9323e9f00466b3",
+   "hinge": {
+    "min": 0,
+    "max": 160
+   },
+   "compose": {
+    "pins": [
+     {
+      "path": [
+       "band"
+      ],
+      "is": 118
+     },
+     {
+      "path": [
+       "lift"
+      ],
+      "is": 40
+     },
+     {
+      "path": [
+       "compose",
+       "top_row"
+      ],
+      "is": 45
+     },
+     {
+      "path": [
+       "compose",
+       "line"
+      ],
+      "is": {
+       "least": [
+        "band",
+        {
+         "probe": "box_top"
+        }
+       ]
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "arena"
+      ],
+      "is": {
+       "space": "layer",
+       "lift": 40
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "probes",
+       {
+        "name": "box_top"
+       }
+      ],
+      "is": {
+       "name": "box_top",
+       "object": "obj_uborder",
+       "anchor": "y",
+       "sample": "after_step"
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "probes",
+       {
+        "name": "robot"
+       }
+      ],
+      "is": {
+       "name": "robot",
+       "object": "obj_mettatonb_body2",
+       "anchor": "y",
+       "sample": "after_step"
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "planes",
+       "box"
+      ],
+      "is": {
+       "panel": "bottom",
+       "dy": -40,
+       "rows": [
+        0,
+        196
+       ]
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "resolvers",
+       {
+        "id": "UT.G57.shot-meets-body"
+       }
+      ],
+      "is": {
+       "id": "UT.G57.shot-meets-body",
+       "objects": [
+        "obj_heartshot"
+       ],
+       "kind": "two_endpoint",
+       "from": {
+        "probe": "robot",
+        "as": "band"
+       },
+       "to": {
+        "probe": "box_top",
+        "as": "box"
+       },
+       "before": {
+        "place": "band",
+        "rows": [
+         0,
+         null
+        ]
+       }
+      }
+     }
+    ],
+    "absent": [
+     [
+      "compose",
+      "phases"
+     ]
+    ]
+   },
+   "flight": {
+    "transit": {
+     "k": [
+      13,
+      10
+     ],
+     "directions": [
+      "up"
+     ],
+     "while": {
+      "object": "obj_mettatonb_body2",
+      "var": "tang",
+      "equals": 1
+     },
+     "stretch": "UT.G57.shot-meets-body",
+     "extend": "top_edge"
+    },
+    "births": [
+     {
+      "creator": "obj_cutsceneheart",
+      "object": "obj_heartshot"
+     },
+     {
+      "creator": "obj_heart",
+      "object": "obj_heartshot"
+     }
+    ]
+   }
+  },
+  {
+   "id": "UT.G81.shotspeed",
+   "room": "room_battle",
+   "group": 81,
+   "group_var": "battlegroup",
+   "ruling": "Declared change fdacf9084b56ebd3",
+   "hinge": {
+    "min": 0,
+    "max": 160
+   },
+   "compose": {
+    "pins": [
+     {
+      "path": [
+       "band"
+      ],
+      "is": 125
+     },
+     {
+      "path": [
+       "compose",
+       "arena"
+      ],
+      "is": {
+       "space": "layer",
+       "lift": 40
+      }
+     },
+     {
+      "path": [
+       "compose",
+       "follow"
+      ],
+      "is": {
+       "id": "UT.G80G81.glide",
+       "catch_up": true,
+       "planes": [
+        "arena"
+       ],
+       "landed": "native_bottom",
+       "hinge": "console",
+       "enemy": {
+        "plane": "enemy",
+        "landed": {
+         "panel": "bottom",
+         "dy": 0,
+         "rows": [
+          0,
+          240
+         ]
+        }
+       }
+      }
+     }
+    ]
+   },
+   "flight": {
+    "transit": {
+     "k": [
+      13,
+      10
+     ],
+     "directions": [
+      "up"
+     ],
+     "stream": "obj_mettattackgen",
+     "extend": "top_edge",
+     "reactions": [
+      {
+       "creator": "obj_blackbox_pl",
+       "object": "obj_brokenpiece"
+      },
+      {
+       "creator": "obj_mettfodder",
+       "object": "obj_brokenpiece"
+      },
+      {
+       "creator": "obj_plusbomb",
+       "object": "obj_plusbomb_explosion",
+       "edge": {
+        "sprite": "spr_plusbomb_horblast",
+        "pitch": 20
+       }
+      }
+     ]
+    },
+    "births": [
+     {
+      "creator": "obj_heart",
+      "object": "obj_heartshot"
+     },
+     {
+      "creator": "obj_heart_pl",
+      "object": "obj_heartshot"
+     }
+    ]
+   }
+  }
+ ]
+}

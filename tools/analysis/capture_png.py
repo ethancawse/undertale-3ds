@@ -56,8 +56,7 @@ def write_bmp_png(path: Path, bmp: bytes) -> dict:
 def convert_folder(source: Path, destination: Path) -> dict:
     """Mirror a finished folder to a NEW sibling; never remove the source.
 
-    Callers must check writers/KEEP/report references before enqueueing the old
-    folder for cleanwatch. Unchanged auxiliary files are copied and hashed.
+    Unchanged auxiliary files are copied and hashed.
     """
     source, destination = source.resolve(strict=True), destination.resolve()
     if not source.is_dir() or destination.exists() or source.parent != destination.parent:

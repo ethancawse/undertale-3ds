@@ -1,4 +1,4 @@
-// Retain main 80f52b4840 GCC 16.1.0 Release input-section order.
+// Retain the GCC 16.1.0 Release input-section order.
 // Empty sections stop call-graph reorder; retained slots replace vacated bytes.
 // No fixed addresses, global ordering, new hot groups or runtime instructions.
 #if defined(__3DS__) && defined(NDEBUG)
@@ -149,9 +149,6 @@ __asm__(
     ".pushsection .text.onAptEvent,\"ax\",%progbits\n.balign 4\n"
     ".popsection\n"
     ".pushsection .text.transparentDrawIsNoop,\"ax\",%progbits\n.balign 4\n"
-    ".popsection\n"
-    ".pushsection .text.nativeSizeFor,\"axR\",%progbits\n.balign 4\n"
-    ".space 160\n" // natsurf6: nativeSizeFor moved to .text.late.natsurf6, its slot stays filled
     ".popsection\n"
     ".pushsection .text.noteAppRead,\"ax\",%progbits\n.balign 4\n"
     ".popsection\n"
@@ -399,11 +396,6 @@ __asm__(
     ".popsection\n"
     ".pushsection .text.readSurface,\"ax\",%progbits\n.balign 8\n"
     ".popsection\n"
-    // Keep this prefix in the selected section: hotpin names saveScreenshot
-    // explicitly and leaves separate retained input sections outside its group.
-    ".pushsection .text.saveScreenshot,\"ax\",%progbits\n"
-    ".space 140\n"
-    ".popsection\n"
     ".pushsection .text.saveScreenshot,\"ax\",%progbits\n.balign 4\n"
     ".popsection\n"
     ".pushsection .text.setViewport,\"ax\",%progbits\n.balign 4\n"
@@ -506,12 +498,6 @@ __asm__(
     ".popsection\n"
     ".pushsection .text.ctrCreateSpriteFromSurface,\"ax\",%progbits\n.balign 4\n"
     ".popsection\n"
-#ifndef CTRPORT_TPAGGROW_HOTPIN
-    // Hotpin already fills this gap before its explicit smartCopyQuad pin.
-    ".pushsection .text.tpaggrow_slot_ctr_renderer_smartCopyQuad,\"axR\",%progbits\n"
-    ".space 120\n"
-    ".popsection\n"
-#endif
     ".pushsection .text.smartCopyQuad,\"ax\",%progbits\n.balign 4\n"
     ".popsection\n"
     ".pushsection .text.emitPageTiles,\"ax\",%progbits\n.balign 8\n"

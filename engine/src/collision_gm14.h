@@ -76,7 +76,6 @@ static inline __attribute__((always_inline)) void Colflip14_floatTrig(GMLReal an
 #else
     float radf = (float) ((double) angle * M_PI / 180.0);
 #endif
-#line 75
     *csf = (float) cos((double) radf);
     *snf = (float) sin((double) radf);
 }

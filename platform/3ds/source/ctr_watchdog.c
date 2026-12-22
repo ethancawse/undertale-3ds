@@ -247,8 +247,18 @@ void CtrWatchdog_start(const char* reportPath) {
     aptHook(&aptCookie, onAptEvent, nullptr);
     const char* path = strncmp(reportPath, "sdmc:", 5) == 0 ? reportPath + 5 : reportPath;
     snprintf(fsReportPath, sizeof(fsReportPath), "%s", path);
+#if defined(ENABLE_WAD16)
+    // UNDERTALE: the delete goes only to the card when the game folder's listing may hold the report, and the open,
+    // the listing's answer and the delete make one log line (z_gamedir.c); same arguments, so this
+    // function's code is unchanged but for the calls' targets.
+    extern Result CtrGamedir_openReportArchive(FS_Archive* archive, FS_ArchiveID id, FS_Path path);
+    extern Result CtrGamedir_deleteReport(FS_Archive archive, FS_Path path);
+    sdmcOpen = R_SUCCEEDED(CtrGamedir_openReportArchive(&sdmcArchive, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, "")));
+    if (sdmcOpen) CtrGamedir_deleteReport(sdmcArchive, fsMakePath(PATH_ASCII, fsReportPath));
+#else
     sdmcOpen = R_SUCCEEDED(FSUSER_OpenArchive(&sdmcArchive, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, "")));
     if (sdmcOpen) FSUSER_DeleteFile(sdmcArchive, fsMakePath(PATH_ASCII, fsReportPath));
+#endif
     CtrWatchdog_nameThread("main");
     CtrWatchdog_note("starting");
     stopRequested = false;

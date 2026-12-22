@@ -1,4 +1,4 @@
-// UNDERTALE's Omega Flowey ring attack (change flowend r39): the ring boss's Create without the generated code's
+// UNDERTALE's Omega Flowey ring attack: the ring boss's Create without the generated code's
 // generic paths, and its seven parts made without their Create's dispatch. Old 3DS builds only (CMakeLists.txt).
 //
 // When the attack starts, one step makes nine ring bosses (instance_create of the boss, nine times). Each boss's Create

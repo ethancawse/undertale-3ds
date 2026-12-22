@@ -1,5 +1,5 @@
 // boxcache: a bottom-screen dialogue box that hasn't changed is not drawn again, and one that only gained letters gets
-// only the new ones drawn (change boxcache, first update; UNDERTALE Old only).
+// only the new ones drawn (UNDERTALE Old only).
 //
 // With dialogue on the bottom screen, presentDialogue clears the bottom target, draws the frame's recorded box, portrait
 // and glyph ops into it and has it transferred, every frame the box shows: on the o2ds about 2.9 ms of a frame, and the
@@ -19,7 +19,7 @@
 // presentDialogue's counters and state, the bind, and the transfer, so the bottom screen's buffer gets the whole box
 // every frame it shows, as before. That buffer has other writers (the log's writer thread prints the stats and log
 // consoles there, and a line queued before a box opened can land after its transfer; the FPS counter; Rosalina's blackout;
-// keep-lit's fill), and whatever they leave lasts until the next frame's transfer, as without boxcache (R422). The
+// keep-lit's fill), and whatever they leave lasts until the next frame's transfer, as without boxcache. The
 // saving is the clear and the old ops' draws, the GPU's and the CPU's.
 //
 // Same means: the same ops, as many as last time, with the same bytes (all but CtrRecOp's padding byte), by a 64-bit
@@ -67,6 +67,7 @@
 #include "ctr_dialogue.h"
 #include "ctr_display.h"
 #include "ctr_renderer.h"
+#include "ctr_savepage.h"
 #include "ctr_textures.h"
 #include "runner.h"
 #include "z_boxcache_layout.h"
@@ -98,8 +99,8 @@ BOXCACHE_FIELDS(BOXCACHE_TYPE)
 enum { BOXCACHE_FIELDS(BOXCACHE_OFFSET) };
 #define BX(r, name) (*(BxT_##name*) (void*) ((char*) (r) + BxO_##name))
 
-// paintchg: ca8140068's cache, with its process-lifetime state on the heap.
-// One root in the appended change BSS; allocation failure retains the full draw path.
+// paintchg: the box cache, with its process-lifetime state on the heap.
+// One root in the appended BSS; allocation failure retains the full draw path.
 #define BX_CODE __attribute__((noinline, section(".text.late.paintchg")))
 #define BOXCACHE_TYPED_MAX 512
 #define BOXCACHE_LATE_TICKS ((uint64_t) SYSCLOCK_ARM11 / 5)
@@ -204,8 +205,8 @@ BX_CODE void CtrPaintchg_rosalinaSleep(s64 ns) {
 // Submission is after the clear hook's second residency check. An early bind
 // decision could otherwise hide a mid-pass eviction's required full repaint.
 // Holding the console lock costs no wait: failure keeps the original transfer.
-// sonrev10 C1: opt-in lab path only until every-frame LCD identity is qualified.
-// The default keeps R422b's clear/replay cache AND every original transfer.
+// Opt-in path only: every-frame LCD identity is not yet established.
+// The default keeps the clear/replay cache AND every original transfer.
 #ifndef CTRPORT_PAINTCHG_TRANSFER_OMISSION
 #define CTRPORT_PAINTCHG_TRANSFER_OMISSION 0
 #endif
@@ -255,9 +256,9 @@ static BX_CODE void bxKeyOf(void* r, BxKey* k) {
     k->smoothing = (int32_t) BX(r, DISPLAY).smoothing;
 }
 
-// Two 32-bit lanes over each op's words, the last without its padding byte. Each step is one multiply a change (the
-// constants are ones GCC keeps as a multiply, not shifts and adds), and change b folds its high bits down, so a change
-// confined to the top bits of two words can't cancel in both lanes. Every frame with a box hashes its ops, so this is
+// Two 32-bit hashes over each op's words, the last without its padding byte. Each step is one multiply a hash (the
+// constants are ones GCC keeps as a multiply, not shifts and adds), and hash b folds its high bits down, so a change
+// confined to the top bits of two words can't cancel in both hashes. Every frame with a box hashes its ops, so this is
 // most of boxcache's own cost.
 // It runs on from *ha and *hb (BOXCACHE_HASH_A and _B to start), so a prefix's hash is a step on the way to the whole.
 #define BOXCACHE_HASH_A 2166136261u
@@ -427,7 +428,8 @@ BX_CODE void CtrRenderer_chainEndFrameBoxcache(Renderer* renderer) {
         bxHash(ops, 0, m, &a, &b); // the ops last drawn, if these start with them
         bool start = fits && bxBaseA == a && bxBaseB == b;
         bxHash(ops, m, n, &a, &b); // and on to this frame's whole hash
-        typed = start && BOXCACHE_TYPED_MAX >= m && 32768u >= BX(r, TEXTURES).pageCount && bxInside(ops, m, n); // none new: kept
+        typed = start && BOXCACHE_TYPED_MAX >= m && 32768u >= BX(r, TEXTURES).pageCount && bxInside(ops, m, n) &&
+                CtrSavePage_keepBox(renderer, (uint32_t) m, key.appW, key.appH); // none new: kept
     }
     uint32_t shown = BX(r, DLG_SHOWN_FRAMES);
     uint32_t evictions = BX(r, TEXTURES).evictionCount;

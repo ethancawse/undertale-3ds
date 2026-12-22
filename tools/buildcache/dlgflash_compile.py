@@ -17,7 +17,7 @@ def route(text):
     return routed, count
 
 def run(command):
-    return subprocess.run(command, stdin=subprocess.DEVNULL, timeout=1800).returncode
+    return subprocess.run(command, stdin=subprocess.DEVNULL, timeout=14400).returncode
 
 def main(args):
     split = args.index(MARKER)
@@ -31,7 +31,7 @@ def main(args):
     # The existing GML-stub adapter owns runner compilation and emits its
     # final assembly, including retained bridges. Let it finish an ordinary
     # -c command, then route that exact result; sending it -S bypasses its
-    # contract and would omit the approved background-dispatch operations.
+    # contract and would omit the background-dispatch operations.
     assert '--gmlstubs-compiler' in delegate, 'runner GML adapter missing'
     original = output.with_name(output.stem + '_gml1.s')
     receipt_file = output.with_name(output.stem + '_gmlstubs.json')

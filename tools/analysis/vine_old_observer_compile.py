@@ -29,6 +29,8 @@ INTERNAL_NEW = (
 
 # Cut 3 (shared depth texture): drawTowerStrips' own two flushBatch calls only, so the second (the strips) can be
 # drawn from the shared texture; every other flushBatch call is left as it is.
+BIND_LEAVE_SPLIT = ('bindTarget.part.0', 'splitFrame', 'Titan_leaveSplit', 2, (0,))
+
 SCOPED_NEW = (
     ('drawTowerStrips', 'flushBatch', 'Vine_tower_flushBatch', 2),
     # Cut 5b (vertex ring wrap without the GPU wait when it can't matter): makeVertexRoom's waits and its other wrap.
@@ -38,7 +40,7 @@ SCOPED_NEW = (
     ('drawTowerStrips', 'quadOutsideView.part.0', 'Vine_tower_outsideView', 1),
     # titancpu L1 (lazy surface hand-off splits, vine_titancpu.inc): bindTarget's hand-off split only, its first
     # splitFrame call; the second is the inlined flushPendingStoresSharing's and stays.
-    ('bindTarget.part.0', 'splitFrame', 'Titan_leaveSplit', 2, (0,)),
+    BIND_LEAVE_SPLIT,
     # vrgen (flowerhw): every renderer's destroy forgets it in the tower code first (vine_new_retain.inc's end), which
     # then goes on to pillarDestroy, so a next renderer at the same address is new to it.
     ('screensDestroy', 'pillarDestroy', 'Vine_rendererGone', 1, 'b'),
@@ -95,19 +97,6 @@ def vram_probe_on():
     return any(line.startswith('#define CTRPORT_FLOWERGPU_VRAMPROBE') for line in PROBE_INC.read_text(encoding='utf-8').splitlines())
 
 
-def retain_oomport_slots(assembly):
-    # Both functions remain in their original contiguous late input section.
-    # Checked growth and reset helpers shrink them; keep the original extents,
-    # with an assembly error for growth. check_oomport_layout proves that each
-    # zero tail follows a terminal barrier and has no incoming branch/address.
-    for name, size in (('vineEnsureVramForFaces', 940), ('vineActivateStage2', 2624)):
-        pattern = rf'(?m)^([ \t]*\.size[ \t]+{name},[ \t]*\.-{name}[ \t]*)$'
-        fence = f'oomport_tail_{name}:\n\t.org {name}+{size}\n'
-        assembly, count = re.subn(pattern, lambda m: fence + m[0], assembly)
-        assert count == 1, ('missing/duplicate retained tower body', name, count)
-    return assembly
-
-
 # flowerhw tshare (DELTARUNE New): vrTowerDraw's one call of vdFrame goes to tsFrame (vine_new_retain.inc's end), which
 # runs cut 3's step 0 itself and hands every other frame to vdFrame. Routed here, in the helper's late assembly, so the C
 # call graph, and with it GCC's order of the flowergpu functions, stays as it was: a C call moved them all.
@@ -159,7 +148,10 @@ def main():
         ('drawSurfaceQuad', 'replayRecorded', 'Drpix_replay', 1, 'b'),
         ('drawSurfaceQuad', 'pillarSurfaceQuad.isra.0', 'Drpix_surfaceQuad', 1, 'b'),
     )
-    return parent.main(retain_oomport_slots if internal is INTERNAL else (lambda extra: route_lf(route_tshare(extra))))
+    if internal is not INTERNAL and '-DCTRPORT_REND2_ROUTED' not in sys.argv:
+        # The direct lab barrier delegates the hand-off to Titan in C.
+        parent.SCOPED = tuple(entry for entry in parent.SCOPED if entry != BIND_LEAVE_SPLIT)
+    return parent.main(None if internal is INTERNAL else (lambda extra: route_lf(route_tshare(extra))))
 
 
 if __name__ == '__main__':

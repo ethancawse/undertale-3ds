@@ -41,7 +41,7 @@ size_t CtrNoticescroll_read(void* ptr, size_t size, size_t count, FILE* file);
 int CtrNoticescroll_seek(FILE* file, long offset, int whence);
 int CtrNoticescroll_close(FILE* file);
 void CtrNoticescroll_update(CtrMenu* menu, u32 down);
-void __real_CtrMenu_close(void* menu);
+void __real_CtrMenu_close(void* menu) __asm__("CtrOptbugs_closeMenu");
 void CtrNoticescroll_menuClose(void* menu);
 void __real_CtrExit_begin(int seconds);
 void CtrNoticescroll_beginExit(int seconds);
@@ -290,7 +290,7 @@ NSCACHE_CODE int CtrNoticescroll_close(FILE* file) {
 }
 
 NSCACHE_CODE void CtrNoticescroll_update(CtrMenu* menu, u32 down) {
-    CtrCredroll_update(menu, down);
+    luiUpdateWithHubKeys(menu, down);
     if (nsDocument.bytes != NULL && (!CtrLegal_shown() || lui.view != LUI_DOC)) nsDocumentRelease();
 }
 

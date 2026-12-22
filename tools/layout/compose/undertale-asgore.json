@@ -1,0 +1,2874 @@
+{
+ "format": 2,
+ "game": "undertale",
+ "scenes": [
+  {
+   "room": "room_battle",
+   "group": 100,
+   "split": true,
+   "band": 134,
+   "lift": 0,
+   "entries": [
+    "bottom:obj_asgorebulparent",
+    "bottom:obj_handbullet_new",
+    "floor:obj_purplegradienter",
+    "floor_by_row:obj_orangeparticle",
+    "cover:obj_firestormgen",
+    "by_call:obj_asgore_spearswipe",
+    "cover:obj_flasher",
+    "bottom:obj_anybt",
+    "bottom:obj_fakeheart",
+    "cover:obj_asgore_finalintro",
+    "cover:obj_asgore_lastcutscene",
+    "cover:obj_spinbullet_last",
+    "bottom:obj_mercybutton_shatter",
+    "bottom:obj_mercybutton_part",
+    "by_call:obj_asgorefakespear",
+    "by_call:obj_genafterimage",
+    "original:obj_friendscene"
+   ],
+   "compose": {
+    "probes": [
+     "caption_on",
+     "caption_rows",
+     {
+      "name": "mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "my",
+      "global": "myfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "end",
+      "latch": {
+       "set": [
+        {
+         "when": {
+          "all": [
+           {
+            "count": [
+             "obj_friendscene"
+            ]
+           },
+           {
+            "not": {
+             "all": [
+              {
+               "count": [
+                "obj_asgore_firehit"
+               ]
+              },
+              {
+               "not": {
+                "count": [
+                 "obj_torielbody"
+                ]
+               }
+              }
+             ]
+            }
+           }
+          ]
+         }
+        }
+       ]
+      }
+     },
+     {
+      "name": "rest",
+      "object": "obj_asgorefakespear",
+      "anchor": "y",
+      "latch": {
+       "speed": "vspeed",
+       "at_least": 50
+      },
+      "steps": 0,
+      "sample": "after_step"
+     },
+     {
+      "name": "pose",
+      "object": "obj_asgorefakespear",
+      "anchor": "y",
+      "latch": {
+       "speed": "vspeed",
+       "at_least": 50
+      },
+      "steps": 2,
+      "sample": "after_step"
+     },
+     {
+      "name": "box_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "box_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "box_top",
+        "box_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "mn",
+         "==",
+         2
+        ]
+       }
+      }
+     },
+     {
+      "name": "asg_intro",
+      "count": [
+       "obj_asgore_finalintro"
+      ]
+     },
+     {
+      "name": "cmd_committed",
+      "global_latch": {
+       "set_any": {
+        "myfight": "positive"
+       },
+       "set_rise": {
+        "mnfight": [
+         0,
+         1
+        ]
+       },
+       "clear_all": {
+        "myfight": 0,
+        "mnfight": 0
+       },
+       "zero_while": "asg_intro"
+      },
+      "sample": "after_step"
+     },
+     {
+      "name": "asg_swipe_close",
+      "object": "obj_asgore_spearswipe",
+      "anchor": "alarm",
+      "index": 2
+     },
+     {
+      "name": "asg_alive",
+      "count": [
+       "obj_asgoreb"
+      ]
+     },
+     {
+      "name": "asg_swipe_done",
+      "latch": {
+       "set": [
+        {
+         "when": [
+          "asg_swipe_close",
+          ">",
+          0
+         ]
+        },
+        {
+         "when": [
+          "mn",
+          "==",
+          3
+         ],
+         "if": "cmd_committed"
+        },
+        {
+         "when": "!asg_alive",
+         "if": "cmd_committed"
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "asg_fire_done",
+      "latch": {
+       "set": [
+        {
+         "when": [
+          "mn",
+          "==",
+          3
+         ],
+         "if": "cmd_committed"
+        },
+        {
+         "when": "!asg_alive",
+         "if": "cmd_committed"
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "cmd_options_open",
+      "test": {
+       "all": [
+        [
+         "my",
+         "==",
+         0
+        ],
+        [
+         "mn",
+         "==",
+         0
+        ]
+       ]
+      }
+     },
+     {
+      "name": "asg_box_left",
+      "global": "idealborder",
+      "index": 0,
+      "sample": "after_step"
+     },
+     {
+      "name": "asg_box_shrinking",
+      "test": [
+       "asg_box_left",
+       ">",
+       32
+      ]
+     },
+     {
+      "name": "asg_flash_alpha",
+      "object": "obj_flasher",
+      "anchor": "image_alpha",
+      "sample": "after_step"
+     },
+     {
+      "name": "asg_flasher",
+      "count": [
+       "obj_flasher"
+      ]
+     },
+     {
+      "name": "asg_swipe_gen",
+      "count": [
+       "obj_asgore_spearswipegen"
+      ]
+     },
+     {
+      "name": "asg_flash_one",
+      "test": {
+       "all": [
+        [
+         "asg_swipe_gen",
+         "==",
+         1
+        ],
+        [
+         "asg_flasher",
+         "==",
+         1
+        ]
+       ]
+      }
+     },
+     {
+      "name": "asg_flash_ours",
+      "latch": {
+       "set": [
+        {
+         "from": {
+          "all": [
+           "!asg_swipe_gen",
+           "!asg_flasher"
+          ]
+         },
+         "to": "asg_flash_one",
+         "if": "asg_box_shrinking"
+        }
+       ],
+       "clear": [
+        {
+         "when": "!asg_flash_one"
+        },
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "asg_flash_lit",
+      "test": {
+       "all": [
+        "asg_flash_ours",
+        "asg_flash_one",
+        [
+         "asg_flash_alpha",
+         ">",
+         0
+        ]
+       ]
+      }
+     },
+     {
+      "name": "asg_flash_peak",
+      "latch": {
+       "set": [
+        {
+         "from": "!asg_flash_lit",
+         "to": "asg_flash_lit"
+        }
+       ],
+       "clear": [
+        {
+         "when": "asg_flash_lit"
+        },
+        {
+         "when": "!asg_flash_lit"
+        }
+       ]
+      }
+     },
+     {
+      "name": "asg_drop_gen",
+      "count": [
+       "obj_firestormgen",
+       "obj_asgoreattackgen"
+      ]
+     },
+     {
+      "name": "asg_alarm6",
+      "object": "obj_asgoreb",
+      "anchor": "alarm",
+      "index": 6
+     },
+     {
+      "name": "drop_pick",
+      "latch": {
+       "set": [
+        {
+         "from": [
+          "asg_alarm6",
+          ">",
+          0
+         ],
+         "to": [
+          "asg_alarm6",
+          "<=",
+          0
+         ],
+         "if": {
+          "any": [
+           {
+            "attack_turn": {
+             "object": "obj_asgoreb",
+             "counter": "turns",
+             "sample": "after_step",
+             "creates": "obj_firestormgen",
+             "phase": [
+              "global.mnfight"
+             ]
+            }
+           },
+           {
+            "attack_turn": {
+             "object": "obj_asgoreb",
+             "counter": "turns",
+             "sample": "after_step",
+             "creates": "obj_asgoreattackgen",
+             "phase": [
+              "global.mnfight"
+             ]
+            }
+           }
+          ]
+         }
+        }
+       ],
+       "clear": [
+        {
+         "when": "asg_fire_done"
+        }
+       ]
+      }
+     },
+     {
+      "name": "asg_flash_cut",
+      "latch": {
+       "set": [
+        {
+         "when": "asg_flash_peak"
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "flowey_con",
+      "object": "obj_asgore_lastcutscene",
+      "var": "con",
+      "sample": "after_step"
+     },
+     {
+      "name": "flowey_murder",
+      "object": "obj_asgore_lastcutscene",
+      "var": "murder",
+      "sample": "after_step"
+     },
+     "won_clear",
+     {
+      "name": "flowey_first",
+      "test": {
+       "any": [
+        [
+         "flowey_con",
+         "in",
+         [
+          95,
+          96,
+          97,
+          99.5,
+          102,
+          103,
+          104,
+          105,
+          106,
+          107
+         ]
+        ],
+        {
+         "all": [
+          [
+           "flowey_con",
+           "==",
+           38
+          ],
+          [
+           "flowey_murder",
+           "==",
+           0
+          ],
+          "won_clear"
+         ]
+        }
+       ]
+      }
+     },
+     {
+      "name": "flowey_balloon",
+      "test": [
+       "flowey_con",
+       "in",
+       [
+        96,
+        97,
+        99.5
+       ]
+      ]
+     },
+     {
+      "name": "flowey_writing",
+      "test": {
+       "any": [
+        [
+         "flowey_con",
+         "in",
+         [
+          96,
+          97
+         ]
+        ],
+        {
+         "all": [
+          [
+           "flowey_con",
+           "==",
+           99.5
+          ],
+          {
+           "live": [
+            "OBJ_WRITER"
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     },
+     {
+      "name": "flowey_orbit",
+      "test": {
+       "any": [
+        [
+         "flowey_con",
+         "in",
+         [
+          99.5,
+          102,
+          103,
+          104,
+          105,
+          106
+         ]
+        ],
+        {
+         "all": [
+          [
+           "flowey_con",
+           "==",
+           97
+          ],
+          {
+           "not": {
+            "live": [
+             "OBJ_WRITER"
+            ]
+           }
+          }
+         ]
+        }
+       ]
+      }
+     }
+    ],
+    "top_row": 53,
+    "line": 125,
+    "seam": 196,
+    "arena": {
+     "space": "tall",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    },
+    "touch": "arena",
+    "follow": {
+     "id": "UT.ASG.glide",
+     "catch_up": true,
+     "planes": [
+      "arena"
+     ],
+     "landed": "native_bottom",
+     "hinge": "console",
+     "enemy": {
+      "plane": "asgore",
+      "landed": {
+       "panel": "bottom",
+       "dy": 0,
+       "rows": [
+        0,
+        "band"
+       ]
+      }
+     }
+    },
+    "values": {
+     "enemy_fade_frames": 10
+    },
+    "switches": {
+     "bubble_with_enemy": true
+    },
+    "planes": {
+     "asgore": {
+      "panel": "top",
+      "dy": "top_row",
+      "rows": [
+       0,
+       "band"
+      ]
+     },
+     "ambient": {
+      "panel": "top",
+      "dy": 53,
+      "rows": [
+       0,
+       134
+      ]
+     },
+     "fire_hit": {
+      "panel": "top",
+      "dy": 53,
+      "rows": [
+       0,
+       187
+      ]
+     },
+     "trident_flight": {
+      "panel": "top",
+      "dy": 53,
+      "rows": [
+       0,
+       187
+      ]
+     },
+     "caption": {
+      "panel": "bottom",
+      "dy": {
+       "probe": "caption_rows"
+      },
+      "rows": [
+       0,
+       240
+      ]
+     },
+     "asgore_low": {
+      "panel": "bottom",
+      "dy": 0,
+      "rows": [
+       0,
+       "band"
+      ]
+     },
+     "flowey": {
+      "panel": "top",
+      "dx": -4,
+      "dy": 31
+     }
+    },
+    "classes": [
+     {
+      "objects": [
+       "obj_asgore_spearswipe"
+      ],
+      "class": "actor",
+      "case": "UT.G100.row0-class Declared placement 8653ddddfa7f9355"
+     }
+    ],
+    "resolvers": [
+     {
+      "id": "UT.G100.caption",
+      "objects": [
+       "OBJ_WRITER"
+      ],
+      "created_at": {
+       "object": "obj_asgore_lastcutscene",
+       "event": "draw",
+       "nth": 1
+      },
+      "caption": "CAP01",
+      "when": "caption_on",
+      "kind": "fixed",
+      "place": "caption",
+      "case": "UT.G100.caption Declared placement 03ce106fd9105ede"
+     },
+     {
+      "id": "UT.G100.flowey-rise",
+      "objects": [
+       "obj_asgore_lastcutscene"
+      ],
+      "call": "sprite",
+      "sprite": "spr_flowey_riseanim",
+      "when": "flowey_first",
+      "kind": "fixed",
+      "place": {
+       "place": "flowey",
+       "rows": [
+        null,
+        null
+       ],
+       "width": "panel",
+       "ruling": "Flowey is centred and his piece uses the whole Top panel, so the six SOULs' circle fits on Top"
+      },
+      "ruling": "Declared change a2feab713c4eea62"
+     },
+     {
+      "id": "UT.G100.flowey-skull",
+      "objects": [
+       "obj_asgore_lastcutscene"
+      ],
+      "call": "sprite",
+      "sprite": "spr_flowey_toskull",
+      "when": "flowey_first",
+      "kind": "fixed",
+      "place": {
+       "place": "flowey",
+       "rows": [
+        null,
+        null
+       ],
+       "width": "panel",
+       "ruling": "Flowey's piece uses the whole Top panel"
+      },
+      "ruling": "Declared change 2a08f7bff96a58f2"
+     },
+     {
+      "id": "UT.G100.flowey-laugh",
+      "objects": [
+       "obj_asgore_lastcutscene"
+      ],
+      "call": "sprite",
+      "sprite": "spr_flowey_skulllaugh",
+      "when": "flowey_first",
+      "kind": "fixed",
+      "place": {
+       "place": "flowey",
+       "rows": [
+        null,
+        null
+       ],
+       "width": "panel",
+       "ruling": "Flowey's piece uses the whole Top panel"
+      },
+      "ruling": "Declared change 2a08f7bff96a58f2"
+     },
+     {
+      "id": "UT.G100.flowey-orbit",
+      "objects": [
+       "obj_spinbullet_last"
+      ],
+      "call": "sprite",
+      "when": "flowey_orbit",
+      "kind": "fixed",
+      "place": {
+       "place": "flowey",
+       "rows": [
+        null,
+        null
+       ],
+       "width": "panel",
+       "ruling": "Every SOUL of the circle is on Top: the orbit uses the whole Top panel"
+      },
+      "ruling": "Declared change 95fa9157850a88c8"
+     },
+     {
+      "id": "UT.G100.flowey-balloon",
+      "objects": [
+       "obj_blconwideslave"
+      ],
+      "event": "any",
+      "when": "flowey_balloon",
+      "kind": "fixed",
+      "place": "flowey",
+      "ruling": "Declared change f44acef32cd21eac"
+     },
+     {
+      "id": "UT.G100.flowey-speech",
+      "objects": [
+       "OBJ_WRITER"
+      ],
+      "event": "any",
+      "when": "flowey_writing",
+      "kind": "fixed",
+      "place": "flowey",
+      "ruling": "Declared change cc8751c43fe26e86"
+     },
+     {
+      "id": "UT.G100.trident-smash",
+      "objects": [
+       "obj_asgorefakespear",
+       "obj_genafterimage"
+      ],
+      "sprite": "spr_asgorespear",
+      "bounds": "actual",
+      "kind": "two_endpoint",
+      "from": {
+       "probe": "rest",
+       "as": "asgore"
+      },
+      "to": {
+       "probe": "pose",
+       "as": "floor"
+      }
+     },
+     {
+      "id": "UT.G100.trident-flight",
+      "objects": [
+       "obj_asgorefakespear",
+       "obj_genafterimage"
+      ],
+      "sprite": "spr_asgorespear",
+      "kind": "fixed",
+      "place": "trident_flight",
+      "case": "UT.G100.trident-flight Declared placement 053bca48f62b8d77"
+     },
+     {
+      "id": "UT.G100.goodbye-actor",
+      "objects": [
+       "obj_asgore_firehit"
+      ],
+      "kind": "fixed",
+      "place": "fire_hit"
+     },
+     {
+      "id": "UT.G100.asgore-cut",
+      "objects": [
+       "obj_asgoreb_body",
+       "obj_asgorespear",
+       "obj_slice",
+       "obj_asgoreb",
+       "obj_eyeflash",
+       "obj_spearafterimage",
+       "obj_spearafterimage2",
+       "obj_asgore_spearswipegen"
+      ],
+      "phase": [
+       "fight_glide",
+       "fight_flash"
+      ],
+      "when": "asg_flash_cut",
+      "kind": "fixed",
+      "place": "asgore_low"
+     },
+     {
+      "id": "UT.G100.asgore-parts",
+      "objects": [
+       "obj_asgoreb_body",
+       "obj_asgorespear",
+       "obj_slice"
+      ],
+      "kind": "fixed",
+      "place": "asgore",
+      "case": "UT.G100G101.asgore-plane"
+     },
+     {
+      "id": "UT.G100.asgore-attached",
+      "objects": [
+       "obj_asgoreb",
+       "obj_eyeflash",
+       "obj_spearafterimage",
+       "obj_spearafterimage2",
+       "obj_asgore_spearswipegen"
+      ],
+      "kind": "fixed",
+      "place": "asgore",
+      "case": "UT.G100G101.asgore-plane"
+     },
+     {
+      "id": "UT.G100.floor-glow",
+      "objects": [
+       "obj_purplegradienter"
+      ],
+      "kind": "fixed",
+      "place": "floor"
+     },
+     {
+      "id": "UT.G100.fight-hold-cull",
+      "objects": [
+       "obj_dmgwriter",
+       "obj_targetchoice*"
+      ],
+      "when": "hold_resumed",
+      "kind": "fixed",
+      "place": "none"
+     },
+     {
+      "id": "UT.G100.damage-writer",
+      "objects": [
+       "obj_dmgwriter"
+      ],
+      "kind": "fixed",
+      "place": "ambient"
+     },
+     {
+      "id": "UT.G100.embers",
+      "objects": [
+       "obj_orangeparticle"
+      ],
+      "kind": "instance_row",
+      "at": "line",
+      "then": "floor",
+      "else": "ambient"
+     },
+     {
+      "id": "UT.G100.mercy-pieces",
+      "objects": [
+       "obj_mercybutton_shatter",
+       "obj_mercybutton_part"
+      ],
+      "kind": "fixed",
+      "place": "hud"
+     },
+     {
+      "id": "UT.G100.hud",
+      "objects": [
+       "obj_battlecontroller",
+       "obj_hpname",
+       "obj_heart",
+       "obj_btparent"
+      ],
+      "kind": "call_bounds",
+      "at": "seam",
+      "then": "hud",
+      "else": "arena",
+      "unknown": "hud"
+     },
+     {
+      "id": "UT.G100.spear-swipe-one-panel",
+      "objects": [
+       "obj_asgore_spearswipe"
+      ],
+      "kind": "call_bounds",
+      "phase": [
+       "landed",
+       "return"
+      ],
+      "at": "line",
+      "then": "arena",
+      "else": "asgore",
+      "unknown": "asgore",
+      "past": "band",
+      "straddle": [
+       {
+        "place": "asgore",
+        "rows": [
+         null,
+         {
+          "least": [
+           "line",
+           "band",
+           {
+            "probe": "box_top"
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "place": "arena",
+        "rows": [
+         {
+          "least": [
+           "line",
+           "band",
+           {
+            "probe": "box_top"
+           }
+          ]
+         },
+         null
+        ]
+       }
+      ]
+     },
+     {
+      "id": "UT.G100.spear-swipe",
+      "objects": [
+       "obj_asgore_spearswipe"
+      ],
+      "kind": "call_bounds",
+      "at": "line",
+      "then": "arena",
+      "else": "asgore",
+      "unknown": "asgore",
+      "past": "band",
+      "straddle": [
+       "asgore",
+       {
+        "place": "arena",
+        "rows": [
+         {
+          "least": [
+           "line",
+           "band",
+           {
+            "probe": "box_top"
+           }
+          ]
+         },
+         null
+        ]
+       }
+      ]
+     },
+     {
+      "id": "UT.G100.game-fill",
+      "objects": [
+       "obj_flasher",
+       "obj_firestormgen",
+       "obj_asgore_finalintro",
+       "obj_asgore_lastcutscene",
+       "obj_spinbullet_last",
+       "obj_truechara",
+       "obj_battlefader"
+      ],
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": "band",
+      "above_row0": "show",
+      "ruling": "Declared change a2f24a6c0ca91cd1"
+     },
+     {
+      "id": "UT.G100.fire-turn-end",
+      "when": "asg_fire_done",
+      "objects": [
+       "obj_genericfire"
+      ],
+      "created_by": "obj_handbullet_new",
+      "kind": "fixed",
+      "place": "arena",
+      "class": "hazard",
+      "top_copy": "stream",
+      "ruling": "Declared change bce73dd3bde79645"
+     },
+     {
+      "id": "UT.G100.fire-linger",
+      "objects": [
+       "obj_genericfire"
+      ],
+      "created_by": "obj_handbullet_new",
+      "kind": "fixed",
+      "place": "arena",
+      "class": "hazard",
+      "top_copy": "stream",
+      "linger": "to_panel_edge",
+      "linger_most": 40,
+      "case": "UT.G100.fire-riser",
+      "ruling": "Declared change a632aefe74ec5eb9"
+     },
+     {
+      "id": "UT.G100.weave-fire",
+      "objects": [
+       "obj_sinefire_asghelix"
+      ],
+      "kind": "fixed",
+      "place": "arena",
+      "class": "hazard",
+      "top_copy": "never",
+      "ruling": "Declared change e5eb320c8b910dde"
+     },
+     {
+      "id": "UT.G100.fire-stream",
+      "objects": [
+       "obj_cfire",
+       "obj_genericfire",
+       "obj_sided_fire"
+      ],
+      "kind": "fixed",
+      "place": "arena",
+      "class": "hazard",
+      "top_copy": "stream",
+      "ruling": "Declared change 9fb4147490938cc0"
+     },
+     {
+      "id": "UT.G100.hazard-latch",
+      "objects": [
+       "obj_asgorebulparent",
+       "blt_parent"
+      ],
+      "kind": "fixed",
+      "place": "arena",
+      "top_copy": "never",
+      "ruling": "Declared change 7db5080ec49e36b6"
+     },
+     {
+      "id": "UT.G100.effect-row0",
+      "objects": [
+       "obj_handbullet_new"
+      ],
+      "kind": "fixed",
+      "place": {
+       "place": "arena",
+       "rows": [
+        "lift",
+        null
+       ]
+      }
+     }
+    ],
+    "phases": {
+     "choose": {
+      "id": "UT.G100.phase.choose",
+      "until": "cmd_committed",
+      "place": "rest"
+     },
+     "fight_glide": {
+      "id": "UT.G100.phase.fight-glide",
+      "start": [
+       "cmd_committed",
+       "asg_swipe_gen",
+       "asg_alive"
+      ],
+      "else": "rest",
+      "to": "landed",
+      "frames": 9,
+      "sync": [
+       "arena"
+      ]
+     },
+     "fight_flash": {
+      "id": "UT.G100.phase.fight-flash",
+      "after": "fight_glide",
+      "until": "asg_flash_cut"
+     },
+     "fight_cut": {
+      "id": "UT.G100.phase.fight-cut",
+      "after": "fight_flash",
+      "to": "landed",
+      "alpha": [
+       {
+        "plane": "asgore",
+        "copy": "rest",
+        "from": 1,
+        "to": 0,
+        "frames": 1
+       },
+       {
+        "plane": "asgore",
+        "copy": "landed",
+        "from": 0,
+        "to": 1,
+        "frames": 1
+       }
+      ]
+     },
+     "fight_flash_missed": {
+      "id": "UT.G100.phase.fight-flash-missed",
+      "during": "fight_flash",
+      "start": "asg_swipe_done",
+      "to": "rest",
+      "frames": 9,
+      "done_before": "asg_swipe_done",
+      "sync": [
+       "arena"
+      ]
+     },
+     "landed": {
+      "until": "asg_fire_done"
+     },
+     "return": {
+      "id": "UT.G100.phase.return",
+      "after": "landed",
+      "to": "rest",
+      "frames": 9,
+      "done_before": "cmd_options_open",
+      "sync": [
+       "arena"
+      ],
+      "alpha": [
+       {
+        "plane": "asgore",
+        "copy": "landed",
+        "from": 1,
+        "to": 0,
+        "frames": "enemy_fade_frames"
+       },
+       {
+        "plane": "asgore",
+        "copy": "rest",
+        "from": 0,
+        "to": 1,
+        "frames": "enemy_fade_frames"
+       }
+      ]
+     },
+     "fire_descent": {
+      "id": "UT.G100.phase.fire-descent",
+      "start": {
+       "any": [
+        [
+         "cmd_committed",
+         "drop_pick",
+         "asg_alive"
+        ],
+        [
+         "cmd_committed",
+         "asg_drop_gen",
+         "asg_alive"
+        ]
+       ]
+      },
+      "else": "rest",
+      "to": "landed",
+      "frames": 9,
+      "sync": [
+       "arena"
+      ]
+     },
+     "fire_landed": {
+      "after": "fire_descent",
+      "until": "asg_fire_done"
+     },
+     "fire_return": {
+      "id": "UT.G100.phase.fire-return",
+      "after": "fire_landed",
+      "to": "rest",
+      "frames": 9,
+      "done_before": "cmd_options_open",
+      "sync": [
+       "arena"
+      ],
+      "curve": "edge_monotonic",
+      "edge": "box_top",
+      "overlaps": "the game's own box resize (box-only phases end before the options appear, not before the box widens)"
+     },
+     "finale": {
+      "id": "UT.FIN.handover",
+      "after": {
+       "probe": "end"
+      },
+      "compose": {
+       "probes": [
+        "fin_scene",
+        "fin_front",
+        "fin_speech_rows",
+        "fin_speech_bottom",
+        {
+         "name": "fin_crowd",
+         "count": [
+          "obj_bringitinguys"
+         ]
+        },
+        {
+         "name": "fin_border_d",
+         "var": "border_d",
+         "object": "obj_friendscene",
+         "sample": "after_step"
+        },
+        {
+         "name": "fin_trap",
+         "test": [
+          "fin_border_d",
+          "==",
+          1
+         ]
+        },
+        {
+         "name": "fin_flowey_y",
+         "object": "obj_flowey_friendscene",
+         "anchor": "y",
+         "sample": "after_step"
+        },
+        {
+         "name": "fin_flowey_ystart",
+         "object": "obj_flowey_friendscene",
+         "anchor": "ystart",
+         "sample": "after_step"
+        },
+        {
+         "name": "fin_flowey_low",
+         "test": [
+          "fin_flowey_y",
+          ">",
+          "fin_flowey_ystart"
+         ]
+        },
+        {
+         "name": "box_top",
+         "object": "obj_uborder",
+         "anchor": "y",
+         "sample": "after_step"
+        },
+        {
+         "name": "fin_lift",
+         "rows": {
+          "row": "box_top",
+          "against": "room_view",
+          "less": 2,
+          "least": 0,
+          "under": 0,
+          "most": 240,
+          "missing": {
+           "last": 40
+          }
+         }
+        },
+        {
+         "name": "fin_con",
+         "var": "con",
+         "object": "obj_friendscene",
+         "sample": "after_step"
+        },
+        "fin_toriel_rows",
+        {
+         "name": "fin_tor_walk",
+         "test": {
+          "all": [
+           [
+            "fin_con",
+            "==",
+            47
+           ],
+           [
+            "fin_toriel_rows",
+            ">",
+            -128
+           ]
+          ]
+         }
+        }
+       ],
+       "top_row": 58,
+       "line": 125,
+       "seam": 196,
+       "arena": {
+        "space": "tall",
+        "lift": {
+         "probe": "fin_lift"
+        },
+        "top_clip": "game"
+       },
+       "planes": {
+        "scene": {
+         "panel": "both",
+         "dy": {
+          "probe": "fin_scene"
+         },
+         "rows": [
+          0,
+          240
+         ]
+        },
+        "cast": {
+         "panel": "top",
+         "dy": {
+          "probe": "fin_scene"
+         },
+         "rows": [
+          0,
+          240
+         ]
+        },
+        "front": {
+         "panel": "top",
+         "dy": {
+          "probe": "fin_front"
+         }
+        },
+        "toriel_walk": {
+         "panel": "top",
+         "dy": {
+          "probe": "fin_toriel_rows"
+         }
+        },
+        "speech_top": {
+         "panel": "top",
+         "dy": {
+          "probe": "fin_speech_rows"
+         },
+         "rows": [
+          0,
+          240
+         ]
+        },
+        "speech_bottom": {
+         "panel": "bottom",
+         "dy": {
+          "probe": "fin_speech_rows"
+         }
+        },
+        "crowd": {
+         "panel": "bottom",
+         "dy": -25
+        },
+        "flowey": {
+         "panel": "bottom",
+         "dy": -50
+        },
+        "flowey_low": {
+         "panel": "bottom",
+         "dy": -80
+        },
+        "flowey_crowd_low": {
+         "panel": "bottom",
+         "dy": -55
+        },
+        "trap": {
+         "panel": "bottom",
+         "dy": -30,
+         "rows": [
+          0,
+          240
+         ]
+        },
+        "trap_fall": {
+         "panel": "bottom",
+         "dy": -30,
+         "rows": [
+          0,
+          null
+         ]
+        },
+        "goodbye": {
+         "panel": "top",
+         "dy": 53,
+         "rows": [
+          0,
+          187
+         ]
+        }
+       },
+       "default": "scene",
+       "resolvers": [
+        {
+         "id": "UT.FIN.fill",
+         "objects": [
+          "obj_*",
+          "blt_*",
+          "OBJ_*",
+          "object*"
+         ],
+         "call": "rect",
+         "kind": "cover",
+         "slack": 1,
+         "then": "fill",
+         "else": "next"
+        },
+        {
+         "id": "UT.FIN.trap-box",
+         "objects": [
+          "obj_friendscene"
+         ],
+         "call": "primitive",
+         "kind": "fixed",
+         "place": "trap"
+        },
+        {
+         "id": "UT.FIN.trap-soul",
+         "objects": [
+          "obj_heart"
+         ],
+         "when": "fin_trap",
+         "kind": "fixed",
+         "place": "trap"
+        },
+        {
+         "id": "UT.FIN.flowey-crowd-low",
+         "objects": [
+          "obj_flowey_friendscene"
+         ],
+         "when": [
+          "fin_crowd",
+          "fin_flowey_low"
+         ],
+         "kind": "fixed",
+         "place": "flowey_crowd_low"
+        },
+        {
+         "id": "UT.FIN.flowey-crowd",
+         "objects": [
+          "obj_flowey_friendscene"
+         ],
+         "when": "fin_crowd",
+         "kind": "fixed",
+         "place": "crowd"
+        },
+        {
+         "id": "UT.FIN.flowey-low",
+         "objects": [
+          "obj_flowey_friendscene"
+         ],
+         "when": "fin_flowey_low",
+         "kind": "fixed",
+         "place": "flowey_low"
+        },
+        {
+         "id": "UT.FIN.flowey",
+         "objects": [
+          "obj_flowey_friendscene"
+         ],
+         "kind": "fixed",
+         "place": "flowey"
+        },
+        {
+         "id": "UT.FIN.speech-crowd-low",
+         "event": "any",
+         "objects": [
+          "obj_blconwideslave",
+          "OBJ_WRITER",
+          "obj_tblcon",
+          "obj_FinalWriter"
+         ],
+         "when": [
+          "fin_speech_bottom",
+          "fin_crowd",
+          "fin_flowey_low"
+         ],
+         "kind": "fixed",
+         "place": "flowey_crowd_low"
+        },
+        {
+         "id": "UT.FIN.speech-low",
+         "event": "any",
+         "objects": [
+          "obj_blconwideslave",
+          "OBJ_WRITER",
+          "obj_tblcon",
+          "obj_FinalWriter"
+         ],
+         "when": [
+          "fin_speech_bottom",
+          "fin_flowey_low"
+         ],
+         "kind": "fixed",
+         "place": "flowey_low"
+        },
+        {
+         "id": "UT.FIN.speech-bottom",
+         "objects": [
+          "obj_blconwideslave",
+          "OBJ_WRITER",
+          "obj_tblcon",
+          "obj_FinalWriter"
+         ],
+         "when": "fin_speech_bottom",
+         "kind": "fixed",
+         "place": "speech_bottom"
+        },
+        {
+         "id": "UT.FIN.speech-top",
+         "event": "any",
+         "objects": [
+          "obj_blconwideslave",
+          "OBJ_WRITER",
+          "obj_tblcon",
+          "obj_FinalWriter"
+         ],
+         "kind": "fixed",
+         "place": "speech_top"
+        },
+        {
+         "id": "UT.FIN.crowd",
+         "event": "any",
+         "objects": [
+          "obj_barabody",
+          "obj_vulkinbody",
+          "obj_spiderb_body",
+          "obj_npc_marker",
+          "obj_bringitinguys"
+         ],
+         "kind": "fixed",
+         "place": "crowd"
+        },
+        {
+         "id": "UT.FIN.protector",
+         "event": "any",
+         "objects": [
+          "obj_friendprotector"
+         ],
+         "bounds": "actual",
+         "kind": "fixed",
+         "place": "trap"
+        },
+        {
+         "id": "UT.FIN.petal-fall",
+         "event": "any",
+         "objects": [
+          "obj_spinbullet_friendscene"
+         ],
+         "bounds": "actual",
+         "kind": "fixed",
+         "place": "trap_fall",
+         "linger": "past_row_240",
+         "linger_most": 8
+        },
+        {
+         "id": "UT.FIN.mercy-shatter",
+         "event": "any",
+         "objects": [
+          "obj_mercybutton_part",
+          "obj_mercybutton_shatter"
+         ],
+         "kind": "fixed",
+         "place": "hud"
+        },
+        {
+         "id": "UT.G100.goodbye-actor-finale",
+         "objects": [
+          "obj_asgore_firehit"
+         ],
+         "event": "any",
+         "kind": "fixed",
+         "place": "goodbye"
+        },
+        {
+         "id": "UT.FIN.vines",
+         "event": "any",
+         "objects": [
+          "obj_friendscene_gigavine",
+          "obj_wrapshock"
+         ],
+         "kind": "fixed",
+         "place": "cast"
+        },
+        {
+         "id": "UT.FIN.toriel-walk",
+         "event": "any",
+         "objects": [
+          "obj_torielbody"
+         ],
+         "when": "fin_tor_walk",
+         "kind": "fixed",
+         "place": {
+          "place": "toriel_walk",
+          "rows": [
+           0,
+           null
+          ]
+         }
+        },
+        {
+         "id": "UT.FIN.cast",
+         "event": "any",
+         "objects": [
+          "obj_friendparent",
+          "obj_friendscene"
+         ],
+         "kind": "instance_row",
+         "at": 120,
+         "then": "front",
+         "else": "cast",
+         "drawn_extents": {
+          "obj_undyne_endingbody": {
+           "left": 58,
+           "right": 53,
+           "below": 10
+          }
+         }
+        },
+        {
+         "id": "UT.FIN.hud",
+         "event": "any",
+         "objects": [
+          "obj_battlecontroller",
+          "obj_hpname",
+          "obj_heart",
+          "obj_purpleheart",
+          "obj_heart_pl",
+          "obj_btparent"
+         ],
+         "bounds": "actual",
+         "kind": "call_bounds",
+         "at": "seam",
+         "then": "hud",
+         "else": "arena",
+         "unknown": "hud"
+        },
+        {
+         "id": "UT.FIN.writer",
+         "event": "any",
+         "objects": [
+          "obj_base_writer"
+         ],
+         "kind": "pieces",
+         "pieces": [
+          {
+           "place": "scene",
+           "rows": [
+            0,
+            {
+             "least": [
+              240,
+              {
+               "probe": "box_top"
+              }
+             ]
+            }
+           ]
+          },
+          {
+           "place": "arena",
+           "rows": [
+            {
+             "least": [
+              240,
+              {
+               "probe": "box_top"
+              }
+             ]
+            },
+            240
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 101,
+   "split": true,
+   "band": 134,
+   "lift": 0,
+   "entries": [
+    "bottom:obj_asgorebulparent",
+    "bottom:obj_handbullet_new",
+    "bottom:obj_purplegradienter",
+    "by_row:obj_orangeparticle",
+    "cover:obj_firestormgen",
+    "by_call:obj_asgore_spearswipe",
+    "cover:obj_flasher",
+    "bottom:obj_anybt",
+    "bottom:obj_fakeheart"
+   ],
+   "compose": {
+    "probes": [
+     {
+      "name": "mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "my",
+      "global": "myfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "box_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "box_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "box_top",
+        "box_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "mn",
+         "==",
+         2
+        ]
+       }
+      }
+     },
+     {
+      "name": "asg_intro",
+      "count": [
+       "obj_asgore_finalintro"
+      ]
+     },
+     {
+      "name": "cmd_committed",
+      "global_latch": {
+       "set_any": {
+        "myfight": "positive"
+       },
+       "set_rise": {
+        "mnfight": [
+         0,
+         1
+        ]
+       },
+       "clear_all": {
+        "myfight": 0,
+        "mnfight": 0
+       },
+       "zero_while": "asg_intro"
+      },
+      "sample": "after_step"
+     },
+     {
+      "name": "swipe_next",
+      "next_attack": {
+       "object": "obj_asgoreb",
+       "counter": "turns",
+       "sample": "after_step",
+       "creates": "obj_asgore_spearswipegen",
+       "phase": [
+        "global.mnfight"
+       ]
+      }
+     },
+     {
+      "name": "swipe_turn",
+      "latch": {
+       "set": [
+        {
+         "becomes": "cmd_committed",
+         "if": "swipe_next"
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "asg_alarm6",
+      "object": "obj_asgoreb",
+      "anchor": "alarm",
+      "index": 6
+     },
+     {
+      "name": "asg_attack_setup",
+      "count": [
+       "obj_asgore_spearswipegen",
+       "obj_asgore_spearswipe"
+      ]
+     },
+     {
+      "name": "asg_swipe_close",
+      "object": "obj_asgore_spearswipe",
+      "anchor": "alarm",
+      "index": 2
+     },
+     {
+      "name": "cmd_box_open",
+      "latch": {
+       "set": [
+        {
+         "when": [
+          "mn",
+          "==",
+          3
+         ],
+         "if": "cmd_committed"
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "cmd_fight",
+      "latch": {
+       "set": [
+        {
+         "becomes": "cmd_committed",
+         "if": [
+          "my",
+          "==",
+          1
+         ]
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "damage_number_gone",
+      "presentation": true
+     },
+     {
+      "name": "cmd_hit_landed",
+      "latch": {
+       "set": [
+        {
+         "becomes": "cmd_committed",
+         "if": [
+          "my",
+          "in",
+          [
+           2,
+           4
+          ]
+         ]
+        },
+        {
+         "when": {
+          "all": [
+           "cmd_fight",
+           {
+            "count": [
+             "obj_dmgwriter"
+            ]
+           }
+          ]
+         }
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "asg_alarm5",
+      "object": "obj_asgoreb",
+      "anchor": "alarm",
+      "index": 5,
+      "sample": "after_draw"
+     },
+     {
+      "name": "asg_attack_next",
+      "test": [
+       "asg_alarm5",
+       "==",
+       1
+      ],
+      "sample": "after_draw"
+     },
+     {
+      "name": "asg_alive",
+      "count": [
+       "obj_asgoreb"
+      ]
+     },
+     {
+      "name": "asg_swipe_done",
+      "latch": {
+       "set": [
+        {
+         "when": [
+          "asg_swipe_close",
+          ">",
+          0
+         ]
+        },
+        {
+         "when": [
+          "mn",
+          "==",
+          3
+         ],
+         "if": "cmd_committed"
+        },
+        {
+         "when": "!asg_alive",
+         "if": "cmd_committed"
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "swipe_pick",
+      "latch": {
+       "set": [
+        {
+         "from": [
+          "asg_alarm6",
+          ">",
+          0
+         ],
+         "to": [
+          "asg_alarm6",
+          "<=",
+          0
+         ],
+         "if": {
+          "attack_turn": {
+           "object": "obj_asgoreb",
+           "counter": "turns",
+           "sample": "after_step",
+           "creates": "obj_asgore_spearswipegen",
+           "phase": [
+            "global.mnfight"
+           ]
+          }
+         }
+        }
+       ],
+       "clear": [
+        {
+         "when": "asg_swipe_done"
+        }
+       ]
+      }
+     },
+     {
+      "name": "fire_next",
+      "next_attack": {
+       "object": "obj_asgoreb",
+       "counter": "turns",
+       "sample": "after_step",
+       "creates": "obj_firestormgen",
+       "certain": true,
+       "phase": [
+        "global.mnfight"
+       ]
+      }
+     },
+     {
+      "name": "fire_turn",
+      "latch": {
+       "set": [
+        {
+         "becomes": "cmd_committed",
+         "if": "fire_next"
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "asg_fire_setup",
+      "count": [
+       "obj_firestormgen"
+      ]
+     },
+     {
+      "name": "asg_fire_done",
+      "latch": {
+       "set": [
+        {
+         "when": [
+          "mn",
+          "==",
+          3
+         ],
+         "if": "cmd_committed"
+        },
+        {
+         "when": "!asg_alive",
+         "if": "cmd_committed"
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "fire_pick",
+      "latch": {
+       "set": [
+        {
+         "from": [
+          "asg_alarm6",
+          ">",
+          0
+         ],
+         "to": [
+          "asg_alarm6",
+          "<=",
+          0
+         ],
+         "if": {
+          "attack_turn": {
+           "object": "obj_asgoreb",
+           "counter": "turns",
+           "sample": "after_step",
+           "creates": "obj_firestormgen",
+           "certain": true,
+           "phase": [
+            "global.mnfight"
+           ]
+          }
+         }
+        }
+       ],
+       "clear": [
+        {
+         "when": "asg_fire_done"
+        }
+       ]
+      }
+     },
+     {
+      "name": "cmd_options_open",
+      "test": {
+       "all": [
+        [
+         "my",
+         "==",
+         0
+        ],
+        [
+         "mn",
+         "==",
+         0
+        ]
+       ]
+      }
+     },
+     {
+      "name": "fire_may_next",
+      "next_attack": {
+       "object": "obj_asgoreb",
+       "counter": "turns",
+       "sample": "after_step",
+       "creates": "obj_firestormgen",
+       "certain": false
+      }
+     },
+     {
+      "name": "fire_may_turn",
+      "latch": {
+       "set": [
+        {
+         "becomes": "cmd_committed",
+         "if": "fire_may_next"
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "fire_may_pick",
+      "latch": {
+       "set": [
+        {
+         "from": [
+          "asg_alarm6",
+          ">",
+          0
+         ],
+         "to": [
+          "asg_alarm6",
+          "<=",
+          0
+         ],
+         "if": {
+          "attack_turn": {
+           "object": "obj_asgoreb",
+           "counter": "turns",
+           "sample": "after_step",
+           "creates": "obj_firestormgen",
+           "certain": false
+          }
+         }
+        }
+       ],
+       "clear": [
+        {
+         "when": "asg_fire_done"
+        }
+       ]
+      }
+     },
+     {
+      "name": "asg_loop_setup",
+      "count": [
+       "obj_firestormgen",
+       "obj_cfiregen",
+       "obj_randomhandgen",
+       "obj_sinefiregen_asglv3",
+       "obj_asgoreattackgen"
+      ]
+     }
+    ],
+    "line": 125,
+    "seam": 196,
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    },
+    "touch": "arena",
+    "follow": {
+     "id": "UT.ASG.glide",
+     "catch_up": true,
+     "planes": [
+      "arena"
+     ],
+     "landed": "native_bottom",
+     "hinge": "console",
+     "enemy": {
+      "plane": "band",
+      "landed": {
+       "panel": "bottom",
+       "dy": 0,
+       "rows": [
+        0,
+        "band"
+       ]
+      }
+     }
+    },
+    "values": {
+     "enemy_fade_frames": 10
+    },
+    "switches": {
+     "bubble_with_enemy": true,
+     "fade_shape": "sequential",
+     "loop_fire_drop": "every_turn"
+    },
+    "planes": {
+     "ambient": {
+      "panel": "top",
+      "dy": 53,
+      "rows": [
+       0,
+       134
+      ]
+     }
+    },
+    "phases": {
+     "choose": {
+      "id": "UT.G100.phase.choose",
+      "until": "cmd_committed",
+      "place": "rest"
+     },
+     "move": {
+      "id": "UT.G100.phase.move",
+      "hold": {
+       "id": "UT.G100.fight-hold",
+       "before": "asg_attack_next",
+       "engage": "unfinished",
+       "through": "move"
+      },
+      "switch": {
+       "fade_shape": "crossfade"
+      },
+      "start": [
+       "cmd_committed",
+       {
+        "any": [
+         {
+          "not": "cmd_fight"
+         },
+         {
+          "all": [
+           "cmd_hit_landed",
+           "damage_number_gone"
+          ]
+         }
+        ]
+       },
+       "swipe_turn",
+       "asg_alive"
+      ],
+      "alt_start": {
+       "commit": {
+        "id": "UT.G100.drop-at-commit",
+        "start": [
+         "cmd_committed",
+         "swipe_turn"
+        ]
+       },
+       "pick": {
+        "id": "UT.G100.drop-at-pick",
+        "start": [
+         "swipe_pick"
+        ]
+       },
+       "hit": {
+        "id": "UT.G100.drop-at-hit",
+        "start": [
+         "cmd_hit_landed",
+         "swipe_turn",
+         "asg_alive"
+        ]
+       }
+      },
+      "else": "rest",
+      "to": "landed",
+      "frames": 9,
+      "done_before": "asg_attack_setup",
+      "sync": [
+       "arena"
+      ],
+      "alpha": [
+       {
+        "plane": "band",
+        "copy": "rest",
+        "from": 1,
+        "to": 0,
+        "frames": "enemy_fade_frames"
+       },
+       {
+        "plane": "band",
+        "copy": "landed",
+        "from": 0,
+        "to": 1,
+        "frames": "enemy_fade_frames"
+       }
+      ]
+     },
+     "move_back": {
+      "id": "UT.G100.phase.move-back",
+      "switch": {
+       "fade_shape": "crossfade"
+      },
+      "after": "landed",
+      "to": "rest",
+      "frames": 9,
+      "done_before": "cmd_box_open",
+      "sync": [
+       "arena"
+      ],
+      "alpha": [
+       {
+        "plane": "band",
+        "copy": "landed",
+        "from": 1,
+        "to": 0,
+        "frames": "enemy_fade_frames"
+       },
+       {
+        "plane": "band",
+        "copy": "rest",
+        "from": 0,
+        "to": 1,
+        "frames": "enemy_fade_frames"
+       }
+      ]
+     },
+     "fade_out": {
+      "id": "UT.G100.phase.fade-out",
+      "hold": {
+       "id": "UT.G100.fight-hold",
+       "before": "asg_attack_next",
+       "engage": "unfinished",
+       "through": "descent"
+      },
+      "switch": {
+       "fade_shape": "sequential"
+      },
+      "start": [
+       "cmd_committed",
+       {
+        "any": [
+         {
+          "not": "cmd_fight"
+         },
+         {
+          "all": [
+           "cmd_hit_landed",
+           "damage_number_gone"
+          ]
+         }
+        ]
+       },
+       "swipe_turn",
+       "asg_alive"
+      ],
+      "alt_start": {
+       "commit": {
+        "id": "UT.G100.drop-at-commit",
+        "start": [
+         "cmd_committed",
+         "swipe_turn"
+        ]
+       },
+       "pick": {
+        "id": "UT.G100.drop-at-pick",
+        "start": [
+         "swipe_pick"
+        ]
+       },
+       "hit": {
+        "id": "UT.G100.drop-at-hit",
+        "start": [
+         "cmd_hit_landed",
+         "swipe_turn",
+         "asg_alive"
+        ]
+       }
+      },
+      "else": "rest",
+      "to": "descent",
+      "alpha": {
+       "plane": "band",
+       "copy": "rest",
+       "from": 1,
+       "to": 0,
+       "frames": "enemy_fade_frames"
+      }
+     },
+     "descent": {
+      "id": "UT.G100.phase.descent",
+      "switch": {
+       "fade_shape": "sequential"
+      },
+      "after": "fade_out",
+      "to": "landed",
+      "frames": 9,
+      "done_before": "asg_attack_setup",
+      "sync": [
+       "arena"
+      ],
+      "alpha": {
+       "plane": "band",
+       "copy": "landed",
+       "from": 0,
+       "to": 1,
+       "frames": "enemy_fade_frames"
+      }
+     },
+     "landed": {
+      "until": "asg_swipe_done"
+     },
+     "return": {
+      "id": "UT.G100.phase.return",
+      "switch": {
+       "fade_shape": "sequential"
+      },
+      "after": "landed",
+      "to": "rest",
+      "frames": 9,
+      "done_before": "cmd_box_open",
+      "sync": [
+       "arena"
+      ],
+      "alpha": {
+       "plane": "band",
+       "copy": "landed",
+       "from": 1,
+       "to": 0,
+       "frames": "enemy_fade_frames"
+      }
+     },
+     "fade_in": {
+      "id": "UT.G100.phase.fade-in",
+      "switch": {
+       "fade_shape": "sequential"
+      },
+      "after": "return",
+      "done_before": "cmd_box_open",
+      "alpha": {
+       "plane": "band",
+       "copy": "rest",
+       "from": 0,
+       "to": 1,
+       "frames": "enemy_fade_frames"
+      }
+     },
+     "fire_descent": {
+      "id": "UT.G100.phase.fire-descent",
+      "switch": {
+       "loop_fire_drop": "every_turn"
+      },
+      "start": [
+       "cmd_hit_landed",
+       "fire_may_turn",
+       "asg_alive"
+      ],
+      "alt_start": {
+       "commit": {
+        "id": "UT.G100.fire-drop-at-commit",
+        "start": [
+         "cmd_committed",
+         "fire_may_turn"
+        ]
+       },
+       "pick": {
+        "id": "UT.G100.fire-drop-at-pick",
+        "start": [
+         "fire_may_pick"
+        ]
+       },
+       "hit": {
+        "id": "UT.G100.fire-drop-at-hit",
+        "start": [
+         "cmd_hit_landed",
+         "fire_may_turn",
+         "asg_alive"
+        ]
+       }
+      },
+      "else": "rest",
+      "to": "landed",
+      "frames": 9,
+      "done_before": "asg_loop_setup",
+      "sync": [
+       "arena"
+      ]
+     },
+     "fire_descent_appears": {
+      "id": "UT.G100.phase.fire-descent-appears",
+      "switch": {
+       "loop_fire_drop": "fire_appears"
+      },
+      "start": [
+       "cmd_hit_landed",
+       "fire_turn",
+       "asg_alive"
+      ],
+      "alt_start": {
+       "commit": {
+        "id": "UT.G100.fire-drop-at-commit",
+        "start": [
+         "cmd_committed",
+         "fire_turn"
+        ]
+       },
+       "pick": {
+        "id": "UT.G100.fire-drop-at-pick",
+        "start": [
+         "fire_pick"
+        ]
+       },
+       "hit": {
+        "id": "UT.G100.fire-drop-at-hit",
+        "start": [
+         "cmd_hit_landed",
+         "fire_turn",
+         "asg_alive"
+        ]
+       },
+       "fire_appears": {
+        "id": "UT.G100.fire-drop-at-appear",
+        "start": [
+         "asg_fire_setup",
+         "asg_alive"
+        ],
+        "adds": true
+       }
+      },
+      "else": "rest",
+      "to": "landed",
+      "frames": 9,
+      "done_before": "asg_fire_setup",
+      "sync": [
+       "arena"
+      ]
+     },
+     "fire_landed": {
+      "after": [
+       "fire_descent",
+       "fire_descent_appears"
+      ],
+      "until": "asg_fire_done"
+     },
+     "fire_return": {
+      "id": "UT.G100.phase.fire-return",
+      "after": "fire_landed",
+      "to": "rest",
+      "frames": 9,
+      "done_before": "cmd_options_open",
+      "sync": [
+       "arena"
+      ],
+      "curve": "edge_monotonic",
+      "edge": "box_top",
+      "overlaps": "the game's own box resize (box-only phases end before the options appear, not before the box widens)"
+     }
+    },
+    "classes": [
+     {
+      "objects": [
+       "obj_asgore_spearswipe"
+      ],
+      "class": "actor",
+      "case": "UT.G100.row0-class Declared placement 8653ddddfa7f9355"
+     },
+     {
+      "objects": [
+       "obj_asgorebulparent",
+       "blt_parent"
+      ],
+      "top_copy": "never",
+      "ruling": "Declared change 2d753d11a5e84161"
+     }
+    ],
+    "resolvers": [
+     {
+      "id": "UT.G100.asgore-parts",
+      "objects": [
+       "obj_asgoreb_body",
+       "obj_asgorespear",
+       "obj_slice"
+      ],
+      "kind": "fixed",
+      "place": "band"
+     },
+     {
+      "id": "UT.G100.floor-glow",
+      "objects": [
+       "obj_purplegradienter"
+      ],
+      "kind": "fixed",
+      "place": "floor"
+     },
+     {
+      "id": "UT.G101.hand-rise",
+      "objects": [
+       "obj_handbullet_new"
+      ],
+      "kind": "fixed",
+      "place": [
+       {
+        "place": "arena",
+        "rows": [
+         "lift",
+         null
+        ]
+       }
+      ],
+      "top_copy": "never",
+      "case": "UT.G101.hand-rise",
+      "ruling": "Declared change a60a6cd72bd4942b"
+     },
+     {
+      "id": "UT.G101.fire-stream",
+      "objects": [
+       "obj_cfire",
+       "obj_genericfire",
+       "obj_sinefire_asghelix",
+       "obj_sided_fire"
+      ],
+      "kind": "fixed",
+      "place": "arena",
+      "class": "hazard",
+      "top_copy": "stream",
+      "ruling": "Declared change d751794b499f1d79"
+     },
+     {
+      "id": "UT.G100.fight-hold-cull",
+      "objects": [
+       "obj_dmgwriter",
+       "obj_targetchoice*"
+      ],
+      "when": "hold_resumed",
+      "kind": "fixed",
+      "place": "none"
+     },
+     {
+      "id": "UT.G100.damage-writer",
+      "objects": [
+       "obj_dmgwriter"
+      ],
+      "kind": "fixed",
+      "place": "ambient"
+     },
+     {
+      "id": "UT.G100.embers",
+      "objects": [
+       "obj_orangeparticle"
+      ],
+      "kind": "instance_row",
+      "at": "line",
+      "then": "floor",
+      "else": "ambient"
+     },
+     {
+      "id": "UT.G100.spear-swipe-one-panel",
+      "objects": [
+       "obj_asgore_spearswipe"
+      ],
+      "kind": "call_bounds",
+      "phase": [
+       "move",
+       "descent",
+       "landed",
+       "return",
+       "move_back"
+      ],
+      "at": "line",
+      "then": "arena",
+      "else": "band",
+      "unknown": "band",
+      "past": "band",
+      "straddle": [
+       {
+        "place": "band",
+        "rows": [
+         null,
+         {
+          "least": [
+           "line",
+           "band",
+           {
+            "probe": "box_top"
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "place": "arena",
+        "rows": [
+         {
+          "least": [
+           "line",
+           "band",
+           {
+            "probe": "box_top"
+           }
+          ]
+         },
+         null
+        ]
+       }
+      ]
+     },
+     {
+      "id": "UT.G100.spear-swipe",
+      "objects": [
+       "obj_asgore_spearswipe"
+      ],
+      "kind": "call_bounds",
+      "at": "line",
+      "then": "arena",
+      "else": "band",
+      "unknown": "band",
+      "past": "band",
+      "straddle": [
+       "band",
+       {
+        "place": "arena",
+        "rows": [
+         {
+          "least": [
+           "line",
+           "band",
+           {
+            "probe": "box_top"
+           }
+          ]
+         },
+         null
+        ]
+       }
+      ]
+     },
+     {
+      "id": "UT.G100.game-fill",
+      "objects": [
+       "obj_flasher",
+       "obj_firestormgen",
+       "obj_asgore_lastcutscene",
+       "obj_spinbullet_last",
+       "obj_truechara",
+       "obj_battlefader"
+      ],
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": "band",
+      "above_row0": "show",
+      "ruling": "Declared change a2f24a6c0ca91cd1"
+     }
+    ]
+   }
+  }
+ ]
+}

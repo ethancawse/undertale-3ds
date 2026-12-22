@@ -86,6 +86,11 @@ void __wrap_CtrDisplay_saveEdits(const CtrDisplaySettings* before, const CtrDisp
 bool CtrScreens_benchLaunched(void);
 bool CtrBench_running(void);
 bool CtrScreens_gameBelow(void);
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+bool CtrShopmove_below(void);
+#else
+#define CtrShopmove_below CtrScreens_gameBelow
+#endif
 bool CtrScreens_backlightShared(CtrDisplayCaps caps);
 const char* __real_CtrDisplay_topModeName(CtrTopMode mode);
 const char* __real_CtrDisplay_stereoModeName(CtrStereoMode mode);
@@ -205,16 +210,16 @@ LATE bool CtrScreens_gameBelow(void) {
 LATE_STR(nameGame, "the game");
 
 LATE const char* __wrap_CtrDisplay_topModeName(CtrTopMode mode) {
-    if (!CtrScreens_gameBelow()) return __real_CtrDisplay_topModeName(mode);
+    if (!CtrShopmove_below()) return __real_CtrDisplay_topModeName(mode);
     return __real_CtrDisplay_bottomModeName(CtrScreens_otherOff ? BOTTOM_MODE_OFF : BOTTOM_MODE_CONSOLE);
 }
 
 LATE const char* __wrap_CtrDisplay_stereoModeName(CtrStereoMode mode) {
-    return __real_CtrDisplay_stereoModeName(CtrScreens_gameBelow() ? STEREO_NORMAL : mode);
+    return __real_CtrDisplay_stereoModeName(CtrShopmove_below() ? STEREO_NORMAL : mode);
 }
 
 LATE const char* __wrap_CtrDisplay_bottomModeName(CtrBottomMode mode) {
-    return CtrScreens_gameBelow() ? nameGame : __real_CtrDisplay_bottomModeName(mode);
+    return CtrShopmove_below() ? nameGame : __real_CtrDisplay_bottomModeName(mode);
 }
 
 // Whether the two screens share one backlight (the original 2DS: switching the bottom one off darkens both,
@@ -275,7 +280,7 @@ LATE_STR(labelOther, "Other screen");
 LATE_STR(labelDialogue, "Dialogue box");
 LATE_STR(labelControls, "Controls");
 LATE_STR(labelFrameSkip, "Frame skip");
-LATE_STR(labelExact, "Exact colours");
+LATE_STR(labelExact, "Exact colors");
 LATE_STR(labelPerf, "Performance test");
 LATE_STR(labelResume, "Back to the game");
 LATE_STR(labelQuit, "Quit game");
@@ -295,7 +300,7 @@ LATE_STR(helpOther, "What the screen without the game shows:\noff, or the frame 
 LATE_STR(helpDialogue, "Bottom: dialogue outside battles moves\nthere, leaving the scene clear.");
 LATE_STR(helpControls, "Which PC key each button sends. SELECT\nalways opens this menu.");
 LATE_STR(helpFrameSkip, "Auto: a late frame lets the next go\nundrawn so the game keeps its speed.");
-LATE_STR(helpExact, "Unrounded colours; slower, +1/3 on SD.\nApplies at next chapter or restart.");
+LATE_STR(helpExact, "Unrounded colors; slower, +1/3 on SD.\nApplies at next chapter or restart.");
 LATE_STR(helpPerf, "Plays scenes from the game and measures\nthem. Your saves aren't touched.");
 LATE_STR(helpResume, "Also SELECT or B.");
 LATE_STR(helpQuit, "Progress since your last save is lost.");
@@ -606,6 +611,12 @@ Result __wrap_GSPLCD_PowerOnBacklight(u32 screen);
 void __wrap_gfxExit(void);
 
 static u32 backlightsDark BACKLIGHT_BSS; // GSPLCD_SCREEN_TOP and GSPLCD_SCREEN_BOTTOM bits this app powered off
+#ifdef ENABLE_WAD16
+// SELECT hint retirement reads the existing tracker without adding another state slot.
+__asm__(".global CtrScreens_backlightMask\n"
+        ".set CtrScreens_backlightMask,backlightsDark\n"
+        ".size CtrScreens_backlightMask,0\n");
+#endif
 static bool backlightHooked BACKLIGHT_BSS;
 static aptHookCookie backlightCookie BACKLIGHT_BSS;
 static const char backlightLog[44] BACKLIGHT_RO = "Display: backlights %lu on for %s (%08lX)\n";
@@ -715,6 +726,7 @@ static struct Renderer* shotRenderer BACKLIGHT_BSS;
 static u64 shotDue BACKLIGHT_BSS;  // when the held-back capture is asked for, 0: none waiting
 static u64 shotDown BACKLIGHT_BSS; // when D-pad Down was last seen held, 0: never
 static const char shotHeldText[52] BACKLIGHT_RO = "Screenshot: not taken, D-pad Down held (Rosalina)\n";
+static const char shotGoneText[44] BACKLIGHT_RO = "Screenshot: not taken, its renderer closed\n";
 
 // Once per main-loop scan (main.c and the menus' own loops): notes Down, and asks for a held-back capture when it is due.
 BACKLIGHT_CODE void __wrap_hidScanInput(void) {
@@ -742,6 +754,16 @@ BACKLIGHT_CODE void __wrap_CtrRenderer_requestPlayerScreenshot(struct Renderer* 
     shotRenderer = renderer;
     shotDue = now + SHOT_DOWN_GUARD_TICKS;
 }
+
+// The renderer going (screensDestroy in ctr_renderer.c, before any of its teardown): a capture still held back for it
+// is dropped, so no later scan hands it to the freed renderer or to a new one made at the same address. One held back
+// for another renderer keeps its deadline, and D-pad Down's guard is left as it is.
+void CtrScreens_playerShotRetire(struct Renderer* renderer);
+BACKLIGHT_CODE void CtrScreens_playerShotRetire(struct Renderer* renderer) {
+    if (shotDue == 0 || shotRenderer != renderer) return;
+    shotDue = 0;
+    logInfo(shotGoneText);
+}
 #else
 void __real_CtrRenderer_requestPlayerScreenshot(struct Renderer* renderer);
 
@@ -754,7 +776,7 @@ BACKLIGHT_CODE void __wrap_CtrRenderer_requestPlayerScreenshot(struct Renderer* 
 }
 #endif
 
-// For ctr_rosalina.c's watcher thread (change rosalina2): whether this app has the bottom backlight off, read atomically.
+// For ctr_rosalina.c's watcher thread: whether this app has the bottom backlight off, read atomically.
 bool CtrScreens_bottomDark(void);
 __attribute__((noinline, section(".text.rosalina2_late"))) bool CtrScreens_bottomDark(void) {
     return (__atomic_load_n(&backlightsDark, __ATOMIC_ACQUIRE) & GSPLCD_SCREEN_BOTTOM) != 0;

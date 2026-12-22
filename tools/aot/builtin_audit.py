@@ -10,7 +10,7 @@ can't reach any of that. This module works that out from the engine's sources, s
   - a function refers to every function whose name appears in its body other than as a struct field, called or not
     (so callbacks passed to qsort and the like count);
   - a builtin is pure when, following those references, it can't reach any of ROOTS: the functions that insert into a
-    variable map, copy an instance's variables, create (with its events), copy or destroy an instance, change rooms,
+    variable map, copy an instance's variables, create (with its events), copy or destroy an instance, switch rooms,
     or run code or events. Making a struct isn't one: a new map moves no slot of an existing one.
 
 That over-approximates (any mention counts, and same-named static functions are merged), which only ever makes a
@@ -72,7 +72,7 @@ _RUNTIME = re.compile(r'VM_registerBuiltin\(\s*ctx\s*,\s*[^",()][^,()]*(?:\([^()
 # matched by digest and runs that script itself for anything it doesn't handle (the wavers' and utrect's
 # VM_callCodeIndex), or reads no instance (btnprompt), so a call by that name is the script's own behaviour.
 # runtime_named() gives their verdicts; a new one is an error until it is read and added here.
-RUNTIME_NAMED = frozenset(("btnpromptGetButtonSprite", "utfWaver", "utkWaver", "utrFill"))
+RUNTIME_NAMED = frozenset(("btnpromptGetButtonSprite", "scanlineWaver", "utfWaver", "utkWaver", "utrFill"))
 
 
 def _sources(src):

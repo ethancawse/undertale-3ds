@@ -304,7 +304,7 @@ typedef struct {
 // Filtering on instance->active/visible and runtimeLayer->visible happens at draw time so toggling those does not require invalidating the cache.
 typedef enum { DRAWABLE_TILE, DRAWABLE_INSTANCE, DRAWABLE_LAYER, DRAWABLE_PARTICLE_SYSTEM } DrawableType;
 
-typedef struct {
+typedef struct Drawable {
     DrawableType type;
     int32_t depth;
     uint32_t layerOrder;
@@ -962,8 +962,14 @@ struct Runner {
 
     // GMS legacy (pre 2022.1) collision behavior: AABB overlap treats touching edges as overlap.
     bool collisionCompatibilityMode;
+    // Set by the first Runner_beginFrame, which makes the application surface: from then the surface stack has a base to
+    // bind again, so surface_set_target is admitted. Kept across game_restart (the surface is). In padding, as below.
+    bool surfaceBaseReady;
+    // Bit i: surfaceStack[i] was given the GUI projection (Runner_guiSizeChanged), so binding it again restores that.
+    // In the padding before surfaceStack: the struct's size and later offsets don't change.
+    uint16_t surfaceStackGuiProjection;
 
-    // GameMaker surface "stack".
+    // GameMaker surface "stack". -1: an empty slot; runner.c's SURFACE_STACK_FREED: a freed surface's entry.
     int32_t surfaceStack[MAX_SURFACES];
 
     // Depth of the instance, tile, layer or background that Runner_draw is drawing, for renderers that
@@ -972,7 +978,7 @@ struct Runner {
     int32_t drawDepth;
 
     // GUI-pass state: when inGuiPass is set, popping the surface stack empty must restore the GUI target + projection, not the room view.
-    bool inGuiPass;
+    bool inGuiPass; bool instanceSlotsCleared; // the latter: takePersistentInstances' loop, in inGuiPass's padding
     int32_t guiPassW, guiPassH;
     int32_t guiPassPortW, guiPassPortH;
     int32_t guiPassTarget;
@@ -1026,13 +1032,17 @@ typedef enum { DRAW_SKIP_RUN = 0, DRAW_SKIP_MUTE = 1, DRAW_SKIP_SKIP = 2 } DrawS
 // when section is <name> (e.g. "chapter3": the same object can draw differently per chapter); lines before the
 // first section apply to every game. Returns how many objects the list named.
 int32_t Runner_loadDrawSkip(Runner* runner, const char* list, const char* section, bool temporalMuted);
-// Ensures the application_surface exists at the right size, mirrors the renderer's ID into runner+renderer state, then
-// invokes renderer->vtable->beginFrame. Every platform main should call this instead of beginFrame directly.
+// Ensures the application_surface, then computes frame geometry and begins the backend frame. The ensure hook may
+// replace the requested renderGameW/H with the live extent on refusal. Draw callers use that effective extent.
 void Runner_beginFrame(Runner* runner, int32_t gameW, int32_t gameH, int32_t windowW, int32_t windowH, int32_t framebufferW, int32_t framebufferH);
 void Runner_drawGUI(Runner* runner, int32_t windowW, int32_t windowH, int32_t targetW, int32_t targetH);
 void Runner_drawPre(Runner* runner, int32_t windowW, int32_t windowH);
 void Runner_drawPost(Runner* runner, int32_t windowW, int32_t windowH);
 void Runner_computeViewDisplayScale(Runner* runner, int32_t gameW, int32_t gameH, float* outScaleX, float* outScaleY);
+// A view port coordinate at that display scale, as Runner_drawViews passes it to beginView.
+static inline int32_t scaleViewPort(int32_t value, float scale) {
+    return (int32_t) ((float) value * scale + 0.5f);
+}
 void Runner_drawViews(Runner* runner, int32_t gameW, int32_t gameH, bool debugShowCollisionMasks);
 void Runner_updateMousePosition(Runner* runner, int32_t windowWidth, int32_t windowHeight, double mouseXInWindow, double mouseYInWindow);
 // Converts the cached screen-space cursor (RunnerMouseState.screenX/screenY) to room/world coordinates using the LIVE camera/view state.
@@ -1057,6 +1067,10 @@ Instance* Runner_createInstance(Runner* runner, GMLReal x, GMLReal y, int32_t ob
 Instance* Runner_createInstanceWithDepth(Runner* runner, GMLReal x, GMLReal y, int32_t objectIndex, int32_t depth);
 Instance* Runner_createInstanceWithLayer(Runner* runner, GMLReal x, GMLReal y, int32_t objectIndex, int32_t layerId);
 Instance* Runner_copyInstance(Runner* runner, Instance* source, bool performEvent);
+#ifdef CTRPORT_FLIGHT_PLAY
+// A fresh instance at (x,y), copying the source's event state but not its position history or creation events.
+Instance* Runner_copyInstanceAt(Runner* runner, Instance* source, GMLReal x, GMLReal y);
+#endif
 void Runner_destroyInstance(Runner* runner, Instance* inst, bool runDestroyEvent);
 void Runner_executeCleanupEvent(Runner* runner, Instance* inst);
 void Runner_cleanupDestroyedInstances(Runner* runner);
@@ -1085,17 +1099,27 @@ int32_t Runner_pushInstancesForTarget(Runner* runner, int32_t target);
 void Runner_popInstanceSnapshot(Runner* runner, int32_t base);
 
 // Push the surfaceID onto the runner's surface stack and bind it as the active render target.
-// Returns false if the stack is full.
+// Returns false, with nothing pushed or bound, for a negative id, a full stack or a surface the renderer refuses.
 bool Runner_surfaceSetTarget(Runner* runner, int32_t surfaceID);
 // Tracks when the GUI size has changed.
 // When we are NOT in a GUI pass, we do nothing.
 // When we ARE in a GUI pass, we recalculate the GUI width and height and re-start with beginGUI to match the new dimensions.
 void Runner_guiSizeChanged(Runner* runner);
-// Pops the top of the surface stack and bind whatever is below (or the main framebuffer when the stack is empty).
-// Returns false when there was nothing to pop.
+// Pops the top of the surface stack and binds the nearest live entry below (or the application surface, the GUI pass's
+// target inside one). Returns false when there was nothing to pop, or when that bind is refused (the top stays bound and
+// on the stack).
 bool Runner_surfaceResetTarget(Runner* runner);
-// Returns the surfaceID at the top of the surface stack, or -1 when no surface is bound (the application surface is active).
+// The bound surface: the top live entry of the surface stack, or applicationSurfaceId when there is none.
 int32_t Runner_surfaceGetTarget(Runner* runner);
+// The number of entries a surface_reset_target can pop (freed surfaces' entries included).
+int32_t Runner_surfaceStackDepth(Runner* runner);
+// Pops until depth entries remain; a refused pop still drops its entry (logged). For a pass ending its own push.
+void Runner_surfaceUnwind(Runner* runner, int32_t depth);
+// surface_free: a bound surface first hands the target to the live entry below it (false, and nothing freed, if that
+// bind is refused); every stack entry of the surface then stays only as a pop marker.
+bool Runner_surfaceFree(Runner* runner, int32_t surfaceID);
+// camera_destroy: frees a user camera and drops every reference to its id (views, saved rooms, the active camera).
+void Runner_destroyCamera(Runner* runner, int32_t id);
 
 void Runner_dumpState(Runner* runner);
 char* Runner_dumpStateJson(Runner* runner);
@@ -1142,14 +1166,30 @@ static inline GMLReal Runner_getEffectiveGameSpeed(Runner* runner) {
 // draws a run of plain default draws with one setup (the end of runner.c). drawRoom keeps its body and its place.
 #if defined(PLATFORM_3DS) && !defined(ENABLE_WAD17) && !defined(CTRPORT_RENDER_TIMING) && !defined(ENABLE_VM_TRACING)
 #define UTK_PLAIN_RUNS 1
+#define UTK_RULES 1
 #define UTK_DRAW_ROOM utkDrawRoom
 #define UTK_ROOM_DECLS \
     __attribute__((noinline)) void drawRoom(Runner* runner); \
     static __attribute__((noinline, section(".text.late.utkill"))) void utkDrawRoom(Runner* runner); \
     UTSW_ROOM_DECLS
+#elif !defined(PLATFORM_3DS) && defined(ENABLE_WAD16)
+// Everywhere else: the same rule code (UTK_RULES) without the 3DS's plain-run batching. The pass keeps the order it
+// began with (pcorder, drawbirth) and instances of a depth draw by their key (utorder, instance.h). As on the 3DS,
+// utkDrawRoom sends a GameMaker 2 game and a room with runtime layers to drawRoom.
+#define UTK_RULES 1
+#define UTK_DRAW_ROOM utkDrawRoom
+#define UTK_ROOM_DECLS void drawRoom(Runner* runner); static void utkDrawRoom(Runner* runner);
 #else
 #define UTK_DRAW_ROOM drawRoom
 #define UTK_ROOM_DECLS void drawRoom(Runner* runner);
+#endif
+// The rule code's attributes: on the 3DS its late sections and code generation, elsewhere only noinline.
+#if defined(PLATFORM_3DS)
+#define UTK_FN(...) __attribute__((__VA_ARGS__))
+#define UTK_DATA(...) __attribute__((__VA_ARGS__))
+#else
+#define UTK_FN(...) NOINLINE
+#define UTK_DATA(...)
 #endif
 
 
@@ -1164,7 +1204,7 @@ static inline GMLReal Runner_getEffectiveGameSpeed(Runner* runner) {
 // the motion pass and the draws read.
 typedef struct {
     float x, y, hspeed, vspeed, gravity, gravityDirection, imageIndex;
-    bool outsideRoom;
+    bool outsideRoom; uint8_t wideXscale; // wideXscale: a wide dust pixel's image_xscale (origdust), 0 for 1
     float xprevious, yprevious, xstart, ystart;
     float direction0; // the direction its instance keeps while hspeed and vspeed are both 0
     uint32_t id, creator; int32_t drawKey; // drawKey: its instance's draw order key (utorder)
@@ -1176,7 +1216,7 @@ const UtswPixel* Utsw_span(const Drawable* d, int32_t* count, Instance** drawIns
 static inline void Utsw_place(Instance* inst, const UtswPixel* p) {
     inst->x = p->x;
     inst->y = p->y;
-    inst->imageIndex = p->imageIndex;
+    inst->imageIndex = p->imageIndex; inst->imageXscale = p->wideXscale != 0 ? (float) p->wideXscale : 1.0f;
     inst->instanceId = p->id;
 }
 void Utsw_animate(Runner* runner);
@@ -1213,7 +1253,7 @@ void Asgprobe_phase(const char* name);
 #define RUNNER_PHASE_PROBE(name) ((void) 0)
 #endif
 
-// uttc (change uthunt T1, lead GO 2026-10-31; UNDERTALE 3DS only): drawRoom's and utkDrawRoom's tile runs go through
+// uttc (UNDERTALE 3DS only): drawRoom's and utkDrawRoom's tile runs go through
 // the tile pre-filter (runner.c's end), which draws exactly what drawLegacyTileRun draws and falls back to it. Other
 // builds (DELTARUNE, tracing, the AOT stress test) keep the call to drawLegacyTileRun, byte for byte.
 #if defined(ENABLE_WAD16) && defined(__3DS__) && !defined(ENABLE_VM_TRACING) && !defined(CTRPORT_AOT_STRESS) && \
@@ -1226,26 +1266,18 @@ void Asgprobe_phase(const char* name);
 #define UTTC_DECL
 #endif
 
-// dprank (change uthunt, lead GO 2026-10-31): runner.c's drawPassFirst asks drawPassFind (runner.c's end) for the draw
+// dprank: runner.c's drawPassFirst asks drawPassFind (runner.c's end) for the draw
 // pass's one responder entry, read at the instance's recorded draw rank before any scan. On the 3DS drawPassFind is
-// late code after every hot late function (late_reserve.ld's .text.late.dprank), and DPRANK_PAD keeps drawPassFirst
-// at its old size (164 B on every 3DS release target, nm -S), so nothing that existed moves. CTRPORT_DPRANK_OFF
+// late code after every hot late function (late_reserve.ld's .text.late.dprank). CTRPORT_DPRANK_OFF
 // (build.sh "dprank=off", test builds) always takes the scan; CTRPORT_DPRANK_DIAG ("dprank-diag", test builds, no
 // release URL) also counts the rank's hits and fallbacks into the log.
 #if defined(PLATFORM_3DS) && defined(__GNUC__)
 #define DPRANK_TAIL __attribute__((noinline, optimize("Os"), section(".text.late.dprank")))
-// Not volatile, with `only` as its operand: the asm then has no side effect, so drawPassFirst stays a pure function
-// to GCC (its caller fireDrawSubtype compiles as before). 56 B: 164 B less the 108 B without it, its branch included.
-#define DPRANK_PAD_ASM __asm__("b 1f\n\t.space 56\n1:" : "+r"(only))
 #else
 #define DPRANK_TAIL NOINLINE
-#define DPRANK_PAD_ASM ((void) only)
 #endif
 #ifdef CTRPORT_DPRANK_DIAG
 extern Runner* dprankRunner;
-#define DPRANK_PAD do { dprankRunner = runner; DPRANK_PAD_ASM; } while (0)
-#else
-#define DPRANK_PAD DPRANK_PAD_ASM
 #endif
 
 // UT initializes collision responders in self-object order, independently of

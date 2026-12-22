@@ -83,7 +83,7 @@ def append_unit(command, output):
 def main(args):
     split = args.index(MARKER)
     delegate, command = [a for a in args[:split] if a], args[split + 1:]
-    status = subprocess.run(delegate + command, stdin=subprocess.DEVNULL, timeout=1800).returncode
+    status = subprocess.run(delegate + command, stdin=subprocess.DEVNULL, timeout=14400).returncode
     compiler = shutil.which(command[0]) if command else None
     if compiler:
         frozen.ARM = Path(compiler).resolve().parent     # the tools beside the compiler this build runs

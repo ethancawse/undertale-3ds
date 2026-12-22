@@ -3,7 +3,6 @@
 #ifndef CTRPORT_LATERECLAIM_DLG_SECTION
 #define CTRPORT_LATERECLAIM_DLG_SECTION ".text_dlgcloseblack_late"
 #endif
-#line 3
 #define DLGTOP_WAKE_CODE __attribute__((section(CTRPORT_LATERECLAIM_DLG_SECTION), noinline, noclone, noipa, used, optimize("Os")))
 
 DLGTOP_WAKE_CODE static C3D_RenderTarget* dlgtopRecord(CtrRenderer* r) {
@@ -11,7 +10,7 @@ DLGTOP_WAKE_CODE static C3D_RenderTarget* dlgtopRecord(CtrRenderer* r) {
     if (target == nullptr) return nullptr;
     // Record query: validate without consuming parked state or taking LIGHT.
     if (!CtrLayout_dialogueLease((Renderer*) r, target, -1)) {
-        dlgtopLease.target = nullptr;
+        dlgtopForget();
         dlgtopLease.parked = 0;
         return nullptr;
     }

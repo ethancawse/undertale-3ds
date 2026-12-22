@@ -20,23 +20,37 @@ WRAPPER = 'Flowery_wrap_'
 CONDITION = r'(?:eq|ne|cs|cc|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|al)?'
 LATE = re.compile(r'^\.(?:text|rodata|data|bss)\.late\.perfflowery$')
 LATE_LANES = {'dlgtop4': re.compile(r'^\.aacout\.(?:text|rodata)\.dlgtop4$|^\.text\.late\.dlgtop4$|^\.bss\.dlgtop4$|^\.text_dlgretire_late$|^\.text_dlgcloseblack_late$|^\.aacout\.text\.latereclaim_dlg$'),
+              'splitall_g100_corner': re.compile(r'^\.text_splitall_g100_corner$|^\.text_splitall_undyne_corner$|^\.text_splitall_undyne_guard$|^\.bss_splitall_g100_corner$'),
+              'stockfade': re.compile(r'^\.(?:text_stockfade|text_touchorig_stockfade)$'),
               'dlgflash': re.compile(r'^\.text_dlgflash$|^\.rodata\.dlgflash_in_text$|^\.data_dlgflash$'),
               'dlgwhite': re.compile(r'^\.text_dlgwhite$'),
               'promonotice': re.compile(r'^\.text_promonotice$'),
-              # change smoothold's call wrappers and their table (ctr_renderer.c's end; utwindow_compile.py's route_smoothold).
+              'neonx': re.compile(r'^\.text\.hot\.neonx$|^\.text\.neonx_cold$|^\.(?:rodata|data|bss)\.neonx$'),
+              # smoothold's call wrappers and their table (ctr_renderer.c's end; utwindow_compile.py's route_smoothold).
               'smoothold': re.compile(r'^\.text_smoothold$|^\.data_smoothold$'),
-              # asgsmart F1u's fold (ctr_gameoverscreen.inc's UT_COLD_TEXT(asgfuse): .aacout.text.asgfuse on Old,
+              'textship': re.compile(r'^\.(?:text|rodata)_textship$|^\.bss\.textship_late$'),
+              # smartcompact E2 (ctr_renderer.c's helper-only CtrSmartcompact_outside); utwindow_compile.py checks it.
+              'smartcompact': re.compile(r'^\.text_smartcompact$'),
+              # seamavg: ctr_renderer.c's helper-only CtrSeamavg_ensureTilesBut; utwindow_compile.py's route_seamavg checks it.
+              'seamavg': re.compile(r'^\.text_seamavg$'),
+              'rend2': re.compile(r'^\.text_rend2$'),
+              # smartgate: ctr_renderer.c's helper-only CtrSmartgate_thinruleAveraged; route_smartgate checks it.
+              'smartgate': re.compile(r'^\.text_smartgate$'),
+              'magicrow': re.compile(r'^\.(?:(?:text|rodata)_magicrow|text_undynecrisp|rodata_undynecrisp_in_text)$'),
+              # asgsmart's fold (ctr_gameoverscreen.inc's UT_COLD_TEXT(asgfuse): .aacout.text.asgfuse on Old,
               # .text_asgfuse on New) comes with the game-over unit's sections; utwindow_compile.py checks and installs it.
-              'gameoverscreen': re.compile(r'^\.(?:text|rodata|bss)_gameoverscreen$|^\.text_asgfuse$|^\.aacout\.text\.asgfuse$'),
+              # deathheart: .text_gameoverlate / .rodata_gameoverlate, the unit's appended late section.
+              # gosplit: .text_gosplit / .rodata_gosplit / .bss_gosplit, the Split Game Over's post-camera area.
+              'gameoverscreen': re.compile(r'^\.(?:text|rodata|bss)_gameoverscreen$|^\.(?:text|bss)_gameoverwait$|^\.(?:text|rodata)_gameoverlate$|^\.text_touchorig_gameover$|^\.text_utfix1130$|^\.text_asgfuse$|^\.aacout\.text\.asgfuse$|^\.(?:text|rodata|bss)_gosplit$'),
               'perfflowery': re.compile(r'^\.(?:text|rodata|data|bss)\.late\.perfflowery$|^\.text\.drpix_late$'),
-              # DELTARUNE New's tower face retention (vine_new_retain.inc), its own late sections, and climbnoise's
-              # Azahar-only free of the tower textures there (cnTowerFree, its own line in late_reserve.ld), change flowerhw's
-              # tower cuts 6 and 7, its test words and tshare (the shared depth texture's wait for VRAM; all on its own
-              # lines, last in late_reserve.ld), and titancpu's lazy surface hand-off splits (vine_titancpu.inc) and its
-              # lever 1 (the typed regions' draw_surface_part repeats), on their own lines too, and its sharebuf
-              # (ctr_renderer_sharebuf.inc, built with CTRPORT_SHAREBUF only) and its G2 (the _g2_ sections), then
-              # knightgpu dspe's draw_surface_part_ext session (Knight_stripDrawExt), last in late_reserve.ld, then
-              # titancpu's g2log (G2's clears line once a room visit: sbLogClearsRoom and its state).
+              # DELTARUNE New's tower face retention (vine_new_retain.inc), its own late sections, and the
+              # Azahar-only free of the tower textures there (cnTowerFree, its own line in late_reserve.ld), the
+              # tower cuts, their test words and tshare (the shared depth texture's wait for VRAM; all on their own
+              # lines, last in late_reserve.ld), and the lazy surface hand-off splits (vine_titancpu.inc) and the
+              # typed regions' draw_surface_part repeats, on their own lines too, and sharebuf
+              # (ctr_renderer_sharebuf.inc, built with CTRPORT_SHAREBUF only) and the _g2_ sections, then
+              # the draw_surface_part_ext session (Knight_stripDrawExt), last in late_reserve.ld, then
+              # the clears line logged once a room visit (sbLogClearsRoom and its state).
               'flowergpu': re.compile(r'^\.(?:text|rodata|data|bss)\.late\.flowergpu$|^\.text\.climbnoise_late$'
                                       r'|^\.text\.flowerhw_late$|^\.rodata\.flowerhw_late$|^\.bss\.flowerhw_late$'
                                       r'|^\.text_flowerhw_tail$|^\.(?:text|rodata|bss)\.tshare_late$'
@@ -47,37 +61,91 @@ LATE_LANES = {'dlgtop4': re.compile(r'^\.aacout\.(?:text|rodata)\.dlgtop4$|^\.te
 sha = lambda text: hashlib.sha256(text.encode()).hexdigest()
 
 
-def late_sections(text, lane='perfflowery'):
-    """Take only explicit late sections, without colliding local GCC labels."""
-    output, selected, stack, kinds = [], False, [], set()
-    for line in text.splitlines():
-        section = re.match(r'\s*\.(pushsection|section)\s+([^,\s]+)', line)
-        if section:
-            if section[1] == 'pushsection':
-                stack.append(selected)
-            selected = bool(LATE_LANES[lane].fullmatch(section[2]))
-            if selected:
-                kinds.add(section[2])
-        elif re.match(r'\s*\.popsection\b', line):
-            assert stack, 'Unbalanced helper section stack'
-            old = selected
-            selected = stack.pop()
-            if old:
-                output.append(line)
+_SECTION_PREFIXES = ('.section', '.pushsection', '.popsection', '.text', '.data', '.bss')
+_SECTION_DIRECTIVE = re.compile(r'\.(pushsection|section)\s+([^,\s]+)')
+_POPSECTION = re.compile(r'\.popsection\b')
+_PLAIN_SECTION = re.compile(r'\.(?:text|data|bss)\b')
+_DEBUG_DIRECTIVE = re.compile(r'\.(?:file|loc|cfi_\w+)\b')
+_DECLARATION = re.compile(r'\s*\.(?:global|weak|type)\s+([\w.]+)(?:\s|,|$)')
+
+
+_SECTION_NAMES = re.compile(r'(?m)^[ \t]*\.(?:push)?section[ \t]+([^,\s]+)')
+_LABEL = re.compile(r'(?m)^[ \t]*([\w.]+):')
+_FUNCTION_SECTION = re.compile(r'\.text\.(?:(?:unlikely|startup|exit|hot)\.)?(.+)')
+_COLD_PART = re.compile(r'\.cold(?:\.\d+)?$')
+
+
+def dropped_code(code, labels, ordinary):
+    """Find dropped code the ordinary pass doesn't supply, by function label or explicit section name."""
+    known_sections = set(_SECTION_NAMES.findall(ordinary)) | {'.text', '.data', '.bss'}
+    known_labels = set(_LABEL.findall(ordinary))
+    lost = []
+    for name in code:
+        fn = _FUNCTION_SECTION.fullmatch(name)
+        if fn and any(_COLD_PART.sub('', label) == fn[1] for label in labels.get(name, ())):
+            # A GCC function section (including a cold fragment) may move or disappear in the ordinary pass.
+            # Its section name alone is not evidence that the ordinary pass emitted the function.
+            if fn[1] in known_labels:
+                continue
+        elif name in known_sections:
             continue
-        elif re.match(r'\s*\.(?:text|data|bss)\b', line):
-            selected = False
-        if selected and not re.match(r'\s*\.(?:file|loc|cfi_\w+)\b', line):
+        lost.append(name)
+    return sorted(lost)
+
+
+def late_sections(text, lane='perfflowery', *, ordinary=None, where=''):
+    """Take only explicit late sections, without colliding local GCC labels.
+
+    If given the ordinary pass's assembly, fail by name on dropped code that it does not supply.
+    """
+    output, selected, stack, kinds = [], False, [], set()
+    current, code, labels = '.text', set(), {}
+    for line in text.splitlines():
+        directive = line.lstrip()
+        if not directive.startswith('.'):
+            if selected:
+                output.append(line)
+            elif ordinary is not None:
+                if directive.endswith(':'):
+                    labels.setdefault(current, set()).add(directive[:-1])
+                elif directive and not directive.startswith('@'):
+                    code.add(current)
+            continue
+        # Debug directives and ordinary labels cannot change the section.
+        if directive.startswith(_SECTION_PREFIXES):
+            section = _SECTION_DIRECTIVE.match(directive)
+            if section:
+                if section[1] == 'pushsection':
+                    stack.append((selected, current))
+                current = section[2]
+                selected = bool(LATE_LANES[lane].fullmatch(section[2]))
+                if selected:
+                    kinds.add(section[2])
+            elif _POPSECTION.match(directive):
+                assert stack, 'Unbalanced helper section stack'
+                old = selected
+                selected, current = stack.pop()
+                if old:
+                    output.append(line)
+                continue
+            elif _PLAIN_SECTION.match(directive):
+                selected = False
+                current = _PLAIN_SECTION.match(directive)[0]
+        if selected and not _DEBUG_DIRECTIVE.match(directive):
             output.append(line)
-    assert not stack and ('.aacout.text.dlgtop4' if lane == 'dlgtop4' else '.text_'+lane if lane in ('dlgwhite','dlgflash','gameoverscreen','promonotice','smoothold') else '.text.late.'+lane) in kinds
+    if ordinary is not None:
+        lost = dropped_code(code, labels, ordinary)
+        assert not lost, ('%s: the %s pass would drop code in %s: neither kept by LATE_LANES[%r] nor in the ordinary '
+                          'pass' % (where, lane, ', '.join(lost), lane))
+    assert not stack and ('.text.hot.neonx' if lane == 'neonx' else '.aacout.text.dlgtop4' if lane == 'dlgtop4' else '.text_'+lane if lane in ('dlgwhite','dlgflash','gameoverscreen','promonotice','smoothold','textship','smartcompact','seamavg','smartgate','splitall_g100_corner','magicrow','stockfade','rend2') else '.text.late.'+lane) in kinds
     result = '\n'.join(output)+'\n'
     # GCC can emit .global/.type immediately before switching to an object's
     # section. Preserve declarations for retained definitions wherever they
     # appeared, without importing declarations for discarded definitions.
-    labels = set(re.findall(r'(?m)^([\w.]+):', result))
+    labels = set(_LABEL.findall(result))
     declarations = []
     for line in text.splitlines():
-        declared = re.match(r'\s*\.(?:global|weak|type)\s+([\w.]+)(?:\s|,|$)', line)
+        declared = line.lstrip().startswith('.') and _DECLARATION.match(line)
         if declared and declared[1] in labels:
             declarations.append(line)
     result = '\n'.join(declarations)+'\n'+result
@@ -90,7 +158,14 @@ def late_sections(text, lane='perfflowery'):
     definitions.update(re.findall(r'(?m)^\s*\.(?:set|equ)\s+(\.L[\w.]+)\s*,', result))
     references = set(re.findall(r'(?<![\w.])(\.L[\w.]+)\b', result))
     assert references <= definitions, ('Late code references excluded local labels', sorted(references-definitions))
-    prefix = '.LDlgtop4_' if lane == 'dlgtop4' else '.LDlgflash_' if lane == 'dlgflash' else '.LSmoothold_' if lane == 'smoothold' else '.LFlowery_'
+    # A function-scope object (triedFrame.120) has a pass-local number: one left in an ordinary section is dropped
+    # here, and its retained reference is then undefined or binds to an unrelated object of the ordinary pass.
+    # Give it its own late section in C.
+    named = re.compile(r'(?m)^(\w+\.\d+):')
+    dropped = set(named.findall(text)) - set(named.findall(result))
+    dropped &= set(re.findall(r'(?<![\w.])(\w+\.\d+)(?![\w.])', result))
+    assert not dropped, ('Late code references function-scope objects outside its sections', sorted(dropped))
+    prefix = '.LNeonX_' if lane == 'neonx' else '.LDlgtop4_' if lane == 'dlgtop4' else '.LDlgflash_' if lane == 'dlgflash' else '.LSmoothold_' if lane == 'smoothold' else '.LRend2_' if lane == 'rend2' else '.LFlowery_'
     result = re.sub(r'(?<![\w.])\.L([\w.]+)', lambda m: prefix + m[1], result)
     # GCC's function-scope objects (message.42, logged.43, ...) can have the
     # same assembly name as an unrelated object in the independent pass.
@@ -130,7 +205,7 @@ def dispatchers():
 
 
 def run(command):
-    return subprocess.run(command, stdin=subprocess.DEVNULL, timeout=900).returncode
+    return subprocess.run(command, stdin=subprocess.DEVNULL, timeout=14400).returncode
 
 
 def main():

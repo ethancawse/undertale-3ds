@@ -4,7 +4,6 @@
 #include "ctr_link_files.h"
 #include "ctr_lab.h"
 
-#include <fcntl.h>
 #include <stdlib.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -15,19 +14,22 @@
 // hole): the prepare mark grows no fixed-phase section on UNDERTALE Old.
 #define FILES_TAIL __attribute__((noipa, section(".text_exitfiles_late")))
 // A section name outside .bss.* is PROGBITS unless typed (ld then warns
-// ".late.bss type changed to PROGBITS"), as z_bsmex.c's BSM_BSS.
+// ".late.bss type changed to PROGBITS"): hence the %nobits type below.
 #define FILES_TAIL_BSS __attribute__((section(".bss_exitfiles_late,\"aw\",%nobits @")))
 // Old 2DS: 288,054 B / 2,113 ms; a default 16 MiB batch needs about
 // 123 s before SD/CRC/log costs. Progress renews idle time, never this cap.
 // Idle time counts only after CtrLinkFiles_prepare: its stats send nothing
-// (one New 3DS, 11-13: about 0.62 s a file, 54-57 files past 25 s). The cap
+// (one New 3DS: about 0.62 s a file, 54-57 files past 25 s). The cap
 // from the batch's start still ends a prepare that never returns.
 #define FILES_IDLE_MS 25000u
 #define FILES_LIMIT_MS 300000u
 #define FILES_CANCEL_MS 5000u
 
+#define EXITSTUCK_TEXT __attribute__((noipa, section(".text_exitstuck")))
+
+enum { FILES_LINK_STARTING = 1, FILES_LINK_SEALED = 2 };
 FILES_BSS static u32 filesPeer;
-FILES_BSS static int filesSocket;
+FILES_BSS static u32 filesLinkAdmission;
 FILES_BSS static u32 filesStartedMs;
 FILES_BSS static u32 filesActive, filesFinished, filesCancel, filesExitExpired, filesReady, filesSocClosing;
 FILES_BSS static Thread filesGuardThread;
@@ -51,20 +53,65 @@ static FILES_TAIL void filesPrepare(void (*report)(void*, bool, const char*), vo
     __atomic_store_n(&filesPrepared, true, __ATOMIC_RELEASE);
 }
 
-static FILES_TEXT void filesCancelSocket(void) {
-    *CtrExit_logState.linkStop = true;
-    // Only the sender owns close(): no descriptor reuse/free race.
-    if (__atomic_load_n(&filesPeer, __ATOMIC_ACQUIRE)) shutdown(filesSocket, SHUT_RDWR);
+FILES_TAIL bool CtrExitFiles_beginLink(void) {
+    u32 expected = 0;
+    return __atomic_compare_exchange_n(&filesLinkAdmission, &expected, FILES_LINK_STARTING, false,
+                                       __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 }
 
-static FILES_TEXT bool filesCloseSoc(void) {
-    if (*CtrExit_filesLinkState.socUp) {
+FILES_TAIL void CtrExitFiles_endLinkStart(void) {
+    __atomic_fetch_and(&filesLinkAdmission, ~(u32) FILES_LINK_STARTING, __ATOMIC_RELEASE);
+}
+
+static FILES_TAIL u32 filesSealLink(void) {
+    return __atomic_fetch_or(&filesLinkAdmission, FILES_LINK_SEALED, __ATOMIC_ACQ_REL);
+}
+
+FILES_TAIL bool CtrExitFiles_linkDown(void) {
+    // SOC may be registering, or threadCreate may have started the sender
+    // but not returned its join handle yet. Neither state permits exit.
+    return !(filesSealLink() & FILES_LINK_STARTING) &&
+           !__atomic_load_n(CtrExit_filesLinkState.socUp, __ATOMIC_ACQUIRE);
+}
+
+static FILES_TEXT void filesCancelSocket(void) {
+    filesSealLink();
+    // The sender owns shutdown/close. Cancellation never enters SOC IPC.
+    *CtrExit_logState.linkStop = true;
+    __atomic_store_n(&filesCancel, true, __ATOMIC_RELEASE);
+}
+
+EXITSTUCK_TEXT bool CtrExitFiles_cancelled(void) {
+    return __atomic_load_n(&filesCancel, __ATOMIC_ACQUIRE);
+}
+
+EXITSTUCK_TEXT bool CtrExitFiles_stopsConnecting(void) {
+    return __atomic_load_n(&CtrExit_started, __ATOMIC_ACQUIRE) || CtrExitFiles_cancelled();
+}
+
+EXITSTUCK_TEXT void CtrExitFiles_noteConnected(void) {
+    __atomic_store_n(&filesPeer, true, __ATOMIC_RELEASE);
+}
+
+FILES_TEXT bool CtrExitFiles_closeSoc(void) {
+    if (filesSealLink() & FILES_LINK_STARTING) return false;
+    if (__atomic_load_n(CtrExit_filesLinkState.socUp, __ATOMIC_ACQUIRE)) {
         u32 expected = 0;
         if (!__atomic_compare_exchange_n(&filesSocClosing, &expected, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return false;
         if (socExit() != 0) return false;
-        *CtrExit_filesLinkState.socUp = false;
+        __atomic_store_n(CtrExit_filesLinkState.socUp, false, __ATOMIC_RELEASE);
     }
     return true;
+}
+
+static FILES_TAIL void filesWaitSender(void) {
+    while (__atomic_load_n(&filesLinkAdmission, __ATOMIC_ACQUIRE) & FILES_LINK_STARTING)
+        svcSleepThread(100000000LL);
+    Thread sender = *CtrExit_filesLinkState.thread;
+    // The recovery worker owns the remaining wait. A timeout is not a
+    // join, and a late sender can still finish; never shut down SOC under it.
+    while (sender != NULL && threadJoin(sender, 2000000000ULL) != 0)
+        svcSleepThread(100000000LL);
 }
 
 // A hard failure must still take libctru's FS/HID/APT loader path. _exit
@@ -72,12 +119,14 @@ static FILES_TEXT bool filesCloseSoc(void) {
 // CtrLab_start already selected the lab host (--after died) before gameplay.
 // SOC must acknowledge closure first. Never kill a process with live SOC.
 static FILES_TEXT __attribute__((noreturn)) void filesRecover(void) {
+    // Recovery may win the race with a worker still in SD IPC, even during log delivery.
+    CtrExit_enterRecovery();
     filesCancelSocket();
     *CtrExit_logState.stop = true;
     LightEvent_Signal(CtrExit_logState.event);
-    if (*CtrExit_filesLinkState.thread != NULL) threadJoin(*CtrExit_filesLinkState.thread, 2000000000ULL);
     if (*CtrExit_logState.thread != NULL) threadJoin(*CtrExit_logState.thread, 250000000ULL);
-    if (filesCloseSoc()) {
+    filesWaitSender();
+    if (CtrExitFiles_closeSoc()) {
         if (filesMainThread != 0) svcSetThreadPriority(filesMainThread, 0x3F);
         CtrLeavekeep_exit(1); // z_leavekeep.c: _exit without the heap unmap
     }
@@ -107,7 +156,6 @@ static FILES_TEXT void filesGuard(void* arg) {
         if (!cancelled && (expired || __atomic_load_n(&filesCancel, __ATOMIC_ACQUIRE))) {
             cancelled = true;
             cancelledAt = now;
-            __atomic_store_n(&filesCancel, true, __ATOMIC_RELEASE);
             filesCancelSocket();
         }
         if (cancelled && (u32) (now - cancelledAt) >= FILES_CANCEL_MS) filesRecover();
@@ -137,32 +185,90 @@ FILES_TEXT __attribute__((noreturn)) void CtrExitFiles_startFailed(void) {
     _exit(1); // before CtrLog_startLink/SOC initialization
 }
 
+#ifdef CTRPORT_LAB_EXIT_LINK
+#include "ctr_log.h"
+// The exit's writer join in lab builds (CTR_EXIT_WRITER_JOINED, ctr_exit_log_state.h). The writer may still be
+// flushing log.txt to a slow SD card (Old 3DS: 100 ms flush timeouts at every exit step), so it gets as long as
+// it keeps taking records or acknowledging flushes. A writer idle for FILES_WRITER_IDLE_MS, or a cancel (the exit
+// deadline, the files guard), ends the wait: the PC then gets one line saying the log was cut here, not a crash.
+// The line goes through the fatal screen's report (straight onto the TCP ring, bounded, link kept), so ctr_log.o
+// itself stays as it was: the code after it must keep its place.
+#define FILES_WRITER_IDLE_MS 3000u
+#define FILES_WRITER_CUT_LINE "[link] exit: log writer slow, cut\n"
+#define FILES_WRITER_CUT_WAIT_MS 1000
+static EXITSTUCK_TEXT u32 filesWriterMoves(void) {
+    return __atomic_load_n(&CtrExit_logState.ring->tail, __ATOMIC_ACQUIRE) + *CtrExit_logState.done;
+}
+
+EXITSTUCK_TEXT bool CtrExitFiles_joinWriter(Thread writer) {
+    u32 seen = filesWriterMoves(), movedAt = filesNowMs();
+    while (threadJoin(writer, 100000000ULL) != 0) {
+        u32 now = filesNowMs(), moves = filesWriterMoves();
+        if (moves != seen) {
+            seen = moves;
+            movedAt = now;
+        }
+        if (CtrExitFiles_cancelled() || (u32) (now - movedAt) >= FILES_WRITER_IDLE_MS) {
+            CtrLog_emergencyKeepLink(FILES_WRITER_CUT_LINE, FILES_WRITER_CUT_WAIT_MS);
+            return false;
+        }
+    }
+    return true;
+}
+#endif
+
 FILES_TEXT __attribute__((noreturn)) void CtrExitFiles_exitDeadline(void) {
+    CtrExitFiles_errorDeadline();
+}
+
+#ifdef ENABLE_WAD16
+void __real_svcExitProcess(void) __attribute__((noreturn));
+#define FILES_KERNEL_EXIT __real_svcExitProcess
+#else
+#define FILES_KERNEL_EXIT svcExitProcess
+#endif
+Result __real_svcOutputDebugString(const char* text, s32 length);
+#ifdef ENABLE_WAD16
+void CtrSaveguard_settle(void);
+#endif
+
+__attribute__((noipa, noreturn, section(".text_exitsafe_exit"))) void CtrExitFiles_errorDeadline(void) {
+    // The main thread may be in SD IPC. Keep mappings and veto the loader before waking recovery.
+    CtrExit_enterRecovery();
+    static const char message[] = "Exit deadline: SD jobs may still be live. Keeping the heap mapped.\n";
+    __real_svcOutputDebugString(message, sizeof(message) - 1);
     __atomic_store_n(&filesExitExpired, true, __ATOMIC_RELEASE);
     LightEvent_Signal(&filesEvent);
-    svcExitThread(); // this is the original raw guard, never main
+    // A live SOC session belongs to filesGuard, including a healthy Old upload past this deadline.
+    if (CtrExitFiles_linkDown()) {
+        // Give recovery time to finish. Only a process with no link ownership can end here.
+        svcSleepThread(10000000000LL);
+        if (CtrExitFiles_linkDown()) FILES_KERNEL_EXIT();
+    }
+    svcExitThread();
 }
 
 FILES_TEXT __attribute__((noreturn)) void CtrExitFiles_closeFailed(void) {
-    __atomic_store_n(&filesCancel, true, __ATOMIC_RELEASE);
-    LightEvent_Signal(&filesEvent);
-    // Bounded joins failed. Park main while the recovery worker owns cleanup.
-    for (;;) svcSleepThread(1000000000LL);
-}
-
-// Lab exceptional leave/fallback must not abandon the socket service or
-// bypass the normal loader cleanup (APT may still be in flight).
-FILES_TEXT __attribute__((noreturn)) void CtrExitFiles_labExit(void) {
     filesCancelSocket();
-    if (filesCloseSoc()) CtrLeavekeep_exit(1);
+    LightEvent_Signal(&filesEvent);
+    // Park the caller while the recovery worker owns cleanup.
     for (;;) svcSleepThread(1000000000LL);
 }
 
-FILES_TEXT int CtrExitFiles_connected(int sock, int command, int flags) {
-    int result = fcntl(sock, command, flags);
-    filesSocket = sock;
-    __atomic_store_n(&filesPeer, result >= 0, __ATOMIC_RELEASE);
-    return result;
+// A lab leave/fallback hands a live or starting link to the recovery worker.
+// It must not close SOC while the sender still owns a socket.
+FILES_TEXT __attribute__((noreturn)) void CtrExitFiles_labExit(void) {
+    if (CtrExitFiles_linkDown()) CtrLeavekeep_exit(1);
+    CtrExitFiles_closeFailed();
+}
+
+__attribute__((noipa, noreturn, section(".text_exitsafe_exit"))) void CtrExitFiles_errorExit(void) {
+#ifdef ENABLE_WAD16
+    CtrSaveguard_settle();
+#endif
+    if (CtrExitFiles_linkDown()) CtrLeavekeep_exit(1);
+    // Keep main out of synchronous SOC IPC. Recovery owns a live SOC session.
+    CtrExitFiles_closeFailed();
 }
 
 FILES_TEXT int CtrExitFiles_shutdown(int sock, int how) {
@@ -174,9 +280,12 @@ FILES_TEXT void CtrExit_closeFilesLog(void) {
     if (!__atomic_load_n(&CtrExit_started, __ATOMIC_ACQUIRE) ||
         !CtrLinkFiles_enabled() || !__atomic_load_n(&filesPeer, __ATOMIC_ACQUIRE) ||
         *CtrExit_filesLinkState.thread == NULL) {
-        // No connected peer: exactly the existing close path, with no extra
-        // wait, filesystem work or guard creation. Never wait for a connect.
+        // No eligible file batch: close the log without waiting for a connect.
         CtrExit_closeLog();
+        // The wrapper joined any sender during exit. Outside exit, the
+        // legacy log close owns link teardown instead.
+        if (__atomic_load_n(&CtrExit_started, __ATOMIC_ACQUIRE) && !CtrExitFiles_closeSoc())
+            CtrExitFiles_closeFailed();
         __atomic_store_n(&filesFinished, true, __ATOMIC_RELEASE);
         LightEvent_Signal(&filesEvent);
         return;
@@ -191,7 +300,7 @@ FILES_TEXT void CtrExit_closeFilesLog(void) {
     *CtrExit_logState.stop = true;
     if (*CtrExit_logState.thread != NULL) {
         LightEvent_Signal(CtrExit_logState.event);
-        if (threadJoin(*CtrExit_logState.thread, 250000000ULL) != 0) CtrExitFiles_closeFailed();
+        if (!CTR_EXIT_WRITER_JOINED(*CtrExit_logState.thread)) CtrExitFiles_closeFailed();
     }
     *CtrExit_logState.linkStop = true;
     u32 waitAt = filesNowMs();
@@ -200,8 +309,7 @@ FILES_TEXT void CtrExit_closeFilesLog(void) {
     }
     // Joined sender: all prepared files and the end marker have been sent,
     // or the connection failed/cancelled. Close SOC before normal return.
-    if (!filesCloseSoc()) CtrExitFiles_closeFailed();
-    if (*CtrExit_logState.file != NULL) fclose(*CtrExit_logState.file);
-    *CtrExit_logState.file = NULL;
+    if (!CtrExitFiles_closeSoc()) CtrExitFiles_closeFailed();
+    if (!CtrLog_finishFile()) CtrExitFiles_closeFailed();
     __atomic_store_n(&filesFinished, true, __ATOMIC_RELEASE);
 }

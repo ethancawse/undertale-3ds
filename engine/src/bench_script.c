@@ -37,12 +37,24 @@ typedef enum {
     BOP_MEASURE,
     BOP_LOG,
     BOP_SHOT,
+#ifdef CTRPORT_BENCH_FPS
+    BOP_FPS,
+#endif
 } OpKind;
 
 static const char* const opNames[] = {
     "restart", "wait", "waitroom", "waitobj", "waitvar", "goto", "set", "call", "callas", "create", "destroy", "file", "keys", "keep",
     "measure", "log", "shot",
+#ifdef CTRPORT_BENCH_FPS
+    "fps",
+#endif
 };
+#ifdef CTRPORT_BENCH_FPS
+// benchfps (UNDERTALE lab builds only: CMake's benchfps block defines it without a release source
+// URL): "fps on" shows the FPS counter during this scene, as the player's settings ask for it; "fps off" hides it
+// again. Every scene starts without it (as before), and its end hides it. ctr_benchmark.c keeps the state.
+void CtrBench_scriptFps(const void* script, bool on);
+#endif
 
 typedef enum {
     VALUE_NUMBER,
@@ -78,6 +90,9 @@ struct Op {
     KeyPattern* keys; // BOP_KEYS
     Op* inner; // BOP_KEEP
     int32_t line;
+#ifdef ENABLE_WAD16
+    int32_t waitLimit;
+#endif
 };
 
 struct BenchScript {
@@ -209,6 +224,67 @@ static Value parseValue(char* text, bool quoted) {
     return v;
 }
 
+#ifdef CTRPORT_BENCH_HID
+// benchhid (UNDERTALE lab builds only: CMake defines it without a release source URL, and leaves it
+// out where a probe already takes one of these reads): keys also takes the console's SELECT, L and R, its face buttons
+// and D-pad (PAD_A, PAD_B, PAD_X, PAD_Y, PAD_UP, PAD_DOWN, PAD_LEFT, PAD_RIGHT: X and the arrows are game keys) and the
+// stylus, TOUCH@x,y (a bottom screen pixel), with the same /period:hold taps. They are no game keys: the 3DS adapter
+// (platform/3ds/diag/ctr_bench_hid.c, CtrBenchHid_scriptKey) gives them to the console's own input reads, so they do
+// what the buttons and the pen do there (the Options menu and its pages, the Trackpad, the triggers). A key code at or
+// above BENCH_HID_KEY is one of them: the libctru button's bit number from bit 18, a point's x from bit 9, its y below.
+#define BENCH_HID_KEY (1 << 30)
+#define BENCH_HID_TOUCH_BIT 20
+bool CtrBenchHid_scriptKey(const void* script, uint32_t button, int32_t x, int32_t y, bool down);
+void CtrBenchHid_scriptEnded(const void* script); // BenchScript_free: its input is let go, ownership handed back
+bool CtrBenchHid_scriptAlive(const void* script); // false: Options its SELECT opened stayed up past the wait limit
+
+static int32_t benchHidKeyByName(const char* name) {
+    static const struct { const char* name; int32_t bit; } buttons[] = {
+        { "PAD_A", 0 }, { "PAD_B", 1 }, { "SELECT", 2 }, { "PAD_RIGHT", 4 }, { "PAD_LEFT", 5 }, { "PAD_UP", 6 },
+        { "PAD_DOWN", 7 }, { "R", 8 }, { "L", 9 }, { "PAD_X", 10 }, { "PAD_Y", 11 },
+    };
+    for (size_t i = 0; sizeof(buttons) / sizeof(buttons[0]) > i; i++) {
+        if (strcmp(buttons[i].name, name) == 0) return BENCH_HID_KEY | buttons[i].bit << 18;
+    }
+    if (strncmp(name, "TOUCH@", 6) != 0 || !isdigit((unsigned char) name[6])) return -1;
+    char* end = nullptr;
+    long x = strtol(name + 6, &end, 10);
+    if (*end != ',' || !isdigit((unsigned char) end[1])) return -1;
+    const char* yText = end + 1;
+    long y = strtol(yText, &end, 10);
+    if (*end != '\0' || x > 319 || y > 239) return -1;
+    return BENCH_HID_KEY | BENCH_HID_TOUCH_BIT << 18 | (int32_t) x << 9 | (int32_t) y;
+}
+
+// One stylus: a keys line holds one TOUCH point at most (the same point twice is one pen, as two patterns of a key are).
+static bool benchHidOnePen(const KeyPattern* keys) {
+    int32_t pen = -1;
+    for (ptrdiff_t i = 0; arrlen(keys) > i; i++) {
+        int32_t key = keys[i].key;
+        if (key < BENCH_HID_KEY || (key >> 18 & 31) != BENCH_HID_TOUCH_BIT) continue;
+        if (pen >= 0 && pen != key) return false;
+        pen = key;
+    }
+    return true;
+}
+
+// setKey's HID half: the console takes the press or release, or refuses a press (the adapter logs why), which fails
+// the scene. A release always lets go here, so nothing the script held stays held.
+static void benchHidSet(BenchScript* script, ptrdiff_t at, int32_t key, bool down) {
+    if (down == (at >= 0)) return;
+    bool taken = CtrBenchHid_scriptKey(script, 1u << (key >> 18 & 31), key >> 9 & 511, key & 511, down);
+    if (!down) {
+        arrdelswap(script->heldKeys, at);
+        return;
+    }
+    if (taken) {
+        arrput(script->heldKeys, key);
+    } else if (script->error == nullptr) {
+        script->error = formatString("keys: the console refused a button or TOUCH press");
+        logWarn("Bench: %s\n", script->error);
+    }
+}
+#endif
 static int32_t keyCodeByName(const char* name) {
     static const struct { const char* name; int32_t code; } keys[] = {
         { "Z", 'Z' }, { "X", 'X' }, { "C", 'C' }, { "ENTER", VK_ENTER }, { "SHIFT", VK_SHIFT }, { "CTRL", VK_CONTROL },
@@ -217,6 +293,9 @@ static int32_t keyCodeByName(const char* name) {
     for (size_t i = 0; sizeof(keys) / sizeof(keys[0]) > i; i++) {
         if (strcmp(keys[i].name, name) == 0) return keys[i].code;
     }
+#ifdef CTRPORT_BENCH_HID
+    return benchHidKeyByName(name);
+#endif
     return -1;
 }
 
@@ -275,6 +354,20 @@ static bool parseOp(const char* line, int32_t lineNumber, Op* out, char** error)
     }
     free(word);
     out->kind = (OpKind) kind;
+#ifdef CTRPORT_BENCH_FPS
+    if (out->kind == BOP_FPS) {
+        char* state = nullptr;
+        bool known = nextToken(&p, &state, &quoted) && (strcmp(state, "on") == 0 || strcmp(state, "off") == 0);
+        Value v = {.kind = VALUE_NUMBER, .number = known && strcmp(state, "on") == 0};
+        free(state);
+        if (!known) {
+            *error = formatString("line %d: fps takes on or off", lineNumber);
+            return false;
+        }
+        arrput(out->args, v);
+        return true;
+    }
+#endif
     if (out->kind == BOP_KEEP) {
         out->inner = safeCalloc(1, sizeof(Op));
         if (!parseOp(p, lineNumber, out->inner, error)) {
@@ -338,6 +431,13 @@ static bool parseOp(const char* line, int32_t lineNumber, Op* out, char** error)
                 return false;
             }
             arrput(out->keys, k);
+#ifdef CTRPORT_BENCH_HID
+            if (!benchHidOnePen(out->keys)) {
+                *error = formatString("line %d: keys takes one TOUCH point a line", lineNumber);
+                free(word);
+                return false;
+            }
+#endif
             free(word);
             continue;
         }
@@ -347,6 +447,18 @@ static bool parseOp(const char* line, int32_t lineNumber, Op* out, char** error)
         *error = formatString("line %d: %s needs %d argument(s)", lineNumber, opNames[out->kind], minArgs(out->kind));
         return false;
     }
+#ifdef ENABLE_WAD16
+    out->waitLimit = BENCH_WAIT_LIMIT;
+    if ((out->kind == BOP_WAITOBJ || out->kind == BOP_WAITVAR) && arrlen(out->args) > minArgs(out->kind)) {
+        Value* limit = &out->args[minArgs(out->kind)];
+        if (arrlen(out->args) != minArgs(out->kind) + 1 || limit->kind != VALUE_NUMBER ||
+            !(limit->number >= 1 && limit->number < INT32_MAX) || (int32_t) limit->number != limit->number) {
+            *error = formatString("line %d: %s needs a positive integer frame limit", lineNumber, opNames[out->kind]);
+            return false;
+        }
+        out->waitLimit = (int32_t) limit->number;
+    }
+#endif
     if (out->kind == BOP_SET && out->args[0].kind != VALUE_REF) {
         *error = formatString("line %d: set needs global.name or object.name", lineNumber);
         return false;
@@ -354,6 +466,10 @@ static bool parseOp(const char* line, int32_t lineNumber, Op* out, char** error)
     return true;
 }
 
+#ifdef CTRPORT_BENCH_SCOPE_HOST
+static bool BenchScope_parseOp(const char*, int32_t, Op*, char**);
+#define parseOp BenchScope_parseOp
+#endif
 BenchScript* BenchScript_parse(const char* text, char** error) {
     *error = nullptr;
     BenchScript* script = safeCalloc(1, sizeof(BenchScript));
@@ -387,6 +503,12 @@ BenchScript* BenchScript_parse(const char* text, char** error) {
 
 void BenchScript_free(BenchScript* script) {
     if (script == nullptr) return;
+#ifdef CTRPORT_BENCH_FPS
+    CtrBench_scriptFps(script, false); // its end hides a counter it showed
+#endif
+#ifdef CTRPORT_BENCH_HID
+    CtrBenchHid_scriptEnded(script);
+#endif
     for (ptrdiff_t i = 0; arrlen(script->ops) > i; i++) freeOp(&script->ops[i]);
     arrfree(script->ops);
     arrfree(script->keeps);
@@ -477,10 +599,10 @@ static bool resolveRefObject(BenchScript* script, const Op* op, Runner* runner, 
 // ===[ Variables ]===
 
 #ifdef CTRPORT_BENCH_GLOBAL_VARI
-// global.X's own slot (benchglobal, 11-14; UNDERTALE test builds only, CMake defines it without a release source
+// global.X's own slot (benchglobal; UNDERTALE test builds only, CMake defines it without a release source
 // URL). A name can have several VARI entries: UNDERTALE's mercy is a monster's (self, varID 10) and then the global
 // (varID 11). varNameMap keeps a name's first entry, so set/waitvar global.mercy went to slot 10 while the game's
-// PUSHGLB and POP read and write slot 11 (chk-mercy-flee-divergence-1114). This is the id of the name's global entry
+// PUSHGLB and POP read and write slot 11. This is the id of the name's global entry
 // (instanceType INSTANCE_GLOBAL), as PUSHGLB resolves it, or -1 when the data file has none (the old path then).
 // UNDERTALE's VARI has 10,899 entries and the bench's globals sit up to index 10,528, and `keep` runs every frame, so
 // found entries are cached. A slot holds only an entry's index (plus 1; 0 is empty), hashed by the name's text: no
@@ -517,7 +639,12 @@ static int32_t benchGlobalVarId(VMContext* ctx, const char* name) {
     return -1;
 }
 #endif
-#line 479
+#ifdef CTRPORT_BENCH_SCOPE_HOST
+static RValue BenchScope_read(VMContext*, Instance*, const char*, int32_t);
+static void BenchScope_write(VMContext*, Instance*, const char*, int32_t, RValue);
+#define readVariable BenchScope_read
+#define writeVariable BenchScope_write
+#else
 static RValue readVariable(VMContext* ctx, Instance* inst, const char* name, int32_t arrayIndex) {
 #ifdef CTRPORT_BENCH_GLOBAL_VARI
     // The global scope's slot by its global entry, as PUSHGLB reads it (vmScopeVarSlot).
@@ -531,7 +658,6 @@ static RValue readVariable(VMContext* ctx, Instance* inst, const char* name, int
         return RValue_makeIndependent(weak);
     }
 #endif
-#line 480
     if (inst->objectIndex == STRUCT_OBJECT_INDEX) return RValue_makeIndependent(VM_structGetVariableByVarName(ctx, inst, name, arrayIndex));
     int16_t builtinId = VMBuiltins_resolveBuiltinVarId(name);
     if (builtinId != BUILTIN_VAR_UNKNOWN) return VMBuiltins_getVariable(ctx, inst, builtinId, name, arrayIndex);
@@ -559,7 +685,6 @@ static void writeVariable(VMContext* ctx, Instance* inst, const char* name, int3
         return;
     }
 #endif
-#line 494
     if (inst->objectIndex == STRUCT_OBJECT_INDEX) {
         VM_structSet(ctx, inst, name, val, arrayIndex);
         return;
@@ -578,6 +703,7 @@ static void writeVariable(VMContext* ctx, Instance* inst, const char* name, int3
     }
 }
 
+#endif
 // Evaluates v to an owned RValue. Returns false (with the script's error set) when it can't.
 static bool evaluate(BenchScript* script, const Op* op, Runner* runner, Value* v, RValue* out) {
     switch (v->kind) {
@@ -819,6 +945,11 @@ static StepResult runOp(BenchScript* script, Op* op, Runner* runner) {
         case BOP_SHOT:
             script->shot = true;
             return STEP_DONE;
+#ifdef CTRPORT_BENCH_FPS
+        case BOP_FPS:
+            CtrBench_scriptFps(script, op->args[0].number != 0);
+            return STEP_DONE;
+#endif
     }
     return STEP_DONE;
 }
@@ -828,6 +959,12 @@ static void setKey(BenchScript* script, Runner* runner, int32_t key, bool down) 
     for (ptrdiff_t i = 0; arrlen(script->heldKeys) > i; i++) {
         if (script->heldKeys[i] == key) at = i;
     }
+#ifdef CTRPORT_BENCH_HID
+    if (key >= BENCH_HID_KEY) {
+        benchHidSet(script, at, key, down);
+        return;
+    }
+#endif
     if (down && at < 0) {
         RunnerKeyboard_onKeyDown(runner->keyboard, key);
         arrput(script->heldKeys, key);
@@ -869,6 +1006,11 @@ bool BenchScript_setKeys(BenchScript* script, Runner* runner, const char* keys) 
     return true;
 }
 
+#ifdef CTRPORT_BENCH_SCOPE_HOST
+#undef parseOp
+static StepResult BenchScope_runOp(BenchScript*, Op*, Runner*);
+#define runOp BenchScope_runOp
+#endif
 bool BenchScript_runNow(BenchScript* script, Runner* runner, const char* line) {
     Op op;
     char* error = nullptr;
@@ -894,7 +1036,7 @@ bool BenchScript_runNow(BenchScript* script, Runner* runner, const char* line) {
     return ok;
 }
 
-// benchcut (change flowend r30, GO 11-01; bench only): a kept `set` whose source object has no instance this
+// benchcut (bench only): a kept `set` whose source object has no instance this
 // frame (ut_flowey's keeps that put the heart on a SOUL's ACT button, once that button is gone: up to 12 such keeps
 // a frame by the fight's end) failed in evaluate's firstInstanceOf with no write done, then formatted an error twice
 // (vsnprintf into a buffer, vsnprintf again and a strdup) that BenchScript_tick freed unread. The same test is made
@@ -918,9 +1060,17 @@ __attribute__((noinline, optimize("Os"), section(".text.benchcut_late"))) StepRe
     }
     return runOp(script, op, runner);
 }
-#line 828
 BenchScriptState BenchScript_tick(BenchScript* script, Runner* runner) {
     if (script->error != nullptr) return BENCH_SCRIPT_FAILED;
+#ifdef CTRPORT_BENCH_HID
+    // Options the script's SELECT opened and never closed fails the scene; its end then closes Options.
+    if (!CtrBenchHid_scriptAlive(script)) {
+        script->error = formatString("keys: Options opened by the script's SELECT stayed up past the wait limit");
+        logWarn("Bench: %s\n", script->error);
+        BenchScript_releaseKeys(script, runner);
+        return BENCH_SCRIPT_FAILED;
+    }
+#endif
     for (ptrdiff_t i = 0; arrlen(script->keeps) > i; i++) {
         // A keep that can't run this frame (its instance is gone between phases, say) is skipped, not fatal.
         benchcutKeepRun(script, script->keeps[i], runner);
@@ -937,8 +1087,13 @@ BenchScriptState BenchScript_tick(BenchScript* script, Runner* runner) {
             return BENCH_SCRIPT_FAILED;
         }
         if (r == STEP_BLOCKED) {
+#ifdef ENABLE_WAD16
+            if (++script->waitFrames > op->waitLimit && op->kind != BOP_WAIT) {
+                fail(script, op, "still waiting after %d frames", op->waitLimit);
+#else
             if (++script->waitFrames > BENCH_WAIT_LIMIT && op->kind != BOP_WAIT) {
                 fail(script, op, "still waiting after %d frames", BENCH_WAIT_LIMIT);
+#endif
                 logWarn("Bench: %s\n", script->error);
                 BenchScript_releaseKeys(script, runner);
                 return BENCH_SCRIPT_FAILED;
@@ -1224,3 +1379,131 @@ bool BenchScript_takeShot(BenchScript* script) {
     return shot;
 }
 
+// Declare a bench-only global with `declare global.name` immediately before its first use.
+// Its private VM key gets a fresh backing slot when the declaration runs. Game ids are never used.
+#if defined(CTRPORT_BENCH_SCOPE_HELPERS) || defined(CTRPORT_BENCH_SCOPE_HOST)
+int32_t BenchScope_vari(VMContext* ctx, const char* name, int32_t scope);
+#include "bench_scope.inc"
+#endif
+
+// omegahold (UNDERTALE's 3DS bench and the host scope test): bench_scope.inc's benchScopeBind asks this for
+// a name's variable id in a scope. The VM keys varNameMap by every variable entry the data file gives an id (VM init),
+// and benchScopeVari matches only such entries, so a name varNameMap lacks has none: the answer is -1 without the walk
+// over the data file's ~10,900 entries (about 3 ms on the Old 3DS each, all cache misses). Every global the bench
+// declares itself is such a name: the Omega Flowey sweep binds global.bench_seg three times on its ready frame, and
+// those walks held the window's first frame for a third vblank on every Old console.
+// A name varNameMap has (a hit) is answered from an index: for each of varNameMap's slots, the varID of the first
+// global and the first self entry with that name, in the data file's order, with benchScopeVari's tests (a varID of 0
+// or more, a name). The ready frame's binds (Omega's soul_rescue at entry 9,828 of 10,899, the enemy's attack at
+// 9,777) then cost one hash lookup each, not a walk. varNameMap only grows (VM_getOrAllocateVarID appends), so a slot
+// keeps its name; a slot past the index is a name the VM added later, which no entry with an id has (VM init put all
+// of those in first): -1. Another scope: benchScopeVari, unchanged.
+// The index lives as long as one bench data session: every switch of the
+// bench's sandbox (SandboxFileSystem_setEnabled, linked as a wrap: the bench's start, each data file it loads,
+// a scene start that clears the sandbox, and the return to the player's game) drops it, so a data file loaded
+// again at the same addresses never meets an old index, and ordinary play never holds one (the player's game makes
+// no bench binds, and the bench's end freed it). A switch on (a bench data session starting, before its scene's
+// parse) builds it at once from the bench's runner, so its one walk is on that loading frame, never in a window;
+// a bind that finds none (another VM) builds it then. No memory for its table (8 B a name, ~87 KB on UNDERTALE):
+// logged once, and every later bind walks the data file as before; no second try in the process.
+// Its own late area (late_reserve.ld's .late.text.omegahold, state .bss_omegahold); benchScopeBind changes only its
+// call target. The helpers' pass (CTRPORT_BENCH_SCOPE_HELPERS) sees the declaration above alone: a definition there
+// made GCC emit the helpers in another order, moving nine of them in .text_varscopebench.
+#if (defined(PLATFORM_3DS) && defined(ENABLE_WAD16) && !defined(CTRPORT_BENCH_SCOPE_HELPERS)) || \
+    defined(CTRPORT_BENCH_SCOPE_HOST)
+#ifdef CTRPORT_BENCH_SCOPE_HOST
+#define OMEGAHOLD_CODE __attribute__((noinline))
+#define OMEGAHOLD_BSS
+#else
+#define OMEGAHOLD_CODE __attribute__((noinline, noipa, optimize("Os"), section(".text_omegahold")))
+#define OMEGAHOLD_BSS __attribute__((section(".bss_omegahold,\"aw\",%nobits @")))
+#define OMEGAHOLD_CONST __attribute__((section(".rodata_omegahold")))
+// The 3DS object's own pass: the scope adapter (tools/buildcache/bench_scope_compile.py) appends the helpers' code,
+// benchScopeVari's included, to this object.
+int32_t benchScopeVari(VMContext* ctx, const char* name, int32_t scope);
+#endif
+#ifndef BENCH_SCOPE_INDEX_MALLOC
+#define BENCH_SCOPE_INDEX_MALLOC malloc
+#endif
+#ifndef OMEGAHOLD_CONST
+#define OMEGAHOLD_CONST
+#endif
+static const char benchScopeNoMemory[] OMEGAHOLD_CONST =
+    "Bench: scope index: no memory for %ld names (%lu B); every bind walks the data file's %lu entries\n";
+enum { BENCH_SCOPE_INDEX_NONE, BENCH_SCOPE_INDEX_BUILT, BENCH_SCOPE_INDEX_NO_MEMORY };
+static struct {
+    const VMContext* ctx;
+    const Variable* variables;
+    uint32_t variableCount;
+    ptrdiff_t slots;
+    int32_t* ids; // [slot * 2]: first global varID, [slot * 2 + 1]: first self varID, -1 for none
+    int32_t status; // BENCH_SCOPE_INDEX_*: NO_MEMORY stays for the process
+} benchScopeIndex OMEGAHOLD_BSS;
+
+OMEGAHOLD_CODE void BenchScope_dropIndex(void) {
+    free(benchScopeIndex.ids);
+    benchScopeIndex.ids = nullptr;
+    benchScopeIndex.ctx = nullptr;
+    benchScopeIndex.variables = nullptr;
+    benchScopeIndex.variableCount = 0;
+    benchScopeIndex.slots = 0;
+    if (benchScopeIndex.status == BENCH_SCOPE_INDEX_BUILT) benchScopeIndex.status = BENCH_SCOPE_INDEX_NONE;
+}
+
+// The index for this VM and its data file, built if it isn't; false: none (no memory, now or before).
+OMEGAHOLD_CODE bool BenchScope_prepareIndex(VMContext* ctx) {
+    const DataWin* data = ctx->dataWin;
+    if (benchScopeIndex.status == BENCH_SCOPE_INDEX_NO_MEMORY) return false;
+    if (benchScopeIndex.status == BENCH_SCOPE_INDEX_BUILT && benchScopeIndex.ctx == ctx &&
+        benchScopeIndex.variables == data->vari.variables && benchScopeIndex.variableCount == data->vari.variableCount &&
+        benchScopeIndex.slots <= shlen(ctx->varNameMap))
+        return true;
+    BenchScope_dropIndex();
+    ptrdiff_t slots = shlen(ctx->varNameMap);
+    int32_t* ids = BENCH_SCOPE_INDEX_MALLOC(sizeof(int32_t) * 2 * (size_t) slots + 1);
+    if (ids == nullptr) {
+        benchScopeIndex.status = BENCH_SCOPE_INDEX_NO_MEMORY;
+        logInfo(benchScopeNoMemory, (long) slots, (unsigned long) (sizeof(int32_t) * 2 * (size_t) slots),
+                (unsigned long) data->vari.variableCount);
+        return false;
+    }
+    memset(ids, 0xff, sizeof(int32_t) * 2 * (size_t) slots);
+    for (uint32_t i = 0; i < data->vari.variableCount; i++) {
+        const Variable* var = &data->vari.variables[i];
+        if (var->varID < 0 || var->name == nullptr) continue;
+        if (var->instanceType != INSTANCE_GLOBAL && var->instanceType != INSTANCE_SELF) continue;
+        ptrdiff_t slot = shgeti(ctx->varNameMap, (char*) var->name);
+        if (slot < 0 || slot >= slots) continue;
+        int32_t* id = &ids[slot * 2 + (var->instanceType == INSTANCE_SELF)];
+        if (*id < 0) *id = var->varID;
+    }
+    benchScopeIndex.ctx = ctx;
+    benchScopeIndex.variables = data->vari.variables;
+    benchScopeIndex.variableCount = data->vari.variableCount;
+    benchScopeIndex.slots = slots;
+    benchScopeIndex.ids = ids;
+    benchScopeIndex.status = BENCH_SCOPE_INDEX_BUILT;
+    return true;
+}
+
+OMEGAHOLD_CODE int32_t BenchScope_vari(VMContext* ctx, const char* name, int32_t scope) {
+    ptrdiff_t slot = shgeti(ctx->varNameMap, (char*) name);
+    if (0 > slot) return -1;
+    if ((scope != INSTANCE_GLOBAL && scope != INSTANCE_SELF) || !BenchScope_prepareIndex(ctx))
+        return benchScopeVari(ctx, name, scope);
+    if (slot >= benchScopeIndex.slots) return -1;
+    return benchScopeIndex.ids[slot * 2 + (scope == INSTANCE_SELF)];
+}
+
+#ifndef CTRPORT_BENCH_SCOPE_HOST
+// bench_scope.cmake links every call of SandboxFileSystem_setEnabled here (the bench's alone; see above).
+void __real_SandboxFileSystem_setEnabled(FileSystem* fs, bool enabled);
+Runner* CtrBench_omegaholdRunner(void);
+OMEGAHOLD_CODE void __wrap_SandboxFileSystem_setEnabled(FileSystem* fs, bool enabled) {
+    __real_SandboxFileSystem_setEnabled(fs, enabled);
+    BenchScope_dropIndex();
+    Runner* runner = enabled ? CtrBench_omegaholdRunner() : nullptr;
+    if (runner != nullptr && runner->vmContext != nullptr) BenchScope_prepareIndex(runner->vmContext);
+}
+#endif
+#endif

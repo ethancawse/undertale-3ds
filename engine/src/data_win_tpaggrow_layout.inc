@@ -1,5 +1,5 @@
-// Retain main 80f52b4840 GCC 16.1.0 Release input-section order.
-// Empty sections stop call-graph reorder; retained slots replace vacated bytes.
+// Retain the GCC 16.1.0 Release input-section order.
+// Empty sections stop call-graph reorder.
 // No fixed addresses, global ordering, new hot groups or runtime instructions.
 #if defined(__3DS__) && defined(NDEBUG)
 __asm__(
@@ -41,13 +41,6 @@ __asm__(
     ".popsection\n"
     ".pushsection .text.parseSPRT,\"ax\",%progbits\n.balign 4\n"
     ".popsection\n"
-#if defined(ENABLE_WAD16)
-    // hitbox: UNDERTALE's parseSPRT calls DataWin_sep0Masks (collision_gm14.c) for a non-precise sprite's mask where
-    // it skipped the bytes inline, 28 B shorter; this retained slot keeps parseGEN8 and everything after in place.
-    ".pushsection .text.hitbox_slot_parseSPRT,\"axR\",%progbits\n"
-    ".space 28\n"
-    ".popsection\n"
-#endif
     ".pushsection .text.parseGEN8,\"ax\",%progbits\n.balign 4\n"
     ".popsection\n"
     ".pushsection .text.parseAGRP,\"ax\",%progbits\n.balign 4\n"
@@ -63,9 +56,6 @@ __asm__(
     ".pushsection .text.parseSOND,\"ax\",%progbits\n.balign 4\n"
     ".popsection\n"
     ".pushsection .text.parseROOM,\"ax\",%progbits\n.balign 4\n"
-    ".popsection\n"
-    ".pushsection .text.tpaggrow_slot_data_win_readBytecodeBuffer,\"axR\",%progbits\n"
-    ".space 92\n"
     ".popsection\n"
     ".pushsection .text.readBytecodeBuffer,\"ax\",%progbits\n.balign 4\n"
     ".popsection\n"
@@ -88,9 +78,6 @@ __asm__(
     ".pushsection .text.DataWin_loadRoomPayload,\"ax\",%progbits\n.balign 4\n"
     ".popsection\n"
     ".pushsection .text.DataWin_allocSpriteSlot,\"ax\",%progbits\n.balign 4\n"
-    ".popsection\n"
-    ".pushsection .text.tpaggrow_slot_data_win_DataWin_isVersionAtLeast,\"axR\",%progbits\n"
-    ".space 72\n"
     ".popsection\n"
     ".pushsection .text.DataWin_isVersionAtLeast,\"ax\",%progbits\n.balign 4\n"
     ".popsection\n"

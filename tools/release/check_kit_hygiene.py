@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Inspect final kit members, nested ZIPs and bytecode without executing them.
 
-Preserve approved credits and system defaults; reject private build paths and
+Preserve allowed credits and system defaults; reject private build paths and
 internal attribution. Report locations, never rejected values.
 """
 import argparse
@@ -51,10 +51,12 @@ REVIEWED_VENDOR_EXAMPLES = (
 )
 OWNER = re.compile(r'(?<![A-Za-z])N?' + 'Eth' + 'an' + r'\b', re.I)
 PRIVATE_NAME = 'delta' + 'tale'
+WORKSPACE_ROOTS = r'(?:AI|workspace|workspaces|work|projects?|repos?|src|build|bld|checkout|private|'
+WORKSPACE_ROOTS += PRIVATE_NAME + r'-temp)'
 PRIVATE_PATHS = (
     ('private-profile-path', r'[/\\](?:Users|home)[/\\][^\s\x00"<>|]+'),
-    ('private-workspace-path', r'\b[A-Za-z]:[/\\]+(?:AI|workspace|workspaces|work|projects?|repos?|src|build|bld|checkout|private)[/\\]'),
-    ('private-tree-path', r'(?:\.' + 'claude' + r'[/\\]|work' + r'trees[/\\]|scratch[/\\]agents[/\\])'),
+    ('private-workspace-path', r'(?:\b[A-Za-z]:[/\\]+|(?<![\w./\\])/[A-Za-z]/)' + WORKSPACE_ROOTS + r'[/\\]'),
+    ('private-tree-path', r'(?:\.' + 'cla' + 'ude' + r'[/\\]|work' + r'trees[/\\]|scratch[/\\]agents[/\\])'),
 )
 UNC = re.compile(r'(?<![A-Za-z0-9_/\\%])\\\\[A-Za-z0-9][A-Za-z0-9_.-]*\\[A-Za-z0-9_$.-]+', re.I)
 INTERNAL = re.compile(r'\blan' + r'e\s+|\(lan' + r'e\b|\blead\s+ruling\b|\b(?:'
@@ -88,6 +90,34 @@ def private_path_findings(text, name, approved_profiles=()):
         if vendor_member(name) and re.search(ALLOWED_PATH_PATTERNS[-1][0], match.group(), re.I):
             continue
         yield 'private-unc-host', match.start()
+
+
+BINARY_PATHS = [(rule, re.compile(rx, re.I)) for rule, rx in PRIVATE_PATHS] + [('private-unc-host', UNC)]
+# devkitPro's prebuilt newlib assert diagnostics. Scope to code and compare the complete path token hash.
+NEWLIB_PATHS = frozenset((
+    '40812cbd943ddb38a1946160a31478562628f69f12b234b8f5c2061f6e52b455',
+    '6915ab8c244370428d7f046053c5d9f18324476ee742233e667067f9ecff382b',
+    '2803c3db68027a21b1b93a874420551b7145cda03f0aaf183bc8f51152150569',
+))
+
+
+
+def private_findings(data, *, code_end=0):
+    # Latin-1 is a reversible one-byte projection. Surrogatepass preserves UTF-16 code-unit offsets
+    # in the path alphabet. Scan both alignments for strings embedded in binaries.
+    for encoding, start in (('latin-1', 0), ('utf-16le', 0), ('utf-16le', 1),
+                            ('utf-16be', 0), ('utf-16be', 1)):
+        width = 1 if encoding == 'latin-1' else 2
+        text = data[start:start + ((len(data) - start) // width) * width].decode(encoding, 'surrogatepass')
+        for rule, rx in BINARY_PATHS:
+            for match in rx.finditer(text):
+                token_sha = hashlib.sha256(match[0].encode(encoding, 'surrogatepass')).hexdigest()
+                if (encoding == 'latin-1' and match.end() <= code_end
+                        and rule == 'private-profile-path' and token_sha in NEWLIB_PATHS):
+                    continue
+                offset = match.start() if width == 1 else start + len(
+                    text[:match.start()].encode('utf-16le', 'surrogatepass'))
+                yield rule, offset, token_sha
 
 
 def comment_spans(name, data):

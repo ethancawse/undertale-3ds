@@ -1,17 +1,17 @@
-// What is left of the SD folder move, and DELTARUNE's chapter check line (change hashfix, 2026-10-27).
+// What is left of the SD folder move, and DELTARUNE's chapter check line.
 //
-// Builds before 2026-10-25 kept each game in a subfolder of the pre-10-25 shared folder. This file used to move that
+// Early builds kept each game in a subfolder of an older shared folder. This file used to move that
 // folder to CTRPORT_GAME_DIR (sdmc:/3ds/<game>-3ds) at a player's first launch, and in lab mode it read the old folder
-// in place ("borrowing", through a swapped sdmc device table and a wrap of fsMakePath). maintainer ruled on 2026-10-27 that
+// in place ("borrowing", through a swapped sdmc device table and a wrap of fsMakePath). Now
 // both old game paths are dead and only the new ones are used. The old folder is no longer
-// read, moved or named: no build given outside the lab ever used it, and the lab consoles' cards were moved by
-// a lab script. Borrowing also hid every data.win receipt from the version check (libctru's
+// read, moved or named: no public build ever used it.
+// Borrowing also hid every data.win receipt from the version check (libctru's
 // archive_getmtime builds its own path, past both rewrites), so every lab boot hashed every data.win
 // (docs/3ds-hardware.md, "Lab mode's old folder hid every data.win receipt").
 //
 // main() and the loading screen (z_loadscreen.c) still call CtrSdMigrate_run(ctrSdLegacyDir, 0777): it moves nothing.
 // main's call, right after the consoles are set up and before the log's first line, is where the boot's log starts
-// printing unseen unless Other screen is Stats and log (main.c's CtrBootlog_hide, change freebytes 10-29); the loading
+// printing unseen unless Other screen is Stats and log (main.c's CtrBootlog_hide); the loading
 // screen's, before the consoles, does nothing.
 // Its constants and buffers are gone; their late bss is kept as a placeholder (smSpare), so the late bss doesn't move.
 //
@@ -35,7 +35,7 @@
 
 #define SM_LATE __attribute__((noinline, section(".text.late.sdmigrate")))
 #define SM_CONST __attribute__((aligned(4), section(".rodata.sdmigrate_in_text")))
-// The late bss this file had (0x110d bytes at 2026-10-27 on all four targets): the chapter check's state first, then
+// The late bss this file had (0x110d bytes on all four targets): the chapter check's state first, then
 // the placeholder, each in its own section in that order (late_reserve.ld), so the total and every later address stay.
 #define SM_BSS_BYTES 0x110d
 
@@ -97,14 +97,24 @@ static struct {
 #endif
 #if defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS)
 // framelead's state (ctr_frame_pacer.c's end, fl: 100 B, 4-aligned; .bss_framelead_late; UT Old only), after samestart
-// (N14 compose order): samestart ends 4-aligned, so no pad.
+// (compose order): samestart ends 4-aligned, so no pad.
 #define SM_CARVE_FRAMELEAD 100
 #else
 #define SM_CARVE_FRAMELEAD 0
 #endif
+#if defined(ENABLE_WAD16)
+// savewarn's state (z_savewarn.c CtrSavewarn_state: 56 B, 4-aligned; .bss_savewarn_late), after framelead (Old) or
+// samestart (New): both end 4-aligned, so no pad.
+#define SM_CARVE_SAVEWARN 56
+#else
+#define SM_CARVE_SAVEWARN 0
+#endif
+// gameclock's state (z_gameclock.c CtrGameclock_state: 112 B, 4-aligned; .bss_gameclock_late; both games), last: every
+// tenant above ends 4-aligned (hf too), so no pad.
+#define SM_CARVE_GAMECLOCK 112
 #define SM_CARVE_BYTES (SM_CARVE_BONEGATE + SM_CARVE_BOXCACHE + SM_CARVE_BOTTOMPAINT + \
                         SM_CARVE_MSGLOCK + SM_CARVE_SOULAHEAD + SM_CARVE_SAMESTART + \
-                        SM_CARVE_FRAMELEAD)
+                        SM_CARVE_FRAMELEAD + SM_CARVE_SAVEWARN + SM_CARVE_GAMECLOCK)
 static unsigned char smSpare[SM_BSS_BYTES - sizeof(hf) - SM_CARVE_BYTES] __attribute__((used, section(".bss.sdmigrate_spare")));
 
 #ifdef ENABLE_WAD17

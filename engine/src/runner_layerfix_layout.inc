@@ -1,11 +1,9 @@
 // Preserve main a2faa5e2 GCC 16.1.0 Release input-section order, as fatalflush does.
-// Mutation implementations live in .text.late.layerfix; their former slots remain.
+// Mutation implementations live in .text.late.layerfix.
 // Empty declarations emit no bytes. These are engine symbols, not generated AOT.
 #if defined(CTRPORT_LAYERFIX_RELEASE_LAYOUT) && defined(__3DS__) && defined(__GNUC__)
 #define LAYERFIX_INPUT(name, alignment) \
     ".pushsection " name ",\"ax\",%progbits\n.balign " #alignment "\n.popsection\n"
-#define LAYERFIX_SLOT(name, alignment, bytes) \
-    ".pushsection " name ",\"axR\",%progbits\n.balign " #alignment "\n.space " #bytes "\n.popsection\n"
 __asm__(
     LAYERFIX_INPUT(".text.drawBackground", 4)
     LAYERFIX_INPUT(".text.drawGMS1Backgrounds", 4)
@@ -66,8 +64,6 @@ __asm__(
     LAYERFIX_INPUT(".text.Runner_scrollBackgrounds", 4)
     LAYERFIX_INPUT(".text.Runner_loadDrawSkip", 4)
     LAYERFIX_INPUT(".text.Runner_visibleWorldRect", 4)
-    // tilerun: legacyTileVisible moved to late text (.text.late.tilerun); its 312 B stay.
-    LAYERFIX_SLOT(".text.legacyTileVisible", 4, 312)
     LAYERFIX_INPUT(".text.Runner_tileAnimFrame", 8)
     LAYERFIX_INPUT(".text.Runner_tileAnimIndex", 4)
     LAYERFIX_INPUT(".text.Runner_drawTileLayer", 4)
@@ -97,11 +93,8 @@ __asm__(
     LAYERFIX_INPUT(".text.Runner_findRoomLayerById", 4)
     LAYERFIX_INPUT(".text.Runner_findLayerElementById", 4)
     LAYERFIX_INPUT(".text.Runner_getNextLayerId", 4)
-    LAYERFIX_SLOT(".text.Runner_addInstanceLayerElement", 4, 336)
     LAYERFIX_INPUT(".text.Runner_createInstanceWithLayer", 4)
     LAYERFIX_INPUT(".text.Runner_setRuntimeLayerDepth", 4)
-    LAYERFIX_SLOT(".text.Runner_removeInstanceLayerElement", 4, 456)
-    LAYERFIX_SLOT(".text.moveInstanceToDepthLayer", 4, 1132)
     LAYERFIX_INPUT(".text.Runner_moveInstanceToDepthLayer", 4)
     LAYERFIX_INPUT(".text.Runner_createInstanceWithDepth", 4)
     LAYERFIX_INPUT(".text.Runner_createInstance", 4)
@@ -124,15 +117,15 @@ __asm__(
     LAYERFIX_INPUT(".text.Runner_dumpState", 4)
     LAYERFIX_INPUT(".text.Runner_dumpStateJson", 4)
     LAYERFIX_INPUT(".text.Runner_free", 4)
-
-    // Retain 4 B before runner's anonymous switch constants.
-    // Regenerate from fresh objects; the full linked gate checks named tables.
-    ".pushsection .rodata,\"a\",%progbits\n.balign 4\n.space 4\n.popsection\n"
-    // Regenerate with tools/analysis/prepare_layerfix_slots.py after ANY drawRoom edit.
-    // The outlined instance loop leaves 148 B at the end of drawRoom's slot.
-    // Subsection 1 follows GCC's subsection-0 body; it never executes.
-    ".pushsection .text.drawRoom,\"ax\",%progbits\n.subsection 1\n.space 148\n.popsection\n"
+#ifdef CTRPORT_FLIGHT_PLAY
+    LAYERFIX_INPUT(".text.copyInstance", 4)
+    LAYERFIX_INPUT(".text.Runner_copyInstanceAt", 4)
+#endif
+    LAYERFIX_INPUT(".text.bindStackEntry", 4)
+    LAYERFIX_INPUT(".text.Runner_surfaceStackDepth", 4)
+    LAYERFIX_INPUT(".text.Runner_surfaceUnwind", 4)
+    LAYERFIX_INPUT(".text.Runner_surfaceFree", 4)
+    LAYERFIX_INPUT(".text.Runner_destroyCamera", 4)
 );
 #undef LAYERFIX_INPUT
-#undef LAYERFIX_SLOT
 #endif

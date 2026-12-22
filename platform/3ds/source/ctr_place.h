@@ -1,4 +1,4 @@
-// Where new UNDERTALE late code goes, per model (review decision 2026-11-14, audit F3-1).
+// Linker placement for new UNDERTALE late code on each hardware model.
 //
 // UNDERTALE Old: code is a new last tenant of the retired AAC text slot, .aacout.text.<unit>. Old's slot and Old's
 // late text are both padded to fixed ends, so either costs the same memory, and the slot has the room.
@@ -21,12 +21,21 @@
 // hand.
 //
 // UT_COLD_TEXT_CONST(unit) puts constants in the unit's text name (registered as text only), for a unit whose
-// constants must not be an AAC rodata input on UNDERTALE Old: there N8a's release-only reclaim inputs are the rodata
+// constants must not be an AAC rodata input on UNDERTALE Old: there the release-only reclaim inputs are the rodata
 // slot's last (check_devonly_aac.py), so a later tenant's non-empty rodata input fails the dev-only proof
-// (framelead, stepdrift 11-15). GCC refuses a C constant in a code section, so the name's tail ends GCC's own flags in
+// (framelead, stepdrift). GCC refuses a C constant in a code section, so the name's tail ends GCC's own flags in
 // an ARM assembler comment (@) and the constants share the code's "ax" section (z_battletouch.c's BT_TEXTRO).
-// Exception: old_late_text names approved Old capacity overrides; bstall's N14 text uses its late name on Old
-// too. Its constants still use AAC rodata. No other unit inherits this exception.
+// Exception: old_late_text names the Old capacity overrides; bstall's text uses its late name on Old
+// too. Its constants still use AAC rodata. castnext is the second: its code
+// (1,216 B) would not fit before Old's 10,240 B dev reserve (464 B left); its one string stays in AAC text
+// (UT_COLD_TEXT_CONST). sdboot (castnext's form) is the third: its 880 B of
+// boot-once code would not fit (56 B left above the reserve); its strings stay in AAC text (UT_COLD_TEXT_CONST).
+// btdrag (castnext's form) moves its drag-to-move
+// code to late text on Old as well. Its strings stay in AAC text (UT_COLD_TEXT_CONST).
+// listflush is the fourth exception: its release text (ctr_listflush.c,
+// all of the product form's new code) would reach into Old's dev reserve (36 B left before the
+// Wide wrap), so its code is late text on Old too, the last unit before the composer tail; its one string stays in AAC
+// text (UT_COLD_TEXT_CONST). No other unit inherits this exception.
 #ifndef CTR_PLACE_H
 #define CTR_PLACE_H
 
@@ -48,10 +57,16 @@
 // Every .aacout name sits under a plain ENABLE_WAD16 guard (test_aacslot_shared.py): DELTARUNE has no AAC slot.
 #if defined(ENABLE_WAD16)
 #if defined(CTRPORT_TARGET_O3DS)
-// Named Old text exceptions: the N14 capacity ruling moves bstall only to ordinary late text.
+// Named Old text exceptions, for capacity: bstall moves to ordinary late text, castnext's,
+// sdboot's and btdrag's overrides move their code, and
+// listflush's override moves its code to late text.
 // Keep the default for every other unit, including names not yet registered. late-order.json records the same
 // allowlist; late_floor_gate checks the actual linked section names, including suffixes and macro spellings.
 #define CTR_PLACE_OLD_OVERRIDE_bstall ignored, 1
+#define CTR_PLACE_OLD_OVERRIDE_castnext ignored, 1
+#define CTR_PLACE_OLD_OVERRIDE_sdboot ignored, 1
+#define CTR_PLACE_OLD_OVERRIDE_btdrag ignored, 1
+#define CTR_PLACE_OLD_OVERRIDE_listflush ignored, 1
 #define CTR_PLACE_SECOND(a, b, ...) b
 #define CTR_PLACE_OLD_OVERRIDE(...) CTR_PLACE_SECOND(__VA_ARGS__, 0)
 #define CTR_PLACE_OLD_TEXT_0(unit) __attribute__((section(".aacout.text." #unit)))
@@ -78,5 +93,9 @@
 #define UT_COLD_TEXT_CONST(unit)
 #define UT_COLD_RODATA(unit)
 #endif
+
+// Event code shares the last RX page after the late-text reserve.
+#define UT_EVENT_TEXT(unit) __attribute__((section(".text.cold." #unit)))
+#define UT_EVENT_RODATA(unit) __attribute__((section(".rodata.cold." #unit)))
 
 #endif

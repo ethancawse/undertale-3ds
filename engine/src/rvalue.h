@@ -575,7 +575,6 @@ int32_t RValue_toInt32Other(RValue val);
 #define RVALUE_OTHER_LINKAGE MAYBE_UNUSED static NOINLINE
 #endif
 #ifndef RVALUE_OTHER_EXTERN
-#line 568
 RVALUE_OTHER_LINKAGE GMLReal RValue_toRealOther(RValue val) {
     switch (val.type) {
         case RVALUE_REAL:   return val.real;
@@ -595,7 +594,6 @@ RVALUE_OTHER_LINKAGE GMLReal RValue_toRealOther(RValue val) {
     }
 }
 #endif
-#line 586
 
 static inline GMLReal RValue_toReal(RValue val) {
     if (val.type == RVALUE_REAL) return val.real;
@@ -603,7 +601,6 @@ static inline GMLReal RValue_toReal(RValue val) {
 }
 
 #ifndef RVALUE_OTHER_EXTERN
-#line 592
 RVALUE_OTHER_LINKAGE int32_t RValue_toInt32Other(RValue val) {
     switch (val.type) {
         case RVALUE_REAL:   return (int32_t) val.real;
@@ -623,7 +620,6 @@ RVALUE_OTHER_LINKAGE int32_t RValue_toInt32Other(RValue val) {
     }
 }
 #endif
-#line 610
 
 static inline int32_t RValue_toInt32(RValue val) {
     if (val.type == RVALUE_REAL) return (int32_t) val.real;

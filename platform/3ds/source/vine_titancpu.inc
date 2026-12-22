@@ -170,10 +170,10 @@ TC_CODE void Titan_wrap_drawSurfaceImpl(CtrRenderer* r, int32_t surfaceId, int32
  * when it last drew: the renderer, the frame, a split, the vertices or the batch. A profile build
  * (CTRPORT_RENDER_TIMING) always goes the whole way. */
 bool Titan_ns6PassesDraw(const Renderer* renderer, int32_t id, const void* inner);
-/* The renderer's own drawSurface as its table names it (TC_INNER), and whether knightgpu O9 holds blend or fog calls
- * (tcLazyHeld). With O9 (CTRPORT_KNIGHTGPU_LAZY_ON, DELTARUNE New) the table's entry is kglC_ctrDrawSurface, the check
+/* The renderer's own drawSurface as its table names it (TC_INNER), and whether knightgpu holds blend or fog calls
+ * (tcLazyHeld). With CTRPORT_KNIGHTGPU_LAZY_ON (DELTARUNE New) the table's entry is kglC_ctrDrawSurface, the check
  * stub that settles held calls (kglSettle) and then runs ctrDrawSurface; compared with ctrDrawSurface itself, the
- * sessions below never armed there (knightgpu dspe's counters, 11-02). A session's quad skips the stub, which does
+ * sessions below would never arm there. A session's quad skips the stub, which does
  * nothing when nothing is held: kglState.r, read by its assembler name (no C reference, so ctr_renderer.c's statics
  * keep their order), is 0 then. Nothing is held when a session arms (its call has just gone through the stub, which
  * settles, and ctrDrawSurface holds nothing), and between two of its calls the region reaches no renderer entry; the
@@ -193,7 +193,7 @@ static inline __attribute__((always_inline)) bool tcLazyHeld(void) {
 /* A repeat whose colour has alpha 0 under blending that keeps the target (transparentDrawIsNoop) is what the whole way
  * does with it: Titan_wrap_drawSurfaceImpl's fast way stamps, tcEmitQuad declines (alpha 0), and emitQuad returns at
  * that same test with nothing changed. The session then stays armed (tcTransparentNoop) instead of going the whole way
- * every other call, as the Roaring Knight's ball strips at darkness 0 did (knightgpu dspe's counters, 11-02). The
+ * every other call, as the Roaring Knight's ball strips at darkness 0 did (by dspe's counters). The
  * static is reached by its assembler name, so no call-graph edge moves ctr_renderer.c's functions. */
 static inline __attribute__((always_inline)) bool tcTransparentNoop(const CtrRenderer* r, CtrColor c) {
     extern __typeof__(transparentDrawIsNoop) tcTransparentDrawIsNoop __asm__("transparentDrawIsNoop");
@@ -215,9 +215,9 @@ static inline __attribute__((always_inline)) uint32_t tcBits(float f) {
     return u;
 }
 
-/* 75zq's Titan_stripDraw, kept as it was, in its place: in knightgpu dspe session builds Titan_scalarSurfacePart
+/* The plain Titan_stripDraw, kept unchanged, in its place: in knightgpu dspe session builds Titan_scalarSurfacePart
  * calls Titan_stripDrawDspe (at the dspe tail), which hands over to it outside the Knight and Titan rooms; it stays so
- * that no later late function moves (review decision, 11-03). */
+ * that no later late function moves. */
 TC_TAIL void Titan_stripDraw(Renderer* renderer, uint32_t* session, int32_t surfaceId, int32_t left, int32_t top, int32_t w, int32_t h, float x,
                              float y, float alpha) {
     CtrRenderer* r = (CtrRenderer*) renderer;
@@ -301,13 +301,13 @@ static inline __attribute__((always_inline)) CtrColor knMakeColor(uint32_t bgr, 
     return c;
 }
 
-/* The sessions' rooms (review decision 11-03, flower ABBA dspzq2: the B'' sessions are kept only where they were measured to
+/* The sessions' rooms (the B'' sessions are kept only where they were measured to
  * pay): the Roaring Knight's chapter 3 arena and Titan's chapter 4 fight. Elsewhere Knight_stripDrawExt draws the whole
- * way, as Knight_scalarSurfacePartExt does without a session, and Titan_stripDrawDspe is 75zq's Titan_stripDraw. The
+ * way, as Knight_scalarSurfacePartExt does without a session, and Titan_stripDrawDspe is the plain Titan_stripDraw. The
  * rooms are known by the FNV-1a 32 hash of their names (no game names in the binary or the source; one match each in
  * every chapter's room list of DELTARUNE 0.0.253, none elsewhere; tools/aot/check_dspe_gate.py checks them at build).
  * The verdict is kept in the region's own session (its last word, which neither session layout uses: 0 not yet, 1 off,
- * 2 on), so it is looked up once per region entry and cannot outlive the room or the chapter (c26rev R145 F2: a cache
+ * 2 on), so it is looked up once per region entry and cannot outlive the room or the chapter (a cache
  * keyed by Room* could outlive a chapter's room table and match a later chapter's room at the same address). */
 #define KN_GATE_WORD (TC_SESSION_WORDS - 1)
 _Static_assert(sizeof(TcSession) <= KN_GATE_WORD * sizeof(uint32_t) && sizeof(KnSession) <= KN_GATE_WORD * sizeof(uint32_t),
@@ -388,12 +388,12 @@ void Knight_stripDrawExt(Renderer* renderer, uint32_t* session, int32_t surfaceI
     q->c = knMakeColor(color, alpha);
 #endif
 }
-/* Titan_stripDraw as knightgpu dspe has it (O9's check stub as the inner draw, nothing held by O9, a transparent
+/* Titan_stripDraw as knightgpu dspe has it (the check stub as the inner draw, nothing held, a transparent
  * repeat staying armed: the notes above TC_TAIL), for Titan_scalarSurfacePart in dspe session builds: in the sessions'
  * rooms, Knight_stripDrawExt at scale 1 and colour white, the call draw_surface_part makes (the same tests and the same
- * work: 1.0f * w is w exactly, and knMakeColor(0xFFFFFFFF, alpha) is Titan_stripDraw's colour); elsewhere 75zq's
- * Titan_stripDraw. At the dspe tail under its own name, so 75zq's Titan_stripDraw keeps its size and no later late
- * function moves (review decision, 11-03). One body for both draws, so B'' costs DELTARUNE New's late text less. */
+ * work: 1.0f * w is w exactly, and knMakeColor(0xFFFFFFFF, alpha) is Titan_stripDraw's colour); elsewhere the plain
+ * Titan_stripDraw. At the dspe tail under its own name, so the plain Titan_stripDraw keeps its size and no later late
+ * function moves. One body for both draws, so DELTARUNE New's late text grows less. */
 __attribute__((noinline, used, optimize("Os"), section(".text_knightgpu_dspe")))
 void Titan_stripDrawDspe(Renderer* renderer, uint32_t* session, int32_t surfaceId, int32_t left, int32_t top, int32_t w, int32_t h,
                          float x, float y, float alpha) {

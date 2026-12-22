@@ -2,7 +2,7 @@
 // Included in place of stb_ds.h by runner.c and vm_builtins.c, so neither file's line numbers move.
 #include "stb_ds.h"
 
-// change freewins round 5 (UNDERTALE Old): the big ds_maps keep their storage across a VM reset.
+// freewins (UNDERTALE Old): the big ds_maps keep their storage across a VM reset.
 //
 // At game_restart UNDERTALE rebuilds its two language text maps (English, Japanese) with ds_map_add. Built
 // from nothing, each one's entry array (16,455 entries) grows by doubling to 32,768 entries of 24 B, and its hash index
@@ -19,11 +19,6 @@
 // finds. A third big map is freed as before, and a parked map that no ds_map_add claimed is freed at the next reset.
 #if defined(PLATFORM_3DS) && defined(__GNUC__) && defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS)
 #define FREEWINS_KEEP_MIN 4096
-// The two retained slots' padding (runner.c's and vm_builtins.c's ends): cleanupState's code grows by 188 B (all of its
-// padding, so it has none left), dsMapAddCommon's by 72 B, so both keep base's size and place
-// (tools/analysis/check_freewins_layout.py).
-#define FREEWINS_CLEANUP_PAD_ASM ""
-#define FREEWINS_MAPADD_PAD "244"
 typedef struct {
     int32_t id;
     DsMapEntry* map; // a parked map (stb_ds's pointer past the default entry), or nullptr
@@ -87,8 +82,6 @@ static inline __attribute__((always_inline)) void FreewinsMap_claim(DsMapEntry**
     }
 }
 #else
-#define FREEWINS_CLEANUP_PAD_ASM ".pushsection .text.cleanupState,\"ax\",%progbits\n.subsection 1\n.space 188\n.popsection\n"
-#define FREEWINS_MAPADD_PAD "316"
 #define FreewinsMap_dropUnclaimed() ((void) 0)
 #define FreewinsMap_park(map, id) shfree(map)
 #define FreewinsMap_claim(mapPtr, id) ((void) 0)

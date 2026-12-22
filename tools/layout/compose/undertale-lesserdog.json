@@ -1,0 +1,122 @@
+{
+ "format": 2,
+ "game": "undertale",
+ "scenes": [
+  {
+   "room": "room_battle",
+   "group": 24,
+   "compose": {
+    "replaces_mode": 1,
+    "play": "UT.G24.play",
+    "probes": [
+     {
+      "name": "box_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "box_bottom",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "dog_lift",
+      "rows": {
+       "centre": [
+        "box_top",
+        "box_bottom"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 240,
+       "missing": {
+        "last": 40
+       }
+      }
+     }
+    ],
+    "top_row": 57,
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "dog_lift"
+     }
+    },
+    "planes": {
+     "dog_top": {
+      "panel": "top",
+      "dy": "top_row"
+     },
+     "dog_return": {
+      "panel": "both",
+      "dy": -57,
+      "rows": [
+       57,
+       null
+      ]
+     }
+    },
+    "classes": [
+     {
+      "objects": [
+       "obj_lesserdoge",
+       "obj_lesserdogetail",
+       "obj_lesserdogehead"
+      ],
+      "class": "effect",
+      "case": "UT.G24.dog-class Declared placement cf292934b0f642c7",
+      "above_row0": "show",
+      "ruling": "Declared change 71d7b396570b763a"
+     }
+    ],
+    "resolvers": [
+     {
+      "id": "UT.G24.dog-body",
+      "objects": [
+       "obj_lesserdoge",
+       "obj_lesserdogetail"
+      ],
+      "event": "any",
+      "kind": "fixed",
+      "place": "dog_top"
+     },
+     {
+      "id": "UT.G24.neck-return",
+      "objects": [
+       "obj_lesserdogehead"
+      ],
+      "site": {
+       "function": "ossafe_fill_rectangle",
+       "nth": 3
+      },
+      "kind": "fixed",
+      "place": "dog_return"
+     },
+     {
+      "id": "UT.G24.head-return",
+      "objects": [
+       "obj_lesserdogehead"
+      ],
+      "site": {
+       "function": "draw_sprite_ext"
+      },
+      "kind": "fixed",
+      "place": "dog_return"
+     },
+     {
+      "id": "UT.G24.head",
+      "objects": [
+       "obj_lesserdogehead"
+      ],
+      "kind": "fixed",
+      "place": "dog_top"
+     }
+    ]
+   }
+  }
+ ]
+}

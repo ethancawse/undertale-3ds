@@ -20,6 +20,18 @@ CtrDisplayCaps CtrDisplay_queryCaps(void) {
     return caps;
 }
 
+// prepare_syscore's default for this console. UNDERTALE: Old's two foreground
+// packers can exhaust the page buffer and fall back to much slower streamed SD
+// writes, so Old prepares on one; New has its own parallel app cores.
+static void defaultPrepareSyscore(bool* use) {
+#ifdef ENABLE_WAD16
+    *use = false;
+    APT_CheckNew3DS(use);
+#else
+    *use = true;
+#endif
+}
+
 void CtrDisplay_defaults(CtrDisplaySettings* settings) {
     settings->topMode = TOP_MODE_STANDARD;
     settings->stereoMode = STEREO_HD;
@@ -28,7 +40,7 @@ void CtrDisplay_defaults(CtrDisplaySettings* settings) {
     settings->bottomMode = BOTTOM_MODE_MAGNIFIER;
     CtrInputMap_defaults(&settings->controls);
     settings->dialogueBottom = false;
-    settings->prepareSyscore = true;
+    defaultPrepareSyscore(&settings->prepareSyscore);
     settings->repackTextures = false;
     settings->sdWriteTest = false;
     settings->textureCacheRun = 0;
@@ -47,13 +59,17 @@ void CtrDisplay_defaults(CtrDisplaySettings* settings) {
     settings->frameSkipAuto = 1;
     settings->exactColours = false;
     settings->benchFrames = 0;
+    settings->omegaStep = true;
 }
 
 // The settings file's format. 2: smoothing is 0 off, 1 full, 2 smart. Files
 // before it (no settings_version line) stored smoothing as on or off, on
 // being the old default, so their 1 loads as the new default, smart, once:
-// the next save writes version 2.
-#define SETTINGS_VERSION 2
+// the next save writes version 2. 3: prepare_syscore is written only when it
+// differs from the console's default. Every save before it wrote the hidden
+// key (no Options entry), so in UNDERTALE an older file's line is the default
+// it was saved under, never a choice, and the console's default stands.
+#define SETTINGS_VERSION 3
 
 // A Controls page line (map_a = 1); false if key isn't one or the value isn't one of that button's choices.
 static bool applyMapLine(CtrDisplaySettings* settings, const char* key, int value) {
@@ -104,6 +120,9 @@ static bool applyLine(CtrDisplaySettings* settings, const char* line) {
     else if (strcmp(key, "frame_skip_auto") == 0 && 0 <= value && 1 >= value) settings->frameSkipAuto = value;
     else if (strcmp(key, "exact_colours") == 0) settings->exactColours = value != 0;
     else if (strcmp(key, "bench_frames") == 0 && 0 <= value && 100000 >= value) settings->benchFrames = value;
+#ifdef CTRPORT_OMEGASTEP
+    else if (strcmp(key, "omega_step") == 0 && 0 <= value && 1 >= value) settings->omegaStep = value != 0;
+#endif
     else if (strcmp(key, "settings_version") == 0) {
         // read by CtrDisplay_load
     } else return applyMapLine(settings, key, value);
@@ -120,12 +139,18 @@ void CtrDisplay_load(CtrDisplaySettings* settings, const char* path, CtrDisplayC
     if (f != nullptr) {
         char line[128];
         int version = 1;
+        bool prepareSyscore = settings->prepareSyscore;
         while (fgets(line, sizeof(line), f) != nullptr) {
             applyLine(settings, line);
             sscanf(line, " settings_version = %d", &version);
         }
         fclose(f);
         if (2 > version && settings->smoothing == SMOOTHING_FULL) settings->smoothing = SMOOTHING_SMART;
+#ifdef ENABLE_WAD16
+        if (3 > version) settings->prepareSyscore = prepareSyscore;
+#else
+        (void) prepareSyscore;
+#endif
     }
     applyCaps(settings, caps);
 }
@@ -151,7 +176,11 @@ void CtrDisplay_save(const CtrDisplaySettings* settings, const char* path) {
     fprintf(f, "bottom_mode = %d\n", (int) settings->bottomMode);
     fprintf(f, "dialogue_bottom = %d\n", settings->dialogueBottom ? 1 : 0);
     for (int32_t row = 0; MAP_ROW_COUNT > row; row++) fprintf(f, "%s = %d\n", CtrInputMap_iniKey((CtrMapRow) row), (int) settings->controls.keys[row]);
-    fprintf(f, "prepare_syscore = %d\n", settings->prepareSyscore ? 1 : 0);
+    // Only a choice that differs from this console's default: a file that never chose keeps following the model's
+    // default, across an SD card moved between Old and New or a later default.
+    bool model;
+    defaultPrepareSyscore(&model);
+    if (settings->prepareSyscore != model) fprintf(f, "prepare_syscore = %d\n", settings->prepareSyscore ? 1 : 0);
     fprintf(f, "frame_skip = %d\n", (int) settings->frameSkip);
     fprintf(f, "frame_skip_max = %d\n", (int) settings->frameSkipMax);
     if (settings->frameSkipDeep != 0) fprintf(f, "frame_skip_deep = %d\n", (int) settings->frameSkipDeep);
@@ -160,6 +189,9 @@ void CtrDisplay_save(const CtrDisplaySettings* settings, const char* path) {
     if (settings->frameSkipRecord != 1) fprintf(f, "frame_skip_record = %d\n", (int) settings->frameSkipRecord);
     if (settings->frameSkipAuto != 1) fprintf(f, "frame_skip_auto = %d\n", (int) settings->frameSkipAuto);
     fprintf(f, "exact_colours = %d\n", settings->exactColours ? 1 : 0);
+#ifdef CTRPORT_OMEGASTEP
+    if (!settings->omegaStep) fprintf(f, "omega_step = 0\n"); // only the file's own 0 (saveEdits starts from the file)
+#endif
     CtrNotice_writeDismissals(f);
     fclose(f);
 }

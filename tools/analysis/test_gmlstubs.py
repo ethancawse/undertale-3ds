@@ -81,7 +81,7 @@ int main(void) {
 
 
 def main():
-    out = ROOT/'build/gmlstubs/host-test'
+    out = ROOT/'scratch/gmlstubs/host-test'
     out.mkdir(parents=True, exist_ok=True)
     fixture = out/'fixture.c'
     # Keep the fixture source reference absolute; no generated sources are tracked.

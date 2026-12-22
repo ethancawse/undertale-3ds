@@ -1,5 +1,5 @@
-// labguard (change labguard, 2026-11-08, for the lab defects found in change
-// dimlight). UNDERTALE lab builds only: CMakeLists.txt compiles this file, and sets CTRPORT_LABGUARD for
+// Guards for the diagnostic build's display and frame-timing paths.
+// UNDERTALE lab builds only: CMakeLists.txt compiles this file, and sets CTRPORT_LABGUARD for
 // main.c and ctr_lab.c's renames, only for UNDERTALE builds without CTRPORT_RELEASE_SOURCE_URL. Public builds compile none of it
 // and keep every byte. Late code only (late_reserve.ld: this object's catch-alls); existing code changes only call
 // targets (CMakeLists.txt's renames for ctr_lab.c, main.c's lab config) and gains link wraps.
@@ -7,15 +7,15 @@
 // 1. The startup guard. ctr_lab.c's hang check watches progress only while cfg->watching() is true, and the watchdog's
 //    CtrWatchdog_watching is false until main.c hands it the runner (CtrWatchdog_watch, after Runner_create), while
 //    CtrLab_booted ends the boot guard when the log opens. So a start that stalled between the log opening and the
-//    runner (data.win, textures, the renderer, audio: both dimlight B consoles froze there, 11-08) went unreported
+//    runner (data.win, textures, the renderer, audio: consoles have frozen there) went unreported
 //    until the run's deadline, or never. main.c's lab config now names CtrLabguard_watching: true from the
 //    watchdog's start (the log open, CtrWatchdog_start's wrap) until the runner is first watched, so the usual hang
 //    check (hangSeconds without a CtrWatchdog_mark, --lab-hang, default 90 s) covers that stretch too. The longest
 //    start in 908 console logs took 8.9 s; first-run texture preparation marks progress every pass. Once the runner
 //    has been watched, the watchdog's answer passes through unchanged, so the guard is as before. The report's phase
 //    (CtrLabguard_phase) then says where the start was: the watchdog's phase, the last boot trail step and how long
-//    ago it was marked, and how long ago the log opened. HOME Menu and sleep pause it as they pause the watchdog
-//    (c26rev2 LABGUARD-1): its own APT hook, registered at the log open in lab mode, keeps the same suspended flag
+//    ago it was marked, and how long ago the log opened. HOME Menu and sleep pause it as they pause the watchdog:
+//    its own APT hook, registered at the log open in lab mode, keeps the same suspended flag
 //    the watchdog's hook keeps (ctr_watchdog.c's onAptEvent), so a suspension before the runner, or with the runner
 //    made but not yet seen watching, answers false, and ctr_lab.c's hang check restarts its count, as it does for
 //    the watchdog's own false.
@@ -24,18 +24,42 @@
 //    hb:ldr IPC), the report file (FS), the boot trail (FS), the report to the PC (SOC; argcrash's crash screens),
 //    APT's exit (the jump back to the loader), then the exit (saves, SOC close, libctru's exit). None had a time limit,
 //    and the old fallback (25 s after the leave started) ran the same exit again, so one stalled owner stopped both:
-//    the XL's dimlight B report (11-08) went out, then its loader never came back. Now fallbackMain's thread is a
+//    on an XL the report went out, then the loader never came back. Now fallbackMain's thread is a
 //    monitor. A step past its bound (lgBoundMs) hands the rest of the leave to a recovery thread made at the lab's
 //    start (the taker): the stalled thread stops for good if its call ever returns (the baton, lgRunner), and the taker
 //    goes on from the next step, skipping the file steps after an FS stall and never repeating the stalled step. A
 //    second stall, or a stalled exit, ends the process with the kernel's own exit (svcExitProcess), but only once SOC
 //    is closed or was never opened (libctru's socExit zeroes SOCU_handle after its shutdown IPC): docs/3ds-hardware.md,
-//    "Raw process exit during a moving transfer is unsafe under HBL; Azahar hides the loader failure", rules that the
+//    "Raw process exit during a moving transfer is unsafe under HBL; Azahar hides the loader failure", says that the
 //    process must not terminate while SOC remains live (the HOME Menu's "An error has occurred"). With SOC still open
-//    the monitor parks for good instead (ruling B, 11-08), after a stamp on the boot trail and in the report
+//    the monitor parks for good instead, after a stamp on the boot trail and in the report
 //    file that names the stalled step and says to power-cycle the console. Either way the loader may not come back;
 //    the PC says so (tools/remote/labqueue.py, loader-lost). The report file's results (open, size, write, close) go to
 //    the report sent to the PC and to the boot trail; they were dropped before.
+//
+// 3. The library applet (a New 3DS panic and an Old 2DS hang are inferred to be a lab run's deadline passing under
+//    the essay keyboard; no console trace). libctru's aptLaunchLibraryApplet runs on the
+//    game thread: APT's PrepareToStartLibraryApplet, the ONSUSPEND hooks, the screens handed over, StartLibraryApplet,
+//    a wait for the applet's wakeup, then the GPU taken back, ONRESTORE and more APT calls. A leave from another
+//    thread (the guard's deadline or hang check) that ran aptExit or the exit meanwhile pulled APT, its event thread
+//    and the process out from under that transition. The contract, in lab mode:
+//    - The game thread's whole call is the applet's time (CtrLabguard_launchApplet: z_argcrash.c's wrap calls it in
+//      place of libctru's, CMakeLists.txt's rename for that file), not the hooks' narrower suspension.
+//    - Another thread's leave runs its other steps on time (hb:ldr, the report file, the trail, the report to the PC,
+//      without argcrash's crash screens, which would paint over the applet, and with a line saying the applet is
+//      open), then waits before APT's exit until the game thread is out of that call. The wait is untimed for the
+//      monitor (lgStep LG_NONE): any exit under the applet is the crash, so a keyboard nobody answers keeps the
+//      console with the report already on the PC and the card; closing it (OK, Cancel, HOME) lets the leave go on.
+//      The deadline and hang checks themselves are unchanged. The same holds for every other way the leave ends:
+//      the taker's APT exit waits the same way, and the monitor's end (lgFinal: no taker, a second stall) never
+//      takes the kernel's exit under the applet; it stamps the report and waits for the applet first, as it parks
+//      for SOC. A thread displaced by the taker while it waited stops at the baton after its wait.
+//    - The race (one Dekker pair, sequentially consistent): the leave publishes lgRunner (its first step) before it
+//      reads lgAppletTls; the game thread publishes lgAppletTls before it reads lgRunner, and skips the launch once a
+//      leave is under way. So no launch starts after the leave has looked, and the leave never misses one in flight.
+//      On the way out the game thread stops in CtrLab_poll if a leave was claimed, before it reaches APT again.
+//    - The leave's own thread (lgLeaver: a fault on the game thread inside the call) is never waited for, by itself,
+//      the taker or the monitor: it can't come out of the call while it leaves.
 //
 //    Outside lab mode (z_argcrash.c's default guard for players) every wrapper here passes straight through and the
 //    fallback thread does what it did (25 s after the leave event, the exit).
@@ -51,6 +75,7 @@
 #include <stddef.h>
 #include <string.h>
 #include "ctr_boot_trail.h"
+#include "ctr_exit_files.h"
 #include "ctr_hbldr.h"
 #include "ctr_lab.h"
 #include "ctr_lab_proto.h"
@@ -133,6 +158,8 @@ static u32 lgStalled[2];
 static u32 lgStalledMs[2];
 static volatile bool lgFsBad;          // an FS step stalled: no more FS
 static volatile bool lgAptDone;
+static const void* volatile lgAppletTls; // the thread inside the library applet's launch (part 3), or NULL
+static const void* volatile lgLeaver;    // the thread whose leave this is (its first step), never the taker
 #ifdef LG_CRASHTEST
 static volatile u32 lgInject;          // --lab-crash stall-<step>
 #endif
@@ -166,6 +193,18 @@ static bool lgMine(void) {
 
 static __attribute__((noreturn)) void lgParkForGood(void) {
     for (;;) CtrArgcrash_labSleep(1000000000LL);
+}
+
+// Part 3: the thread inside the library applet's launch, read after the leave's publication (lgRunner).
+static const void* lgAppletHolder(void) {
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    return __atomic_load_n(&lgAppletTls, __ATOMIC_SEQ_CST);
+}
+
+// Part 3: a thread other than the leave's own is inside the launch: nothing may end the process or exit APT.
+static bool lgAppletForeign(void) {
+    const void* holder = lgAppletHolder();
+    return holder != NULL && holder != __atomic_load_n(&lgLeaver, __ATOMIC_SEQ_CST);
 }
 
 // A thread whose step the taker took over must not go on with the leave: it stops here, if its call ever returns.
@@ -292,6 +331,8 @@ static void lgPutNotes(void) {
         if (lgFsBad) lgAppend(out, size, " without FS");
         lgAppend(out, size, "\n");
     }
+    if (lgAppletHolder() != NULL)
+        lgAppend(out, size, "library applet: the game thread is inside its launch; APT's exit waits for it to return\n");
 }
 
 // ===[ 1. The startup guard ]===
@@ -443,7 +484,8 @@ void CtrLabguard_append(char* buffer, size_t size, const char* text) {
 
 void CtrLabguard_leaveSignal(LightEvent* event) {
     if (lgLab && lgRunner == NULL) {
-        lgRunner = getThreadLocalStorage();
+        __atomic_store_n(&lgLeaver, getThreadLocalStorage(), __ATOMIC_SEQ_CST);
+        __atomic_store_n(&lgRunner, getThreadLocalStorage(), __ATOMIC_SEQ_CST); // part 3's publication
         lgBegin(LG_HBLDR);
     }
     LightEvent_Signal(event);
@@ -452,7 +494,7 @@ void CtrLabguard_leaveSignal(LightEvent* event) {
 // Every hb:ldr target ctr_lab.c sets (its start's "died", a leave, an exit). argcrash's wrap of CtrHbldr_setNext answers
 // "normal play" until its CtrMemory_markGameThread wrap reads CtrLab_active() (main.c, after the start), so in every
 // UNDERTALE lab build a leave or exit before that went to the plain Homebrew Launcher instead of the lab host (o2ds,
-// 11-08 10:44Z: "next: the Homebrew Launcher (... normal play)", stranded without a netloader). Lab mode is known here
+// which logged "next: the Homebrew Launcher (... normal play)", stranded without a netloader). Lab mode is known here
 // from CtrLab_start (lgLab: main.c's lab config), so in lab mode the call goes to argcrash's next link, as argcrash's
 // own wrap does once it knows. Outside lab mode (argcrash's default guard for players) it goes through argcrash's wrap.
 const char* CtrLabguard_setNext(const char* path, const char* const* args, int count) {
@@ -548,15 +590,28 @@ void CtrLabguard_emergencyLog(const char* text, int waitMs) {
         if (text == lgReport) lgPutNotes();
         lgMaybeInject(LG_EMERGENCY);
     }
-    CtrLog_emergency(text, waitMs);
+    // argcrash's wrap paints the crash screens after the report: never over a library applet (part 3).
+    if (mine && lgAppletHolder() != NULL) __real_CtrLog_emergency(text, waitMs);
+    else CtrLog_emergency(text, waitMs);
     lgCheckBaton();
     if (mine) lgEnd(LG_EMERGENCY);
+}
+
+// Part 3: APT's exit waits while another thread is inside the library applet's launch. The monitor skips LG_NONE.
+// A stall the monitor decided from a step it read before LG_NONE hands the leave to the taker meanwhile: this thread
+// then stops at the baton, and the taker's own APT exit waits here too.
+static void lgAwaitApplet(void) {
+    if (!lgAppletForeign()) return;
+    __atomic_store_n(&lgStep, LG_NONE, __ATOMIC_RELEASE);
+    while (lgAppletForeign()) svcSleepThread(LG_POLL_NS);
+    lgCheckBaton();
 }
 
 void CtrLabguard_aptExit(void) {
     lgCheckBaton();
     bool mine = lgMine();
     if (mine) {
+        lgAwaitApplet();
         lgBegin(LG_APT);
         lgMaybeInject(LG_APT);
     }
@@ -601,26 +656,43 @@ static void lgTakerMain(void* arg) {
 }
 
 // The parked end's stamp: what stalled, and what a person has to do.
-static void lgComposeStamp(void) {
+static void lgComposeStamp(bool applet, bool rawOk) {
     lgStamp[0] = '\0';
     lgAppend(lgStamp, sizeof(lgStamp), "=== labguard: the lab's leave is stuck. ");
     lgPutStalls(lgStamp, sizeof(lgStamp));
     lgAppend(lgStamp, sizeof(lgStamp), lgAptDone ? ". APT's exit had finished. " : ". APT's exit had not finished. ");
+    if (applet)
+        lgAppend(lgStamp, sizeof(lgStamp), "A library applet is open on the game thread, so the process is not ended "
+                                           "under it. ");
+    if (rawOk) {
+        lgAppend(lgStamp, sizeof(lgStamp), "It ends once the applet returns (OK, Cancel or HOME); otherwise power-cycle "
+                                           "the console: hold POWER until it turns off. ===\n");
+        return;
+    }
     lgAppend(lgStamp, sizeof(lgStamp),
-             "SOC is still open, so the process is not ended (docs/3ds-hardware.md: no raw exit while SOC is live) and "
+             "Link startup is still in flight or SOC is still open, so the process is not ended "
+             "(docs/3ds-hardware.md: no raw exit while SOC is live) and "
              "the console will not go back to the lab host. Power-cycle it: hold POWER until it turns off. ===\n");
 }
 
+// The kernel's own exit only once SOC is closed or was never opened.
+// docs/3ds-hardware.md, "Raw process exit during a moving transfer is unsafe under HBL; Azahar hides the loader
+// failure": the process must not terminate while SOC remains live.
+static bool lgRawExitAllowed(void) {
+    return CtrExitFiles_linkDown() && (&SOCU_handle == NULL || __atomic_load_n(&SOCU_handle, __ATOMIC_ACQUIRE) == 0);
+}
+
 static __attribute__((noreturn)) void lgFinal(void) {
-    // Ruling B (11-08): the kernel's own exit only once SOC is closed or was never opened.
-    // docs/3ds-hardware.md, "Raw process exit during a moving transfer is unsafe under HBL; Azahar hides the loader
-    // failure": the process must not terminate while SOC remains live.
-    if (&SOCU_handle == NULL || __atomic_load_n(&SOCU_handle, __ATOMIC_ACQUIRE) == 0) LG_RAW_EXIT();
-    lgComposeStamp();
+    // Nor under a library applet another thread is in (part 3): the stamp first, then the wait for it.
+    bool applet = lgAppletForeign();
+    bool rawOk = lgRawExitAllowed();
+    if (rawOk && !applet) LG_RAW_EXIT();
+    lgComposeStamp(applet, rawOk);
     if (!lgFsBad) {
         // FS answered every step so far; if it doesn't now, this thread parks here instead, as it would below.
         static const char trail[] = "labguard: leave stuck, SOC open; power-cycle (hold POWER)";
-        CtrBootTrail_mark(trail);
+        static const char appletTrail[] = "labguard: leave stuck under a library applet; it ends when the applet closes";
+        CtrBootTrail_mark(rawOk ? appletTrail : trail);
         Handle file = 0;
         if (lgReportPath != NULL && (lgFsDid & LG_DID_OPEN) && R_SUCCEEDED(lgOpenRc) &&
             R_SUCCEEDED(FSUSER_OpenFileDirectly(&file, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""),
@@ -632,6 +704,10 @@ static __attribute__((noreturn)) void lgFinal(void) {
                 FSFILE_Write(file, &written, end, lgStamp, (u32) strlen(lgStamp), FS_WRITE_FLUSH);
             FSFILE_Close(file);
         }
+    }
+    if (rawOk) { // only the applet held the exit back
+        while (lgAppletForeign()) svcSleepThread(LG_POLL_NS);
+        if (lgRawExitAllowed()) LG_RAW_EXIT();
     }
     lgParkForGood();
 }
@@ -681,8 +757,24 @@ void CtrLabguard_fallback(LightEvent* event) {
     }
 }
 
+// ===[ 3. The library applet ]===
+
+void __real_aptLaunchLibraryApplet(NS_APPID appId, void* buf, size_t bufsize, Handle handle);
+
+// z_argcrash.c's __wrap_aptLaunchLibraryApplet calls this in place of libctru's (CMakeLists.txt), inside its native
+// APT scope, on the game thread.
+void CtrLabguard_launchApplet(NS_APPID appId, void* buf, size_t bufsize, Handle handle) {
+    if (!lgLab) {
+        __real_aptLaunchLibraryApplet(appId, buf, bufsize, handle);
+        return;
+    }
+    __atomic_store_n(&lgAppletTls, getThreadLocalStorage(), __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&lgRunner, __ATOMIC_SEQ_CST) == NULL) __real_aptLaunchLibraryApplet(appId, buf, bufsize, handle);
+    __atomic_store_n(&lgAppletTls, NULL, __ATOMIC_SEQ_CST);
+    CtrLab_poll(); // a leave claimed meanwhile (lgRunner says one was): this thread stops here, outside APT
+}
+
 #ifdef ENABLE_WAD16
-#line 675
 // homesave: before the lab guard has seen the runner, its startup fallback uses
 // lgSuspended rather than the watchdog's flag. Pause both before the long drain.
 // lgOnApt already restores this flag on wake/restore; Close keeps it paused.

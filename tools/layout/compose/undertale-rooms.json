@@ -1,0 +1,1185 @@
+{
+ "format": 2,
+ "game": "undertale",
+ "scenes": [
+  {
+   "room": "room_floweybattle",
+   "compose": {
+    "top_row": 31,
+    "probes": [
+     {
+      "name": "box_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "box_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "box_lift",
+      "rows": {
+       "centre": [
+        "box_top",
+        "box_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 80,
+       "missing": {
+        "last": 40
+       }
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "box_lift"
+     }
+    },
+    "play": "UT.ROOM.floweybattle.pellets",
+    "resolvers": [
+     {
+      "id": "UT.ROOM.floweybattle.hud",
+      "event": "any",
+      "objects": [
+       "obj_floweydraw"
+      ],
+      "kind": "call_bounds",
+      "at": "seam",
+      "then": "hud",
+      "else": "next",
+      "unknown": "hud"
+     },
+     {
+      "id": "UT.ROOM.floweybattle.pellets",
+      "event": "any",
+      "objects": [
+       "obj_friendlypellet"
+      ],
+      "kind": "fixed",
+      "place": "arena"
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_flowey_endchoice",
+   "compose": {
+    "top_row": 24,
+    "arena": {
+     "space": "layer"
+    },
+    "probes": [
+     "caption_on",
+     "caption_rows"
+    ],
+    "planes": {
+     "caption": {
+      "panel": "top",
+      "dy": {
+       "probe": "caption_rows"
+      },
+      "rows": [
+       0,
+       240
+      ]
+     }
+    },
+    "resolvers": [
+     {
+      "id": "UT.ROOM.endchoice.caption",
+      "objects": [
+       "OBJ_WRITER"
+      ],
+      "created_at": {
+       "object": "obj_flowey_wilt",
+       "event": "step",
+       "nth": 1
+      },
+      "caption": "CAP04",
+      "when": "caption_on",
+      "kind": "fixed",
+      "place": "caption",
+      "case": "UT.ROOM.endchoice.caption Declared placement 7c3eaaa2ca58e75b"
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_papdate",
+   "compose": {
+    "seam": 240,
+    "arena": {
+     "space": "layer"
+    },
+    "play": "UT.ROOM.papdate.inspectbox",
+    "probes": [
+     "caption_on",
+     "caption_rows"
+    ],
+    "planes": {
+     "caption": {
+      "panel": "top",
+      "dy": {
+       "probe": "caption_rows"
+      },
+      "rows": [
+       0,
+       240
+      ]
+     }
+    },
+    "resolvers": [
+     {
+      "id": "UT.ROOM.papdate.caption",
+      "objects": [
+       "OBJ_WRITER"
+      ],
+      "created_at": {
+       "object": "obj_papdate",
+       "event": "step",
+       "nth": 27
+      },
+      "caption": "CAP03",
+      "when": "caption_on",
+      "kind": "fixed",
+      "place": "caption",
+      "case": "UT.ROOM.papdate.caption Declared placement d93aa0842e9ff55d"
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_adate",
+   "compose": {
+    "seam": 240,
+    "arena": {
+     "space": "layer"
+    }
+   }
+  },
+  {
+   "room": "room_goodbyeasriel",
+   "split": true,
+   "band": 240,
+   "lift": 240,
+   "entries": [
+    "both:obj_mhd"
+   ],
+   "compose": {
+    "seam": 240,
+    "arena": {
+     "space": "layer"
+    },
+    "compose_while": {
+     "while": "break_caption_or_white"
+    },
+    "probes": [
+     {
+      "name": "cut_timer",
+      "object": "obj_barriercut",
+      "var": "timer",
+      "sample": "after_step"
+     },
+     {
+      "name": "barrier_break",
+      "test": {
+       "any": [
+        {
+         "live": [
+          "obj_mhd"
+         ]
+        },
+        {
+         "all": [
+          {
+           "live": [
+            "obj_barriercut"
+           ]
+          },
+          [
+           "cut_timer",
+           "<",
+           73
+          ]
+         ]
+        }
+       ]
+      }
+     },
+     "caption_on",
+     "caption_rows",
+     "game_below",
+     {
+      "name": "white_ex",
+      "object": "obj_screenwhiter",
+      "var": "ex",
+      "sample": "after_step"
+     },
+     {
+      "name": "kid_white",
+      "test": {
+       "all": [
+        {
+         "live": [
+          "obj_screenwhiter"
+         ]
+        },
+        [
+         "white_ex",
+         "==",
+         2
+        ]
+       ]
+      }
+     },
+     {
+      "name": "break_caption_or_white",
+      "test": {
+       "any": [
+        [
+         "barrier_break",
+         ">",
+         0
+        ],
+        [
+         "caption_on",
+         ">",
+         0
+        ],
+        "kid_white"
+       ]
+      }
+     },
+     {
+      "name": "below_break",
+      "test": {
+       "all": [
+        [
+         "game_below",
+         ">",
+         0
+        ],
+        [
+         "barrier_break",
+         ">",
+         0
+        ]
+       ]
+      }
+     }
+    ],
+    "planes": {
+     "caption": {
+      "panel": "top",
+      "dy": {
+       "probe": "caption_rows"
+      },
+      "rows": [
+       0,
+       240
+      ]
+     },
+     "above": {
+      "panel": "top",
+      "dy": 240
+     }
+    },
+    "resolvers": [
+     {
+      "id": "UT.R331.kid-white",
+      "objects": [
+       "obj_screenwhiter"
+      ],
+      "when": "kid_white",
+      "call": "rect",
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": "next",
+      "case": "UT.R331.kid-white Declared placement 07d4902e0f8c28c1"
+     },
+     {
+      "id": "UT.R331.below.wash",
+      "objects": [
+       "obj_asriel_overworldanim",
+       "obj_barriercut"
+      ],
+      "when": "below_break",
+      "call": "rect",
+      "kind": "cover",
+      "then": "fill",
+      "else": "floor",
+      "case": "UT.R331.below.wash Declared placement f72373bd45f4d3b1"
+     },
+     {
+      "id": "UT.R331.below.cut",
+      "objects": [
+       "obj_barriercut"
+      ],
+      "when": "below_break",
+      "call": "sprite",
+      "sprite": "spr_barriercut",
+      "kind": "fixed",
+      "place": [
+       "floor",
+       "seam_mirror_top"
+      ],
+      "case": "UT.R331.below.cut Declared placement f64b53b37413fbf0"
+     },
+     {
+      "id": "UT.R331.below.rings",
+      "objects": [
+       "obj_mhd"
+      ],
+      "when": "below_break",
+      "kind": "fixed",
+      "place": [
+       "floor",
+       "above"
+      ],
+      "case": "UT.R331.below.rings Declared placement dbb53c2a4b5a26a0"
+     },
+     {
+      "id": "UT.R331.below.view",
+      "event": "any",
+      "objects": [
+       "obj_*",
+       "OBJ_*"
+      ],
+      "when": "game_below",
+      "kind": "fixed",
+      "place": "floor",
+      "case": "UT.R331.below.view Declared placement 8fcc04e599885a50",
+      "ruling": "Declared change e384624aac14d8c7"
+     },
+     {
+      "id": "UT.R331.wash",
+      "objects": [
+       "obj_asriel_overworldanim",
+       "obj_barriercut"
+      ],
+      "when": "barrier_break",
+      "call": "rect",
+      "kind": "cover",
+      "then": "fill",
+      "else": "band"
+     },
+     {
+      "id": "UT.R331.cut",
+      "objects": [
+       "obj_barriercut"
+      ],
+      "when": "barrier_break",
+      "call": "sprite",
+      "sprite": "spr_barriercut",
+      "kind": "fixed",
+      "place": [
+       "band",
+       "seam_mirror"
+      ]
+     },
+     {
+      "id": "UT.R331.caption",
+      "objects": [
+       "OBJ_WRITER"
+      ],
+      "created_at": {
+       "object": "obj_barriercut",
+       "event": "draw",
+       "nth": 1
+      },
+      "caption": "CAP02",
+      "when": "caption_on",
+      "kind": "fixed",
+      "place": "caption",
+      "case": "UT.R331.caption Declared placement e3a3c6bd59bdc6ca"
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_asrielmemory",
+   "split": true,
+   "band": 240,
+   "lift": 0,
+   "compose": {
+    "seam": 240,
+    "arena": {
+     "space": "layer"
+    },
+    "compose_while": {
+     "while": "save_white"
+    },
+    "probes": [
+     {
+      "name": "white_ex",
+      "object": "obj_screenwhiter",
+      "var": "ex",
+      "sample": "after_step"
+     },
+     {
+      "name": "save_white",
+      "test": {
+       "all": [
+        {
+         "live": [
+          "obj_screenwhiter"
+         ]
+        },
+        [
+         "white_ex",
+         "==",
+         1
+        ]
+       ]
+      }
+     }
+    ],
+    "resolvers": [
+     {
+      "id": "UT.R332.save-white",
+      "objects": [
+       "obj_screenwhiter"
+      ],
+      "when": "save_white",
+      "call": "rect",
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": "next",
+      "case": "UT.R332.save-white Declared placement e83ae5797c844cba"
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_end_castroll",
+   "split": true,
+   "band": 240,
+   "lift": 0,
+   "compose": {
+    "top_row": 0,
+    "seam": 240,
+    "arena": {
+     "space": "layer"
+    },
+    "probes": [
+     "game_below"
+    ],
+    "reads": {
+     "witness": "Reviewed declaration e3d07811dc26d432"
+    },
+    "planes": {
+     "roll": {
+      "panel": "both",
+      "dy": "column"
+     },
+     "title": {
+      "panel": "top",
+      "dy": 0,
+      "rows": [
+       0,
+       240
+      ]
+     }
+    },
+    "default": "roll",
+    "touch": "none",
+    "resolvers": [
+     {
+      "id": "UT.ROOM.castroll.logo",
+      "objects": [
+       "obj_castroll"
+      ],
+      "site": {
+       "function": "draw_sprite_ext",
+       "nth": 1
+      },
+      "when": "!game_below",
+      "kind": "fixed",
+      "place": "title",
+      "class": "actor",
+      "case": "UT.ROOM.castroll.logo Declared placement 99c8a00912a6f132",
+      "ruling": "Declared change 92ff07c4647f5f9c"
+     },
+     {
+      "id": "UT.ROOM.castroll.title",
+      "objects": [
+       "obj_castroll"
+      ],
+      "site": {
+       "function": "scr_drawtext_centered_scaled",
+       "nth": 1
+      },
+      "when": "!game_below",
+      "kind": "fixed",
+      "place": "title",
+      "class": "actor",
+      "case": "UT.ROOM.castroll.title Declared placement a7f9f3e248e512b9",
+      "ruling": "Declared change 23c2fbbac6ba7ac5"
+     },
+     {
+      "id": "UT.ROOM.castroll.covers",
+      "objects": [
+       "obj_fader",
+       "obj_unfader",
+       "obj_persistentfader",
+       "obj_whitefader",
+       "obj_screenwhiter"
+      ],
+      "call": "rect",
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": "roll",
+      "class": "effect",
+      "case": "UT.ROOM.castroll.covers Declared placement 135cf55eb452b657"
+     },
+     {
+      "id": "UT.ROOM.castroll.roll",
+      "event": "any",
+      "objects": [
+       "obj_*",
+       "blt_*",
+       "OBJ_*",
+       "object*"
+      ],
+      "kind": "fixed",
+      "place": "roll",
+      "class": "actor",
+      "case": "UT.ROOM.castroll.roll Declared placement 6c383dc285dbb68e"
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_floweyx",
+   "split": true,
+   "band": 240,
+   "lift": 0,
+   "compose": {
+    "top_row": 0,
+    "seam": 240,
+    "arena": {
+     "space": "layer"
+    },
+    "planes": {
+     "view": {
+      "panel": "both",
+      "dy": 0,
+      "rows": [
+       0,
+       null
+      ]
+     },
+     "vtop": {
+      "panel": "top",
+      "dy": 0,
+      "rows": [
+       0,
+       240
+      ]
+     }
+    },
+    "default": "view",
+    "play": "UT.ROOM.floweyx.hingespeed",
+    "touch": "none",
+    "resolvers": [
+     {
+      "id": "UT.ROOM.floweyx.covers",
+      "event": "any",
+      "objects": [
+       "obj_flowey_master"
+      ],
+      "call": "rect",
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": "next",
+      "class": "effect",
+      "case": "UT.ROOM.floweyx.covers Declared placement da5cd1d8e68f723b",
+      "ruling": "Declared change d92e64adceb019b9"
+     },
+     {
+      "id": "UT.ROOM.floweyx.entry_heart",
+      "event": "draw",
+      "objects": [
+       "obj_flowey_master"
+      ],
+      "call": "sprite",
+      "sprite": "spr_ourheart",
+      "kind": "fixed",
+      "place": "vtop",
+      "class": "actor",
+      "case": "UT.ROOM.floweyx.entry_heart Declared placement 6caf28eb7b4b743c"
+     },
+     {
+      "id": "UT.ROOM.floweyx.marker",
+      "event": "any",
+      "objects": [
+       "obj_npc_marker"
+      ],
+      "sprite": "spr_pixblk",
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": "next",
+      "class": "effect",
+      "case": "UT.ROOM.floweyx.marker Declared placement 1bbf680ab3884da6",
+      "ruling": "Declared change 2ac2daad249dcc62"
+     },
+     {
+      "id": "UT.ROOM.floweyx.helpflash",
+      "event": "any",
+      "objects": [
+       "obj_6flasher"
+      ],
+      "call": "rect",
+      "kind": "cover",
+      "slack": 1,
+      "then": "fill",
+      "else": "next",
+      "class": "effect",
+      "case": "UT.ROOM.floweyx.helpflash Declared placement eb1de576f7185b64",
+      "ruling": "Declared change 3e98c1e4523e9c26"
+     },
+     {
+      "id": "UT.ROOM.floweyx.bandaids",
+      "event": "any",
+      "objects": [
+       "obj_6knife"
+      ],
+      "sprite": "spr_6bandage_big",
+      "kind": "fixed",
+      "place": "view",
+      "class": "actor",
+      "case": "UT.ROOM.floweyx.bandaids Declared placement 3d92f590f5b29407",
+      "ruling": "Declared change ae6d7947790de7df"
+     },
+     {
+      "id": "UT.ROOM.floweyx.knives",
+      "event": "any",
+      "objects": [
+       "obj_6knife"
+      ],
+      "kind": "pieces",
+      "pieces": [
+       {
+        "place": "view",
+        "rows": [
+         null,
+         null
+        ],
+        "repeat_once": 330,
+        "ruling": "Declared change 9a9ceb401df27716"
+       }
+      ],
+      "class": "actor",
+      "case": "UT.ROOM.floweyx.knives Declared placement 5cb49221370265c8"
+     },
+     {
+      "id": "UT.ROOM.floweyx.glove",
+      "event": "any",
+      "objects": [
+       "obj_6glove_part",
+       "obj_6glove_boss"
+      ],
+      "kind": "fixed",
+      "place": "view",
+      "class": "actor",
+      "case": "UT.ROOM.floweyx.glove Declared placement 8c9235637dba6afd",
+      "ruling": "Declared change a8b64ba27f7bca66"
+     },
+     {
+      "id": "UT.ROOM.floweyx.nukes",
+      "event": "any",
+      "objects": [
+       "obj_floweynuke"
+      ],
+      "kind": "fixed",
+      "place": "vtop",
+      "class": "actor",
+      "case": "UT.ROOM.floweyx.nukes Declared placement a6b814dc4517f922",
+      "ruling": "Declared change 0d47874f99d162e2"
+     },
+     {
+      "id": "UT.ROOM.floweyx.helpsouls",
+      "event": "any",
+      "objects": [
+       "obj_6soul_helpcutscene"
+      ],
+      "kind": "fixed",
+      "place": "vtop",
+      "class": "effect",
+      "case": "UT.ROOM.floweyx.helpsouls Declared placement 52d17a2dd91c6fd7",
+      "ruling": "Declared change 5f0784392dc984f9"
+     },
+     {
+      "id": "UT.ROOM.floweyx.chips",
+      "event": "any",
+      "objects": [
+       "obj_6book_master"
+      ],
+      "sprite": "spr_6book",
+      "kind": "pieces",
+      "pieces": [
+       {
+        "place": "view",
+        "rows": [
+         null,
+         null
+        ],
+        "repeat_once": 340,
+        "ruling": "Declared change cb1d31d0cdb15bc7"
+       }
+      ],
+      "class": "actor",
+      "case": "UT.ROOM.floweyx.chips Declared placement e8501dfcd302fcf0"
+     },
+     {
+      "id": "UT.ROOM.floweyx.view",
+      "event": "any",
+      "objects": [
+       "obj_*",
+       "blt_*",
+       "OBJ_*",
+       "object*"
+      ],
+      "kind": "fixed",
+      "place": "view",
+      "class": "actor",
+      "case": "UT.ROOM.floweyx.view Declared placement fe075095a5d9ffa2"
+     }
+    ],
+    "observers": [
+     {
+      "id": "UT.ROOM.floweyx.death",
+      "reader": "obj_vsflowey_heartdefeated",
+      "plane": "vtop",
+      "rows": [
+       0,
+       240
+      ],
+      "read_at": "step"
+     }
+    ]
+   }
+  },
+  {
+   "room": "room_storybattle",
+   "split": true,
+   "band": 240,
+   "lift": 40,
+   "entries": [
+    "bottom+soul:obj_fakeheart",
+    "by_call:obj_floweydraw",
+    "top:obj_base_writer",
+    "top:obj_blconsm",
+    "top:obj_blconwdflowey",
+    "top:obj_blconwideslave"
+   ],
+   "compose": {
+    "seam": 196,
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "box_lift"
+     }
+    },
+    "default": "story_top",
+    "reads": {
+     "witness": "Reviewed declaration 0e83029dc9c60920"
+    },
+    "probes": [
+     {
+      "name": "box_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "box_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "box_lift",
+      "rows": {
+       "centre": [
+        "box_top",
+        "box_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 80,
+       "missing": {
+        "last": 40
+       }
+      }
+     },
+     {
+      "name": "story_stop",
+      "global": "flag",
+      "index": 450,
+      "sample": "after_step"
+     },
+     {
+      "name": "story_portrait",
+      "object": "obj_storybattle_gen",
+      "var": "flowey",
+      "sample": "after_step"
+     },
+     {
+      "name": "story_stage_4",
+      "test": {
+       "all": [
+        "!story_portrait",
+        [
+         "story_stop",
+         "in",
+         [
+          9
+         ]
+        ]
+       ]
+      }
+     },
+     {
+      "name": "story_stage_25",
+      "test": {
+       "all": [
+        "!story_portrait",
+        [
+         "story_stop",
+         "in",
+         [
+          1,
+          2,
+          3,
+          4,
+          10,
+          12,
+          13
+         ]
+        ]
+       ]
+      }
+     },
+     {
+      "name": "story_stage_31",
+      "test": {
+       "any": [
+        "story_portrait",
+        [
+         "story_stop",
+         "in",
+         [
+          15,
+          17
+         ]
+        ]
+       ]
+      }
+     },
+     {
+      "name": "story_stage_54",
+      "test": {
+       "all": [
+        "!story_portrait",
+        [
+         "story_stop",
+         "in",
+         [
+          6,
+          11,
+          16
+         ]
+        ]
+       ]
+      }
+     },
+     {
+      "name": "story_accent_11",
+      "test": {
+       "all": [
+        "!story_portrait",
+        [
+         "story_stop",
+         "==",
+         11
+        ]
+       ]
+      }
+     },
+     {
+      "name": "story_accent_16",
+      "test": {
+       "all": [
+        "!story_portrait",
+        [
+         "story_stop",
+         "==",
+         16
+        ]
+       ]
+      }
+     }
+    ],
+    "planes": {
+     "story_top": {
+      "panel": "top",
+      "dy": 0,
+      "rows": [
+       null,
+       null
+      ]
+     },
+     "story_stage_4": {
+      "panel": "top",
+      "dy": 4,
+      "rows": [
+       null,
+       null
+      ]
+     },
+     "story_stage_25": {
+      "panel": "top",
+      "dy": 25,
+      "rows": [
+       null,
+       null
+      ]
+     },
+     "story_stage_31": {
+      "panel": "top",
+      "dy": 31,
+      "rows": [
+       null,
+       null
+      ]
+     },
+     "story_stage_54": {
+      "panel": "top",
+      "dy": 54,
+      "rows": [
+       null,
+       null
+      ]
+     },
+     "story_stage_21": {
+      "panel": "top",
+      "dy": 21,
+      "rows": [
+       null,
+       null
+      ]
+     }
+    },
+    "resolvers": [
+     {
+      "id": "UT.R309.story-heart",
+      "objects": [
+       "obj_fakeheart"
+      ],
+      "kind": "fixed",
+      "place": "arena",
+      "case": "UT.R309.story-heart Declared placement fc11d720ead444f5"
+     },
+     {
+      "id": "UT.R309.story-hud",
+      "objects": [
+       "obj_floweydraw"
+      ],
+      "kind": "call_bounds",
+      "at": "seam",
+      "then": "hud",
+      "else": "arena",
+      "unknown": "hud",
+      "case": "UT.R309.story-hud Declared placement 6d326f78611064c2"
+     },
+     {
+      "id": "UT.R309.flowey-stage",
+      "objects": [
+       "obj_storybattle_gen"
+      ],
+      "event": "draw",
+      "when": "story_portrait",
+      "kind": "fixed",
+      "place": "story_stage_31",
+      "class": "actor",
+      "case": "Declared placement 9ca84357b2cd53c8"
+     },
+     {
+      "id": "UT.R309.stage-4",
+      "event": "any",
+      "kind": "fixed",
+      "place": "story_stage_4",
+      "class": "actor",
+      "when": "story_stage_4",
+      "objects": [
+       "obj_monsterparent*",
+       "obj_drakehead",
+       "obj_drakebody",
+       "obj_woshbody",
+       "obj_agentbody",
+       "obj_finalknight_body",
+       "obj_wizardbody",
+       "obj_finalfroggit_body",
+       "obj_whimsalot_body",
+       "obj_astigmatism_body",
+       "obj_vulkinbody",
+       "obj_pyropebody",
+       "obj_base_writer",
+       "obj_blconsm",
+       "obj_blconwdflowey",
+       "obj_blconwideslave"
+      ],
+      "case": "Declared placement 165221e52552e4e7"
+     },
+     {
+      "id": "UT.R309.stage-25",
+      "event": "any",
+      "kind": "fixed",
+      "place": "story_stage_25",
+      "class": "actor",
+      "when": "story_stage_25",
+      "objects": [
+       "obj_monsterparent*",
+       "obj_drakehead",
+       "obj_drakebody",
+       "obj_woshbody",
+       "obj_agentbody",
+       "obj_finalknight_body",
+       "obj_wizardbody",
+       "obj_finalfroggit_body",
+       "obj_whimsalot_body",
+       "obj_astigmatism_body",
+       "obj_vulkinbody",
+       "obj_pyropebody",
+       "obj_base_writer",
+       "obj_blconsm",
+       "obj_blconwdflowey",
+       "obj_blconwideslave"
+      ],
+      "case": "Declared placement 165221e52552e4e7"
+     },
+     {
+      "id": "UT.R309.stage-31",
+      "event": "any",
+      "kind": "fixed",
+      "place": "story_stage_31",
+      "class": "actor",
+      "when": "story_stage_31",
+      "objects": [
+       "obj_monsterparent*",
+       "obj_drakehead",
+       "obj_drakebody",
+       "obj_woshbody",
+       "obj_agentbody",
+       "obj_finalknight_body",
+       "obj_wizardbody",
+       "obj_finalfroggit_body",
+       "obj_whimsalot_body",
+       "obj_astigmatism_body",
+       "obj_vulkinbody",
+       "obj_pyropebody",
+       "obj_base_writer",
+       "obj_blconsm",
+       "obj_blconwdflowey",
+       "obj_blconwideslave"
+      ],
+      "case": "Declared placement 165221e52552e4e7"
+     },
+     {
+      "id": "UT.R309.stage-54",
+      "event": "any",
+      "kind": "fixed",
+      "place": "story_stage_54",
+      "class": "actor",
+      "when": "story_stage_54",
+      "objects": [
+       "obj_monsterparent*",
+       "obj_drakehead",
+       "obj_drakebody",
+       "obj_woshbody",
+       "obj_agentbody",
+       "obj_finalknight_body",
+       "obj_wizardbody",
+       "obj_finalfroggit_body",
+       "obj_whimsalot_body",
+       "obj_astigmatism_body",
+       "obj_vulkinbody",
+       "obj_pyropebody",
+       "obj_base_writer",
+       "obj_blconsm",
+       "obj_blconwdflowey",
+       "obj_blconwideslave"
+      ],
+      "case": "Declared placement 165221e52552e4e7"
+     },
+     {
+      "id": "UT.R309.stage-21",
+      "event": "any",
+      "kind": "fixed",
+      "place": "story_stage_21",
+      "class": "actor",
+      "objects": [
+       "obj_monsterparent*",
+       "obj_drakehead",
+       "obj_drakebody",
+       "obj_woshbody",
+       "obj_agentbody",
+       "obj_finalknight_body",
+       "obj_wizardbody",
+       "obj_finalfroggit_body",
+       "obj_whimsalot_body",
+       "obj_astigmatism_body",
+       "obj_vulkinbody",
+       "obj_pyropebody",
+       "obj_base_writer",
+       "obj_blconsm",
+       "obj_blconwdflowey",
+       "obj_blconwideslave"
+      ],
+      "case": "Declared placement 165221e52552e4e7"
+     },
+     {
+      "id": "UT.R309.cast-accent-11",
+      "objects": [
+       "obj_orbsprinkle"
+      ],
+      "event": "any",
+      "when": "story_accent_11",
+      "kind": "fixed",
+      "place": "story_stage_54",
+      "class": "actor",
+      "case": "Declared placement 6b726fecebaf3391"
+     },
+     {
+      "id": "UT.R309.cast-accent-16",
+      "objects": [
+       "obj_vulkincloud"
+      ],
+      "event": "any",
+      "when": "story_accent_16",
+      "kind": "fixed",
+      "place": "story_stage_54",
+      "class": "actor",
+      "case": "Declared placement 6b726fecebaf3391"
+     }
+    ]
+   }
+  }
+ ]
+}

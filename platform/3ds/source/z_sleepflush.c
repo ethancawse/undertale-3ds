@@ -1,4 +1,4 @@
-// sleepflush (change auditfixe, SCOURS2-005, both games): a save the game just made reaches the card before the
+// sleepflush (both games): a save the game just made reaches the card before the
 // console sleeps or the HOME Menu opens.
 //
 // The save queue (ctr_file_system.c) waits WRITE_DELAY_NS (0.5 s) after a write is queued before it starts it, so the
@@ -14,7 +14,7 @@
 // it hands the screens over. With nothing queued the flush returns at once (no change to an ordinary sleep or HOME);
 // with a save queued, sleep or the HOME Menu waits for that write (23-118 ms a file on the lab consoles' cards).
 //
-// The wait has one deadline for the whole transition (r2, R178 F1): a card whose writes fail (the queue's 8 tries 250
+// The wait has one deadline for the whole transition: a card whose writes fail (the queue's 8 tries 250
 // ms apart, per file: 3.5 s for file0 and undertale.ini) or hang would otherwise hold the sleep or the HOME Menu for
 // that long, or for good. Neither libctru nor 3dbrew gives a deadline to meet: aptHandleSleep and aptJumpToHomeMenu
 // call the hooks and wait with no timeout (libctru apt.c), and 3dbrew's APT:ReplySleepNotificationComplete and PTM
@@ -46,7 +46,6 @@
 #ifdef ENABLE_WAD16
 void CtrHomesave_onApt(APT_HookType hook, void* param);
 #endif
-#line 47
 
 FileSystem* __real_CtrFileSystem_create(const char* bundlePath, const char* savePath);
 void __real_CtrFileSystem_destroy(FileSystem* fs);
@@ -88,7 +87,6 @@ SLEEPFLUSH_CODE FileSystem* __wrap_CtrFileSystem_create(const char* bundlePath, 
 #else
         aptHook(&sleepflushCookie, sleepflushOnApt, NULL);
 #endif
-#line 83
     }
     return fs;
 }
@@ -99,7 +97,7 @@ SLEEPFLUSH_CODE void __wrap_CtrFileSystem_destroy(FileSystem* fs) {
 }
 
 #ifdef ENABLE_WAD16
-// homesave B (review sonrev10 delta): try the whole queue for at most 10 s, then
+// homesave: try the whole queue for at most 10 s, then
 // hand off even if the card is hung. Outstanding saves retain the staged rules.
 // The old callback and constants retain their slots for layout and DELTARUNE.
 #include "ctr_safe_save.h"

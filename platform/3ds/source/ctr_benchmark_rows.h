@@ -23,3 +23,12 @@ extern size_t fwrite(const void*, size_t, size_t, FILE*) __asm__("benchRowsWrite
 #define fputc benchRowsPutc
 #define fprintf benchRowsPrintf
 #define fclose benchRowsClose
+// audioid: tourNext's "Bench: scene" lines first publish UNDERTALE's [audit] counts (ctr_audioid.inc), as the
+// queued scenes' line does through CtrBench_lateSceneStart, so a room's events stay with that room. The same three
+// arguments as the logInfo it stands for, so the call keeps its size.
+#if defined(ENABLE_WAD16)
+void CtrBench_tourScene(const char* format, const char* id, const char* title);
+#define BENCH_TOUR_SCENE CtrBench_tourScene
+#else
+#define BENCH_TOUR_SCENE logInfo
+#endif

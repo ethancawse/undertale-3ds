@@ -1,4 +1,4 @@
-// The split battle layout (change battlesplit, UNDERTALE): in a battle room, the enemy and its grid on the top screen;
+// The split battle layout (UNDERTALE): in a battle room, the enemy and its grid on the top screen;
 // the box, SOUL, attacks, battle text, HUD and buttons on the bottom, on black.
 // This unit decides which layer each draw goes to (by the drawing instance's object class) and when a
 // frame is split; ctr_renderer.c's end has the layer itself and the present. Original (the default) arms nothing:
@@ -21,17 +21,39 @@
 #include "runner.h"
 #include "stb_ds.h"
 #include "vm.h"
+#ifdef CTRPORT_M0B
+#include "vm_fastpath.h"
+#endif
+#ifdef CTRPORT_PLAY_ADMISSION
+#include "play/play_change.h"
+#endif
+
+#ifdef CTRPORT_M0REC
+#include "cli/m0rec.h"
+#endif
 
 #include "ctr_battlesplit.h"
+#ifdef CTRPORT_M0B
+#include "ctr_benchmark.h"
+#endif
 #include "ctr_battletouch.h"
 #include "ctr_display.h"
 #include "ctr_bottom_view.h"
+#include "ctr_touch_original.h"
 #include "ctr_wrap_chain.h"
-#include "z_bsgroup.h"
-#include "z_bsmex.h"
 
+#include "ctr_settings_line.h"
+
+#if defined(CTRPORT_M0B) && defined(CTRPORT_TWOCAM) && defined(CTRPORT_DRAWPATH)
+#define M0B_SWIPE 1
+#include "../diag/ctr_m0b_swipe.h"
+#endif
 #define BS_CODE __attribute__((noinline, section(".text_battlesplit")))
+#define OT_SPLIT_CODE __attribute__((noinline, noipa, optimize("Os"), section(".text_touchorig")))
 #define BS_STATE __attribute__((section(".data_battlesplit")))
+
+#define BS_CENSUS_DRAW() ((void) 0) // RETIREDEL-PHASE1: goes with the legacy draw sites
+#define BS_CENSUS_PROBE() ((void) 0)
 
 // Test builds that wrap Runner_drawViews themselves: the half census never splits; the counter probe does (below).
 #ifdef CTRPORT_HALF_CENSUS
@@ -42,35 +64,26 @@
 #endif
 
 #ifdef CTRPORT_BS_PLACESWITCH
-// Test builds only (build.sh bsplace; never a release build): L switches preset A's placement between (b), the whole
-// bottom moved up by the encounter's lift, and (c), the same lift for the layer's rows above BS_C_SEAM while the HP
-// line and the buttons (the rows from BS_C_SEAM down) stay at the bottom. Every fight starts in (c), maintainer's pick, and
-// battle layout is Split unless settings.ini says otherwise (the playtest needs no settings.ini edits); a release build
-// takes each fight's bsSeamB entry. battle_place_c = 1 or 0 (--ini or settings.ini) forces (c) or (b). In (c) a
-// bottom draw that crosses the seam (its known place, as the lift's guard sees it) is logged once per object and
-// battle.
+// Test builds only (build.sh bsplace; never a release build): preset A's placement is (b), the whole bottom moved up
+// by the encounter's lift, or (c), the same lift for the layer's rows above BS_C_SEAM while the HP line and the
+// buttons (the rows from BS_C_SEAM down) stay at the bottom. Every fight starts in (c), and battle
+// layout is Split unless settings.ini says otherwise (a playtest build needs no settings.ini edits); a release build
+// takes each fight's bsSeamB entry. battle_place_c = 1 or 0 (--ini or settings.ini) forces (c) or (b).
 #include <3ds.h>
 #define BS_C_SEAM 196
 int32_t CtrRenderer_bsSeam; // the layer row CtrRenderer_bsPresent splits at; 0: one piece
-static int8_t bsPlaceC = 2; // 0: the seam table (bsSeamB), 1: (b), 2: (c); (c) until L (maintainer's playtest)
-// The L switch is off (battlesplit11): BIT(12) is no key, the HID never sets it. L also pages the options menu's
-// Legal and Credits pages, and the battle's frames still end here under the menu: in maintainer's 11-08 playtest 11 L
-// presses there during Toriel's fight left every later fight in (b), its buttons raised (Rosalina's screenshot
-// combo starts with L too).
-#define BS_KEY_NONE BIT(12)
-static uint64_t bsPlaceTick;
-static const void* bsSeamOwner;
-static int16_t bsSeamSeen[48];
-static uint32_t bsSeamCount;
+static int8_t bsPlaceC = 2; // 0: the seam table (bsSeamB), 1: (b), 2: (c); (c) until L
+// The L switch is off: L also pages the options menu's Legal and Credits pages, and L presses there during
+// Toriel's fight would leave every later fight in (b). Its tick, the seam-crossing log and their statics are
+// gone too, as nothing used them.
 static const char bsPlaceFmt[] = " battle_place_c = %d";
-static const char bsLogPlace[] = "battlesplit: placement (%c)\n";
-static const char bsLogSeam[] = "battlesplit: room %d group %d: %s crosses the (c) seam (%d,%d to %d,%d)\n";
 #endif
 
 bool CtrScreens_gameBelow(void);
+bool CtrLayout_originalPadView(const Runner* runner);
+bool CtrLayout_originalTwin(const Renderer* renderer);
 extern bool CtrScreens_onBottom;
 extern uint8_t CtrScreens_game;
-extern bool CtrScreens_gameGiven;
 extern const char LoadScreen_settingsPath[];
 bool __real_CtrArgui_override(CtrDisplaySettings* settings, const char* line, CtrDisplayCaps caps);
 void __real_CtrArgui_saveEdits(const CtrDisplaySettings* before, const CtrDisplaySettings* after, const char* path, CtrDisplayCaps caps);
@@ -106,21 +119,16 @@ static const char bsGroupVar[] = "battlegroup";
 // battle starts gives no split frame.
 #define BS_TRIGGERS 2
 static const char bsTriggers[] = "obj_hard_dog\0obj_heart\0";
-// The admissions, encounter tables and places are the scene table's (change layout S3, at the end of this file). A
+// The admissions, encounter tables and places are the scene table's (at the end of this file). A
 // place's lift is up to 12 rows under the highest row the fight drew in the dense check; those are sampled heights,
 // not bounds, so the lift has a runtime guard (bsGuard): a bottom draw that reaches the hidden rows ends the lift for
 // the rest of that battle.
 #define BS_CONST9 __attribute__((section(".rodata_battlesplit9")))
 // The box, for the detector: left, top, right, bottom.
 static const char bsBorders[] = "obj_lborder\0obj_uborder\0obj_rborder\0obj_dborder\0";
-// Stylus with an Original battle (design section 10, step 3b): the rooms that move the game to the bottom screen
-// (room_battle's own test is its group), then the one that keeps it there (the game over after a battle).
+// Rooms that start an automatic move up for Split/Top layout, followed by the death room that keeps it.
 #define BS_TOUCH_STARTS 3
 static const char bsTouchRooms[] = "room_floweybattle\0room_fastbattle\0room_storybattle\0room_gameover\0";
-static const char bsLogTouch[] = "battlesplit: room %d group %d: the game goes to the %s screen (Stylus, Original battle)\n";
-static const char bsLogTouchDrop[] = "battlesplit: room %d: the menu moved the game; the Stylus move is dropped\n";
-static const char bsTop[] = "top";
-static const char bsBottomName[] = "bottom";
 static const char bsKeyFmt[] = " battle_layout = %d";
 static const char bsProbeFmt[] = " battle_probe = %d";
 // battle_probe's values: 0 to 31; development builds with stalecarry (CMakeLists.txt) take 0 to 63, for its 32: the
@@ -130,22 +138,13 @@ static const char bsProbeFmt[] = " battle_probe = %d";
 #else
 #define BS_PROBE_END 32
 #endif
-static const char bsLogHit[] = "battlesplit: room %d group %d: %s draws on the top layer %s (%d,%d to %d,%d; box top %d, band %d)\n";
-static const char bsInBox[] = "in the box";
-static const char bsBelow[] = "below the band";
-static const char bsNoPlace[] = "at no known place";
 static const char bsSaveFmt[] = "battle_layout = %d\n";
 static const char bsRead[] = "r";
 static const char bsAppend[] = "a";
-static const char bsLogGuard[] = "battlesplit: room %d group %d: %s draws in the %d rows the lift hides (%d,%d to %d,%d): the bottom "
-                                 "goes back to its PC place for the rest of the battle\n";
 static const char bsLogArm[] = "battlesplit: room %d split, layout %d, band %d rows, top at %d, bottom at %d\n";
 static const char bsLogDisarm[] = "battlesplit: room %d back to the player's screens after %u split frames; layer switches up to %u a frame\n";
 static const char bsLogObject[] = "battlesplit: room %d draws %s on layer %d\n";
 static const char bsUnnamed[] = "?";
-static const char bsLogFail[] = "battlesplit: room %d stays Original (no memory for the split)\n";
-static const char bsLogTrigger[] = "battlesplit: room %d group %d goes Original for the rest of the battle (%s)\n";
-static const char bsLogLedger[] = "battlesplit: %u objects go on the bottom as SOUL hazards by collision events alone\n";
 
 // battlesplit14f: one of Muffet's draws that reaches above room row 0 (bsTopDraw14), replayed at present.
 typedef struct {
@@ -155,7 +154,7 @@ typedef struct {
     float high; // room y of its highest row (a turned draw's: at most)
 } BsTop14;
 #define BS_TOPS14 24 // her body is at most 37 draws a frame, the few at her head reach above row 0
-#define BS_TALLS 150 // bstall: the strip's draws a frame keeps (Asgore's densest frame: 82, #116 on Azahar, 11-15)
+#define BS_TALLS 150 // bstall: the strip's draws a frame keeps (Asgore's densest frame: 82, on Azahar)
 
 // One battle room's split: the table put in front of the renderer's during drawViews and the object classes.
 typedef struct {
@@ -180,6 +179,7 @@ typedef struct {
     bool boxOk;         // box holds this frame's box
     uint8_t handF;      // R6-1: 1 a split handed over from an entry's flight whose first follow frame is not taken yet
                         // (bsClearLayerF). In this Bs, so a split made again never inherits it. In the padding before box.
+    bool seamActive;    // this Draw owns a lifted seam, latched by bsSClear
     float box[4];       // left, top, right, bottom (room), grown by BS_BOX_MARGIN
     float viewLeft, viewTop, viewRight, viewBottom; // the view, in the room
     float* hitBottom;   // the detector: per object, the lowest draw logged
@@ -187,20 +187,20 @@ typedef struct {
     // The menu-pick log (.text_battlesplit6, at the end of this file). Appended: the fields above keep their places.
     float pickSeamY;     // room y of BS_C_SEAM: text from splitY down to here is in the box rows
     uint32_t boxText;    // this frame's text draws in the box rows
-    uint32_t pickAt;     // the pick's split frame (frames), 0 none
+    // The retired pickAt word pays for outer.cameraDestroyed on ARM; the strip still starts at 0x630.
     uint32_t pickBlack;  // split frames since the pick with nothing drawn on the bottom
     VMContext* pickVm;   // the VM pickVar is for
     int32_t pickVar[3];  // varNameMap ids of global.myfight, mnfight, bmenuno; -1 none
     int16_t pickMenu;    // the bmenuno picked (1 FIGHT, 2 ACT, 3 ITEM, 4 MERCY)
     uint8_t pickHow;     // 0 a script, 1 A, 2 the pen
     bool pickRow;        // last split frame ended with the button row up
-    // The pick log's second version (c26rev5's F1-F3; read by its fixes, v8). Appended after the first's fields.
+    // The pick log's second version. Appended after the first's fields.
     int32_t pickFrame;   // the pick's frame (runner->frameCount)
     uint32_t pickSeq[2]; // what the bottom screen showed at each present from the pick, 2 bits each (bsPickSample8)
     int16_t pickGroup;   // the group the pick fields are for
     uint8_t pickShown;   // presents recorded in pickSeq
     int8_t pickTextAt;   // frames from the pick to the first box-row text call; -1 none yet
-    // The pick log v2's fixes (.text_battlesplit8, c26rev5's F4 on P6). Appended.
+    // The pick log v2's fixes (.text_battlesplit8). Appended.
     uint8_t pickPieces;  // the seam at the pick: 0 one piece, 1 two pieces
     // The capture hook (.text_battlesplit9). Appended.
     uint8_t capLogged;   // bit per layer: a capture from it logged in this battle
@@ -217,25 +217,30 @@ typedef struct {
     int16_t end16[2];    // objects of class "original" in the encounter's scene, index + 1 (bsEnds16); 0 none
     // spare14[0]: battlesplit17's band clip state (bsBoth17, __wrap_CtrRenderer_bsLayer); spare14[1] free.
     uint8_t spare14[2];  // keeps sizeof (Bs) an ARM immediate: bsMake's calloc size stays one mov, its bytes the same
-    // bstall (this file's end, change asgtall): the draws kept for the top screen's strip this frame, tall[0..talls-1]
+    // bstall (this file's end): the draws kept for the top screen's strip this frame, tall[0..talls-1]
     // (in a group 47 or 100 split), and whether this battle had a frame with more (logged once). Appended at 0x630:
     // the fields above keep their places. Heap only (the battle's Bs, calloc'd by bsMake, freed with it): 6608 bytes
-    // more, 0x630 to 0x2000 (tallPad makes it an ARM immediate: bsMake's calloc size changes, its one mov stays).
-    BsTop14 tall[BS_TALLS];
+    // more, 0x630 to 0x2000 (the byte after tallFull keeps its size an ARM immediate).
+    union {
+        BsTop14 tall[BS_TALLS];
+        struct { uint32_t exBottomIds[1024]; int16_t exShotOwners[3]; }; // G80/G81 only.
+    };
     uint8_t tallFull;
-    uint8_t tallPad[7];
+    bool quickShown; // this quick entry's landed SOUL was shown on the Bottom
+    int16_t row0Owners[3]; // Object index plus one. G100 uses slot 0; EX uses all three.
 } Bs;
 _Static_assert(sizeof(Bs) == 0x2000, "bsMake's calloc size must stay an ARM immediate (one mov, as 14e's 0x204)");
 _Static_assert(__builtin_offsetof(Bs, tall) == 0x630, "bstall's records after every field before them");
 _Static_assert(__builtin_offsetof(Bs, box) == __builtin_offsetof(Bs, boxOk) + 3, "handF must stay in boxOk's padding");
+_Static_assert(__builtin_offsetof(Bs, seamActive) + 1 == __builtin_offsetof(Bs, box),
+               "the seam flag uses the last byte before box");
 #define BS_BOX_MARGIN 16.0f
 
 typedef struct {
     int8_t given;    // --ini battle_layout + 1; 0: none
     int8_t file;     // settings.ini's battle_layout + 1; 0: none
     int8_t probe;    // battle_probe (--ini's, else settings.ini's), honoured only while a bench runs: 1 the in-box
-                     // detector, 2 admit groups that have a table, 4 the SOUL counts as a trigger, 8 Stylus on (the
-                     // game moves to the bottom screen for Original battles, CtrScreens_gameGiven set while it is there),
+                     // detector, 2 admit groups that have a table, 4 the SOUL counts as a trigger, 8 Stylus on,
                      // 16 every group lifted BS_A_UP under preset A (the lift guard's test)
     bool fileRead;
     bool armed;      // this frame is split (beginFrame to endFrame)
@@ -244,8 +249,8 @@ typedef struct {
     bool failed;     // no memory for the split in lastRoom, or a trigger: Original until the room changes
     bool ledgerLogged;
     int8_t menu;        // the options menu's battle_layout + 1; 0: unchanged (in the padding before lastRoom)
-    uint8_t touch;      // BS_TOUCH_*: the game is on the bottom screen for Stylus
-    uint8_t touchSaved; // the display fields CtrRenderer_bsMoveGame narrowed, for the way back
+    uint8_t quick;      // bsQuickMove's BS_QUICK_* (the quick fight's move below), 0: none
+    uint8_t quickSaved; // the display fields CtrLayout_moveGame narrowed for it, for the way back
     int32_t lastRoom;
     DataWin* namesFor;            // the data file the indices below are for
     VMContext* varFor;            // the VM groupVar is for
@@ -255,69 +260,92 @@ typedef struct {
     int32_t border[4];            // the box's border objects (bsBorders), -1 none
     Bs* bs;
 } BsState;
-enum { BS_TOUCH_ON = 1, BS_TOUCH_GIVEN = 2 }; // GIVEN: this change set CtrScreens_gameGiven (a test)
 static BsState bsState BS_STATE = { .lastRoom = -1, .battleRoom = -1, .groupVar = -1, .trigger = { -1, -1 }, .border = { -1, -1, -1, -1 } };
 bool CtrBench_running(void);
-// The menu-pick log's layer clear (at the end of this file).
-static void bsClearLayer6(Renderer* renderer);
-// The pick log's present and split end (v8, since c26rev5's fixes).
-static void bsPresent8(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy);
-static void bsLeave8(Renderer* renderer, bool on);
-// battlesplit14f (at the end of this file): Muffet's rows above room row 0 on the top screen, then bsPresent8.
-static void bsPresent14(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy);
-// The layer's clear with the capture hook (Muffet's fake border), at the end of this file.
-static void bsClearLayer9(Renderer* renderer);
 // battlesplit10 (at the end of this file): a room's own split scene (the first Flowey): the room as a battle room,
 // its group, its admission, its classes and its place, from the scene table.
 static int32_t bsTouchRoom10(Runner* runner, int32_t room);
 static int32_t bsGroup10(Runner* runner);
 static bool bsGroupSplits10(int32_t group);
-static bool bsBuildClasses10(Bs* bs, DataWin* dw, int32_t group);
 static bool bsPlace10(int32_t layout, int32_t group, CtrLayoutPlace* out);
-// The flash (at the end of this file, the AAC slot's .aacout.text.bsflash): the layer clear and the present with the
-// frame's cover draws.
-static void bsClearLayerFl(Renderer* renderer);
-static void bsPresentFl(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy);
 // battlesplit11 (at the end of this file): the lift's guard without a move.
-static void bsGuard11(Bs* bs, const float* r);
 // battlesplit11f (at the end of this file): the router in place of bsRouteAt (same calls).
-static bool bsRouteAt11f(Renderer* renderer, int32_t want, const float* r);
 // group 56 (at the end of this file, .text_bsfollow): bsRouteAt for 11f's plain route, a BS_BOTH copy cut in mode 5.
-static bool bsRouteAt56(Renderer* renderer, int32_t want, const float* r);
-// exend (this file's end, AAC): bsRouteAt56 with Mettaton EX's by_row draws on the band's line (the same calls).
-static bool bsRouteAtEx(Renderer* renderer, int32_t want, const float* r);
-// bsmexr (this file's end, AAC): bs47Route with Mettaton EX's ratings meter on the top layer in his whole place, and his
-// slide up after his heart turns: the route, the layer switch and the present, each in place of G47's (the same calls).
-static bool bsRouteAtR(Renderer* renderer, int32_t want, const float* r);
-static bool bsRouteAtB(Renderer* renderer, int32_t want, const float* r);
-static void bsRLayer(Renderer* renderer, int32_t layer);
-static void bsRPresent(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy, CtrBsFlash* flash);
-// G47 (this file's end, AAC): Undyne's arena drawn higher, the HUD in place. The layer clear, the present, the route
-// and the layer switch, each called in place of the one it calls (the same calls).
-static void bs47Clear(Renderer* renderer);
-static void bs47Present(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy, CtrBsFlash* flash);
-static bool bs47Route(Renderer* renderer, int32_t want, const float* r);
+static void bsSLayer(Renderer* renderer, int32_t layer);
+static void bsSClip(Renderer* renderer, int32_t row);
+#ifdef CTRPORT_M0REC
+// The recorder sits above the split (engine/src/cli/m0rec.c; format 2.15
+// SPLIT_LOGICAL): it records the game's logical calls, one op per engine-level renderer call. While it records, a Split
+// route's front table goes BELOW it (M0Rec_interpose exchanges the table it calls), not in front, so the adapter's note
+// of a draw lands inside that call (the recorder takes a note only at depth one) and the route's lowered draws (pieces,
+// each layer's copy) are the backend's, unrecorded. With the recorder off, as in every other build, the front table is
+// the renderer's.
+static RendererVtable* bsUnderRec; // the front table under the recorder now, or nullptr
+// The table a front table goes in front of: the renderer's, or the one the recorder calls (read by putting it back).
+static inline RendererVtable* bsRecBelow(Renderer* renderer) {
+    if (!M0Rec_active()) return renderer->vtable;
+    RendererVtable* below = M0Rec_interpose(nullptr);
+    M0Rec_interpose(below);
+    return below;
+}
+static inline void bsRecFront(Renderer* renderer, RendererVtable* front) {
+    if (!M0Rec_active()) {
+        renderer->vtable = front;
+        return;
+    }
+    bsUnderRec = front;
+    M0Rec_interpose(front);
+}
+static inline void bsRecBack(Renderer* renderer, RendererVtable* front, RendererVtable* below) {
+    if (bsUnderRec == front) {
+        bsUnderRec = nullptr;
+        M0Rec_interpose(below);
+    } else if (renderer->vtable == front) {
+        renderer->vtable = below;
+    }
+}
+// In a recorder-enabled Split adapter all installs use the interposing BS_FRONT below: the shared room draw for
+// both routes, entry flight, draw path and the outside-view hold watch. Other builds have no attestation.
+#if defined(ENABLE_WAD16) && defined(__3DS__) && defined(CTRPORT_M0B) && defined(ENABLE_M0REC)
+bool CtrM0Rec_splitInterposeReady(void) { return true; }
+#endif
+#define BS_BELOW(renderer) bsRecBelow(renderer)
+#define BS_FRONT(renderer, front) bsRecFront((renderer), (front))
+#define BS_BACK(renderer, front, below) bsRecBack((renderer), (front), (below))
+#define BS_FRONT_IS(renderer, front) ((renderer)->vtable == (front) || bsUnderRec == (front))
+#else
+#define BS_BELOW(renderer) ((renderer)->vtable)
+#define BS_FRONT(renderer, front) ((renderer)->vtable = (front))
+#define BS_BACK(renderer, front, below) do { if ((renderer)->vtable == (front)) (renderer)->vtable = (below); } while (0)
+#define BS_FRONT_IS(renderer, front) ((renderer)->vtable == (front))
+#endif
+
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+bool CtrShopsplit_armedNow(void);
+
+static inline __attribute__((always_inline)) bool bsComposedDraw(const Renderer* renderer) {
+    const Bs* bs = bsState.bs;
+    return bs != nullptr && bs->inner != nullptr && BS_FRONT_IS(renderer, &bs->outer) &&
+           (bs->outer.drawText != bs->inner->drawText || bs->outer.drawTextColor != bs->inner->drawTextColor);
+}
+#endif
+// G47 (this file's end, AAC): Undyne's arena drawn higher, the HUD in place. The route and the layer switch, each
+// called in place of the one it calls (the same calls).
 static void bs47Layer(Renderer* renderer, int32_t layer);
 // bstall (this file's end, named Old late override): the Split's tall space for groups 47 and 100, each called in place of the G47
 // function it calls first (the same calls).
-static void bsTallClear(Renderer* renderer);
-static void bsTallPresent(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy, CtrBsFlash* flash);
-static bool bsTallRoute(Renderer* renderer, int32_t want, const float* r);
 static void bsTallLayer(Renderer* renderer, int32_t layer);
 // battlesplit17 (at the end of this file, AAC): bsRouteAt for an automatic straddle, its arena copy cut at the band.
-static bool bsBoth17(Renderer* renderer, int32_t want, const float* r);
 // battlesplit18 (at the end of this file, AAC): bsTouchRoom10 and the frame's CtrBattlesplit_setting with the move up
 // (the same calls, other targets).
 static int32_t bsTouchRoom18(Runner* runner, int32_t room);
-// The Omega unit (change battletouch, at the end of this file, AAC): bsTouchRoom18 with Omega Flowey's room (same call).
-static int32_t bsTouchRoomOm(Runner* runner, int32_t room);
-// OM-1 (the Omega unit): on the console CtrBattlesplit_repick18 is the unit's bsRepickOm, which calls bsRepick18.
-#if defined(ENABLE_WAD16) && defined(__3DS__)
-#define BS_REPICK "bsRepickOm"
-#else
-#define BS_REPICK "bsRepick18"
+static bool bsQuickNamed(const Runner* runner, int32_t room, int32_t k); // the quick fights (after bsTouchOn)
+void CtrBattlesplit_quickShift(const Runner* runner, float dst[4], Renderer* shown, float* cut); // present asks it too
+void CtrGameover_quickShift(Renderer* renderer, float dx, float dy); // the broken heart follows a shown move
+#ifdef CTRPORT_M0B
+extern bool CtrOmega_topLease;
 #endif
-#line 283
+#define BS_REPICK "bsRepick18"
 int32_t CtrBattlesplit_layout18(void);
 // battlesplit13 (ctr_renderer.c, appended): CtrRenderer_bsBegun with the split's bottom target made again when the
 // screen set-up inside beginFrame dropped it. Called in place of CtrRenderer_bsBegun (same call).
@@ -335,12 +363,23 @@ static BS_CODE int8_t bsReadFile(const char* path, int8_t* probe) {
     int8_t found = 0;
     FILE* f = fopen(path, bsRead);
     if (f == nullptr) return 0;
-    char line[128];
-    while (fgets(line, sizeof(line), f) != nullptr) {
+    char line[CTR_BATTLE_SETTINGS_BUFFER]; BS_M0B_FILE_BEGIN();
+    unsigned flags = 0;
+#ifdef CTRPORT_M0B_T1
+    flags |= CTR_BATTLE_SETTINGS_LK2;
+#endif
+#ifdef CTRPORT_BS_PLACESWITCH
+    flags |= CTR_BATTLE_SETTINGS_PLACE;
+#endif
+#if BS_PROBE_END == 64
+    flags |= CTR_BATTLE_SETTINGS_STALE;
+#endif
+    while (CtrBattleSettings_readChunk(line, flags, f) != nullptr) {
         int8_t v = bsParse(line);
         if (v != 0) found = v;
         int p;
         if (probe != nullptr && sscanf(line, bsProbeFmt, &p) == 1 && p >= 0 && BS_PROBE_END > p) *probe = (int8_t) p;
+        BS_M0B_FILE(probe, line);
 #ifdef CTRPORT_BS_PLACESWITCH
         // settings.ini's battle_place_c too, for a run with no --ini (the .3dsx from the card, Azahar).
         if (probe != nullptr && sscanf(line, bsPlaceFmt, &p) == 1) bsPlaceC = p != 0 ? 2 : 1;
@@ -396,7 +435,7 @@ BS_CODE bool CtrArgui_chainOverrideBattlesplit(CtrDisplaySettings* settings, con
         bsState.probe = (int8_t) p;
         return true;
     }
-    if (v == 0) return __real_CtrArgui_override(settings, line, caps);
+    if (v == 0) return BS_M0B_INI(line) __real_CtrArgui_override(settings, line, caps);
     bsState.given = v;
     return true;
 }
@@ -417,7 +456,7 @@ BS_CODE void CtrArgui_chainSaveEditsBattlesplit(const CtrDisplaySettings* before
 // ===[ Layout ]===
 
 // Preset A's bottom screen: the arena layer moved up BS_A_UP rows, so the menu box (layer rows 125-195) is centred
-// (85-155) and the HUD and buttons follow it (maintainer 2026-11-08, variant b, provisional). Layer rows
+// (85-155) and the HUD and buttons follow it. Layer rows
 // 0-39 are not shown: the fights that draw there keep their bottom in place (no lift; design section 15).
 #define BS_A_UP 40
 
@@ -445,11 +484,22 @@ BS_CODE void CtrLayout_policy(const CtrDisplaySettings* settings, CtrLayoutPolic
 // The strong definition of battletouch's weak one (ctr_bottom_view.h). With the game on the bottom screen it answers as
 // battletouch's does: the view's corner (the room's, without views) and its width over 320. On a split frame the
 // bottom screen shows the arena layer, room rows at 2 per pixel from the view's top, moved down by bottomDy rows.
+#ifdef CTRPORT_M0B
+static OT_SPLIT_CODE bool bottomViewComposed(Runner* runner) {
+    return CtrM0b_touchShown() || CtrLayout_originalPadView(runner);
+}
+#endif
+
 BS_CODE bool CtrLayout_bottomView(Runner* runner, CtrBottomView* out) {
     if (runner == nullptr || out == nullptr) return false;
     Bs* bs = bsState.bs;
     bool split = bsState.shown && bs != nullptr;
-    if (!split && !CtrScreens_onBottom) return false;
+#ifdef CTRPORT_M0B
+    bool composed = bottomViewComposed(runner);
+    if (!split && !composed && !CtrScreens_onBottom) return false;
+#else
+    if (!split && !CtrScreens_onBottom && !CtrLayout_originalPadView(runner)) return false;
+#endif
     if (runner->viewsEnabled && runner->views[0].enabled) {
         GMLCamera* cam = Runner_getCameraForView(runner, 0);
         if (cam == nullptr || 0 >= cam->viewWidth) return false;
@@ -458,6 +508,16 @@ BS_CODE bool CtrLayout_bottomView(Runner* runner, CtrBottomView* out) {
         if (runner->currentRoom == nullptr) return false;
         *out = (CtrBottomView) { 0.0f, 0.0f, (float) runner->currentRoom->width / 320.0f };
     }
+    // The quick lasers' play area centred in 3DS mode (CtrBattlesplit_quickShift): the pen's map moves with the picture.
+    if (!split && CtrScreens_onBottom) {
+        float dst[4] = { 0.0f, 0.0f, 320.0f, 240.0f };
+        CtrBattlesplit_quickShift(runner, dst, nullptr, nullptr);
+        out->roomX0 -= out->roomPerPx * dst[0];
+        out->roomY0 -= out->roomPerPx * dst[1];
+    }
+#ifdef CTRPORT_M0B
+    if (composed && BS_M0B_TOUCH_VIEW(out)) return true;
+#endif
     if (split) out->roomY0 -= out->roomPerPx * (float) bs->place.bottomDy;
     return true;
 }
@@ -465,39 +525,6 @@ BS_CODE bool CtrLayout_bottomView(Runner* runner, CtrBottomView* out) {
 // ===[ Classes ]===
 
 // The class an object takes from its nearest parent with a class of its own (BS_TOP if none).
-static BS_CODE uint8_t bsInherit(const uint8_t* cls, DataWin* dw, uint32_t i, uint8_t own) {
-    uint32_t n = dw->objt.count;
-    if ((cls[i] & own) != 0) return (uint8_t) (cls[i] & BS_CLASS);
-    int32_t j = dw->objt.objects[i].parentId;
-    for (int32_t depth = 0; 32 > depth && j >= 0 && (uint32_t) j < n; depth++) {
-        if ((cls[j] & own) != 0) return (uint8_t) (cls[j] & BS_CLASS);
-        j = dw->objt.objects[j].parentId;
-    }
-    return BS_TOP;
-}
-
-// The hazard ledger: BS_LEDGER on the SOUL objects and their parents, then BS_HAZARD on each object (without a name
-// entry) that has a collision event with one of them, and on each object a SOUL object has a collision event with.
-static BS_CODE void bsLedger(uint8_t* cls, DataWin* dw) {
-    uint32_t n = dw->objt.count;
-    for (uint32_t i = 0; n > i; i++) {
-        if ((cls[i] & BS_SOUL) == 0) continue;
-        int32_t j = (int32_t) i;
-        for (int32_t depth = 0; 32 > depth && j >= 0 && (uint32_t) j < n; depth++) {
-            cls[j] |= BS_LEDGER;
-            j = dw->objt.objects[j].parentId;
-        }
-    }
-    for (uint32_t i = 0; n > i; i++) {
-        const ObjectEventList* list = &dw->objt.objects[i].eventLists[EVENT_COLLISION];
-        for (uint32_t k = 0; list->eventCount > k; k++) {
-            uint32_t other = list->events[k].eventSubtype;
-            if (other >= n) continue;
-            if ((cls[other] & BS_LEDGER) != 0) cls[i] |= BS_HAZARD;
-            if ((cls[i] & BS_SOUL) != 0) cls[other] |= BS_HAZARD;
-        }
-    }
-}
 
 static BS_CODE int32_t bsObject(DataWin* dw, const char* want) {
     for (uint32_t i = 0; dw->objt.count > i; i++) {
@@ -554,15 +581,9 @@ static BS_CODE Instance* bsLive(Runner* runner, int32_t o) {
     return nullptr;
 }
 
-// The first trigger object with a live instance, or -1. The SOUL (the last) only as the probe's control.
-static BS_CODE int32_t bsTriggered(Runner* runner, int32_t probe) {
-    int32_t count = (probe & 4) != 0 ? BS_TRIGGERS : BS_TRIGGERS - 1;
-    for (int32_t k = 0; count > k; k++) {
-        if (bsLive(runner, bsState.trigger[k]) != nullptr) return k;
-    }
-    return -1;
-}
-
+#define BS_IN (bsState.bs->inner)
+#ifdef CTRPORT_M0B
+// The composer's (diag/ctr_m0b.inc's) helpers: an M0B build's only, since the legacy router went (retiredel).
 // The drawing instance's class this draw: BS_TOP, BS_BOTTOM, BS_BOTH, BS_BY_CALL or BS_COVER (BY_ROW resolved), with
 // BS_CHECK when the detector should see the draw's place.
 static BS_CODE int32_t bsWant(Bs* bs, Runner* runner) {
@@ -593,116 +614,6 @@ static BS_CODE void bsplitSwitch(Bs* bs, Renderer* renderer, int32_t layer) {
     bs->layer = layer;
     bs->switches++;
 }
-
-// The detector (bench runs with battle_probe bit 1): a draw left on the top layer that lands in the box (grown by
-// BS_BOX_MARGIN) or below the band is lost from the SOUL's screen. A line for an object's first such draw, and again
-// each time one reaches more than 8 room px further down (so an enemy's body near the box cannot hide a hazard the
-// same object draws later); a draw at no known place, once.
-static BS_CODE void bsDetect(Bs* bs, const float* r) {
-    int32_t object = bs->lastObject;
-    if (0 > object || bs->count <= (uint32_t) object) return;
-    const char* why = nullptr;
-    if (r[0] > r[2]) {
-        why = bsNoPlace;
-    } else if (bs->boxOk && bs->box[2] >= r[0] && r[2] >= bs->box[0] && bs->box[3] >= r[1] && r[3] >= bs->box[1]) {
-        why = bsInBox;
-    } else if (r[3] > bs->bandY + 2.0f && bs->viewBottom > bs->bandY + 2.0f && bs->viewBottom > r[1] && bs->viewRight > r[0] &&
-               r[2] > bs->viewLeft) {
-        why = bsBelow;
-    }
-    if (why == nullptr) return;
-    if (why == bsNoPlace) {
-        bs->cls[object] |= BS_HIT;
-        bs->lastWant &= ~BS_CHECK;
-    } else if (bs->hitBottom != nullptr) {
-        if (bs->hitBottom[object] + 8.0f >= r[3]) return;
-        bs->hitBottom[object] = r[3];
-    }
-    const char* name = bs->renderer->dataWin != nullptr ? bs->renderer->dataWin->objt.objects[object].name : nullptr;
-    logInfo(bsLogHit, (int) bs->room, (int) bs->group, name != nullptr ? name : bsUnnamed, why, (int) r[0], (int) r[1], (int) r[2],
-            (int) r[3], bs->boxOk ? (int) (bs->box[1] + BS_BOX_MARGIN) : -1, (int) bs->bandY);
-}
-
-// The lift's guard. Preset A moves the bottom screen up (bottomDy < 0), which hides the arena layer's rows above
-// hideY. The encounter places come from sampled pictures, so a bottom draw that still reaches those rows (its place
-// known, its top above hideY, its bottom inside the view) puts the bottom back where the PC has it, from this frame
-// to the end of the battle (the room or the group changes), with one log line.
-static BS_CODE void bsGuard(Bs* bs, const float* r) {
-#ifdef CTRPORT_BS_PLACESWITCH
-    float seamY = bs->viewTop + (bs->viewBottom - bs->viewTop) * ((float) BS_C_SEAM / 240.0f);
-    if (CtrBattlesplit_seam() != 0 && r[0] <= r[2] && seamY > r[1] && r[3] > seamY && 0 <= bs->lastObject) {
-        if (bsSeamOwner != bs) bsSeamOwner = bs, bsSeamCount = 0;
-        uint32_t i = 0;
-        while (bsSeamCount > i && bsSeamSeen[i] != bs->lastObject) i++;
-        if (i == bsSeamCount && sizeof(bsSeamSeen) / sizeof(bsSeamSeen[0]) > i) {
-            bsSeamSeen[bsSeamCount++] = (int16_t) bs->lastObject;
-            const char* n = bs->count > (uint32_t) bs->lastObject && bs->renderer->dataWin != nullptr
-                                ? bs->renderer->dataWin->objt.objects[bs->lastObject].name
-                                : nullptr;
-            logInfo(bsLogSeam, (int) bs->room, (int) bs->group, n != nullptr ? n : bsUnnamed, (int) r[0], (int) r[1], (int) r[2],
-                    (int) r[3]);
-        }
-    }
-#endif
-    if (r[0] > r[2] || r[1] >= bs->hideY || bs->viewTop >= r[3] || r[0] >= bs->viewRight || bs->viewLeft >= r[2]) return;
-    int32_t up = -bs->place.bottomDy, object = bs->lastObject;
-    bs->place.bottomDy = 0;
-    bs->hideY = bs->viewTop;
-    bs->lastWant &= ~BS_GUARD; // the class cache: the same instance's next draws are not checked again
-    const char* name = 0 <= object && bs->count > (uint32_t) object && bs->renderer->dataWin != nullptr
-                           ? bs->renderer->dataWin->objt.objects[object].name
-                           : nullptr;
-    logInfo(bsLogGuard, (int) bs->room, (int) bs->group, name != nullptr ? name : bsUnnamed, (int) up, (int) r[0], (int) r[1],
-            (int) r[2], (int) r[3]);
-}
-
-// Before a draw: on to its layer. r is the draw's place in the room (left, top, right, bottom; left > right: not
-// known), looked at only for BY_CALL, COVER and the detector. True for BS_BOTH (the caller draws it on both).
-static BS_CODE bool bsRouteAt(Renderer* renderer, int32_t want, const float* r) {
-    Bs* bs = bsState.bs;
-    if (want >= BS_BY_CALL) {
-        int32_t c = want & BS_CLASS;
-        // BY_CALL: bottom when the draw's top edge is at or below the band's bottom (the box top).
-        if (c == BS_BY_CALL) c = r[2] >= r[0] && r[1] >= bs->splitY ? BS_BOTTOM : BS_TOP;
-        // COVER: both when the draw covers the view (a pixel's slack each side).
-        if (c == BS_COVER) {
-            bool covers = r[2] >= r[0] && bs->viewLeft + 1.0f >= r[0] && bs->viewTop + 1.0f >= r[1] &&
-                          r[2] + 1.0f >= bs->viewRight && r[3] + 1.0f >= bs->viewBottom;
-            c = covers ? BS_BOTH : BS_TOP;
-        }
-        if ((want & BS_CHECK) != 0 && c == BS_TOP) bsDetect(bs, r);
-        if ((want & BS_GUARD) != 0 && c == BS_BOTTOM) bsGuard11(bs, r);
-        want = c;
-    }
-    if (want == BS_BOTH) {
-        bsplitSwitch(bs, renderer, BS_TOP);
-        // Drawn twice only onto the application surface: a game surface would take it twice.
-        return CtrRenderer_bsAppBound(renderer);
-    }
-    bsplitSwitch(bs, renderer, want);
-    return false;
-}
-
-// After a BS_BOTH draw on the top layer: its copy on the arena layer, then back.
-#define BS_AGAIN(call)                          \
-    do {                                        \
-        Bs* bs_ = bsState.bs;                   \
-        bsplitSwitch(bs_, renderer, BS_BOTTOM); \
-        call;                                   \
-        bsplitSwitch(bs_, renderer, BS_TOP);    \
-    } while (0)
-// PLACE fills float r_[4]; it runs only when the class needs the place (BY_CALL, or the detector).
-#define BS_ROUTED(PLACE, call)                         \
-    do {                                               \
-        int32_t want_ = bsWant(bsState.bs, renderer->runner); \
-        float r_[4] = { 1.0f, 0.0f, 0.0f, 0.0f };      \
-        if (want_ >= BS_BY_CALL) { PLACE; }            \
-        bool both_ = bsRouteAt11f(renderer, want_, r_); \
-        call;                                          \
-        if (both_) BS_AGAIN(call);                     \
-    } while (0)
-#define BS_IN (bsState.bs->inner)
-#define BS_NOPLACE ((void) 0)
 #define BS_BOX(a, b, c, d) bsBox(r_, (a), (b), (c), (d))
 
 static BS_CODE void bsBox(float* r, float x1, float y1, float x2, float y2) {
@@ -761,92 +672,6 @@ static BS_CODE void bsQuadPlace(float* r, float x1, float y1, float x2, float y2
     bsGrow(r, x4, y4);
 }
 
-static BS_CODE void bsDrawSprite(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale,
-                                 float yscale, float angleDeg, uint32_t color, float alpha) {
-    BS_ROUTED(bsSpritePlace(r_, renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg),
-              BS_IN->drawSprite(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha));
-}
-static BS_CODE void bsDrawSpritePart(Renderer* renderer, int32_t tpagIndex, float srcOffX, float srcOffY, float srcW, float srcH, float x,
-                                     float y, float xscale, float yscale, float angleDeg, float pivotX, float pivotY, uint32_t color,
-                                     float alpha) {
-    BS_ROUTED(BS_BOX(x, y, x + srcW * xscale, y + srcH * yscale),
-              BS_IN->drawSpritePart(renderer, tpagIndex, srcOffX, srcOffY, srcW, srcH, x, y, xscale, yscale, angleDeg, pivotX, pivotY, color,
-                                    alpha));
-}
-static BS_CODE void bsDrawSpritePartColor(Renderer* renderer, int32_t tpagIndex, float srcOffX, float srcOffY, float srcW, float srcH,
-                                          float x, float y, float xscale, float yscale, float angleDeg, float pivotX, float pivotY,
-                                          uint32_t color1, uint32_t color2, uint32_t color3, uint32_t color4, float alpha) {
-    BS_ROUTED(BS_BOX(x, y, x + srcW * xscale, y + srcH * yscale),
-              BS_IN->drawSpritePartColor(renderer, tpagIndex, srcOffX, srcOffY, srcW, srcH, x, y, xscale, yscale, angleDeg, pivotX, pivotY,
-                                         color1, color2, color3, color4, alpha));
-}
-static BS_CODE void bsDrawSpritePos(Renderer* renderer, int32_t tpagIndex, float x1, float y1, float x2, float y2, float x3, float y3,
-                                    float x4, float y4, float alpha) {
-    BS_ROUTED(bsQuadPlace(r_, x1, y1, x2, y2, x3, y3, x4, y4), BS_IN->drawSpritePos(renderer, tpagIndex, x1, y1, x2, y2, x3, y3, x4, y4, alpha));
-}
-static BS_CODE void bsDrawRectangle(Renderer* renderer, float x1, float y1, float x2, float y2, uint32_t color, float alpha, bool outline) {
-    BS_ROUTED(BS_BOX(x1, y1, x2, y2), BS_IN->drawRectangle(renderer, x1, y1, x2, y2, color, alpha, outline));
-}
-static BS_CODE void bsDrawRectangleColor(Renderer* renderer, float x1, float y1, float x2, float y2, uint32_t color1, uint32_t color2,
-                                         uint32_t color3, uint32_t color4, float alpha, bool outline) {
-    BS_ROUTED(BS_BOX(x1, y1, x2, y2), BS_IN->drawRectangleColor(renderer, x1, y1, x2, y2, color1, color2, color3, color4, alpha, outline));
-}
-static BS_CODE void bsDrawLine(Renderer* renderer, float x1, float y1, float x2, float y2, float width, uint32_t color, float alpha) {
-    BS_ROUTED(BS_BOX(x1, y1, x2, y2), BS_IN->drawLine(renderer, x1, y1, x2, y2, width, color, alpha));
-}
-static BS_CODE void bsDrawTriangle(Renderer* renderer, float x1, float y1, float x2, float y2, float x3, float y3, uint32_t color1,
-                                   uint32_t color2, uint32_t color3, float alpha, bool outline) {
-    BS_ROUTED(bsQuadPlace(r_, x1, y1, x2, y2, x3, y3, x3, y3), BS_IN->drawTriangle(renderer, x1, y1, x2, y2, x3, y3, color1, color2, color3, alpha, outline));
-}
-static BS_CODE void bsDrawTriangleFan(Renderer* renderer, float cx, float cy, const float* xs, const float* ys, int32_t pointCount,
-                                      uint32_t centerColor, uint32_t edgeColor, float alpha) {
-    BS_ROUTED((bsPointsPlace(r_, xs, ys, pointCount, 1), bsGrow(r_, cx, cy)), BS_IN->drawTriangleFan(renderer, cx, cy, xs, ys, pointCount, centerColor, edgeColor, alpha));
-}
-static BS_CODE void bsDrawLines(Renderer* renderer, const float* xy, int32_t count, float width, uint32_t color, float alpha) {
-    BS_ROUTED(bsPointsPlace(r_, xy, xy + 1, count, 2), BS_IN->drawLines(renderer, xy, count, width, color, alpha));
-}
-static BS_CODE void bsDrawLineColor(Renderer* renderer, float x1, float y1, float x2, float y2, float width, uint32_t color1, uint32_t color2,
-                                    float alpha) {
-    BS_ROUTED(BS_BOX(x1, y1, x2, y2), BS_IN->drawLineColor(renderer, x1, y1, x2, y2, width, color1, color2, alpha));
-}
-// Text: its first line's corner (the font's size is not known here).
-static BS_CODE void bsDrawText(Renderer* renderer, const char* text, float x, float y, float xscale, float yscale, float angleDeg,
-                               float lineSeparation) {
-    BS_ROUTED(BS_BOX(x, y, x, y), BS_IN->drawText(renderer, text, x, y, xscale, yscale, angleDeg, lineSeparation));
-}
-static BS_CODE void bsDrawTextColor(Renderer* renderer, const char* text, float x, float y, float xscale, float yscale, float angleDeg,
-                                    int32_t c1, int32_t c2, int32_t c3, int32_t c4, float alpha, float lineSeparation) {
-    BS_ROUTED(BS_BOX(x, y, x, y), BS_IN->drawTextColor(renderer, text, x, y, xscale, yscale, angleDeg, c1, c2, c3, c4, alpha, lineSeparation));
-}
-static BS_CODE void bsDrawTextUI(Renderer* renderer, const char* text, float x, float y, float xscale, float yscale, float angleDeg,
-                                 int32_t c1, int32_t c2, int32_t c3, int32_t c4, float alpha, float lineSeparation) {
-    BS_ROUTED(BS_BOX(x, y, x, y), BS_IN->drawTextUI(renderer, text, x, y, xscale, yscale, angleDeg, c1, c2, c3, c4, alpha, lineSeparation));
-}
-// A primitive's vertices are gathered from primitiveBegin, for the lift's guard.
-static BS_CODE void bsPrimitiveBegin(Renderer* renderer, int32_t primitiveType) {
-    bsState.bs->prim[0] = 1.0f;
-    bsState.bs->prim[2] = 0.0f;
-    BS_IN->primitiveBegin(renderer, primitiveType);
-}
-static BS_CODE void bsPrimitiveBeginTexture(Renderer* renderer, int32_t primitiveType, int32_t texture) {
-    bsState.bs->prim[0] = 1.0f;
-    bsState.bs->prim[2] = 0.0f;
-    BS_IN->primitiveBeginTexture(renderer, primitiveType, texture);
-}
-static BS_CODE void bsDrawVertex(Renderer* renderer, float x, float y, float z, uint32_t color, float alpha, float u, float v) {
-    bsGrow(bsState.bs->prim, x, y);
-    BS_IN->drawVertex(renderer, x, y, z, color, alpha, u, v);
-}
-// The vertices go to the GPU at primitiveEnd, once: a BOTH primitive stays on the top layer. BY_CALL and the detector
-// still treat its place as not known (BY_CALL leaves it on the top layer, the detector logs it for review); only the
-// guard looks at the vertices' place (BS_GUARD is set only for a bottom draw).
-static BS_CODE void bsPrimitiveEnd(Renderer* renderer) {
-    Bs* bs = bsState.bs;
-    int32_t want = bsWant(bs, renderer->runner);
-    const float none[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
-    bsRouteAt11f(renderer, want == BS_BOTH ? BS_TOP : want, (want & BS_GUARD) != 0 ? bs->prim : none);
-    BS_IN->primitiveEnd(renderer);
-}
 // A vertex buffer's place: its submitted vertices' positions (clamped as ctrDrawVertexBuffer clamps them).
 static BS_CODE void bsBufferPlace(float* r, const VertexBuffer* buffer, int32_t offset, int32_t count) {
     r[0] = 1.0f;
@@ -867,152 +692,34 @@ static BS_CODE void bsBufferPlace(float* r, const VertexBuffer* buffer, int32_t 
         bsGrow(r, xy[0], xy[1]);
     }
 }
-static BS_CODE void bsDrawVertexBuffer(Renderer* renderer, VertexBuffer* buffer, int32_t primitive, int32_t texture, int32_t offset,
-                                       int32_t count) {
-    BS_ROUTED(bsBufferPlace(r_, buffer, offset, count), BS_IN->drawVertexBuffer(renderer, buffer, primitive, texture, offset, count));
-}
-// draw_clear (and drawViews' own clear) clears both layers.
-static BS_CODE void bsClearScreen(Renderer* renderer, uint32_t color, float alpha) {
-    Bs* bs = bsState.bs;
-    bsplitSwitch(bs, renderer, BS_TOP);
-    BS_IN->clearScreen(renderer, color, alpha);
-    if (CtrRenderer_bsAppBound(renderer)) BS_AGAIN(BS_IN->clearScreen(renderer, color, alpha));
-}
-static BS_CODE void bsDrawTile(Renderer* renderer, RoomTile* tile, float offsetX, float offsetY) {
-    BS_ROUTED(BS_BOX((float) tile->x + offsetX, (float) tile->y + offsetY, (float) tile->x + offsetX + (float) tile->width * tile->scaleX,
-                     (float) tile->y + offsetY + (float) tile->height * tile->scaleY),
-              BS_IN->drawTile(renderer, tile, offsetX, offsetY));
-}
-// Tiled draws cover the room.
-static BS_CODE void bsDrawSpriteTiled(Renderer* renderer, int32_t tpagIndex, float originX, float originY, float x, float y, float xscale,
-                                      float yscale, bool tileX, bool tileY, float roomW, float roomH, uint32_t color, float alpha) {
-    BS_ROUTED(BS_BOX(0.0f, 0.0f, roomW, roomH),
-              BS_IN->drawSpriteTiled(renderer, tpagIndex, originX, originY, x, y, xscale, yscale, tileX, tileY, roomW, roomH, color, alpha));
-}
-static BS_CODE void bsDrawSurface(Renderer* renderer, int32_t surfaceID, int32_t srcLeft, int32_t srcTop, int32_t srcWidth, int32_t srcHeight,
-                                  float x, float y, float xscale, float yscale, float angleDeg, uint32_t color, float alpha) {
-    BS_ROUTED(BS_BOX(x, y, x + (float) srcWidth * xscale, y + (float) srcHeight * yscale),
-              BS_IN->drawSurface(renderer, surfaceID, srcLeft, srcTop, srcWidth, srcHeight, x, y, xscale, yscale, angleDeg, color, alpha));
-}
-static BS_CODE void bsDrawSurfaceColor(Renderer* renderer, int32_t surfaceID, int32_t srcLeft, int32_t srcTop, int32_t srcWidth,
-                                       int32_t srcHeight, float x, float y, float xscale, float yscale, float angleDeg, uint32_t color1,
-                                       uint32_t color2, uint32_t color3, uint32_t color4, float alpha) {
-    BS_ROUTED(BS_BOX(x, y, x + (float) srcWidth * xscale, y + (float) srcHeight * yscale),
-              BS_IN->drawSurfaceColor(renderer, surfaceID, srcLeft, srcTop, srcWidth, srcHeight, x, y, xscale, yscale, angleDeg, color1, color2,
-                                      color3, color4, alpha));
-}
-static BS_CODE void bsDrawSurfaceTiled(Renderer* renderer, int32_t surfaceID, float x, float y, float xscale, float yscale, float roomW,
-                                       float roomH, uint32_t color, float alpha) {
-    BS_ROUTED(BS_BOX(0.0f, 0.0f, roomW, roomH), BS_IN->drawSurfaceTiled(renderer, surfaceID, x, y, xscale, yscale, roomW, roomH, color, alpha));
-}
-static BS_CODE void bsDrawTiledPart(Renderer* renderer, int32_t tpagIndex, int32_t srcX, int32_t srcY, int32_t srcW, int32_t srcH, float dstX,
-                                    float dstY, float dstW, float dstH, uint32_t color, float alpha) {
-    BS_ROUTED(BS_BOX(dstX, dstY, dstX + dstW, dstY + dstH),
-              BS_IN->drawTiledPart(renderer, tpagIndex, srcX, srcY, srcW, srcH, dstX, dstY, dstW, dstH, color, alpha));
-}
+#endif
 
-// asgsmart S1 (this file's end, .text_asgsmart): bsDrawSprite's fast change for a draw that stays on the layer.
-void CtrBattlesplit_drawSpriteQ(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale,
-                                float yscale, float angleDeg, uint32_t color, float alpha);
-
-// This frame's outer table: the renderer's as it is now, with the draws routed (an optional entry stays empty).
-static BS_CODE void bsInstall(Bs* bs, RendererVtable* inner) {
-    RendererVtable* o = &bs->outer;
-    *o = *inner;
-    bs->inner = inner;
-    o->drawSprite = bsDrawSprite; o->drawSprite = CtrBattlesplit_drawSpriteQ; // asgsmart S1 (this file's end); the first store is order-only, keep it (see there)
-    o->drawSpritePart = bsDrawSpritePart;
-    o->drawSpritePartColor = bsDrawSpritePartColor;
-    o->drawSpritePos = bsDrawSpritePos;
-    o->drawRectangle = bsDrawRectangle;
-    o->drawRectangleColor = bsDrawRectangleColor;
-    o->drawLine = bsDrawLine;
-    o->drawTriangle = bsDrawTriangle;
-    if (inner->drawTriangleFan != nullptr) o->drawTriangleFan = bsDrawTriangleFan;
-    if (inner->drawLines != nullptr) o->drawLines = bsDrawLines;
-    o->drawLineColor = bsDrawLineColor;
-    o->drawText = bsDrawText;
-    o->drawTextColor = bsDrawTextColor;
-    o->drawTextUI = bsDrawTextUI;
-    if (inner->primitiveBegin != nullptr) o->primitiveBegin = bsPrimitiveBegin;
-    if (inner->primitiveBeginTexture != nullptr) o->primitiveBeginTexture = bsPrimitiveBeginTexture;
-    if (inner->drawVertex != nullptr) o->drawVertex = bsDrawVertex;
-    o->primitiveEnd = bsPrimitiveEnd;
-    o->drawVertexBuffer = bsDrawVertexBuffer;
-    o->clearScreen = bsClearScreen;
-    if (inner->drawTile != nullptr) o->drawTile = bsDrawTile;
-    if (inner->drawSpriteTiled != nullptr) o->drawSpriteTiled = bsDrawSpriteTiled;
-    o->drawSurface = bsDrawSurface;
-    o->drawSurfaceColor = bsDrawSurfaceColor;
-    if (inner->drawSurfaceTiled != nullptr) o->drawSurfaceTiled = bsDrawSurfaceTiled;
-    if (inner->drawTiledPart != nullptr) o->drawTiledPart = bsDrawTiledPart;
-}
-
-// The detector's frame: the view and the box (the four border objects' sides, grown by BS_BOX_MARGIN).
-static BS_CODE void bsProbeFrame(Bs* bs, Runner* runner) {
-    Instance* side[4];
-    bs->boxOk = true;
-    for (int32_t k = 0; 4 > k; k++) {
-        side[k] = bsLive(runner, bsState.border[k]);
-        if (side[k] == nullptr) bs->boxOk = false;
-    }
-    if (!bs->boxOk) return;
-    bs->box[0] = side[0]->x - BS_BOX_MARGIN;
-    // Above a box below the band, the top layer is right: the margin stops at the band's bottom.
-    float top = side[1]->y;
-    bs->box[1] = top + 2.0f >= bs->bandY && bs->bandY > top - BS_BOX_MARGIN ? bs->bandY : top - BS_BOX_MARGIN;
-    bs->box[2] = side[2]->x + BS_BOX_MARGIN;
-    bs->box[3] = side[3]->y + BS_BOX_MARGIN;
-}
-
-// The close seam's place for this frame (battlesplit14, at the end of this file), then bsClearLayer9.
-static void bsClearLayer14(Renderer* renderer);
-// Part C's flight hook (W1, at this file's end): the unarmed path's draw goes there.
-static void bsDrawViewsC(Runner* runner, int32_t gameW, int32_t gameH, bool debugShowCollisionMasks);
-
-// main.c's Draw: on a split frame, the room's draws go through the outer table, and the arena layer starts black.
-BS_CODE void __wrap_Runner_drawViews(Runner* runner, int32_t gameW, int32_t gameH, bool debugShowCollisionMasks) {
-    Bs* bs = bsState.bs;
+static OT_SPLIT_CODE void originalDrawUnarmed(Runner* runner, int32_t gameW, int32_t gameH,
+                                               bool debugShowCollisionMasks) {
     Renderer* renderer = runner->renderer;
-    if (!bsState.armed || bs == nullptr || renderer == nullptr || renderer != bs->renderer || renderer->vtable == nullptr) {
-        bsDrawViewsC(runner, gameW, gameH, debugShowCollisionMasks);
-        return;
-    }
-    RendererVtable* inner = renderer->vtable;
-    bsInstall(bs, inner);
-    bs->lastInst = nullptr;
-    bs->lastObject = -1;
-    bs->lastWant = BS_TOP;
-    bs->prim[0] = 1.0f; // no primitive open
-    bs->prim[2] = 0.0f;
-    bs->layer = BS_TOP;
-    bs->switches = 0;
-    GMLCamera* camera = Runner_getCameraForView(runner, 0);
-    float perPx = camera != nullptr && 0 < camera->viewWidth ? (float) camera->viewWidth / 320.0f : 2.0f;
-    bs->viewLeft = camera != nullptr ? camera->viewX : 0.0f;
-    bs->viewTop = camera != nullptr ? camera->viewY : 0.0f;
-    bs->viewRight = bs->viewLeft + perPx * 320.0f;
-    bs->viewBottom = bs->viewTop + perPx * 240.0f;
-    bs->splitY = bs->viewTop + perPx * (float) BS_BAND_STANDARD;
-    bs->bandY = bs->viewTop + perPx * (float) bs->place.bandRows;
-    bs->hideY = bs->viewTop + (bs->layout == CTR_BATTLE_LAYOUT_A && 0 > bs->place.bottomDy ? perPx * (float) -bs->place.bottomDy : 0.0f);
-    if (bs->probe) bsProbeFrame(bs, runner);
-    bsClearLayerFl(renderer); // the flash (this file's end): bsClearLayer6, then the frame's cover notes
-    renderer->vtable = &bs->outer;
-    __real_Runner_drawViews(runner, gameW, gameH, debugShowCollisionMasks);
-    if (renderer->vtable == &bs->outer) renderer->vtable = inner;
-    CtrRenderer_bsLayer(renderer, BS_TOP);
-    bs->layer = BS_TOP;
-    bs->frames++;
-    if (bs->switches > bs->maxSwitches) bs->maxSwitches = bs->switches;
+    if (renderer != nullptr && renderer->vtable != nullptr && CtrLayout_originalTwin(renderer))
+        CtrRenderer_originalTwinViews(runner, gameW, gameH, debugShowCollisionMasks, __real_Runner_drawViews);
+    else
+        __real_Runner_drawViews(runner, gameW, gameH, debugShowCollisionMasks);
+}
+#ifdef CTRPORT_PLAY_ADMISSION
+static void m0bFlightDrawDone(Runner* runner);
+#endif
+
+// main.c's Draw: the room's draws, with the composer's door around them (CtrM0b_leave takes the frame when the draw
+// path made its targets, CtrM0b_left ends it); every other frame is Original.
+BS_CODE void __wrap_Runner_drawViews(Runner* runner, int32_t gameW, int32_t gameH, bool debugShowCollisionMasks) {
+    BS_M0B_LEAVE();
+    originalDrawUnarmed(runner, gameW, gameH, debugShowCollisionMasks);
+    BS_M0B_LEFT();
+#ifdef CTRPORT_PLAY_ADMISSION
+    m0bFlightDrawDone(runner);
+#endif
 }
 
 // ===[ Arming ]===
 
 static BS_CODE void bsFree(Bs* bs) {
-#ifdef CTRPORT_BS_PLACESWITCH
-    bsSeamOwner = nullptr;
-#endif
     if (bs->cls != nullptr) {
         for (uint32_t i = 0; bs->count > i; i++) {
             if ((bs->cls[i] & BS_SEEN) == 0) continue;
@@ -1026,14 +733,33 @@ static BS_CODE void bsFree(Bs* bs) {
     free(bs);
 }
 
-// The scene table's (change layout S3, this file's end): the calls below go there.
+// The scene table's (this file's end): the calls below go there.
 static bool bsGroupSplitsS3(int32_t group);
 static bool bsHasTableS3(int32_t group);
 static bool bsPlaceS3(int32_t layout, int32_t group, CtrLayoutPlace* out);
-static bool bsBuildClassesS3(Bs* bs, DataWin* dw, int32_t group);
 
-static BS_CODE Bs* bsMake(Renderer* renderer, Runner* runner, int32_t layout, int32_t group, bool probe) {
-    Bs* bs = (Bs*) calloc(1, sizeof(Bs));
+// W1's twins of CtrBattlesplit_layout18 and bsGroupSplits10 (the entry, this file's end): the arming condition's calls.
+static int32_t bsLayoutE(void);
+static bool bsGroupSplitsE(int32_t group);
+#ifdef CTRPORT_M0B
+static bool bsEntryArmsE(Renderer* renderer, int32_t group); // entryall: the entry's arming, the composer's answer
+#endif
+
+// soulentry: the one armed battle that opens in a SOUL turn, Undyne's (47). All of her starters (her trigger in
+// room 134, her chase in 135-137) set global.border 12 and stand where PC's entry flight aims at her SOUL's place
+// (xx + 156, yy + 116), and that small box opens at the PC place: her scene's lift (undertale-undyne.json, trk_lift)
+// is 0 on the battle's first frame (Azahar, room 134: the SOUL at bottom (159,119)). So her flight keeps PC's target
+// (bsSlLand; a target of our own from another room could land after the room change, since distance_to_point measures
+// to the box edge) and lands unlifted: her entry's lift is 0 (CtrBattlesplit_entryW1), not the menu box's 40
+// (bsFDest), which put the landing 40 rows above her SOUL.
+#define BS_SL_TURN 47
+
+// An encounter's entry Bs (retiredel: state only). The composer's door takes the entry's frames on it
+// (diag/ctr_m0b.inc, m0bEntryBs): its view, place and lift, which the entry scenes' soul_drop reads. Nothing draws,
+// clears or presents through it: no class table, no outer table, no renderer preparation. Same size as the legacy
+// route's (0x2080: Bs, then its projection state, which the adapter reads after it).
+static BS_CODE Bs* bsMakeE(Renderer* renderer, Runner* runner, int32_t layout, int32_t group, bool probe) {
+    Bs* bs = (Bs*) calloc(1, 0x2080);
     if (bs == nullptr) return nullptr;
     bs->renderer = renderer;
     bs->room = runner->currentRoomIndex;
@@ -1041,24 +767,18 @@ static BS_CODE Bs* bsMake(Renderer* renderer, Runner* runner, int32_t layout, in
     bs->group = group;
     bs->probe = probe;
     bs->lastObject = -1;
-    if (!bsPlace10(layout, group, &bs->place) || !bsBuildClasses10(bs, runner->dataWin, group)) {
+    if (!bsPlace10(layout, group, &bs->place)) {
         free(bs);
         return nullptr;
-    }
-    if (probe) {
-        bs->hitBottom = (float*) malloc(sizeof(float) * (bs->count != 0 ? bs->count : 1u));
-        if (bs->hitBottom != nullptr) {
-            for (uint32_t i = 0; bs->count > i; i++) bs->hitBottom[i] = -1.0e9f;
-        }
     }
     logInfo(bsLogArm, (int) bs->room, (int) layout, (int) bs->place.bandRows, (int) bs->place.topDy, (int) bs->place.bottomDy);
     return bs;
 }
 
-// ===[ Stylus with an Original battle (step 3b) ]===
+// ===[ Battle rooms for the layout's move up (Stylus's own move is retired) ]===
 
-// 2 a room whose battle moves the game to the bottom screen (room_battle's is decided by its group), 1 a room that
-// keeps it there, 0 elsewhere. Omega Flowey's room (room_floweyx) is in neither.
+// 2 a battle's first room for the move up (room_battle's is decided by its group), 1 a room that keeps a move up
+// (the game over after a battle), 0 elsewhere. Omega Flowey's room (room_floweyx) is in neither.
 static BS_CODE int32_t bsTouchRoom(Runner* runner, int32_t room) {
     if (room == bsState.battleRoom) return 2;
     if (0 > room || (uint32_t) room >= runner->dataWin->room.count) return 0;
@@ -1072,161 +792,318 @@ static BS_CODE int32_t bsTouchRoom(Runner* runner, int32_t room) {
 }
 
 // Asriel (255, 256) and the Lost Souls inside his fight (87-90) stay where the player put the game: moving back to the
-// top needs the top screen's 384,000 B of VRAM in the most starved scenes (ruling 3b, with Omega Flowey).
+// top needs the top screen's 384,000 B of VRAM in the most starved scenes (the same goes for Omega Flowey).
 static BS_CODE bool bsTouchGroup(int32_t group) {
     return group != 255 && group != 256 && (87 > group || group > 90);
 }
 
-// Stylus on: battletouch's setting outside a test, battle_probe bit 8 in one.
-static BS_CODE bool bsTouchOn(void) {
-    if (CtrBench_running()) return (bsProbe() & 8) != 0;
-    return CtrBattletouch_modeNow() != CTR_BATTLETOUCH_OFF;
+#ifdef CTRPORT_M0B // bsTouchOn's callers: ctr_m0b.inc's m0bTouch, and CtrM0Rec_touchOn (M0REC implies M0B in CMake)
+static OT_SPLIT_CODE int32_t bsTouchProbe(void) {
+    return CtrBattlesplit_setting() == CTR_BATTLE_LAYOUT_ORIGINAL ? 0 : bsProbe();
 }
 
-// The move, in this frame's configureScreens (before the real beginFrame, outside the GPU frame). The game was on the
-// top screen when it went below, so it goes back to the top.
-static BS_CODE void bsTouchMove(Renderer* renderer, int32_t room, int32_t group, bool below) {
+static OT_SPLIT_CODE int32_t bsTouchMode(void) {
+    return CtrBattlesplit_setting() == CTR_BATTLE_LAYOUT_ORIGINAL ?
+        CTR_BATTLETOUCH_OFF : CtrBattletouch_modeNow();
+}
+
+// Applied Split stylus setting, independent of screen ownership; bench probe bit 8 can also force it on.
+static BS_CODE bool bsTouchOn(void) {
+    return bsTouchMode() != CTR_BATTLETOUCH_OFF ||
+           (CtrBench_running() && (bsTouchProbe() & 8) != 0);
+}
+#ifdef CTRPORT_M0REC
+bool CtrM0Rec_touchOn(void) { return bsTouchOn(); }
+#endif
+#endif
+
+// ===[ The quick fights ]===
+// The four Waterfall spear and six laser quick fights: a source room's obj_battlerquick goes to room_fastbattle (the
+// pack's Original scene, route 1 reason 33) and back. Where the fight shows:
+//   - 3DS mode (Battle layout Split) with the stylus on: the Bottom, whatever the Game screen, even when that is
+//     set to Top. With
+//     the game on Top it moves below for the fight (bsQuickMove: the retained automatic move, CtrLayout_moveGame) and
+//     back after it; a game over that follows keeps it below, as the move up keeps one on Top.
+//   - Otherwise it follows the Game screen: bsTouchRoom18 never makes the layout's move up here.
+// Asked every frame, so a stylus, layout or Game screen change in the fight applies at once. A Game screen pick in a
+// menu ends the move (CtrLayout_autoDown false); the rule then decides again from where the player put the game.
+enum { BS_QUICK_ROOM = 1, BS_QUICK_OVER = 3 }; // bsTouchRooms' quick fight room and game-over room
+enum { BS_QUICK_ON = 1, BS_QUICK_GIVEN = 2 }; // GIVEN: this move set CtrScreens_gameGiven (a test)
+extern bool CtrScreens_gameGiven;
+// Layout's own header: CtrLayout_moveGame, CtrLayout_autoDown and the move's carries (CTR_LAYOUT_QUICK_*).
+#include "ctr_layout.h"
+#ifdef CTRPORT_M0B
+static bool bsQuickCrossedE(Bs* bs); // (this file's end, after the composer's door)
+static void bsQuickPresentedE(Renderer* renderer, bool skipped, bool whole, int32_t room, bool entry);
+#define BS_QUICK_BSS __attribute__((section(".bss_bsentry_late,\"aw\",%nobits @")))
+static uint8_t bsQuickWas BS_QUICK_BSS;   // the last frame was the quick fight's room
+// quickcentre: what the move this frame start made carries to the game's new screen (ctr_layout.h's
+// CTR_LAYOUT_QUICK_*; 0 the game's last frame, as before), taken once by z_layout.c's CtrLayout_carry18 and dropped at
+// the next frame start.
+static uint8_t bsQuickCarry BS_QUICK_BSS;
+static float bsQuickPanel[2] BS_QUICK_BSS; // the game rectangle present showed last (width, height), for the flight
+#endif
+
+// The room is bsTouchRooms' k-th name.
+static BS_CODE bool bsQuickNamed(const Runner* runner, int32_t room, int32_t k) {
+    if (0 > room || (uint32_t) room >= runner->dataWin->room.count) return false;
+    const char* name = runner->dataWin->room.rooms[room].name;
+    const char* t = bsTouchRooms;
+    while (k-- > 0) t += strlen(t) + 1;
+    return name != nullptr && strcmp(name, t) == 0;
+}
+
+#ifdef CTRPORT_M0B
+static const char bsLogQuick[] = "battlesplit: room %d: the quick fight's game goes to the %s screen (stylus %d)\n";
+static const char bsLogQuickDrop[] = "battlesplit: room %d: a Game screen pick ended the quick fight's move\n";
+static const char bsLogQuickCarry[] = "battlesplit: room %d: the quick fight's move carries %s\n";
+static BS_CODE void bsQuickMove(Renderer* renderer, int32_t room, bool below, uint32_t carry) {
     BsState* st = &bsState;
+    bsQuickCarry = (uint8_t) carry;
+    if (carry != 0) logInfo(bsLogQuickCarry, (int) room, carry == CTR_LAYOUT_QUICK_KEEP ? "the Bottom's own picture" : "black");
     if (below) {
-        st->touch = BS_TOUCH_ON;
+        st->quick = BS_QUICK_ON;
         if (CtrBench_running() && !CtrScreens_gameGiven) {
             CtrScreens_gameGiven = true;
-            st->touch |= BS_TOUCH_GIVEN;
+            st->quick |= BS_QUICK_GIVEN;
         }
         CtrScreens_game = 1;
-        uint32_t CtrLayout_moveGame(Renderer*, bool, uint32_t); st->touchSaved = (uint8_t) CtrLayout_moveGame(renderer, true, 0); // only with both targets held (R10)
+        st->quickSaved = (uint8_t) CtrLayout_moveGame(renderer, true, 0);
     } else {
         CtrScreens_game = 0;
-        if ((st->touch & BS_TOUCH_GIVEN) != 0) CtrScreens_gameGiven = false;
-        st->touch = 0;
-        { uint32_t CtrLayout_moveGame(Renderer*, bool, uint32_t); CtrLayout_moveGame(renderer, false, st->touchSaved); }
+        if ((st->quick & BS_QUICK_GIVEN) != 0) CtrScreens_gameGiven = false;
+        st->quick = 0;
+        CtrLayout_moveGame(renderer, false, st->quickSaved);
     }
-    logInfo(bsLogTouch, (int) room, (int) group, below ? bsBottomName : bsTop);
+    logInfo(bsLogQuick, (int) room, below ? "bottom" : "top", (int) bsTouchOn());
 }
 
-// W1's twins of CtrBattlesplit_layout18 and bsGroupSplits10 (moved fights, this file's end): the same calls.
-static int32_t bsLayoutE(void);
-static bool bsGroupSplitsE(int32_t group);
+// Before the frame, after the room block (outside the GPU frame, as the move up): make or end the quick fight's move.
+// quickcentre, the move's carry: it keeps the SOUL and the fading box from jumping to the top screen.
+// Into the fight after the composed crossing (bsQuickCrossedE: the source room's last frame
+// was the quick entry's, the SOUL on the Bottom where the fight's first frame shows it) the Bottom keeps its own
+// picture: no field frame is carried there. Out of the fight straight from its room (its fade ended on the Bottom) the
+// Top gets black until the field's first frame, which PC fades in from black. A game over's way out and a setting
+// changed in the fight carry as before. A carry no move took (none made, or screensMoveGame's) is dropped here next
+// frame.
+static BS_CODE void bsQuickFrame(Renderer* renderer, Runner* runner, int32_t room) {
+    BsState* st = &bsState;
+    bsQuickCarry = 0;
+    if (st->quick != 0 && !CtrLayout_autoDown()) {
+        if ((st->quick & BS_QUICK_GIVEN) != 0 && CtrScreens_game != 1) CtrScreens_gameGiven = false;
+        st->quick = 0;
+        logInfo(bsLogQuickDrop, (int) room);
+    }
+    bool in = bsQuickNamed(runner, room, BS_QUICK_ROOM), was = bsQuickWas != 0;
+    bsQuickWas = in;
+    bool want = in && CtrBattlesplit_setting() == CTR_BATTLE_LAYOUT_A && bsTouchOn();
+    if (st->quick != 0) {
+        if (!want && !bsQuickNamed(runner, room, BS_QUICK_OVER))
+            bsQuickMove(renderer, room, false, !in && was ? CTR_LAYOUT_QUICK_BLACK : 0);
+    } else if (want && CtrScreens_game == 0) {
+        bsQuickMove(renderer, room, true, bsQuickCrossedE(st->bs) ? CTR_LAYOUT_QUICK_KEEP : 0);
+    }
+}
 
-// Before the frame (before Step): whether it is split, from the room and the setting.
+// CtrLayout_carry18's question: the carry asked for this frame's move, once.
+BS_CODE uint32_t CtrBattlesplit_quickCarryTake(void) {
+    uint32_t carry = bsQuickCarry;
+    bsQuickCarry = 0;
+    return carry;
+}
+#endif
+
+// The ten quick fights in 3DS mode, the lasers' and the spears': their box is centred both vertically and
+// horizontally on the panel that shows it. PC draws it below
+// the view's centre, the lasers' right of it too (lasers: PC pixels 129-275 by 125-194, global.idealborder 258-547 by
+// 250-385 in the 640x480 view; spears: 119-200 by 125-194, 237-397 by 250-385; each border drawn from its edge 5 room
+// pixels right or down, BS_QUICK_FRAME). The picture of the box moves so its drawn centre is the centre of the panel
+// that shows it: the shift uses the presented rectangle's dimensions (including Wide), and CtrLayout_bottomView applies
+// its inverse to the pen. The HUD row under the box (LV, HP label, bars and numbers, room rows 400 to
+// 420) stays where PC draws it: *cut is its band's first
+// row on the unmoved rectangle (the frame's bottom edge, room 390), and present shows the rows from there down unmoved.
+// Nothing the game reads changes: the SOUL, the bars' Draw-time hits and every position stay PC's. The bars and the
+// spears draw only inside the box (the blue bar object's Draw tests idealborder[0] < x <= idealborder[1]; the spear's
+// Draw is draw_self_border), so the move shows nothing PC keeps off screen and no ink crosses the band's edge. Original
+// keeps PC's place.
+#ifdef CTRPORT_M0B
+static const char bsQuickVars[] = "flag\0idealborder\0";
+enum { BS_QUICK_FRAME = 5 }; // the border objects' sprites: each drawn from its idealborder edge, 5 room pixels thick
+static BS_CODE bool bsQuickGlobal(VMContext* vm, const char* name, int32_t index, GMLReal* out) {
+    ptrdiff_t slot = shgeti(vm->varNameMap, (char*) name);
+    if (0 > slot) return false;
+    RValue* array = IntRValueHashMap_findSlot(&vm->globalScopeInstance->selfVars, (int32_t) vm->varNameMap[slot].value);
+    if (array == nullptr || array->type != RVALUE_ARRAY) return false;
+    RValue v = GMLArray_getOnArrayRef(array, index);
+    if (v.type != RVALUE_REAL && v.type != RVALUE_INT32) return false;
+    *out = RValue_toReal(v);
+    return true;
+}
+
+// The quick fight's drawn frame in room units (left, right, top, bottom: idealborder's edges, the right and bottom ones
+// plus BS_QUICK_FRAME), for a spear (global.flag[370] 1) or laser (2, 3) fight in 3DS mode; false in Original, or before
+// the starter set the flag and the border.
+static BS_CODE bool bsQuickBox(VMContext* vm, GMLReal b[4]) {
+    GMLReal kind;
+    if (CtrBattlesplit_setting() != CTR_BATTLE_LAYOUT_A || !bsQuickGlobal(vm, bsQuickVars, 370, &kind) ||
+        !(kind == 1.0 || kind == 2.0 || kind == 3.0))
+        return false;
+    for (int32_t k = 0; 4 > k; k++)
+        if (!bsQuickGlobal(vm, bsQuickVars + sizeof "flag", k, &b[k])) return false;
+    b[1] += BS_QUICK_FRAME;
+    b[3] += BS_QUICK_FRAME;
+    return true;
+}
+
+// The whole panel pixels (s[0], s[1]) that put that frame's centre at the centre of dst, which shows the view at (vx, vy),
+// vw by vh room units.
+static BS_CODE void bsQuickPx(const GMLReal b[4], float vx, float vy, float vw, float vh, const float dst[4], float s[2]) {
+    float dx = vx + vw * 0.5f - (float) ((b[0] + b[1]) * 0.5);
+    float dy = vy + vh * 0.5f - (float) ((b[2] + b[3]) * 0.5);
+    float perX = dst[2] / vw, perY = dst[3] / vh;
+    s[0] = floorf(dx * perX + 0.5f);
+    s[1] = floorf(dy * perY + 0.5f);
+}
+#endif
+
+// shown: present's renderer (nullptr for the pen map), which also keeps the rectangle's size for the entry's flight
+// (bsQuickLand). Every shown frame in the quick room tells the game-over screen the shown displacement in room units (0, 0
+// when nothing moved: Original), so a death's broken heart starts where the SOUL was last seen (CtrGameover_quickShift);
+// the game over room shares the battle room's 640x480 view. cut (or nullptr): the HUD band's first row on the unmoved
+// rectangle, -1 when nothing moved.
+BS_CODE void CtrBattlesplit_quickShift(const Runner* runner, float dst[4], Renderer* shown, float* cut) {
+#ifdef CTRPORT_M0B
+    if (cut != nullptr) *cut = -1.0f;
+    if (shown != nullptr) bsQuickPanel[0] = dst[2], bsQuickPanel[1] = dst[3];
+    if (runner == nullptr || runner->dataWin == nullptr || runner->vmContext == nullptr ||
+        runner->vmContext->globalScopeInstance == nullptr || !bsQuickNamed(runner, runner->currentRoomIndex, BS_QUICK_ROOM))
+        return;
+    GMLReal b[4];
+    GMLCamera* cam = runner->viewsEnabled && runner->views[0].enabled ? Runner_getCameraForView((Runner*) runner, 0) : nullptr;
+    bool moved = cam != nullptr && 0 < cam->viewWidth && 0 < cam->viewHeight && bsQuickBox(runner->vmContext, b);
+    float roomX = 0.0f, roomY = 0.0f;
+    if (moved) {
+        float s[2], vw = (float) cam->viewWidth, vh = (float) cam->viewHeight;
+        bsQuickPx(b, cam->viewX, cam->viewY, vw, vh, dst, s);
+        if (cut != nullptr) *cut = dst[1] + floorf(((float) b[3] - cam->viewY) * (dst[3] / vh) + 0.5f);
+        dst[0] += s[0];
+        dst[1] += s[1];
+        roomX = s[0] / (dst[2] / vw);
+        roomY = s[1] / (dst[3] / vh);
+    }
+    if (shown != nullptr) CtrGameover_quickShift(shown, roomX, roomY);
+#else
+    (void) runner;
+    (void) dst;
+    (void) shown;
+    if (cut != nullptr) *cut = -1.0f;
+#endif
+}
+#ifndef CTRPORT_M0B
+// retiredel: a build without the composer (a release build can be one) has no Split. A room
+// that is a battle's for battlesplit (the battle room, a room with its own split scene such as room 307's: bsTouchRoom10,
+// an encounter's entry: bsLatchE) with Split chosen plays in Original layout and says so once a room visit: a registered
+// UNEXPECTED notice (tools/compose/test_m0b_names.py), never silent. Asked every frame, as the entry's latch comes after
+// the room's first frame. The game below is no Split request in the battle room (Original on the
+// bottom screen), but is one at an entry, whose lift was drawn already.
+static int32_t bsUnbuiltRoom1; // the room said + 1; 0 after a room change
+static BS_CODE void bsUnbuiltSay(Runner* runner, int32_t room) {
+    const BsState* st = &bsState;
+    if (!st->roomBattle || bsUnbuiltRoom1 == room + 1 || CtrBattlesplit_layout18() == CTR_BATTLE_LAYOUT_ORIGINAL ||
+        (room == st->battleRoom && CtrScreens_gameBelow())) return;
+    bsUnbuiltRoom1 = room + 1;
+    logInfo("battlesplit: room %d group %d: Split is chosen and this build has no Split renderer: the battle "
+            "plays in Original layout (game frame %d; M0B_SPLIT_UNBUILT)\n", (int) room,
+            (int) bsGroup10(runner), (int) runner->frameCount);
+}
+#endif
+
+// Before the frame (before Step): the room's latches and an encounter's entry Bs. Nothing here splits
+// a frame: Split is the composer's (the legacy Split renderer is gone), taken by the draw path's
+// door (diag/ctr_m0b.inc, CtrM0b_frameStart) in a build that has one, and Original in any other. The entry's Bs is state
+// only (bsMakeE): the door composes the entry's frames on it; the battle room's frames are the door's own.
 BS_CODE void CtrRenderer_chainBeginFrameBattlesplit(Renderer* renderer) {
     BsState* st = &bsState;
     Runner* runner = renderer != nullptr ? renderer->runner : nullptr;
-    bool want = false;
-    int32_t layout = CTR_BATTLE_LAYOUT_ORIGINAL;
-    int32_t group = -1, probe = 0;
-    int32_t touchRoom = -1; // a room whose battle moves the game below, on its first frame
     if (BS_DRAWVIEWS_WRAPPED && runner != nullptr && runner->renderer == renderer && runner->dataWin != nullptr) {
         int32_t room = runner->currentRoomIndex;
-        // A Game screen change in the menu wins: the game stays where the player put it.
-        if (st->touch != 0 && CtrScreens_game != 1) {
-            if ((st->touch & BS_TOUCH_GIVEN) != 0) CtrScreens_gameGiven = false;
-            st->touch = 0;
-            logInfo(bsLogTouchDrop, (int) room);
-        }
         if (room != st->lastRoom) {
             bsResolve(runner->dataWin);
             st->lastRoom = room;
             st->roomBattle = room == st->battleRoom && room >= 0;
-            st->failed = false;
-            int32_t where = bsTouchRoomOm(runner, room);
-            if (st->touch != 0 && where == 0) bsTouchMove(renderer, room, -1, false);
-            if (st->touch == 0 && where == 2 && CtrScreens_game == 0 && bsTouchOn()) touchRoom = room;
+#ifndef CTRPORT_M0B
+            bsUnbuiltRoom1 = 0;
+#endif
+#ifdef CTRPORT_M0B
+            if (!CtrOmega_topLease)
+#endif
+                bsTouchRoom18(runner, room);
         }
-        if (st->roomBattle && !st->failed) layout = bsLayoutE();
-        // Original costs one room compare a frame; the group and the triggers are read only with a layout chosen.
+#ifdef CTRPORT_M0B
+        bsQuickFrame(renderer, runner, room);
+#endif
+#ifndef CTRPORT_M0B
+        bsUnbuiltSay(runner, room);
+#endif
+        // Split admission and entry preparation are independent of the stylus setting.
+        bool split = false;
+        int32_t layout = CTR_BATTLE_LAYOUT_ORIGINAL, group = -1, probe = 0;
+        if (st->roomBattle) layout = bsLayoutE();
         if (layout != CTR_BATTLE_LAYOUT_ORIGINAL) {
             group = bsGroup10(runner);
             probe = bsProbe();
-            // Before the first split frame too: a trigger alive when the battle starts gives no split frame.
-            int32_t hit = bsTriggered(runner, probe);
-            if (hit >= 0) {
-                st->failed = true;
-                const char* t = bsTriggers;
-                for (int32_t k = 0; hit > k; k++) t += strlen(t) + 1;
-                logInfo(bsLogTrigger, (int) room, (int) group, t);
-            }
-            bool admitted = bsGroupSplitsE(group) || ((probe & 2) != 0 && bsHasTableS3(group));
-            want = !st->failed && admitted && CtrRenderer_bsAllowed(renderer) && !CtrScreens_gameBelow();
-            if (!want) layout = CTR_BATTLE_LAYOUT_ORIGINAL;
+            split = (bsGroupSplitsE(group) || ((probe & 2) != 0 && bsHasTableS3(group))) && !CtrScreens_gameBelow();
         }
-        if (touchRoom >= 0 && !want) {
-            int32_t g = st->roomBattle ? (group >= 0 ? group : bsGroup10(runner)) : -1;
-            if (!st->roomBattle || bsTouchGroup(g)) bsTouchMove(renderer, touchRoom, g, true);
-        }
-    }
-    // A new group in the same split gets its own table: the classes are made again, the layer is kept.
-    CtrLayoutPlace place;
-    if (want && st->bs != nullptr && st->bs->group != group && bsPlace10(st->bs->layout, group, &place) &&
-        st->bs->place.bandRows == place.bandRows && st->bs->place.bottomDy == place.bottomDy) {
+        // The entry's Bs lives through the entry's room only: the battle room's frames are the door's stand-in's.
+        bool entry = split && room != st->battleRoom;
+#ifdef CTRPORT_M0B
+        // entryall: an encounter's entry for a battle the composer would compose (m0bBattleSplits: m0bAdmit's own ask of
+        // the battle room's scene, as a trial), not the legacy table's; its frames are then the generic entry's or its
+        // exact row's (Compose_entryKey at the admission), or refused with the notice.
+        if (room != st->battleRoom)
+            entry = layout != CTR_BATTLE_LAYOUT_ORIGINAL && !CtrScreens_gameBelow() && bsEntryArmsE(renderer, group);
+#endif
         Bs* bs = st->bs;
-        free(bs->cls);
-        bs->cls = nullptr;
-        bs->count = 0;
-        bs->lastInst = nullptr;
-        bs->lastObject = -1;
-        if (bsBuildClasses10(bs, runner->dataWin, group)) bs->group = group;
-    }
-    if (st->bs != nullptr && (!want || st->bs->renderer != renderer || st->bs->layout != layout || st->bs->room != st->lastRoom ||
-                              st->bs->group != group || st->bs->probe != ((probe & 1) != 0))) {
-        bsLeave8(st->bs->renderer, false);
+        if (bs != nullptr && (!entry || bs->renderer != renderer || bs->layout != layout || bs->room != room || bs->group != group ||
+                              bs->probe != ((probe & 1) != 0))) {
+            bsFree(bs);
+            st->bs = nullptr;
+        }
+        if (entry && st->bs == nullptr) st->bs = bsMakeE(renderer, runner, layout, group, (probe & 1) != 0);
+    } else if (st->bs != nullptr) {
         bsFree(st->bs);
         st->bs = nullptr;
     }
-    bool split = false;
-    if (want) {
-        if (st->bs == nullptr) st->bs = bsMake(renderer, runner, layout, group, (probe & 1) != 0);
-        if (st->bs == nullptr) {
-            st->failed = true;
-            logInfo(bsLogFail, (int) st->lastRoom);
-        } else {
-            split = CtrBattlesplit_prepareBsr(renderer, true) > 0; // battlesplit-rework: bottom held lit
-        }
-    }
-    st->armed = false;
+    BS_M0B_START(renderer);
     __real_CtrRenderer_beginFrame(renderer);
-    st->armed = split && CtrBattlesplit_begunBsr(renderer); // battlesplit-rework: bsBegun13 after the hold
-    st->shown = st->armed;
+    BS_M0B_BEGUN(renderer);
 }
 
-// In place of present, on a split frame.
+// The frame's end: the composer's present on a frame its door took (CtrM0b_present), then the post-kick.
 BS_CODE void CtrRenderer_chainEndFrameBattlesplit(Renderer* renderer) {
-    Bs* bs = bsState.bs;
-    if (bsState.armed && bs != nullptr && bs->renderer == renderer) {
-#ifdef CTRPORT_BS_PLACESWITCH
-        uint64_t now = svcGetSystemTick();
-        if ((hidKeysDown() & BS_KEY_NONE) != 0 && now - bsPlaceTick > (uint64_t) SYSCLOCK_ARM11 / 4u) {
-            bsPlaceTick = now;
-            bsPlaceC = CtrBattlesplit_seam() != 0 ? 1 : 2;
-            logInfo(bsLogPlace, bsPlaceC == 2 ? 'c' : 'b');
-        }
-        CtrRenderer_bsSeam = CtrBattlesplit_seam();
-#endif
-        bsPresent14(renderer, bs->place.bandRows, bs->place.topDy, bs->place.bottomDy);
-    }
-    bsState.armed = false;
+    BS_M0B_PRESENT(renderer);
     CTR_ENDFRAME_POSTKICK(renderer);
 }
 
 // ===[ Placement (c) ]===
-// maintainer (11-08, review131) picked (c) as the default: the layer's rows above BS_C_SEAM move up by the encounter's
+// (c) is the default: the layer's rows above BS_C_SEAM move up by the encounter's
 // lift (the box centred, as in (b)), and the rows from BS_C_SEAM down (the HP line and FIGHT/ACT/ITEM/MERCY) stay at
 // the very bottom, with the lift's rows between them black. A fight whose shots cross the seam would be torn there,
-// so it keeps (b), the whole bottom moved up: bsSeamB, one bit per group (design section 20). At lift 0 the two are
-// the same picture. Appended after batch 1's constants (code and table), so nothing before them moves.
+// so it keeps (b), the whole bottom moved up: bsSeamB, one bit per group. At lift 0 the two are
+// the same picture. Appended after the earlier constants (code and table), so nothing before them moves.
 #define BS_CONST5 __attribute__((section(".rodata_battlesplit5")))
 #define BS_CODE5 __attribute__((noinline, section(".text_battlesplit5")))
 #ifndef BS_C_SEAM
 #define BS_C_SEAM 196
 #endif
-// (b) for these groups: the ADAPT survey's crossings (42, 49, 50, 52, 55, 60, 68, 76, 77, 78, 135, 140) and every lifted
-// fight the seam sweep saw cross (one boot per model, all 65, Old and New the same: 6, 30, 31, 33, 36, 44, 61-67,
-// 79, 82, 84, 85, 120, 125-127, 131-134; then 41 from batch 2a's tour; design section 20). Not 20 (Napstablook): his
-// close seam (battlesplit14) keeps the HP line and the buttons at the foot; his tears crossing it were approved.
+// (b) for these groups that cross the seam: 42, 49, 50, 52, 55, 60, 68, 76, 77, 78, 135, 140, and every lifted
+// fight measured to cross it (all 65 fights, Old and New the same: 6, 30, 31, 33, 36, 41, 44, 61-67,
+// 79, 82, 84, 85, 120, 125-127, 131-134). Not 20 (Napstablook): his
+// close seam keeps the HP line and the buttons at the foot, though his tears cross it.
 // Not 49, 52 and 78 (the Royal Guards, Pyrope): the box-follow lift (this file's end) lifts them only while nothing
-// crosses the seam, so they are (c), the HP line and the buttons at the foot. r5 (the centred default, 11-13):
-// every group above is followed now, lifted only in its menu (its attacks' cap is 0, the PC place), so they are (c)
-// too: the HP line and the buttons stay at their PC rows when the menu box is centred (140 since its row, bsgroup).
+// crosses the seam, so they are (c), the HP line and the buttons at the foot. With the centred default,
+// every group above is followed, lifted only in its menu (its attacks' cap is 0, the PC place), so they are (c)
+// too: the HP line and the buttons stay at their PC rows when the menu box is centred (140 by its own row).
 static const uint8_t bsSeamB[33] BS_CONST5 = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                                                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                                                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
@@ -1255,13 +1132,22 @@ BS_CODE5 int32_t CtrBattlesplit_seam(void) {
     bool b = (bsSeamB[g >> 3] & (1u << (g & 7))) != 0;
     return b ? 0 : BS_C_SEAM;
 }
-#line 1230
+// The cameras' release form (M0B_TC_FRONT: m0b's T1 with the two cameras): the runner's run draws reach the cameras'
+// own entries first (CtrTcRun_*, diag/ctr_m0b.inc and ctr_m0b_fast.inc, selected by their callers: ctr_magic_legacy.inc
+// and, on the Old, ctr_fbrtall.c), which make the cameras' ask that CtrM0b_runAt and CtrM0b_batch make in other builds
+// and then call the split's run wrappers below by their own names. So the wrappers keep the bodies, names and slots of
+// the build without cameras: the ask in CtrM0b_runAt and CtrM0b_batch would grow
+// .text_battlesplit11f by 116 B and leave a 40 B CtrM0b_batch in ordinary late text.
+#if defined(CTRPORT_M0B) && defined(CTRPORT_M0B_T1) && defined(CTRPORT_TWOCAM) && defined(UTK_PLAIN_RUNS)
+#define M0B_TC_FRONT 1
+#endif
 
 // For touch (battletouch): true when the bottom is two pieces this frame. Screen rows from *seamY down show the layer
 // unlifted (the HP line and buttons), rows above *seamY - *lift show it lifted (CtrLayout_bottomView), and the rows
 // between are black. The lift can end mid-battle (the guard), so callers ask every frame.
 BS_CODE5 bool CtrLayout_bottomSeam(int32_t* seamY, int32_t* lift) {
     Bs* bs = bsState.bs;
+    BS_M0B_TOUCH_SEAM(seamY, lift);
     if (!bsState.shown || bs == nullptr) return false;
     int32_t seam = CtrBattlesplit_seam();
     if (seam == 0) return false;
@@ -1270,55 +1156,40 @@ BS_CODE5 bool CtrLayout_bottomSeam(int32_t* seamY, int32_t* lift) {
     return true;
 }
 
-// ===[ Menu-pick log (playtest1 P1) ]===
+// ===[ Menu-pick log ]===
 // One line per FIGHT/ACT/ITEM/MERCY pick in a split battle, so a console log can time the bottom after a pick: the
 // frame id, the frames from the pick to the first frame with text in the box rows (0: the pick's own frame), and how
 // many split frames in between had nothing drawn on the bottom (a black bottom). The pick is the frame whose Step
 // moved global.bmenuno off the button row (global.myfight, global.mnfight and bmenuno all 0 the split frame before).
 // The text counted is the box's (layer rows from the standard band down to BS_C_SEAM): the HP line is below it. Own
-// section, appended after batch 2a's tables (.text_battlesplit6), so nothing before it moves; the layer clear's call
-// into it replaces a call of the same shape. The line is v8's (bsPresent8, below); the first version's present
-// (bsPresent6) went in the post-G8 move commit.
+// section, appended after the earlier tables (.text_battlesplit6), so nothing before it moves; the layer clear's call
+// into it replaces a call of the same shape. The line is bsPresent8's (below).
+//
 #include <3ds.h>
 #define BS_CODE6 __attribute__((noinline, noipa, section(".text_battlesplit6")))
 #define BS_CONST6 __attribute__((section(".rodata_battlesplit6")))
 static const char bsPickVars[] BS_CONST6 = "myfight\0mnfight\0bmenuno\0";
-#define BS_PICK_WAIT 30 // split frames without box text before the line is given anyway (after -1)
 
+#ifdef CTRPORT_M0B
+// The existing route's box-text count, read by the composer's text entries (diag/ctr_m0b.inc, ctr_m0b_fast.inc).
 static BS_CODE6 void bsPickText(float y) {
     Bs* bs = bsState.bs;
     if (bs != nullptr && y >= bs->splitY && bs->pickSeamY > y) bs->boxText++;
 }
-static BS_CODE6 void bsDrawText6(Renderer* renderer, const char* text, float x, float y, float xscale, float yscale, float angleDeg,
-                                 float lineSeparation) {
-    bsDrawText(renderer, text, x, y, xscale, yscale, angleDeg, lineSeparation);
-    bsPickText(y);
-}
-static BS_CODE6 void bsDrawTextColor6(Renderer* renderer, const char* text, float x, float y, float xscale, float yscale, float angleDeg,
-                                      int32_t c1, int32_t c2, int32_t c3, int32_t c4, float alpha, float lineSeparation) {
-    bsDrawTextColor(renderer, text, x, y, xscale, yscale, angleDeg, c1, c2, c3, c4, alpha, lineSeparation);
-    bsPickText(y);
-}
-static BS_CODE6 void bsDrawTextUI6(Renderer* renderer, const char* text, float x, float y, float xscale, float yscale, float angleDeg,
-                                   int32_t c1, int32_t c2, int32_t c3, int32_t c4, float alpha, float lineSeparation) {
-    bsDrawTextUI(renderer, text, x, y, xscale, yscale, angleDeg, c1, c2, c3, c4, alpha, lineSeparation);
-    bsPickText(y);
-}
 
-// In drawViews, in place of CtrRenderer_bsClearLayer (bsInstall has just filled the outer table): the frame's count
-// starts, and the text draws count on their way through. (battlesplit14: bsClearLayer14 first, in place of bsClearLayer9.)
-static void bsClearLayerE(Renderer* renderer); // the SOUL's entry (W1, this file's end): bsClearLayer14 outside it
-static void bsClearLayerNap(Renderer* renderer); // it, then Napstablook's draw entry (this file's end)
-static BS_CODE6 void bsClearLayer6(Renderer* renderer) {
-    bsClearLayerNap(renderer);
-    Bs* bs = bsState.bs;
-    if (bs == nullptr) return;
-    bs->boxText = 0;
-    bs->pickSeamY = bs->viewTop + (bs->viewBottom - bs->viewTop) * ((float) BS_C_SEAM / 240.0f);
-    bs->outer.drawText = bsDrawText6;
-    bs->outer.drawTextColor = bsDrawTextColor6;
-    bs->outer.drawTextUI = bsDrawTextUI6;
+// UT.all.writer-row: G092's command box ink is under the band (the Bottom arena), above the HUD. Keep the
+// native writer's other text, including Top speech and draws to an independent game surface.
+static BS_CODE6 bool bsTapBoxInk(Renderer* renderer, const char* text, float y) {
+    const Bs* bs = bsState.bs;
+    if (bs == nullptr || text == nullptr || *text == '\0' || renderer->drawAlpha <= 0.0f ||
+        !CtrRenderer_bsAppBound(renderer)) return false;
+    float seam = bs->viewTop + (bs->viewBottom - bs->viewTop) * ((float) BS_C_SEAM / 240.0f);
+    return y >= bs->splitY && y < seam && CtrBattletouch_tapMaskWriter(renderer->runner);
 }
+static inline bool bsTapBoxText(Renderer* renderer, const char* text, float y) {
+    return __builtin_expect(CtrBattletouch_tapBoxMask, 0) && bsTapBoxInk(renderer, text, y);
+}
+#endif
 
 // IntRValueHashMap_findSlot's lookup, copied: a second call of the header's inline function made GCC emit it out of
 // line in .text.* and stop inlining it into bsGroup, which moved bsGroup and everything after it.
@@ -1353,266 +1224,35 @@ static BS_CODE6 int32_t bsPickGlobal(Bs* bs, Runner* runner, int32_t k) {
     return -1;
 }
 
-// ===[ Menu-pick log: the sampler's constants (v8 below; v2 went in the post-G8 move commit) ]===
 #include "ctr_frame_pacer.h"
-#define BS_PICK_INSET 8.0f // room px inside each border object's place: past the border's own 5
-#define BS_PICK_TEXT 12    // lit pixels inside the box that make box text (a glyph has more)
-#define BS_PICK_SEQ 32     // presents recorded
-
-// ===[ The pick log v2's fixes (c26rev5 on P6: F2-F4; F1 is CtrRenderer_bsLeave8's) ]===
-// bsPresent8 and bsLeave8, from the two callers v2's bsPresent7 and bsLeave7 had (v2 went in the post-G8 move
-// commit). F2: the bottom screen's buffer is read (bsPickSample8) only in test builds, on the pen log's switch
-// (CTRPORT_PEN_LOG: CMakeLists.txt defines it only without
-// the release source URL), so a public build's new code neither has the sampler nor calls it; its line names no screen
-// classes and, as v2's with nothing read, comes at BS_PICK_WAIT. F3: the classes are named as sampled: K is no bright
-// pixel on a coarse grid, T possible box text (a white bullet in the box counts too); not pixel or frame proof. F4: one
-// piece or two is the seam at the pick, not at the line (a group change can change the seam; in the bsplace test
-// build, so can L). Test builds also say when the seam at the line differs ("one piece, two at the end"). That
-// call is also what keeps the bsplace test build's function order as dv6's: GCC orders this file's functions by
-// its call graph, and without a CtrBattlesplit_seam call on the split end's path (v2's bsPickEnd7 had one)
-// .text_battlesplit and the log strings in .rodata reorder in that build. Own sections
-// (.rodata_battlesplit8, .text_battlesplit8).
-#define BS_CODE8 __attribute__((noinline, noipa, section(".text_battlesplit8")))
-#define BS_CONST8 __attribute__((section(".rodata_battlesplit8")))
-#ifdef CTRPORT_PEN_LOG
-static const char bsLogPick8[] BS_CONST8 =
-    "battlesplit: room %d group %d: menu pick %d (%s) on frame %d (split frame %u): first box-row text call after %d "
-    "frames (%u frames before it with no layer switch); bottom from the pick, sampled each present: %s (sampled "
-    "classes: K no bright pixel on a coarse grid, E box without text, T possible box text, ? not read or no box); "
-    "bottom in %s%s\n";
-static const char bsPickSeen8[4] __attribute__((section(".rodata_battlesplitpen"))) = { '?', 'K', 'E', 'T' };
-#else
-static const char bsLogPick8[] BS_CONST8 =
-    "battlesplit: room %d group %d: menu pick %d (%s) on frame %d (split frame %u): first box-row text call after %d "
-    "frames (%u frames before it with no layer switch); bottom in %s%s\n";
-#endif
-static const char bsPickWhy8[4][40] BS_CONST8 = { "", "; not finished: the group changed", "; not finished: the split ended",
-                                                  "; not finished: another pick" };
-static const char bsPickHow8[3][7] BS_CONST8 = { "script", "A", "pen" };
-#ifdef CTRPORT_PEN_LOG
-static const char bsPickPieces8[4][27] BS_CONST8 = { "one piece", "two pieces", "one piece, two at the end",
-                                                  "two pieces, one at the end" };
-#else
-static const char bsPickPieces8[2][11] BS_CONST8 = { "one piece", "two pieces" };
-#endif
-
-#ifdef CTRPORT_PEN_LOG
-// The pick log's first live instance of an object and its screen sampler (test builds only).
-static __attribute__((noinline, noipa, section(".text_battlesplitpen"))) Instance* bsLive8(Runner* runner, int32_t o) {
-    if (0 > o || runner->instancesByObject == nullptr) return nullptr;
-    Instance** list = runner->instancesByObject[o];
-    for (ptrdiff_t j = 0; arrlen(list) > j; j++) {
-        if (!list[j]->destroyed) return list[j];
-    }
-    return nullptr;
-}
-
-// The bottom screen as it shows now: 1 black, 2 the box without text, 3 box text, 0 not read. The buffer is portrait
-// RGB565 (BOTTOM_TRANSFER_FLAGS), each 240-pixel run one screen column, bottom to top. Black: no pixel of a coarse grid
-// has a channel above an eighth. Text: green at half or more (white and yellow, not the red SOUL) inside the live box
-// (the four border objects, as the detector finds them, BS_PICK_INSET in), every column of every second row, at the
-// rows the bottom shows them (lifted above the seam). So a white bullet inside the box counts as text too; after a
-// pick the box holds the menu's text, not bullets. No box (no border instance): 0.
-static __attribute__((noinline, noipa, section(".text_battlesplitpen"))) int32_t bsPickSample8(const Bs* bs, Runner* runner) {
-    u16 fw = 0, fh = 0;
-    const u8* fb = CtrPacer_shownFramebuffer(GFX_BOTTOM, GFX_LEFT, &fw, &fh);
-    if (fb == nullptr || fw != 240 || fh != 320 || gfxGetScreenFormat(GFX_BOTTOM) != GSP_RGB565_OES) return 0;
-    const uint16_t* px = (const uint16_t*) fb;
-    GSPGPU_InvalidateDataCache((void*) fb, 240u * 320u * 2u);
-    bool lit = false;
-    for (uint32_t x = 0; 320 > x && !lit; x += 4) {
-        for (uint32_t y = 0; 240 > y; y += 4) {
-            uint16_t c = px[x * 240u + 239u - y];
-            if ((c >> 11) >= 4u || ((c >> 5) & 63u) >= 8u || (c & 31u) >= 4u) {
-                lit = true;
-                break;
-            }
-        }
-    }
-    if (!lit) return 1;
-    Instance* side[4];
-    for (int32_t k = 0; 4 > k; k++) {
-        side[k] = bsLive8(runner, bsState.border[k]);
-        if (side[k] == nullptr) return 0;
-    }
-    float perPx = (bs->viewRight - bs->viewLeft) / 320.0f;
-    if (!(perPx > 0.0f)) return 0;
-    int32_t x0 = (int32_t) ceilf((side[0]->x + BS_PICK_INSET - bs->viewLeft) / perPx);
-    int32_t x1 = (int32_t) floorf((side[2]->x - BS_PICK_INSET - bs->viewLeft) / perPx);
-    int32_t y0 = (int32_t) ceilf((side[1]->y + BS_PICK_INSET - bs->viewTop) / perPx);
-    int32_t y1 = (int32_t) floorf((side[3]->y - BS_PICK_INSET - bs->viewTop) / perPx);
-    if (0 > x0) x0 = 0;
-    if (x1 > 319) x1 = 319;
-    int32_t dy = bs->place.bottomDy, seam = CtrBattlesplit_seam(), text = 0;
-    for (int32_t ly = y0; y1 >= ly && BS_PICK_TEXT > text; ly += 2) {
-        int32_t y = seam != 0 && ly >= seam ? ly : ly + dy;
-        if (0 > y || y >= 240) continue;
-        for (int32_t x = x0; x1 >= x; x++) {
-            if (((px[(uint32_t) x * 240u + 239u - (uint32_t) y] >> 5) & 63u) >= 32u) text++;
-        }
-    }
-    return text >= BS_PICK_TEXT ? 3 : 2;
-}
-#endif
-
-// The line for the pending pick (why: 0 finished, 1 the group changed, 2 the split ended, 3 a new pick), then none
-// pending.
-static BS_CODE8 void bsPickEnd8(Bs* bs, int32_t why) {
-#ifdef CTRPORT_PEN_LOG
-    char seen[BS_PICK_SEQ + 1];
-    uint32_t n = bs->pickShown;
-    for (uint32_t i = 0; n > i; i++) seen[i] = bsPickSeen8[(bs->pickSeq[i >> 4] >> ((i & 15u) * 2u)) & 3u];
-    seen[n] = '\0';
-    uint32_t pieces = bs->pickPieces != 0 ? 1u : 0u;
-    if ((CtrBattlesplit_seam() != 0 ? 1u : 0u) != pieces) pieces += 2u;
-    logInfo(bsLogPick8, (int) bs->room, (int) bs->pickGroup, (int) bs->pickMenu, bsPickHow8[bs->pickHow], (int) bs->pickFrame,
-            (unsigned) bs->pickAt, (int) bs->pickTextAt, (unsigned) bs->pickBlack, seen, bsPickPieces8[pieces],
-            bsPickWhy8[why]);
-#else
-    logInfo(bsLogPick8, (int) bs->room, (int) bs->pickGroup, (int) bs->pickMenu, bsPickHow8[bs->pickHow], (int) bs->pickFrame,
-            (unsigned) bs->pickAt, (int) bs->pickTextAt, (unsigned) bs->pickBlack, bsPickPieces8[bs->pickPieces != 0 ? 1 : 0],
-            bsPickWhy8[why]);
-#endif
-    bs->pickAt = 0;
-}
-
-// The keys the pick's line names (A, the pen) are read past the release wraps, which return the same keys but act:
-// - hidKeysHeld (z_inputlate.c, UNDERTALE only, as this file): here, in endFrame, the frame's bracket is closed, and
-//   __wrap_hidKeysHeld takes a read outside it for main's read after a notice (suppressHeld): the next take rebased its
-//   latch and dropped held keys and the pen after every Split menu pick (battletouch #73, 11-15).
-// - hidKeysUp (ctr_optmenu.c, every build: only main's combo may call it): its wrap redoes the SELECT rule and reads
-//   hidKeysHeld through the wrap above, so it set suppressHeld too.
-// hidKeysDown is wrapped in test builds only (shots, datawarn test, audio capture), where no __real_ name is defined
-// otherwise; its wraps set no input state the game's take reads.
-u32 __real_hidKeysHeld(void);
-u32 __real_hidKeysUp(void);
-
-// In endFrame: the frame presented, then the pick looked for, (test builds) the screen looked
-// at, the line.
-static BS_CODE8 void bsPresent8(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy) {
-    bsPresentFl(renderer, band, topDy, bottomDy); // the flash (this file's end): CtrRenderer_bsPresent5, then the margins
-    Bs* bs = bsState.bs;
-    Runner* runner = renderer->runner;
-    if (bs == nullptr || runner == nullptr) return;
-    if (bs->pickGroup != bs->group) {
-        if (bs->pickAt != 0) bsPickEnd8(bs, 1);
-        bs->pickGroup = (int16_t) bs->group;
-        bs->pickRow = false;
-    }
-    int32_t fight = bsPickGlobal(bs, runner, 0), mn = bsPickGlobal(bs, runner, 1), menu = bsPickGlobal(bs, runner, 2);
-    if (bs->pickRow && fight == 0 && mn == 0 && 1 <= menu && menu <= 4) {
-        uint32_t down = hidKeysDown(), touch = down | __real_hidKeysHeld() | __real_hidKeysUp();
-        if (bs->pickAt != 0) bsPickEnd8(bs, 3);
-        bs->pickAt = bs->frames;
-        bs->pickFrame = runner->frameCount;
-        bs->pickBlack = 0;
-        bs->pickMenu = (int16_t) menu;
-        bs->pickHow = (down & KEY_A) != 0 ? 1 : (touch & KEY_TOUCH) != 0 ? 2 : 0;
-        bs->pickPieces = CtrBattlesplit_seam() != 0 ? 1 : 0;
-        bs->pickSeq[0] = bs->pickSeq[1] = 0;
-        bs->pickShown = 0;
-        bs->pickTextAt = -1;
-    }
-    bs->pickRow = fight == 0 && mn == 0 && menu == 0;
-    if (bs->pickAt == 0) return;
-    int32_t after = (int32_t) (bs->frames - bs->pickAt);
-    if (0 > bs->pickTextAt) {
-        if (bs->boxText != 0) bs->pickTextAt = (int8_t) after;
-        else if (bs->switches == 0) bs->pickBlack++;
-    }
-#ifdef CTRPORT_PEN_LOG
-    int32_t seen = bsPickSample8(bs, runner);
-    if (BS_PICK_SEQ > bs->pickShown) {
-        bs->pickSeq[bs->pickShown >> 4] |= (uint32_t) seen << ((bs->pickShown & 15u) * 2u);
-        bs->pickShown++;
-    }
-    if (seen == 3 && 0 <= bs->pickTextAt && after >= bs->pickTextAt + 2) {
-        bsPickEnd8(bs, 0);
-        return;
-    }
-#endif
-    if (after >= BS_PICK_WAIT) bsPickEnd8(bs, 0);
-}
-
-// As the split ends: a pending pick's line first, then CtrRenderer_bsLeave8 (ctr_renderer.c, declared here only).
-void CtrRenderer_bsLeave8(Renderer* renderer, bool on);
-static BS_CODE8 void bsLeave8(Renderer* renderer, bool on) {
-    Bs* bs = bsState.bs;
-    if (bs != nullptr && bs->pickAt != 0) bsPickEnd8(bs, 2);
-    CtrRenderer_bsLeave8(renderer, on);
-}
 
 // ===[ Captures of the box (Muffet's fake border) ]===
 // sprite_create_from_surface of the application surface on a split frame: the box's rows are drawn on the arena layer,
 // so a capture of them from the application surface's half view would read black. CtrRenderer_bsSpriteFrom9
 // (ctr_renderer.c) reads the layer instead when the region reaches below the split (splitY), else the half view as
 // before; only for her fake border's own capture (group 56, obj_fakeborderdraw drawing), any other capture goes
-// straight to the inner table, as with no hook. The hook is put in the outer table by the layer's clear (bsClearLayer9 in place of
-// CtrRenderer_bsClearLayer in bsClearLayer6, same call); off a split frame the outer table is not in use. Own sections
-// (.rodata_battlesplit9, .text_battlesplit9), appended after the pick log v2's fixes, so nothing before them moves.
+// straight to the inner table, as with no hook. Own sections (.rodata_battlesplit9, .text_battlesplit9).
 #define BS_CODE9 __attribute__((noinline, noipa, section(".text_battlesplit9")))
-static const char bsLogCapture9[] BS_CONST9 =
-    "battlesplit: room %d group %d: a capture of the application surface (%d,%d %dx%d) reads the %s\n";
-static const char bsCaptureFrom9[2][16] BS_CONST9 = { "half view", "arena layer" };
 int32_t CtrRenderer_bsSpriteFrom9(Renderer* renderer, RendererVtable* inner, float split, int32_t surfaceID, int32_t x, int32_t y, int32_t w,
                                   int32_t h, bool removeback, bool smooth, int32_t xorig, int32_t yorig, int32_t* layer);
 
-// Only Muffet's fake border is read from the layer (c26rev5 F1): every other capture keeps the PC's source, the half
+// Only Muffet's fake border is read from the layer: every other capture keeps the PC's source, the half
 // view. Undyne's death wave (group 47, obj_undynesiner2) captures her top-layer body in a region that reaches below the
 // split; the layer has black there.
-static bool bsCapMuffet9(Bs* bs, Runner* runner);
 
-static BS_CODE9 int32_t bsSprite9(Renderer* renderer, int32_t surfaceID, int32_t x, int32_t y, int32_t w, int32_t h, bool removeback,
-                                  bool smooth, int32_t xorig, int32_t yorig) {
-    Bs* bs = bsState.bs;
-    RendererVtable* inner = bs != nullptr ? bs->inner : nullptr;
-    if (inner == nullptr || inner->createSpriteFromSurface == nullptr) return -1;
-    Runner* runner = renderer->runner;
-    if (!bsState.armed || runner == nullptr || surfaceID != runner->applicationSurfaceId || bs->viewTop >= bs->viewBottom ||
-        !bsCapMuffet9(bs, runner))
-        return inner->createSpriteFromSurface(renderer, surfaceID, x, y, w, h, removeback, smooth, xorig, yorig);
-    int32_t layer = 0;
-    float split = (bs->splitY - bs->viewTop) / (bs->viewBottom - bs->viewTop);
-    int32_t sprite = CtrRenderer_bsSpriteFrom9(renderer, inner, split, surfaceID, x, y, w, h, removeback, smooth, xorig, yorig, &layer);
-    uint8_t bit = (uint8_t) (layer != 0 ? 2 : 1);
-    if ((bs->capLogged & bit) == 0) {
-        bs->capLogged |= bit;
-        logInfo(bsLogCapture9, (int) bs->room, (int) bs->group, (int) x, (int) y, (int) w, (int) h, bsCaptureFrom9[layer != 0 ? 1 : 0]);
-    }
-    return sprite;
-}
-
-// In bsClearLayer6, in place of CtrRenderer_bsClearLayer: the layer cleared, then the capture hook in the outer table.
-static BS_CODE9 void bsClearLayer9(Renderer* renderer) {
-    CtrRenderer_bsClearLayer(renderer);
-    Bs* bs = bsState.bs;
-    if (bs != nullptr && bs->inner != nullptr && bs->inner->createSpriteFromSurface != nullptr) bs->outer.createSpriteFromSurface = bsSprite9;
-}
 
 // The capture's own: Muffet's encounter, and the drawing instance is her fake border. The name is compared by hand:
 // with strcmp of this constant, GCC lays out four functions of the first battlesplit block and six of its constants
 // in another order (base addresses move).
 #define BS_MUFFET 56
-static const char bsCapOwner9[] BS_CONST9 = "obj_fakeborderdraw";
-static BS_CODE9 bool bsCapMuffet9(Bs* bs, Runner* runner) {
-    if (bs->group != BS_MUFFET || runner->vmContext == nullptr) return false;
-    Instance* inst = runner->vmContext->currentInstance;
-    if (inst == nullptr || runner->dataWin == nullptr || 0 > inst->objectIndex || (uint32_t) inst->objectIndex >= runner->dataWin->objt.count)
-        return false;
-    const char* name = runner->dataWin->objt.objects[inst->objectIndex].name;
-    if (name == nullptr) return false;
-    const char* want = bsCapOwner9;
-    while (*want != 0 && *name == *want) name++, want++;
-    return *name == *want;
-}
 
-// ===[ The scene table (change layout S3) ]===
-// The admissions, places and encounter tables from the scene table (ctr_layout.h's S3: romfs:/layout/undertale.lst,
+// ===[ The scene table ]===
+// The admissions, places and encounter tables from the scene table (ctr_layout.h; romfs:/layout/undertale.lst,
 // which build.sh resolves from tools/layout/undertale-scenes.json against the player's data.win). Without a good one
-// (no every-room row: no file, or one that failed a check) no encounter is admitted: every battle is Original (lead
-// 11-09; the compiled tables that were the fallback went in the post-G8 move commit). A scene with a placement
-// mode other than 0 to BS_MODE_LAST (1 to 5: the close seam, battlesplit14; 6 and 7: z_bsgroup.c's; 8: z_bsmex.c's)
-// is not admitted.
+// (no every-room row: no file, or one that failed a check) no encounter is admitted: every battle is Original.
+// There are no compiled tables to fall back on. A scene with a placement
+// mode other than 0 to BS_MODE_LAST (1 to 5: the close seam; 6 to 8: the group and Mettaton EX scenes,
+// which the composer draws) is not admitted.
 // Its own section, appended after layout's (late_reserve.ld), so nothing before it moves.
 #include "ctr_layout.h"
 #define BS_MODE_LAST 8
@@ -1657,45 +1297,12 @@ static BS_CODE_S3 bool bsPlaceS3(int32_t layout, int32_t group, CtrLayoutPlace* 
 }
 
 // A scene's entries over the classes: the bits in mask from the entry, BS_OWN set.
-static BS_CODE_S3 void bsEntriesS3(uint8_t* cls, const CtrLayoutScene* s, uint32_t mask) {
-    if (s == nullptr) return;
-    const CtrLayoutEntry* e = CtrLayout_entries(s);
-    for (uint32_t k = 0; s->count > k; k++) {
-        uint8_t* c = &cls[e[k].object];
-        *c = (uint8_t) ((*c & ~mask) | (e[k].cls & mask) | BS_OWN);
-    }
-}
 
 // The classes from the table's rows: the every-room row's, then the hazard ledger (a hazard without an entry is
 // bottom), then the encounter's entries over both. Indices checked when the table was read.
-static BS_CODE_S3 bool bsBuildClassesS3(Bs* bs, DataWin* dw, int32_t group) {
-    const CtrLayoutScene* any;
-    const CtrLayoutScene* s = bsSceneS3(dw, group, &any);
-    uint32_t n = dw->objt.count;
-    uint8_t* cls = (uint8_t*) calloc(n != 0 ? n : 1u, 1);
-    if (cls == nullptr) return false;
-    bsEntriesS3(cls, any, BS_CLASS | BS_SOUL);
-    bsLedger(cls, dw);
-    uint32_t added = 0;
-    for (uint32_t i = 0; n > i; i++) {
-        if ((cls[i] & (BS_HAZARD | BS_OWN)) != BS_HAZARD) continue;
-        if (bsInherit(cls, dw, i, BS_OWN) != BS_BOTTOM) added++;
-        cls[i] = (uint8_t) ((cls[i] & ~3u) | BS_BOTTOM | BS_OWN);
-    }
-    bsEntriesS3(cls, s, BS_CLASS);
-    for (uint32_t i = 0; n > i; i++) cls[i] = (uint8_t) ((cls[i] & BS_OWN) | bsInherit(cls, dw, i, BS_OWN));
-    for (uint32_t i = 0; n > i; i++) cls[i] &= BS_CLASS;
-    if (!bsState.ledgerLogged) {
-        bsState.ledgerLogged = true;
-        logInfo(bsLogLedger, (unsigned) added);
-    }
-    bs->cls = cls;
-    bs->count = n;
-    return true;
-}
 
 // ===[ A room's own split scene (the first Flowey, room_floweybattle), battlesplit10: own section, appended ]===
-// maintainer (11-08): the opening tutorial splits like the other fights: Flowey on top, the box and the SOUL on the bottom,
+// The opening tutorial splits like the other fights: Flowey on top, the box and the SOUL on the bottom,
 // centred; a pellet may be drawn on the bottom while it starts above. The room is no encounter (global.battlegroup
 // says nothing there), so the scene table gives it a scene of its own, the room alone (room_floweybattle, no group:
 // its band, lift and entries in tools/layout/undertale-scenes.json). A room with such a scene, split and placement
@@ -1705,7 +1312,7 @@ static BS_CODE_S3 bool bsBuildClassesS3(Bs* bs, DataWin* dw, int32_t group) {
 // is no room scene: the room stays Original.
 #define BS_CODE10 __attribute__((noinline, noipa, section(".text_battlesplit10")))
 #define BS_ROOM_SCENE 307
-
+static const CtrLayoutScene* bsRoomSceneTut(DataWin* dw, int32_t room); // (the tutorial entry's: this file's end)
 // The room's own scene, split and with placement mode 0, or nullptr; nullptr without a good table (no every-room row,
 // as bsSceneS3).
 static BS_CODE10 const CtrLayoutScene* bsRoomScene10(DataWin* dw, int32_t room) {
@@ -1723,13 +1330,13 @@ static BS_CODE10 int32_t bsTouchRoom10(Runner* runner, int32_t room) {
 // bsGroup, or BS_ROOM_SCENE in a room with its own split scene.
 static BS_CODE10 int32_t bsGroup10(Runner* runner) {
     int32_t room = runner->currentRoomIndex;
-    if (room != bsState.battleRoom && bsRoomScene10(runner->dataWin, room) != nullptr) return BS_ROOM_SCENE;
+    if (room != bsState.battleRoom && bsRoomSceneTut(runner->dataWin, room) != nullptr) return BS_ROOM_SCENE;
     return bsGroup(runner);
 }
 
 // The room scene of the room the split is in (bsState.lastRoom: set before the group is read), for BS_ROOM_SCENE.
 static BS_CODE10 const CtrLayoutScene* bsRoomNow10(DataWin* dw, int32_t group) {
-    return group == BS_ROOM_SCENE ? bsRoomScene10(dw, bsState.lastRoom) : nullptr;
+    return group == BS_ROOM_SCENE ? bsRoomSceneTut(dw, bsState.lastRoom) : nullptr;
 }
 
 static BS_CODE10 bool bsGroupSplits10(int32_t group) {
@@ -1739,7 +1346,6 @@ static BS_CODE10 bool bsGroupSplits10(int32_t group) {
 
 // The encounter's place with its close seam (battlesplit14, at the end of this file), in place of bsPlaceS3.
 static bool bsPlace14(int32_t layout, int32_t group, CtrLayoutPlace* out);
-static bool bsBuildClasses14(Bs* bs, DataWin* dw, int32_t group);
 
 // bsPlaceS3's place from the room's scene for BS_ROOM_SCENE, else bsPlace14's (in place of bsPlaceS3 in its two
 // callers, same calls).
@@ -1757,47 +1363,21 @@ static BS_CODE10 bool bsPlace10(int32_t layout, int32_t group, CtrLayoutPlace* o
 
 // bsBuildClassesS3's classes with the room's scene for BS_ROOM_SCENE: the every-room row, the ledger and its hazards,
 // the room's entries, the parents. Else bsBuildClassesS3's (in place of it in its two callers, same calls).
-static BS_CODE10 bool bsBuildClasses10(Bs* bs, DataWin* dw, int32_t group) {
-    const CtrLayoutScene* s = bsRoomNow10(dw, group);
-    const CtrLayoutScene* any = s != nullptr ? CtrLayout_scene(dw, -1, -1) : nullptr;
-    if (any == nullptr) return bsBuildClasses14(bs, dw, group);
-    uint32_t n = dw->objt.count;
-    uint8_t* cls = (uint8_t*) calloc(n != 0 ? n : 1u, 1);
-    if (cls == nullptr) return false;
-    bsEntriesS3(cls, any, BS_CLASS | BS_SOUL);
-    bsLedger(cls, dw);
-    uint32_t added = 0;
-    for (uint32_t i = 0; n > i; i++) {
-        if ((cls[i] & (BS_HAZARD | BS_OWN)) != BS_HAZARD) continue;
-        if (bsInherit(cls, dw, i, BS_OWN) != BS_BOTTOM) added++;
-        cls[i] = (uint8_t) ((cls[i] & ~3u) | BS_BOTTOM | BS_OWN);
-    }
-    bsEntriesS3(cls, s, BS_CLASS);
-    for (uint32_t i = 0; n > i; i++) cls[i] = (uint8_t) ((cls[i] & BS_OWN) | bsInherit(cls, dw, i, BS_OWN));
-    for (uint32_t i = 0; n > i; i++) cls[i] &= BS_CLASS;
-    if (!bsState.ledgerLogged) {
-        bsState.ledgerLogged = true;
-        logInfo(bsLogLedger, (unsigned) added);
-    }
-    bs->cls = cls;
-    bs->count = n;
-    return true;
-}
 
-// ===[ Napstablook's tears, the (b) fights without a lift, and the lift's guard without a move: battlesplit11 ]===
-// maintainer (11-08, dv7, Old 3DS): when Napstablook cried upward to make his hat, the box on the bottom screen jumped down,
+// ===[ Napstablook's tears, the (b) fights without a lift, and the lift's guard without a move ]===
+// On an Old 3DS, when Napstablook cried upward to make his hat, the box on the bottom screen jumped down,
 // and his tears were on the bottom screen, not with him on top. The tears (blt_crybullet, his first attack;
 // blt_streambullet, the streams; blt_crybullet2, the hat's) are hazards, so they were bottom: drawn on the bottom
 // screen above the box, and the hat's, which rise to room y 79, reached the rows preset A's lift hides, so the guard
-// put the bottom back to its PC place for the rest of the battle. Ruled: the box never moves mid-battle.
+// put the bottom back to its PC place for the rest of the battle. Now the box never moves mid-battle.
 // - The tears are on both screens (the scene table's entries for his encounter, 20): with him on the top screen while
 //   above the band, and on the bottom where the PC has them. By call lost them: a falling tear inside the box was on
-//   neither screen (lift 0 pictures, f13t), so they are both, which needs no place. None have children.
-// - The buttons and the HP line sit at their PC rows in every split fight (maintainer, 11-08: they were raised in some). A
+//   neither screen (with lift 0), so they are both, which needs no place. None have children.
+// - The buttons and the HP line sit at their PC rows in every split fight (they were raised in some). A
 //   fight in bsSeamB had placement (b), the whole bottom moved up by its lift, buttons too, because its shots cross
 //   BS_C_SEAM and (c) would tear them there. Those fights now have no lift in the scene table (lift 0): the bottom is
 //   the PC's lower half in one piece (no seam, no hidden rows), the box at its PC place. Toriel's fight (22) joins
-//   them: its low-HP fire crossed the seam in maintainer's 11-08 playtest.
+//   them: its low-HP fire crossed the seam.
 // - The guard no longer moves the bottom. A bottom draw that reaches the hidden rows makes its object BS_BOTH for the
 //   rest of the battle (the top shows the rows above the band, the bottom what it can), with one log line. That draw
 //   itself stays where it was routed.
@@ -1806,40 +1386,23 @@ static BS_CODE10 bool bsBuildClasses10(Bs* bs, DataWin* dw, int32_t group) {
 // call bsRouteAt compiled smaller, so everything after them moved (128 B on Old). Without it they are byte for byte
 // the same, only the call's target differs.
 #define BS_CODE11G __attribute__((noinline, section(".text_battlesplit11")))
-static const char bsLogGuard11[] BS_CONST11 = "battlesplit: room %d group %d: %s draws in the %d rows the lift hides (%d,%d to %d,%d): on both "
-                                              "screens for the rest of the battle\n";
 
-// In place of bsGuard in bsRouteAt (same call): a draw that does not reach the hidden rows goes on to bsGuard (its
-// seam log; it returns before the move); one that does makes its object BS_BOTH.
-static BS_CODE11G void bsGuard11(Bs* bs, const float* r) {
-    if (r[0] > r[2] || r[1] >= bs->hideY || bs->viewTop >= r[3] || r[0] >= bs->viewRight || bs->viewLeft >= r[2]) {
-        bsGuard(bs, r);
-        return;
-    }
-    int32_t object = bs->lastObject;
-    if (0 > object || bs->count <= (uint32_t) object) return;
-    bs->cls[object] = (uint8_t) ((bs->cls[object] & ~(uint8_t) BS_CLASS) | BS_BOTH);
-    bs->lastWant = BS_BOTH; // the class cache: the same instance's next draws
-    const char* name = bs->renderer->dataWin != nullptr ? bs->renderer->dataWin->objt.objects[object].name : nullptr;
-    logInfo(bsLogGuard11, (int) bs->room, (int) bs->group, name != nullptr ? name : bsUnnamed, (int) -bs->place.bottomDy, (int) r[0],
-            (int) r[1], (int) r[2], (int) r[3]);
-}
 
-// ===[ The router and the runs (c26rev5's F1 and F2 on battlesplit11), battlesplit11f: own section, appended ]===
+// ===[ The router and the runs: own section, appended ]===
 // - BY_CALL across the band: a draw that starts above the standard line goes up, and the top screen shows the arena
 //   down to the band only. One that also reaches below the band now goes on both screens (each shows its part), so
-//   no rows of it are lost (c26rev5's F1, rows 249-261 with Flowey's band ending at 260).
+//   no rows of it are lost (rows 249-261 with Flowey's band ending at 260).
 // - The guard's own draw: bsGuard11 makes the object BS_BOTH from its next draw on; the draw that showed it reaches
-//   the hidden rows now goes on both screens too, the box still where it was (c26rev5's F2).
+//   the hidden rows now goes on both screens too, the box still where it was.
 // - The runs (runner.c's utkill): a run's later instances are drawn onto the layer of the run's first draw, without
 //   the table's wrappers, so a class decided by the draw's place (BY_ROW, BY_CALL, COVER, and a bottom draw the
-//   guard looks at) was decided once for the whole run (c26rev5's F1: a second friendly pellet below the band stayed
+//   guard looks at) was decided once for the whole run (a second friendly pellet below the band stayed
 //   on the top layer). Each later draw is now routed as the wrappers would route it; one that goes elsewhere than
 //   the run's layer leaves the run and takes the full way, which routes it. Draws whose class does not depend on the
 //   place (TOP, BOTTOM without the guard) are not looked at; BS_BOTH draws never prove plain (two draws).
 #define BS_CODE11F __attribute__((noinline, section(".text_battlesplit11f")))
 #define BS_CODE11FN __attribute__((noinline, noipa, section(".text_battlesplit11f")))
-
+#if defined(UTK_PLAIN_RUNS)
 // BY_CALL's layer for a draw at r: up when its place is not known or it starts above the standard line and ends
 // within the band; on both when it starts above the line and reaches below the band; else down.
 static BS_CODE11F int32_t bsByCall11f(const Bs* bs, const float* r) {
@@ -1848,20 +1411,8 @@ static BS_CODE11F int32_t bsByCall11f(const Bs* bs, const float* r) {
     return r[3] > bs->bandY ? BS_BOTH : BS_TOP;
 }
 
-// In place of bsRouteAt in BS_ROUTED and bsPrimitiveEnd (same calls): a BY_CALL draw across the band, and a guarded
-// bottom draw the guard makes BS_BOTH, on both screens; everything else as bsRouteAt routes it. Without noipa: old
-// code calls it, as it called bsRouteAt (which has none). It calls only bsByCall11f and bsRouteAt (the guard through
-// bsRouteAt, as before), so the compiler's order of the old functions, and of their constants, stays.
-static BS_CODE11F bool bsRouteAt11f(Renderer* renderer, int32_t want, const float* r) {
-    Bs* bs = bsState.bs;
-    if (want >= BS_BY_CALL && (want & BS_CLASS) == BS_BY_CALL && bsByCall11f(bs, r) == BS_BOTH) return bsBoth17(renderer, BS_BOTH, r);
-    bool both = bsRouteAtEx(renderer, want, r); // group 56: bsRouteAt, and in mode 5 a BS_BOTH copy cut
-    // bsRouteAt's guard (bsGuard11) made the object BS_BOTH on this draw: it goes on both too, the top first.
-    if ((want & BS_GUARD) != 0 && (want & BS_CLASS) == BS_BOTTOM && bs->lastWant == BS_BOTH) return bsBoth17(renderer, BS_BOTH, r);
-    return both;
-}
 
-#if defined(UTK_PLAIN_RUNS)
+
 // ctr_renderer.c: the run's kept draw (its first): its texture item, and in f its origin, scale and angle.
 int32_t CtrUtk_bsRunDraw11f(float* f);
 bool __real_CtrUtk_plainAt(Renderer* renderer, float x, float y);
@@ -1877,7 +1428,7 @@ bool __wrap_CtrUtk_turnedFast(Renderer* renderer, float x, float y, float angleD
 // the run's object (the class cache's: the run's first draw set it) of a class that depends on the place.
 static BS_CODE11FN Bs* bsRunWatch11f(Renderer* renderer) {
     Bs* bs = bsState.bs;
-    if (!bsState.armed || bs == nullptr || renderer == nullptr || renderer != bs->renderer || renderer->vtable != &bs->outer) return nullptr;
+    if (!bsState.armed || bs == nullptr || renderer == nullptr || renderer != bs->renderer || !BS_FRONT_IS(renderer, &bs->outer)) return nullptr;
     int32_t object = bs->lastObject;
     if (0 > object || bs->count <= (uint32_t) object) return nullptr;
     int32_t c = bs->cls[object] & BS_CLASS;
@@ -1946,30 +1497,33 @@ static BS_CODE11FN bool bsRunLeaves11f(Bs* bs, float x, float y, float angleDeg,
 // runner.c's run draws (link wraps, UNDERTALE only): a later draw that leaves the run is not drawn here (false, or
 // not counted), and the runner draws it the full way.
 __attribute__((noinline, noipa, section(".text_battlesplit11f"))) bool __wrap_CtrUtk_plainAt(Renderer* renderer, float x, float y) {
+    BS_M0B_RUN_AT(renderer, x, y, 0.0f, 0);
     Bs* bs = bsRunWatch11f(renderer);
-    if (bs != nullptr && bsRunLeaves11f(bs, x, y, 0.0f, false)) return false;
+    if (BS_M0B_RUN(bs != nullptr && bsRunLeaves11f(bs, x, y, 0.0f, false))) return false;
     return __real_CtrUtk_plainAt(renderer, x, y);
 }
 __attribute__((noinline, noipa, section(".text_battlesplit11f"))) int32_t __wrap_CtrUtk_plainBatch(Renderer* renderer, const float* xy, int32_t n) {
+    BS_M0B_GATHER(renderer, xy, n);
     Bs* bs = bsRunWatch11f(renderer);
-    if (bs == nullptr) return __real_CtrUtk_plainBatch(renderer, xy, n);
+    if (bs == nullptr) return BS_M0B_BATCH0(__real_CtrUtk_plainBatch(renderer, xy, n));
     int32_t m = 0;
-    while (n > m && !bsRunLeaves11f(bs, xy[2 * m], xy[2 * m + 1], 0.0f, false)) m++;
+    while (BS_M0B_BATCH(n > m && !bsRunLeaves11f(bs, xy[2 * m], xy[2 * m + 1], 0.0f, false))) m++;
     return m > 0 ? __real_CtrUtk_plainBatch(renderer, xy, m) : 0;
 }
 __attribute__((noinline, noipa, section(".text_battlesplit11f"))) bool __wrap_CtrUtk_turnedKept(float x, float y, float angleDeg) {
     Bs* bs = bsState.bs != nullptr ? bsRunWatch11f(bsState.bs->renderer) : nullptr;
-    if (bs != nullptr && bsRunLeaves11f(bs, x, y, angleDeg, true)) return false;
+    if (BS_M0B_RUN(bs != nullptr && bsRunLeaves11f(bs, x, y, angleDeg, true))) return false;
     return __real_CtrUtk_turnedKept(x, y, angleDeg);
 }
 __attribute__((noinline, noipa, section(".text_battlesplit11f"))) bool __wrap_CtrUtk_turnedFast(Renderer* renderer, float x, float y, float angleDeg) {
+    BS_M0B_RUN_AT(renderer, x, y, angleDeg, 1);
     Bs* bs = bsRunWatch11f(renderer);
-    if (bs != nullptr && bsRunLeaves11f(bs, x, y, angleDeg, true)) return false;
+    if (BS_M0B_RUN(bs != nullptr && bsRunLeaves11f(bs, x, y, angleDeg, true))) return false;
     return __real_CtrUtk_turnedFast(renderer, x, y, angleDeg);
 }
 #endif
 
-// ===[ The close seam (Napstablook, Mad Dummy: maintainer 11-08/11-09), battlesplit14: in the AAC slot ]===
+// ===[ The close seam (Napstablook, Mad Dummy), battlesplit14: in the AAC slot ]===
 // A scene's placement mode 1 to 5 (tools/layout/undertale-scenes.json) puts its fight on a close seam under preset A:
 // the top screen ends with the band's last row and the bottom screen starts two rows above it (the box's top edge at
 // row 2), so what crosses the band goes on across the seam, and the rows from BS_C_SEAM down (the HP line and the
@@ -1978,13 +1532,13 @@ __attribute__((noinline, noipa, section(".text_battlesplit11f"))) bool __wrap_Ct
 // - modes 1 and 2: the seam follows the box: each frame's band is the row obj_uborder is on, at most the standard
 //   band. When the game resizes its box the top screen's rows slide with its top edge; between, nothing moves.
 // - modes 3 and 4: the scene's band, for a fight whose box moves up and down inside an attack (its tallest box top).
-// - mode 5 (Muffet, maintainer 11-09): per attack, the close seam following the box as in mode 1, the box centred on the
+// - mode 5 (Muffet): per attack, the close seam following the box as in mode 1, the box centred on the
 //   bottom screen (the standard band centred on top, the bottom lifted BS_A_UP, (c)), or the bottom whole; bsPlaceTurn14.
 // - modes 2 and 4: the battle grid (obj_battlebg's sprite) is drawn so its last row is the band's last row, wherever
 //   the band is, so it stays still on the top screen and none of it lands on the bottom. Its rows that then sit above
 //   room row 0 are drawn a second time at the foot of the top layer (rows no screen shows), over black, and copied
-//   above the band on the top screen at once (ctr_renderer.c's CtrRenderer_bsStripClear14 and CtrRenderer_bsStripCopy14,
-//   14c), before any later draw can land on those rows, so the whole grid shows.
+//   above the band on the top screen at once (ctr_renderer.c's CtrRenderer_bsStripClear14 and
+//   CtrRenderer_bsStripCopy14), before any later draw can land on those rows, so the whole grid shows.
 // Presentation only: no instance moves, the draws keep their places in the room. The calls of bsPlaceS3 (bsPlace10's),
 // bsBuildClassesS3 (bsBuildClasses10's) and bsClearLayer9 (bsClearLayer6's) are pointed here, the same arguments; bsSceneS3 admits the modes (an in-place edit). CtrBattlesplit_seam names BS_C_SEAM
 // on every close seam (bsSeamB). Late code before this section keeps its places only with these exact call edges: a
@@ -1999,13 +1553,11 @@ __attribute__((noinline, noipa, section(".text_battlesplit11f"))) bool __wrap_Ct
 #define BS_ORIGINAL 6    // a scene entry's class "original" (build_scenes.py): an end trigger (bsEnds16), drawn as top
 #define BS_ENDS16 2      // end triggers kept per encounter
 _Static_assert(sizeof(((Bs*) 0)->end16) == BS_ENDS16 * sizeof(int16_t), "end16 holds BS_ENDS16 objects");
-static const char bsGrid14[] __attribute__((section(".aacout.rodata.battlesplit14"))) = "obj_battlebg";
 // Mode 5's attack: obj_spiderb's turnamt as her box narrows is the attack her next turn makes (obj_spiderb's step, at
 // mnfight 2: the bullet generator's type, then turnamt + 1; 4, 9 and 15 are the pet's climbs).
-static const char bsTurn14[] __attribute__((section(".aacout.rodata.battlesplit14"))) = "obj_spiderb\0turnamt";
 
-// The encounter's close-seam mode (1 to BS_MODE_TURN), 0 for any other place. z_bsgroup.c's modes (6, 7) read 0 here:
-// their place and line are set from bsClearLayerF each frame (CtrBsgroup_frameF), so this section's bytes stay.
+// The encounter's close-seam mode (1 to BS_MODE_TURN), 0 for any other place (modes 6 to 8 read 0 here, so this
+// section's bytes stay).
 static BS_CODE14 int32_t bsMode14(DataWin* dw, int32_t group) {
     if (dw == nullptr || 0 > group || 0 > bsState.battleRoom || CtrLayout_scene(dw, -1, -1) == nullptr) return 0;
     const CtrLayoutScene* s = CtrLayout_scene(dw, bsState.battleRoom, group);
@@ -2021,9 +1573,6 @@ static BS_CODE14 void bsSeam14(CtrLayoutPlace* p, int32_t seam) {
 }
 
 // A close-seam place: preset A with the top screen's last row the band's (CtrLayout_place's own A centres the band).
-static BS_CODE14 bool bsClose14(const Bs* bs) {
-    return bs != nullptr && bs->layout == CTR_BATTLE_LAYOUT_A && 0 > bs->place.bottomDy && bs->place.topDy + bs->place.bandRows == 240;
-}
 
 // bsPlaceS3's place, then the close seam at the scene's band (at most the standard band) for a scene with a close-seam
 // mode (not under the guard's test, which lifts every group BS_A_UP). The scene's band stays preset C's.
@@ -2034,84 +1583,26 @@ static BS_CODE14 bool bsPlace14(int32_t layout, int32_t group, CtrLayoutPlace* o
     return true;
 }
 
-// The encounter's end triggers (battlesplit16): every object whose resolved class is "original" (BS_ORIGINAL, which
+// The encounter's end triggers: every object whose resolved class is "original" (BS_ORIGINAL, which
 // bsBuildClassesS3 keeps as it keeps every class under BS_CLASS): one its scene names, or an unlisted child of one.
 // Each is drawn as top from here and kept in bs->end16 (index + 1, by index); bsClearLayer14 turns the rest of the
 // battle Original once one has an instance, as bsTriggers' objects do (Asgore's ending, group 101's scene: battlecat
 // ORIGINAL). Returns how many there are; one past int16_t counts as more than BS_ENDS16. More than BS_ENDS16 could
-// leave an ending unwatched (c26rev5's F1 on 16), so bsBuildClasses14 then keeps the encounter Original whole.
-static BS_CODE14 uint32_t bsEnds16(Bs* bs) {
-    uint32_t k = 0;
-    for (uint32_t i = 0; BS_ENDS16 > i; i++) bs->end16[i] = 0;
-    for (uint32_t i = 0; bs->cls != nullptr && bs->count > i; i++) {
-        if (bs->cls[i] != BS_ORIGINAL) continue;
-        bs->cls[i] = BS_TOP;
-        if (32767 <= i) k = BS_ENDS16;
-        else if (BS_ENDS16 > k) bs->end16[k] = (int16_t) (i + 1);
-        k++;
-    }
-    return k;
-}
-
-static const char bsLogEnds16b[] __attribute__((section(".aacout.rodata.battlesplit14"))) =
-    "battlesplit: group %d has %u end objects (class original and its unlisted children), over %d: the battle stays Original\n";
+// leave an ending unwatched, so bsBuildClasses14 then keeps the encounter Original whole.
 
 // bsBuildClassesS3's classes, then the encounter's close-seam mode for bsClearLayer14 and its end triggers (bsEnds16)
-// (in place of bsBuildClassesS3 in bsBuildClasses10, same call). Too many end triggers: the class table freed and
-// false, so bsMake gives no split (bsState.failed until the room index changes) and a group change ends the split.
-static BS_CODE14 bool bsBuildClasses14(Bs* bs, DataWin* dw, int32_t group) {
-    if (!bsBuildClassesS3(bs, dw, group)) return false;
-    bs->mode14 = (int8_t) bsMode14(dw, group);
-    uint32_t ends = bsEnds16(bs);
-    if (BS_ENDS16 >= ends) return true;
-    logInfo(bsLogEnds16b, (int) group, (unsigned) ends, (int) BS_ENDS16);
-    free(bs->cls);
-    bs->cls = nullptr;
-    bs->count = 0;
-    for (uint32_t i = 0; BS_ENDS16 > i; i++) bs->end16[i] = 0;
-    return false;
-}
 
 // The drawSprite entry while a grid mode is on: obj_battlebg's draws go up or down to end on the band's last row, and
-// the rows above room row 0 again at the foot of the layer, over black, then straight to the top screen (c26rev5's F1:
+// the rows above room row 0 again at the foot of the layer, over black, then straight to the top screen (if they were
 // copied at present, a later draw low in the room could overwrite them first); every other draw as bsDrawSprite.
-// Each grid draw makes black, stages and copies all the rows it reaches, and only those (c26rev5's LOW on 14c: a
+// Each grid draw makes black, stages and copies all the rows it reaches, and only those (otherwise a
 // second grid draw that copied rows staged by an earlier one also copied what a draw between them left there). UNDERTALE
 // has one grid draw a frame: room_battle places one obj_battlebg, which has no Draw event (one draw_self a step) and
 // which no code creates. Extern: see the section's head.
 void CtrBattlesplit_drawSprite14(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY,
                                  float xscale, float yscale, float angleDeg, uint32_t color, float alpha);
-BS_CODE14 void CtrBattlesplit_drawSprite14(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY,
-                                           float xscale, float yscale, float angleDeg, uint32_t color, float alpha) {
-    Bs* bs = bsState.bs;
-    DataWin* dw = renderer->dataWin;
-    Instance* inst = renderer->runner != nullptr ? renderer->runner->vmContext->currentInstance : nullptr;
-    const TexturePageItem* t = dw != nullptr && 0 <= tpagIndex && dw->tpag.count > (uint32_t) tpagIndex ? &dw->tpag.items[tpagIndex] : nullptr;
-    float perPx = bs != nullptr ? (bs->viewBottom - bs->viewTop) / 240.0f : 0.0f;
-    if (t == nullptr || inst == nullptr || BS_GRID_WIDE > t->boundingWidth || yscale != 1.0f || angleDeg != 0.0f || 0.0f >= perPx ||
-        0 > inst->objectIndex || dw->objt.count <= (uint32_t) inst->objectIndex || dw->objt.objects[inst->objectIndex].name == nullptr ||
-        strcmp(dw->objt.objects[inst->objectIndex].name, bsGrid14) != 0) {
-        bsDrawSprite(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
-        return;
-    }
-    float top = y + (float) t->targetY - originY;
-    // Whole layer rows: the grid's lines land on the same rows of the sprite as in the Original, only moved.
-    float dy = perPx * floorf((bs->viewTop + perPx * (float) bs->place.bandRows - (top + (float) t->targetHeight)) / perPx);
-    bsDrawSprite(renderer, tpagIndex, x, y + dy, originX, originY, xscale, yscale, angleDeg, color, alpha);
-    int32_t rows = (int32_t) ceilf((bs->viewTop - (top + dy)) / perPx);
-    if (0 >= rows || rows > bs->place.topDy) return;
-    // The layer's last rows this draw reaches: black first, as above room row 0 in the Original (the frame's earlier
-    // draws may sit there).
-    float y0 = bs->viewTop + perPx * (float) (240 - rows), y1 = bs->viewTop + perPx * 240.0f;
-    if (!CtrRenderer_bsStripClear14(renderer, bs->viewLeft, y0, bs->viewRight, y1)) return;
-    // The same draw 240 rows lower: its rows above room row 0 land on the layer's last rows. The layer is the top one
-    // (obj_battlebg is a top object), and the draw goes through the renderer's own table, as the game's did. Then on
-    // the top screen at once.
-    bs->inner->drawSprite(renderer, tpagIndex, x, y + dy + perPx * 240.0f, originX, originY, xscale, yscale, angleDeg, color, alpha);
-    CtrRenderer_bsStripCopy14(renderer, rows, bs->place.topDy);
-}
 
-// Mode 5's attacks, by obj_spiderb's turnamt as her box narrows. The Muffet census (a scratch build logging, per frame
+// Mode 5's attacks, by obj_spiderb's turnamt as her box narrows. A census of her attacks (logging, per frame
 // and object, the draws within 40 rows of obj_uborder; sweep of turnamt 0-15, Old, Steam) saw a single draw cross the
 // box's top edge only in attack 0 (the purple poured from her hands that turns the SOUL) and the pet's climbs
 // 4, 9 and 15 (the box itself, obj_fakeborderdraw, and the spiders coming down):
@@ -2120,11 +1611,11 @@ BS_CODE14 void CtrBattlesplit_drawSprite14(Renderer* renderer, int32_t tpagIndex
 //   (392), where (c) would leave its corner at the HP line while the rest moves up (and a close seam's would cross the
 //   seam under her), so the bottom is the PC's lower half in one piece, as before mode 5; the spiders come down on the
 //   bottom screen, where the box climbs to.
-// - attack 0: the close seam, following the box (11-12: centred, its pour would leap from the top
+// - attack 0: the close seam, following the box (centred, its pour would leap from the top
 //   screen's last rows to the bottom screen's first; the hinge-gap paper takes that crossing). None (no obj_spiderb or
 //   no counter): the close seam too.
-// - Any later value, 16 to 31 (bits 16 to 31 of BS_TURN_CENTRED): centred (maintainer 11-12, group 56 item 5: the receipt
-//   turn's box was not centred; it is not attack 0, so it narrowed at a value past 15, which took the close seam).
+// - Any later value, 16 to 31 (bits 16 to 31 of BS_TURN_CENTRED): centred (the receipt turn's box is not
+//   attack 0, but it narrows at a value past 15, which would otherwise take the close seam).
 //   Attacks 16 to 19 come only if the telegram never does (obj_spiderbulletgen: 16 makes the vertical spiders of the
 //   climbs' kind, from two strings above the box, without a climb; 17 to 19 make nothing); 20 is none.
 #define BS_TURN_CENTRED 0xffff7deeu
@@ -2132,30 +1623,9 @@ BS_CODE14 void CtrBattlesplit_drawSprite14(Renderer* renderer, int32_t tpagIndex
 #define BS_TURN_WIDE 32.0f    // the menu box's left edge (room x)
 #define BS_TURN_NARROW 197.0f // her attacks' box's (its left edge moves only as it narrows or widens; her climbs move the others)
 
-// strcmp's equal without a call of strcmp, and below no call of bsProbe or CtrBench_running: a first call of an old
-// callee from this section reorders .text_battlesplit and its strings (GCC's order follows the call graph).
-static BS_CODE14 bool bsSame14(const char* a, const char* b) {
-    while (*a != 0 && *a == *b) a++, b++;
-    return *a == *b;
-}
+// (retiredel: bsSame14 went with its only caller, bsObject14, below)
 
 // The place for the attack her box narrows for (bsTurn14): 1 centred, 2 the close seam, 3 the bottom whole.
-static BS_CODE14 uint8_t bsTurnPlace14(Runner* runner) {
-    DataWin* dw = runner->dataWin;
-    VMContext* ctx = runner->vmContext;
-    if (dw == nullptr || ctx == nullptr) return 2;
-    int32_t o = -1;
-    for (uint32_t i = 0; dw->objt.count > i && 0 > o; i++) {
-        const char* name = dw->objt.objects[i].name;
-        if (name != nullptr && bsSame14(name, bsTurn14)) o = (int32_t) i;
-    }
-    Instance* inst = bsLive(runner, o);
-    ptrdiff_t slot = inst != nullptr ? shgeti(ctx->varNameMap, (char*) (bsTurn14 + sizeof("obj_spiderb"))) : -1;
-    RValue* value = 0 <= slot ? bsPickFind(&inst->selfVars, (int32_t) ctx->varNameMap[slot].value) : nullptr;
-    int32_t turn = value == nullptr ? -1 : value->type == RVALUE_REAL ? (int32_t) value->real : value->type == RVALUE_INT32 ? value->int32 : -1;
-    if (0 > turn || turn >= 32) return 2;
-    return ((BS_TURN_CENTRED >> turn) & 1u) != 0 ? 1 : ((BS_TURN_WHOLE >> turn) & 1u) != 0 ? 3 : 2;
-}
 
 // Mode 5's place this frame. The box's left edge says how far it has narrowed (0 the menu box, 1 the attack box); the
 // attack's place (bsTurnPlace14) is taken as it starts to narrow and kept in bs->turn14 until it is the menu box again,
@@ -2164,48 +1634,21 @@ static BS_CODE14 uint8_t bsTurnPlace14(Runner* runner) {
 // (c)'s HP line and buttons at the foot (CtrBattlesplit_seam: 56 is not in bsSeamB). The close seam follows obj_uborder
 // as modes 1 and 2; the bottom whole is not lifted (one piece, nothing hidden), the top as centred.
 // A split that begins with the box already narrowed (Split turned on in an attack: turnamt has moved on to the next
-// attack by then) starts at 5, the bottom whole, and takes no attack until it has seen the menu box (c26rev5 R-bs14e F1).
-static BS_CODE14 void bsPlaceTurn14(Bs* bs, Runner* runner, float perPx) {
-    Instance* edge = bsLive(runner, bsState.border[1]);
-    Instance* left = bsLive(runner, bsState.border[0]);
-    if (edge == nullptr || left == nullptr) return;
-    float w = (left->x - BS_TURN_WIDE) / (BS_TURN_NARROW - BS_TURN_WIDE);
-    if (0.0f >= w) bs->turn14 = 0;
-    else if (bs->turn14 == 0) bs->turn14 = bsTurnPlace14(runner);
-    if (bs->turn14 == 1 || 0.0f >= w) w = 0.0f;
-    if (w > 1.0f) w = 1.0f;
-    int32_t seam = (int32_t) floorf((edge->y - bs->viewTop) / perPx);
-    seam = seam > BS_BAND_STANDARD ? BS_BAND_STANDARD : BS_SEAM_MIN > seam ? BS_SEAM_MIN : seam;
-    float band = (float) BS_BAND_STANDARD, top = (float) ((240 - BS_BAND_STANDARD) / 2), bottom = (float) -BS_A_UP;
-    float toBand = (float) seam, toTop = (float) (240 - seam), toBottom = (float) (2 - seam);
-    if (bs->turn14 == 3 || bs->turn14 == 5) toBand = band, toTop = top, toBottom = 0.0f;
-    bs->place.bandRows = (int16_t) floorf(band + w * (toBand - band) + 0.5f);
-    bs->place.topDy = (int16_t) floorf(top + w * (toTop - top) + 0.5f);
-    bs->place.bottomDy = (int16_t) floorf(bottom + w * (toBottom - bottom) + 0.5f);
-}
+// attack by then) starts at 5, the bottom whole, and takes no attack until it has seen the menu box.
 
-// ===[ Muffet above room row 0 (battlesplit14f) ]===
+// ===[ Muffet above room row 0 ]===
 // In her climbs (4, 9 and 15) her Draw (obj_spiderb_body) raises her as the box's top goes above room y 240, by
 // 240 - obj_uborder.y, so the PC leaves her head above the screen. The top screen has the place's topDy rows free above
-// room row 0 (57 in mode 5's centred and whole places), and maintainer (11-09) asked for her whole body there. Her own sprite
+// room row 0 (57 in mode 5's centred and whole places), and her whole body shows there. Her own sprite
 // draws that reach above room row 0 are kept as they come (CtrBattlesplit_drawSpriteTop14, mode 5's drawSprite) and
 // drawn again at present (bsPresent14), 240 rows lower, on the half view's last rows over black, which then go on the
-// top screen just above the band (14c's strip: CtrRenderer_bsStripClear14 and CtrRenderer_bsStripCopy14). Only her
+// top screen just above the band (the strip: CtrRenderer_bsStripClear14 and CtrRenderer_bsStripCopy14). Only her
 // object: spiders and bullets that come from above appear as they enter the room, as on PC. Nothing the game reads
 // changes. At present no later draw can reach those rows first, and the copy is one more pass on the top screen a frame
 // with her above row 0, not one a draw. A draw is drawn again only while its rows stay below the band's on the half
 // view (at most 240 - band rows above room row 0), so the band the top screen shows is never reached.
-static const char bsBody14s[] __attribute__((section(".aacout.rodata.battlesplit14"))) = "obj_spiderb_body";
 
-// The object index of the object named want (obj_spiderb_body, obj_heatwaver), -1 none.
-static BS_CODE14 int16_t bsObject14(DataWin* dw, const char* want) {
-    if (dw == nullptr) return -1;
-    for (uint32_t i = 0; dw->objt.count > i && 32767 > i; i++) {
-        const char* name = dw->objt.objects[i].name;
-        if (name != nullptr && bsSame14(name, want)) return (int16_t) i;
-    }
-    return -1;
-}
+// (retiredel: bsObject14 went with the legacy route; its last callers were asggoodbye's lookups)
 
 // Mode 5's drawSprite: as bsDrawSprite, and her draws that reach above room row 0 kept for present. A turned draw's
 // reach is taken as its farthest corner's distance from the origin, bounded above (no cosf, sinf or sqrtf from this
@@ -2213,56 +1656,6 @@ static BS_CODE14 int16_t bsObject14(DataWin* dw, const char* want) {
 // the section's head.
 void CtrBattlesplit_drawSpriteTop14(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY,
                                     float xscale, float yscale, float angleDeg, uint32_t color, float alpha);
-BS_CODE14 void CtrBattlesplit_drawSpriteTop14(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY,
-                                              float xscale, float yscale, float angleDeg, uint32_t color, float alpha) {
-    bsDrawSprite(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
-    Bs* bs = bsState.bs;
-    DataWin* dw = renderer->dataWin;
-    VMContext* vm = renderer->runner != nullptr ? renderer->runner->vmContext : nullptr;
-    Instance* inst = vm != nullptr ? vm->currentInstance : nullptr;
-    if (bs == nullptr || dw == nullptr || inst == nullptr || bs->mode14 != BS_MODE_TURN || 0 > bs->muffet14) return;
-    if (inst->objectIndex != bs->muffet14 || vm->currentEventType != EVENT_DRAW || bs->tops14 >= BS_TOPS14) return;
-    if (0 > tpagIndex || dw->tpag.count <= (uint32_t) tpagIndex) return;
-    const TexturePageItem* t = &dw->tpag.items[tpagIndex];
-    float y0 = ((float) t->targetY - originY) * yscale, y1 = y0 + (float) t->targetHeight * yscale;
-    float top = y0 < y1 ? y0 : y1;
-    if (angleDeg != 0.0f) {
-        float x0 = ((float) t->targetX - originX) * xscale, x1 = x0 + (float) t->targetWidth * xscale;
-        float ax = fabsf(x0) > fabsf(x1) ? fabsf(x0) : fabsf(x1), ay = fabsf(y0) > fabsf(y1) ? fabsf(y0) : fabsf(y1);
-        // The farthest corner's distance, at most (a >= b >= 0: sqrt(a*a + b*b) <= a + (sqrt(2) - 1) * b).
-        top = -(ax > ay ? ax + 0.41422f * ay : ay + 0.41422f * ax);
-    }
-    if (y + top >= bs->viewTop) return;
-    BsTop14* d = &bs->top14[bs->tops14++];
-    d->tpagIndex = tpagIndex;
-    d->x = x, d->y = y, d->originX = originX, d->originY = originY;
-    d->xscale = xscale, d->yscale = yscale, d->angleDeg = angleDeg, d->alpha = alpha;
-    d->color = color;
-    d->high = y + top;
-}
-
-// In place of bsPresent8 (CtrRenderer_chainEndFrameBattlesplit): her kept draws on the top screen's topDy rows, then
-// bsPresent8 as before.
-static BS_CODE14 void bsPresent14(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy) {
-    Bs* bs = bsState.bs;
-    float perPx = bs != nullptr ? (bs->viewBottom - bs->viewTop) / 240.0f : 0.0f;
-    int32_t n = bs != nullptr ? bs->tops14 : 0;
-    if (bs != nullptr) bs->tops14 = 0;
-    bool room = 0 < n && 0 < topDy && 0 < band && 240 > band + topDy && 0.0f < perPx && bs->inner != nullptr && bs->inner->drawSprite != nullptr;
-    if (room) room = CtrRenderer_bsStripClear14(renderer, bs->viewLeft, bs->viewTop + perPx * (float) (240 - topDy), bs->viewRight,
-                                                bs->viewTop + perPx * 240.0f);
-    if (room) {
-        float most = bs->viewTop - perPx * (float) (240 - band); // the band's last row, 240 rows up
-        for (int32_t k = 0; n > k; k++) {
-            const BsTop14* d = &bs->top14[k];
-            if (most > d->high) continue;
-            bs->inner->drawSprite(renderer, d->tpagIndex, d->x, d->y + perPx * 240.0f, d->originX, d->originY, d->xscale, d->yscale,
-                                  d->angleDeg, d->color, d->alpha);
-        }
-        CtrRenderer_bsStripCopy14(renderer, topDy, topDy);
-    }
-    bsPresent8(renderer, band, topDy, bottomDy);
-}
 
 // ===[ Pyrope's heat wave (battlesplit15) ]===
 // After Heat Up, obj_heatwaver (groups 52 and 78) captures the box's inside from the application surface each Draw
@@ -2272,7 +1665,6 @@ static BS_CODE14 void bsPresent14(Renderer* renderer, int32_t band, int32_t topD
 // bottom-class draw (the scene table), so it lands on the layer it was read from, as on PC. Every other capture goes to
 // the inner table as with no hook. Muffet's battle keeps bsSprite9 as its hook. Own constants; extern for the reason in
 // the section's head.
-static const char bsHeat15s[] __attribute__((section(".aacout.rodata.battlesplit14"))) = "obj_heatwaver";
 static const char bsLogHeat15[] __attribute__((section(".aacout.rodata.battlesplit14"))) =
     "battlesplit: room %d group %d: the heat wave's capture (%d,%d %dx%d) reads layer %d (1 the arena layer)\n";
 int32_t CtrBattlesplit_sprite15(Renderer* renderer, int32_t surfaceID, int32_t x, int32_t y, int32_t w, int32_t h, bool removeback,
@@ -2310,60 +1702,7 @@ BS_CODE14 int32_t CtrBattlesplit_sprite15(Renderer* renderer, int32_t surfaceID,
 // nothing: his trigger is his last cutscene, which leaves room_battle; a death goes to the game-over room first.
 // UNDERTALE has one such path: group 91 hands over to group 92 by setting the battle group and restarting the room, so
 // an end trigger in 91 would keep 92 Original as well; 91 has none.
-static const char bsLogEnd16[] __attribute__((section(".aacout.rodata.battlesplit14"))) =
-    "battlesplit: room %d group %d goes Original for the rest of the battle (%s, the scene's end)\n";
-// bsLive's test, own copy: a call of bsLive from here could change how GCC builds it (BS_CODE is not noipa).
-static BS_CODE14 bool bsAlive16(Runner* runner, int32_t o) {
-    if (runner == nullptr || 0 > o || runner->instancesByObject == nullptr) return false;
-    Instance** list = runner->instancesByObject[o];
-    for (ptrdiff_t j = 0; arrlen(list) > j; j++) {
-        if (!list[j]->destroyed) return true;
-    }
-    return false;
-}
 
-static BS_CODE14 void bsClearLayer14(Renderer* renderer) {
-    Bs* bs = bsState.bs;
-    float perPx = bs != nullptr ? (bs->viewBottom - bs->viewTop) / 240.0f : 0.0f;
-    // The guard's test (battle_probe 16 in a bench) lifts every group, where bsPlace14 leaves mode 5's scene lift 0: a
-    // lifted place before the battle's first frame turns mode 5 off for the battle (turn14 4); else the split starts at 5
-    // (bsPlaceTurn14: armed when the box is the menu box, at once in a split from the battle's start).
-    if (bs != nullptr && bs->frames == 0 && bs->turn14 == 0) bs->turn14 = bs->place.bottomDy != 0 ? 4 : 5;
-    if (bs != nullptr && bs->mode14 == BS_MODE_TURN && bs->layout == CTR_BATTLE_LAYOUT_A && 0.0f < perPx && bs->turn14 != 4) {
-        bsPlaceTurn14(bs, renderer->runner, perPx);
-        bs->bandY = bs->viewTop + perPx * (float) bs->place.bandRows;
-        bs->hideY = bs->viewTop + perPx * (float) -bs->place.bottomDy;
-        if (bs->frames == 0) bs->muffet14 = bsObject14(renderer->dataWin, bsBody14s);
-        bs->tops14 = 0;
-        bs->outer.drawSprite = CtrBattlesplit_drawSpriteTop14;
-    } else if (bsClose14(bs) && 0.0f < perPx) {
-        int32_t mode = bs->mode14;
-        Instance* edge = mode != 0 && BS_MODE_FOLLOW >= mode ? bsLive(renderer->runner, bsState.border[1]) : nullptr;
-        if (edge != nullptr) {
-            int32_t seam = (int32_t) floorf((edge->y - bs->viewTop) / perPx);
-            bsSeam14(&bs->place, seam > BS_BAND_STANDARD ? BS_BAND_STANDARD : BS_SEAM_MIN > seam ? BS_SEAM_MIN : seam);
-            bs->bandY = bs->viewTop + perPx * (float) bs->place.bandRows;
-            bs->hideY = bs->viewTop + perPx * (float) -bs->place.bottomDy;
-        }
-        if (mode == 2 || mode == 4) bs->outer.drawSprite = CtrBattlesplit_drawSprite14;
-    }
-    bsClearLayer9(renderer);
-    if (bs != nullptr && bs->group != BS_MUFFET && bs->inner != nullptr && bs->inner->createSpriteFromSurface != nullptr) {
-        if (bs->heat15 == 0) {
-            int16_t o = bsObject14(renderer->dataWin, bsHeat15s);
-            bs->heat15 = 0 > o ? (int16_t) -1 : (int16_t) (o + 1);
-        }
-        if (0 < bs->heat15) bs->outer.createSpriteFromSurface = CtrBattlesplit_sprite15;
-    }
-    for (uint32_t k = 0; bs != nullptr && !bsState.failed && BS_ENDS16 > k && 0 < bs->end16[k]; k++) {
-        int32_t o = bs->end16[k] - 1;
-        if (!bsAlive16(renderer->runner, o)) continue;
-        bsState.failed = true;
-        DataWin* dw = renderer->dataWin;
-        const char* name = dw != nullptr && dw->objt.count > (uint32_t) o ? dw->objt.objects[o].name : nullptr;
-        logInfo(bsLogEnd16, (int) bs->room, (int) bs->group, name != nullptr ? name : bsLogEnd16 + sizeof bsLogEnd16 - 1);
-    }
-}
 
 // battlesplit17: the band clip. An automatic straddle (bsRouteAt11f's first branch: a BY_CALL draw that starts above
 // the band and reaches below it) goes on both layers, and its arena copy put again on the layer's rows above the band
@@ -2387,14 +1726,6 @@ void __wrap_CtrRenderer_bsLayer(Renderer* renderer, int32_t layer);
 // smaller, which moved late text), but not noipa: noipa changed what the compiler knew about 11f's callers, and every
 // routed wrapper in .text_battlesplit moved (120 B of late text).
 #define BS_CODE17B __attribute__((noinline, noclone, section(".aacout.text.battlesplit14")))
-static BS_CODE17B bool bsBoth17(Renderer* renderer, int32_t want, const float* r) {
-    Bs* bs = bsState.bs;
-    bool cut = bs->lastWant != BS_BOTH;
-    bool both = bsRouteAtB(renderer, want, r); // bsmexr (this file's end): bsRouteAt after the slide's last draw's state
-    bs->spare14[0] = 0;
-    if (both && cut) bs->spare14[0] = 1;
-    return both;
-}
 
 // The cut row in layer rows, or 0 for none.
 static BS_CODE17 int32_t bsCut17(Bs* bs) {
@@ -2412,7 +1743,7 @@ static BS_CODE17 int32_t bsCut17(Bs* bs) {
 
 // Every layer switch (bsplitSwitch's, and the frame's first in bsClearLayer6) comes here first (-Wl,--wrap).
 BS_CODE17 void __wrap_CtrRenderer_bsLayer(Renderer* renderer, int32_t layer) {
-    bsRLayer(renderer, layer); // bsmexr (this file's end): G47's bs47Layer (the switch, the arena's move), the slide's move
+    bsSLayer(renderer, layer); // bsseam: the slide's layer, then the complete arena move
     Bs* bs = bsState.bs;
     if (bs == nullptr) return;
     uint8_t state = bs->spare14[0];
@@ -2425,25 +1756,11 @@ BS_CODE17 void __wrap_CtrRenderer_bsLayer(Renderer* renderer, int32_t layer) {
     if (state != 1) return;
     int32_t cut = bsCut17(bs);
     if (0 >= cut) return;
-    CtrRenderer_bsClip17(renderer, cut);
+    bsSClip(renderer, cut);
     bs->spare14[0] = 2;
 }
-// ===[ The move up (battlesplit18, 11-10 ruling): the game below goes to the top screen for a battle ]===
-// Step 3b's mirror. With the player's game below (CtrScreens_gameBelow), both targets held and Battle layout Split or
-// Top screen, a room whose battle would move the game down with it on top (bsTouchRoom10's 2, the same groups:
-// bsTouchGroup) moves it up instead (CtrLayout_moveUp, z_layout.c), before this frame's want, so the battle's first
-// frame is already split (Split) or whole on the top screen (Top screen, read as Original here: CtrBattlesplit_layout18).
-// A room that keeps it (bsTouchRooms' game-over room, or the next battle) keeps it; the first other room moves it back
-// below. Layout holds the move's state (CtrLayout_autoUp); this change's st->touch stays step 3b's alone. A Game screen
-// change while it lasts is the player picking Top: layout ends the move there. The stylus move (3b) never runs with Top
-// screen: the battle is on the top screen whatever the game's screen.
-// Same-size edits only (lead 11-10: nothing that exists moves): chainBeginFrameBattlesplit calls bsTouchRoom18 in
-// place of bsTouchRoom10 and CtrBattlesplit_layout18 in place of CtrBattlesplit_setting for the frame's layout (the
-// same calls, other targets). GCC orders a section's functions by the file's call graph: bsTouchRoom18 is called by
-// its own static name and calls bsTouchRoom10 itself, so it takes bsTouchRoom10's place in that graph and no earlier
-// function moves (an external second name there moved bsTouchRoom10 below bsRoomNow10); CtrBattlesplit_setting keeps
-// other callers, so a second name is enough for it. bsTouchRoom18 runs once per room change, layout18 once a frame in
-// a battle room (a call and a compare). In battlesplit's own AAC input (.aacout.text.bsup), the slot's suffix.
+// ===[ The move up: the game below goes to the top screen for a battle ]===
+// The layout choice, not touch input, can lift a battle onto Top. Its automatic move ends on leaving battle rooms.
 #define BS_CODE18 __attribute__((noinline, noipa, used, section(".aacout.text.bsup")))
 #define BS_HOOK18 __attribute__((noinline, noipa, section(".aacout.text.bsup")))
 #define BS_RO18 __attribute__((section(".aacout.rodata.bsup")))
@@ -2452,32 +1769,31 @@ bool CtrLayout_autoUp(void);
 void CtrRenderer_bsSetUp18(Renderer* renderer);
 static const char bsLogUp18[] BS_RO18 = "battlesplit: room %d group %d: the game goes to the top screen for the battle\n";
 static const char bsLogDown18[] BS_RO18 = "battlesplit: room %d: the game goes back to the bottom screen\n";
-// chg-split-choice-screens-1115 (at the end of this file): bsTouchRoom10, with a room that has its own split scene
+// At the end of this file: bsTouchRoom10, with a room that has its own split scene
 // counted as a battle's first room outside Original.
 static int32_t bsTouchRoomCh(Runner* runner, int32_t room);
+static bool bsBelowRoom(const Runner* runner, int32_t room);
 
-// bsTouchRoom10's answer (0 a room that ends a move, 1 one that keeps it, 2 a battle's first room) for the code after it,
-// with the move up made or ended here. While the move up lasts every battle room and the game-over room keep it (1) and
-// the first other room ends it (0, with st->touch 0: nothing more). A battle's first room with the game on top: 2 for
-// step 3b, 1 with Top screen (no move down). With the game below, no 3b move and Split or Top screen: the move up, then
-// 1 (the game is on top now and must not go down again); without it 2, which needs the game on top to do anything.
-// The same answer for a Battle layout pick in the room (bsRepick18, LAY-1): Original during the move up ends it here (0,
-// the game back below), and Top screen during step 3b ends 3b (0: the caller's bsTouchMove takes the game back up).
+// Classify the room and make or release the layout's automatic move up. The barrier break's move up with the Game
+// screen on Bottom (bsTouchRoomCh, bsBelowBreak) is for the Split picture alone: a pick of Top screen in its room ends
+// it as Original does.
 static BS_HOOK18 int32_t bsTouchRoom18(Runner* runner, int32_t room) {
     int32_t where = bsTouchRoomCh(runner, room);
     Renderer* renderer = runner->renderer;
     if (CtrLayout_autoUp()) {
+        if (CtrBattlesplit_setting() != CTR_BATTLE_LAYOUT_A && bsBelowRoom(runner, room)) where = 0;
         if (where != 0 && CtrBattlesplit_setting() != CTR_BATTLE_LAYOUT_ORIGINAL) return 1;
         CtrLayout_moveUp(renderer, false);
         logInfo(bsLogDown18, (int) room);
         return 0;
     }
     BsState* st = &bsState;
-    if (st->touch != 0) return where != 0 && CtrBattlesplit_setting() == CTR_BATTLE_LAYOUT_TOP ? 0 : where;
     if (where != 2) return where;
     int32_t setting = CtrBattlesplit_setting();
     if (CtrScreens_game == 0) return setting == CTR_BATTLE_LAYOUT_TOP ? 1 : 2;
-    if (setting == CTR_BATTLE_LAYOUT_ORIGINAL || !CtrScreens_gameBelow()) return where;
+    // The quick fights follow the Game screen, or go below for the stylus (bsQuickFrame).
+    if (setting == CTR_BATTLE_LAYOUT_ORIGINAL || !CtrScreens_gameBelow() || bsQuickNamed(runner, room, BS_QUICK_ROOM))
+        return where;
     int32_t g = st->roomBattle ? bsGroup10(runner) : -1;
     if (st->roomBattle && !bsTouchGroup(g)) return where;
     if (!CtrLayout_moveUp(renderer, true)) return where;
@@ -2486,14 +1802,11 @@ static BS_HOOK18 int32_t bsTouchRoom18(Runner* runner, int32_t room) {
     return 1;
 }
 
-// LAY-1 (c26rev2): a Battle layout pick applies in the room it was made in. Layout's CtrLayout_chain18 calls this at
+// A Battle layout pick applies in the room it was made in. Layout's CtrLayout_chain18 calls this at
 // the next frame's start with a pick waiting, before this file's chain: outside the frame, as the room block's move
 // at a room's entry. A room with a battle (bsTouchRoom10 nonzero), unchanged since the room block's last look: the
-// pick's set-up first (the pair taken for Split or Top screen, or refused: Original back with the row's note, nothing
-// moved), then bsTouchRoom18 again for the same room (the move up, the move back below, or step 3b's end) and the room
-// block's follow-up for 3b's end. A room change in that frame is the room block's own; the split and st->failed stay
-// the frame's (CtrBattlesplit_layout18 reads the setting each frame). A pick doesn't start step 3b (that starts at a
-// battle's first room only, as with the Stylus setting).
+// pick's set-up first (the pair taken for Split or Top screen, or refused: Original back with the row's note),
+// then bsTouchRoom18 again for the same room. A room change in that frame is the room block's own.
 static const char bsLogPick18[] BS_RO18 = "battlesplit: room %d: a Battle layout pick in the room (%d)\n";
 static BS_CODE18 void bsRepick18(Renderer* renderer) {
     BsState* st = &bsState;
@@ -2503,7 +1816,6 @@ static BS_CODE18 void bsRepick18(Renderer* renderer) {
     if (room != st->lastRoom || bsTouchRoomCh(runner, room) == 0) return;
     CtrRenderer_bsSetUp18(renderer);
     int32_t where = bsTouchRoom18(runner, room);
-    if (st->touch != 0 && where == 0) bsTouchMove(renderer, room, -1, false);
     logInfo(bsLogPick18, (int) room, (int) where);
 }
 __asm__(".global CtrBattlesplit_repick18\n.set CtrBattlesplit_repick18, " BS_REPICK "\n");
@@ -2522,7 +1834,7 @@ __attribute__((noinline, noipa, used, section(".text_layoutd"))) bool CtrBattles
     return bsTouchGroup(group);
 }
 
-// ===[ The SOUL's entry (W1; maintainer 11-10: "the SOUL entry must travel to its real split position") ]===
+// ===[ The SOUL's entry: the SOUL travels to its real split position ]===
 // An encounter in a room that is not split (obj_battler alive, Split chosen, the group splits): its frames to the room
 // change are split already, with the entry's place, the whole half view on the top screen (band 240, no move) and the
 // battle's own bottom (its lift and seam), and no class: every draw on the top, as Original. The travelling SOUL
@@ -2540,10 +1852,16 @@ __attribute__((noinline, noipa, used, section(".text_layoutd"))) bool CtrBattles
 #define BS_CODEE __attribute__((noinline, noipa, optimize("Os"), section(".text_bsentry"))) // Os: run once a frame or a draw
 #define BS_ROE __attribute__((aligned(4), section(".rodata_bsentry")))
 #define BS_E_SOUL 142 // obj_transheart in UNDERTALE 1.08 (Steam and GOG); obj_battler follows it (both names checked)
-// obj_battlerflowey's (144) is "": it never matches (its room has its own scene).
+// obj_battlerflowey's (144) is "": it never matches (the tutorial's entry is its own, CtrBattlesplit_entryTut).
 static const char bsENames[5][17] BS_ROE = { "obj_transheart", "obj_battler", "", "obj_battlerquick", "obj_battlerstory" };
+#ifdef CTRPORT_SHOPCENTRE
+void CtrShopCentre_begin(Renderer* renderer);
+#define BS_SHOP_BEGIN CtrShopCentre_begin
+#else
 void __wrap_CtrRenderer_chainBeginFrameBattlesplit(Renderer* renderer);
-void CtrBattlesplit_entryW1(Renderer* renderer);
+#define BS_SHOP_BEGIN __wrap_CtrRenderer_chainBeginFrameBattlesplit
+#endif
+void CtrBattlesplit_entryW1(Renderer* renderer), CtrBattlesplit_entryTut(Renderer* renderer);
 
 static BS_CODEE bool bsEIs(DataWin* dw, uint32_t k) {
     uint32_t o = BS_E_SOUL + k;
@@ -2554,9 +1872,9 @@ static BS_CODEE bool bsEIs(DataWin* dw, uint32_t k) {
 // The travelling SOUL's own target (its Create's mychoicex, mychoicey) in t, or false. Its moves are not always 17: with
 // global.flag[16] == 1 (a spear or laser start, the barrier's Asgore, until a reset) it goes back to its start and takes
 // 8, and its target is per room (5 and 77, 134-137). The target and the start give the share for any count.
-// shgeti's stbds_hmget_key through a declaration of W1's own (same symbol, same code): a first call of the old
+// shgeti's stbds_hmget_key through a separate declaration (same symbol, same code): a first call of the old
 // declaration from this section moves bsCut17 after bsPlaceTurn14 in .aacout.text.battlesplit14 (GCC's order follows
-// the call graph; arm-none-eabi-gcc -O2, the o3ds flags, 11-12).
+// the call graph; arm-none-eabi-gcc -O2, the o3ds flags).
 extern void* bsHmgetE(void* a, size_t elemsize, void* key, size_t keysize, int mode) __asm__("stbds_hmget_key");
 static const char bsEVars[2][10] BS_ROE = { "mychoicex", "mychoicey" };
 #undef stbds_hmget_key_wrapper
@@ -2574,7 +1892,8 @@ static BS_CODEE bool bsETarget(VMContext* vm, Instance* inst, float* t) {
 #define stbds_hmget_key_wrapper stbds_hmget_key
 
 // The travelling SOUL's share of its way (0 at its start, 1 once snapped, speed 0), and its target's row in *ty.
-static BS_CODEE float bsEShare(VMContext* vm, Instance* inst, float* ty) {
+// used: soulfly's fix A (CtrBattlesplit_entrySF) calls it by its assembler name, the only caller left.
+static BS_CODEE __attribute__((used)) float bsEShare(VMContext* vm, Instance* inst, float* ty) {
     float frac = 1.0f;
     *ty = inst->y;
     if (inst->speed > 0.0f) {
@@ -2590,197 +1909,92 @@ static BS_CODEE float bsEShare(VMContext* vm, Instance* inst, float* ty) {
     return frac;
 }
 
-// The travelling SOUL's two rows for this draw at y: at[0] on the top (y plus its drop), at[1] on the layer (its row
-// on the bottom screen); 2, or 1 for any other draw (one, at y). Apart from the draw, so that no argument of drawSprite
-// is live across its calls.
-static BS_CODEE int32_t bsEAt(Renderer* renderer, float y, float* at) {
-    Bs* bs = bsState.bs;
-    VMContext* vm = renderer->runner->vmContext;
-    Instance* inst = vm->currentInstance;
-    float perPx = (bs->viewBottom - bs->viewTop) / 240.0f;
-    if (inst == nullptr || vm->currentEventType != EVENT_DRAW || inst->objectIndex != BS_E_SOUL || !(0.0f < perPx) ||
-        !CtrRenderer_bsAppBound(renderer))
-        return 1;
-    float ty;
-    float frac = bsEShare(vm, inst, &ty);
-    int32_t seam = CtrBattlesplit_seam();
-    float lift = (float) bs->place.bottomDy, row = (ty - bs->viewTop) / perPx;
-    float drop = frac * (240.0f + (seam != 0 && row >= (float) seam ? 0.0f : lift));
-    float b = (y - bs->viewTop) / perPx + drop - 240.0f; // its row on the bottom screen
-    if (seam == 0 || (float) seam > b) b -= lift;        // that row on the layer
-    at[0] = y + drop * perPx;
-    at[1] = bs->viewTop + b * perPx;
-    return 2;
-}
-
-// The entry's drawSprite: the travelling SOUL on both screens, every other sprite as Original (the top).
-static BS_CODEE void bsDrawSpriteE(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale,
-                                   float yscale, float angleDeg, uint32_t color, float alpha) {
-    float at[2] = { y, y };
-    int32_t n = bsEAt(renderer, y, at);
-    for (int32_t k = 0; n > k; k++) {
-        if (k != 0) CtrRenderer_bsLayer(renderer, BS_BOTTOM);
-        bsState.bs->inner->drawSprite(renderer, tpagIndex, x, at[k], originX, originY, xscale, yscale, angleDeg, color, alpha);
-    }
-    if (n == 2) CtrRenderer_bsLayer(renderer, BS_TOP);
-}
-
-static void bsClearLayerF(Renderer* renderer); // the box-follow lift (this file's end): bsClearLayer14, then the lift
-static BS_CODEE void bsClearLayerE(Renderer* renderer) {
-    Bs* bs = bsState.bs;
-    if (bs == nullptr || bs->spare14[1] == 0) {
-        bsClearLayerF(renderer);
-        return;
-    }
-    bsClearLayer9(renderer);
-    bs->outer.drawSprite = bsDrawSpriteE;
-}
-
-// ===[ Moved fights (maintainer 11-12: "yes fly down") ]===
-// A fight that step 3b moves whole to the bottom screen at its first room frame (Stylus on, the game on top, the battle
-// Original: obj_battlerquick to room_fastbattle, obj_battlerstory to room_storybattle, or obj_battler's room_battle with
-// layout Original or a group not admitted, not Asriel's): its entry is a split too, as the ordinary one but with the
-// battle's PC place on the bottom (bottomDy 0, no lift), marked spare14[1] 2. The chain makes it through two twins
-// (same-size call edits at its layout and admission calls) that answer Split and admitted while bsMovedE says so;
-// entryW1 sets bsMovedE every frame before the chain and ends a moved entry before the chain at the room change, so the
-// chain's 3b move runs as without it. Only with a good scene table (its every-room row): without one nothing splits.
-static uint8_t bsMovedE __attribute__((section(".bss_bsentry_late,\"aw\",%nobits @"))); // 1: this frame's entry is a moved fight's (NOBITS, as BS22_BSS)
+// The composer still reads the old moved-entry flag. Stylus no longer creates such entries.
+static uint8_t bsMovedE __attribute__((used, section(".bss_bsentry_late,\"aw\",%nobits @")));
 
 #define BS_BSSE __attribute__((section(".bss_bsentry_late,\"aw\",%nobits @")))
 bool CtrLayout_canUp18(void);
 static int16_t bsUpC[2] BS_BSSE;              // this frame's lift (bottomDy; 0 none) and seam (0 one piece)
-static float bsDyC BS_BSSE;                   // this draw's move of the SOUL, in room px
-static const RendererVtable* bsRealC BS_BSSE; // the table under the copy
-// R5-1 (c26rev5): an entry's flight and the battle's first split frame use one lift, bsFDest's (the box-follow lift's
+// An entry's flight and the battle's first split frame use one lift, bsFDest's (the box-follow lift's
 // first menu frame for a followed group, else the scene's). The split handed over keeps the flight's lift, and its
 // first follow frame starts there (its Bs's handF 1) instead of taking the wanted lift at once.
 static int32_t bsFDest(const DataWin* dw, int32_t layout, int32_t g, int32_t sceneDy);
 
-// The two latches in a room that is not split: form B's (obj_battler itself alive, a layout chosen) and the moved one,
-// true for a moved fight's frame. The cheap tests first (Stylus moves an Original battle from the top screen this
-// frame), then the live starter b (obj_battler or a child) and its fight, from this room (not a battle room).
-static BS_CODEE bool bsLatchE(Runner* runner, int32_t room) {
+// soulentry: the latch's admission and the entry's arming trial are the battle's own in a build with the
+// composer (this file's end).
+#ifdef CTRPORT_M0B
+static bool bsLatchSplitsSe(int32_t group), bsArmsSe(Renderer* renderer, int32_t group);
+#else
+#define bsLatchSplitsSe bsGroupSplits10
+#endif
+// Latch a normal encounter and calculate its entry lift when the layout will move the game up.
+static BS_CODEE void bsLatchE(Runner* runner, int32_t room) {
     BsState* st = &bsState;
     DataWin* dw = runner->dataWin;
-    if (bsMovedE != 0) st->roomBattle = false; // last frame's was a moved fight's: both latches decide again
     int32_t layout = CtrBattlesplit_layout18();
     bool original = layout == CTR_BATTLE_LAYOUT_ORIGINAL, ordinary = !st->roomBattle && !original;
-    // The game on top (CtrScreens_game 0; gameBelow needs 1) and no move up: one lasts only through battle rooms and the
-    // game-over room, and this room (bsTouchRoom 0, its change made) ended any. Not CtrLayout_autoUp: it clears
-    // LY_UP_WAIT, bsTouchRoom18's own business at a room change.
-    bool moves = st->touch == 0 && CtrScreens_game == 0 && CtrBattlesplit_setting() != CTR_BATTLE_LAYOUT_TOP && bsTouchOn();
-    // part C: the game below, Split (Top screen reads Original: C1, no change for 1.0), the move up's own test
-    bool up = st->touch == 0 && !original && CtrLayout_canUp18();
-    Instance* b = ordinary || moves || up ? bsLive(runner, BS_E_SOUL + 1) : nullptr;
-    if (b == nullptr) return false;
-    if (ordinary && b->objectIndex == BS_E_SOUL + 1) st->roomBattle = true; // obj_battler itself: its children start elsewhere
-    if (!moves && !up) return false;
-    // 1 obj_battler, 3 obj_battlerquick, 4 obj_battlerstory; not obj_battlerflowey (2: its name is "") or another object
-    uint32_t k = (uint32_t) b->objectIndex - BS_E_SOUL;
-    if (k - 1 > 3 || !bsEIs(dw, k)) return false;
-    bool kid = k != 1;
-    if (CtrLayout_scene(dw, -1, -1) == nullptr || bsTouchRoom(runner, room) != 0 || (kid && up)) return false;
-    if (!kid) {
-        int32_t g = bsGroup(runner);
-        if (!bsTouchGroup(g)) return false;
-        bool admitted = bsGroupSplits10(g) || ((bsProbe() & 2) != 0 && bsHasTableS3(g));
-        CtrLayoutPlace p;
-        int32_t dy = 0;
-        if (up && admitted && bsPlace10(layout, g, &p) && 0 > (dy = bsFDest(dw, layout, g, p.bottomDy))) {
-            // the battle's lift, and CtrBattlesplit_seam's answer for that place and group
-            bool one = g >= 0 && (int32_t) (sizeof(bsSeamB) * 8u) > g && (bsSeamB[g >> 3] & (1u << (g & 7))) != 0;
+    bool up = !original && CtrLayout_canUp18();
+    Instance* b = ordinary || up ? bsLive(runner, BS_E_SOUL + 1) : nullptr;
+    if (b == nullptr || b->objectIndex != BS_E_SOUL + 1) return;
+    if (ordinary) st->roomBattle = true;
+    if (!up || CtrLayout_scene(dw, -1, -1) == nullptr || bsTouchRoom(runner, room) != 0) return;
+    int32_t g = bsGroup(runner);
+    if (!bsTouchGroup(g)) return;
+    bool admitted = bsLatchSplitsSe(g) || ((bsProbe() & 2) != 0 && bsHasTableS3(g));
+    CtrLayoutPlace p;
+    int32_t dy = 0;
+    if (admitted && bsPlace10(layout, g, &p) && 0 > (dy = bsFDest(dw, layout, g, p.bottomDy))) {
+        bool one = g >= 0 && (int32_t) (sizeof(bsSeamB) * 8u) > g && (bsSeamB[g >> 3] & (1u << (g & 7))) != 0;
 #ifdef CTRPORT_BS_PLACESWITCH
-            if (bsPlaceC != 0) one = bsPlaceC != 2;
+        if (bsPlaceC != 0) one = bsPlaceC != 2;
 #endif
-            bsUpC[0] = (int16_t) dy;
-            bsUpC[1] = one ? 0 : BS_C_SEAM;
-        }
-        if (up || (!original && admitted)) return false;
+        bsUpC[0] = (int16_t) dy;
+        bsUpC[1] = one ? 0 : BS_C_SEAM;
     }
-    st->roomBattle = true;
-    return true;
 }
 
 // The chain's twins (its calls of CtrBattlesplit_layout18 and bsGroupSplits10 come here).
 static BS_CODEE int32_t bsLayoutE(void) {
-    return bsMovedE != 0 ? CTR_BATTLE_LAYOUT_A : CtrBattlesplit_layout18();
+    return CtrBattlesplit_layout18();
 }
 
 static BS_CODEE bool bsGroupSplitsE(int32_t group) {
-    return bsMovedE != 0 || bsGroupSplits10(group);
+    return bsGroupSplits10(group);
 }
 
-// ===[ Part C: the game below with Split (lead 11-12 C2: the SOUL stays on the bottom) ]===
+#ifdef CTRPORT_M0B
+static bool m0bBattleSplits(Renderer* renderer, int32_t group), m0bArmsTut(Renderer* renderer, int32_t group); // (below)
+// The entry arms if the composer would compose and the adapter would take the battle.
+static BS_CODEE bool bsEntryArmsE(Renderer* renderer, int32_t group) {
+    return bsArmsSe(renderer, group);
+}
+#endif
+
+// ===[ The game below with Split (the SOUL stays on the bottom) ]===
 // With the player's game below and Battle layout Split, the battle's first room moves the game up (bsTouchRoom18) and
 // an admitted group's battle splits with its box on the bottom, lifted (bottomDy; unlifted from its seam down). The
 // SOUL flies on the bottom as on PC, unsplit: without this it lands at the PC place and the first split frame shows it
 // up to 12 rows higher. In flight its draw goes up by its share of that lift, so it lands where the battle shows it.
 // The latch is the move up's own test (layout's predicate, the room, the group) and the chain's admission, each frame
 // in a room that is not split. The hook is the unarmed draw's: a copy of the renderer's table for that one call, its
-// drawSprite W1's, as the split's own outer table around the same call. Late BSS only.
-static BS_CODEE void bsDrawSpriteC(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale,
-                                   float yscale, float angleDeg, uint32_t color, float alpha) {
-    VMContext* vm = renderer->runner->vmContext;
-    Instance* inst = vm->currentInstance;
-    if (inst != nullptr && vm->currentEventType == EVENT_DRAW && inst->objectIndex == BS_E_SOUL) y += bsDyC;
-    bsRealC->drawSprite(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
-}
+// drawSprite swapped, as the split's own outer table around the same call. Late BSS only.
 
-static BS_CODEE void bsDrawViewsC(Runner* runner, int32_t gameW, int32_t gameH, bool debugShowCollisionMasks) {
-    Renderer* renderer = runner->renderer;
-    Instance* heart = bsUpC[0] != 0 && renderer != nullptr && renderer->vtable != nullptr ? bsLive(runner, BS_E_SOUL) : nullptr;
-    if (heart == nullptr || heart->objectIndex != BS_E_SOUL) {
-        __real_Runner_drawViews(runner, gameW, gameH, debugShowCollisionMasks);
-        return;
-    }
-    // the view as the split's (__wrap_Runner_drawViews): its top, and room px per screen row
-    GMLCamera* camera = Runner_getCameraForView(runner, 0);
-    float perPx = camera != nullptr && 0 < camera->viewWidth ? (float) camera->viewWidth / 320.0f : 2.0f;
-    float top = camera != nullptr ? camera->viewY : 0.0f, ty;
-    float frac = bsEShare(runner->vmContext, heart, &ty);
-    int32_t seam = bsUpC[1];
-    bsDyC = seam != 0 && (ty - top) / perPx >= (float) seam ? 0.0f : frac * (float) bsUpC[0] * perPx;
-    RendererVtable copy = *renderer->vtable;
-    bsRealC = renderer->vtable;
-    copy.drawSprite = bsDrawSpriteC;
-    renderer->vtable = &copy;
-    __real_Runner_drawViews(runner, gameW, gameH, debugShowCollisionMasks);
-    if (renderer->vtable == &copy) renderer->vtable = (RendererVtable*) bsRealC;
-}
-
-// In place of the chain (layout's chain18): the entry's start and its hand-over, around the chain.
+// In place of the chain (layout's chain18): the entry's start, around the chain. retiredel: the hand-over that turned
+// the entry's Bs into the battle's at the battle room is gone with the legacy route: the chain ends the entry's Bs there
+// and the battle room's frames are the composer's door's (its stand-in), so nothing would read a handed-over Bs.
 BS_CODEE void CtrBattlesplit_entryW1(Renderer* renderer) {
     BsState* st = &bsState;
     Runner* runner = renderer != nullptr ? renderer->runner : nullptr;
     DataWin* dw = runner != nullptr ? runner->dataWin : nullptr;
     int32_t room = -2;
-    uint8_t moved = 0;
     int16_t upC = bsUpC[0]; // last frame's part C lift: nonzero on the battle room's first frame after a C flight
     bsUpC[0] = 0;
     if (BS_DRAWVIEWS_WRAPPED && dw != nullptr && runner->renderer == renderer && st->namesFor == dw && 0 <= st->battleRoom) {
         room = runner->currentRoomIndex;
-        Bs* bs = st->bs;
         if (room == st->lastRoom && room != st->battleRoom && !st->failed && bsEIs(dw, 0) && bsEIs(dw, 1))
-            moved = bsLatchE(runner, room);
-        if (bs != nullptr && bs->spare14[1] == 2 && moved == 0) {
-            // a moved fight's entry ends before the chain: at the room change (its battle is Original, and the chain's
-            // 3b move follows), or once it is no longer a moved one (a pick in flight; the chain may make the ordinary one)
-            bsLeave8(renderer, false);
-            bsFree(bs);
-            st->bs = nullptr;
-        } else if (room != st->lastRoom && room == st->battleRoom && bs != nullptr && bs->spare14[1] == 1 && bs->cls != nullptr) {
-            int16_t dy = bs->place.bottomDy; // the entry's lift: where its flight landed
-            bs->spare14[1] = 0;
-            bs->room = room;
-            bs->frames = 0;
-            bs->count = dw->objt.count;
-            bsPlace10(bs->layout, bs->group, &bs->place);
-            bs->place.bottomDy = dy;
-            bs->handF = 1;
-        }
+            bsLatchE(runner, room);
     }
-    bsMovedE = moved; // the chain's twins read it this frame
-    __wrap_CtrRenderer_chainBeginFrameBattlesplit(renderer);
+    BS_SHOP_BEGIN(renderer);
     // A split made in a room that is not split, for an encounter's group (not a room's own scene): the entry's.
     Bs* bs = st->bs;
     if (bs == nullptr || bs->room != room || bs->frames != 0 || bs->spare14[1] != 0) return;
@@ -2788,27 +2002,27 @@ BS_CODEE void CtrBattlesplit_entryW1(Renderer* renderer) {
         // part C's hand-over: the battle's new split (the move up made it this frame) keeps the C flight's lift
         if (upC != 0) bs->place.bottomDy = upC, bs->handF = 1;
     } else if (bs->group != BS_ROOM_SCENE) {
-        bs->spare14[1] = moved != 0 ? 2 : 1;
+        bs->spare14[1] = 1;
         bs->count = 0;
         bs->place.bandRows = 240;
         bs->place.topDy = 0;
-        // the moved battle is Original on the bottom: its PC place, no lift; else the battle's first frame's lift
-        bs->place.bottomDy = moved != 0 ? 0 : (int16_t) bsFDest(dw, bs->layout, bs->group, bs->place.bottomDy);
+        // A SOUL-turn battle opens with its box at the PC place; leave its entry unlifted.
+        bs->place.bottomDy = bs->group == BS_SL_TURN ? 0 : (int16_t) bsFDest(dw, bs->layout, bs->group, bs->place.bottomDy);
     }
 }
 
-// ===[ The box-follow lift (maintainer 11-11: Pyrope, the Royal Guards, the menu text; 11-12 ruling) ]===
-// r5, the centred default (maintainer 11-12: "pretty much all of the core encounters are missing the centered battle box",
-// "centred"; 11-13 GO, battlesplit-centred-default.md option 1): every followed group (bsFWho below: each mode-0
-// group with a scene row but the exceptions: 20 24 45 48 seam modes, 56 Muffet, 22 Toriel, 80 81 Mettaton EX, 57,
-// 58; 101 at cap 0 since bsgroup r4) lifts with its box as below, the menu box centred. In the enemy's turn
+// ===[ The box-follow lift (Pyrope, the Royal Guards, the menu text) ]===
+// The centred default, so that the core encounters have the centred battle box too:
+// every followed group (bsFWho below: each mode-0 group with a scene row but the exceptions:
+// 20 24 45 48 seam modes, 56 Muffet, 22 Toriel, 80 81 Mettaton EX, 57, 58; 101 at cap 0)
+// lifts with its box as below, the menu box centred. In the enemy's turn
 // (global.mnfight 1, the speech, and 2, the attack; or not known) the lift is at most the group's attack cap: the
-// least top row its measured attacks draw on the bottom (battlesplit's bsm sweep), 0 for a group whose shots cross the
-// seam (census X1) or that drew above the screen, today's scene lift for a group no sweep measured. The box moves
+// least top row its measured attacks draw on the bottom, 0 for a group whose shots cross the
+// seam or that drew above the screen, the scene's lift for a group that was not measured. The box moves
 // between turns: down from the speech's first frame, and if it is not yet at the cap on the attack's first frame it
 // goes there at once; in the attack it does not rise. 49, 52 and 78 keep their own rules (the generator class, no
 // turn rule).
-// Preset A lifts a fight's bottom by its scene's lift, the same for the whole battle, with (c)'s HP line and buttons at
+// Preset A lifts a fight's bottom by its scene's lift, the same for the whole battle, with the HP line and buttons at
 // the foot. A fight whose draws cross the seam or whose box is too tall for the lift had none (lift 0): its box, the
 // menu text and the speech sat at the PC place, low on the bottom screen. For the Royal Guards (49) and Pyrope (52,
 // 78) the lift follows the box instead, each frame, after bsClearLayer14 (presentation only: bottomDy and hideY, as
@@ -2822,11 +2036,11 @@ BS_CODEE void CtrBattlesplit_entryW1(Renderer* renderer) {
 // - It rises at most BS_F_UP rows a frame and never while a bullet (blt_parent's) lives, so after an attack it comes
 //   back up with the box as the game shrinks it. On the battle's first frame (a new split, Split turned on again,
 //   or a group change in the same split) it is taken at once (no slide in), but not up while a bullet lives. A split
-//   handed over from an entry (R5-1) keeps the lift its SOUL flew to (bsFDest: BS_A_UP, the menu box's) on its first
+//   handed over from an entry keeps the lift its SOUL flew to (bsFDest: BS_A_UP, the menu box's) on its first
 //   frame, so the flight's last frame and the battle's first show one place, and moves from there as on any later
 //   frame. An attack still goes down to its cap at once (a battle that opens in an attack).
 // Objects by index, as in UNDERTALE 1.08's Steam and GOG data (the two files the builder takes, by hash: both 1709
-// objects, the same indices); data with another count keeps its scene's lift. Own sections, appended after W1's.
+// objects, the same indices); data with another count keeps its scene's lift.
 #define BS_CODEF __attribute__((noinline, noipa, optimize("Os"), section(".text_bsfollow"))) // Os: once a frame
 #define BS_ROF __attribute__((aligned(4), section(".rodata_bsfollow")))
 #define BS_BSSF __attribute__((section(".bss_bsfollow_late,\"aw\",%nobits @")))
@@ -2840,7 +2054,6 @@ BS_CODEE void CtrBattlesplit_entryW1(Renderer* renderer) {
 #define BS_F_GROUPS 141   // bsFWho's groups (0..140)
 #define BS_F_CAPS 70      // bsFWho[BS_F_CAPS + class]: the class's cap (classes 1..5; 0 is not followed)
 #define BS_F_GEN 0x80     // in a cap: the generator rules only, no turn rule (49, 52, 78)
-static const char bsLogF[] BS_ROF = "battlesplit: group %d follows the box (%d)\n";
 // r5: a class per group, two to a byte (the even group's in the low nibble), then the caps of classes 1 to 5: 0, 4
 // (43), 35 (54), 40, and the generator class's
 static const uint8_t bsFWho[76] BS_ROF = { 0x40, 0x44, 0x44, 0x41, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0x40, 0x40,
@@ -2850,11 +2063,7 @@ static const uint8_t bsFWho[76] BS_ROF = { 0x40, 0x44, 0x44, 0x41, 0x44, 0x44, 0
                                            0x00, 0x00, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                                            0x41, 0x44, 0x14, 0x11, 0x44, 0x14, 0x11, 0x11, 0x00, 0x00, 0x01, 0x00,
                                            0x04, 0x23, 0x28, 0xa8 };
-static const Bs* bsFBs BS_BSSF; // the battle and group bsFOk is for
-static int16_t bsFGroup BS_BSSF;
-static uint8_t bsFOk BS_BSSF;   // 1 follows, first frame to come; 3 follows; else not
-static uint8_t bsFCapNow BS_BSSF; // the group's cap (bsFWho)
-// global.mnfight through the pick log's bsPickGlobal, called by a pointer GCC cannot see through (volatile): a direct
+// global.mnfight through bsPickGlobal, called by a pointer GCC cannot see through (volatile): a direct
 // call from here changed the order GCC emits .text_battlesplit6's functions in (bsPickGlobal before bsClearLayer6, same
 // size), and so that section's bytes. With the pointer only .text_bsfollow, .rodata_bsfollow and bsSeamB change.
 static int32_t (*const volatile bsFPick)(Bs*, Runner*, int32_t) BS_ROF = bsPickGlobal;
@@ -2871,109 +2080,6 @@ static BS_CODEF int32_t bsFDest(const DataWin* dw, int32_t layout, int32_t g, in
     return layout == CTR_BATTLE_LAYOUT_A && bsFClass(dw, g) != 0 ? -BS_A_UP : sceneDy;
 }
 
-static BS_CODEF void bsClearLayerF(Renderer* renderer) {
-    bsClearLayer14(renderer);
-    Bs* bs = bsState.bs;
-    Runner* runner = renderer->runner;
-    if (bs == nullptr || runner == nullptr || bs->layout != CTR_BATTLE_LAYOUT_A) return;
-    int32_t g = bs->group;
-    if (bsFBs != bs || bs->frames == 0 || bsFGroup != g) {
-        bsFBs = bs;
-        bsFGroup = (int16_t) g;
-        uint32_t i = bsFClass(runner->dataWin, g);
-        bsFCapNow = bsFWho[BS_F_CAPS + i];
-        bsFOk = i != 0;
-    }
-    float perPx = (bs->viewBottom - bs->viewTop) / 240.0f;
-    // bsgroup (z_bsgroup.c): a scene mode past battlesplit's (6, 7) sets its place and line each frame, before the draws
-    if (0.0f < perPx) CtrBsgroup_frameF(renderer, bsState.battleRoom, g, &bs->place, bs->viewTop, perPx, &bs->splitY, &bs->outer);
-    Instance* u = bsFOk != 0 ? bsLive(runner, bsState.border[1]) : nullptr;
-    Instance* d = u != nullptr ? bsLive(runner, bsState.border[3]) : nullptr;
-    // bsmex (z_bsmex.c): scene mode 8 (Mettaton EX) sets its place, its lines and the whole flag each frame
-    CtrBsmex_frameY(renderer, bsState.battleRoom, g, &bs->place, bs->viewTop, perPx, &bs->splitY, &bs->turn14, bs->frames);
-    if (d == nullptr) return;
-    // The box measured against the view's top as the room's data places it (room_battle's view 0: 0), not the camera:
-    // a view shake (obj_shaker moves view_yview: obj_knighthammer, obj_tsunderplane_body, obj_wordburst,
-    // obj_strongpunch, obj_bulletbomb, obj_stormstar_gen) then leaves the lift as it is, so the box shakes with the HP
-    // line and the buttons, as on PC (bsgroup, 11-13). hideY below stays on the camera: it is the screen's rows.
-    const Room* room = runner->currentRoom;
-    float top = room != nullptr && room->views != nullptr ? (float) room->views[0].viewY : bs->viewTop;
-    float c = ((u->y + d->y) * 0.5f - top) / perPx - BS_F_MID; // the rows the centre is below its lifted place
-    int32_t want = !(c > 0.0f) ? 0 : c >= (float) BS_A_UP ? BS_A_UP : (int32_t) (c + 0.5f); // a NaN: 0
-    bool bomb = false;
-    for (int32_t k = 0; 4 > k; k++) {
-        if (bsLive(runner, 3 > k ? BS_F_BOMB + k : BS_F_CARROTS) == nullptr) continue;
-        want = 0;
-        bomb |= 2 > k;
-    }
-    bool attack = false; // global.mnfight 2: no rise, and down at once
-    if (BS_F_GEN > bsFCapNow) {
-        int32_t mn = bsFPick(bs, runner, 1);
-        if (mn != 0 && mn != 3 && want > bsFCapNow) want = bsFCapNow; // the speech, the attack, or not known
-        attack = mn == 2;
-    }
-    int32_t now = -bs->place.bottomDy, step = want - now;
-    // the first frame takes the wanted lift at once; a split handed over from an entry keeps its flight's lift that
-    // frame (an attack still goes down at once), then moves as on any frame
-    if (bs->handF != 0) step = attack && 0 > step ? step : 0;
-    else if (bsFOk != 1) step = step > BS_F_UP ? BS_F_UP : -BS_F_DOWN > step && !attack ? -BS_F_DOWN : step;
-    if (bsFOk == 1) logInfo(bsLogF, (int) bs->group, (int) want);
-    bsFOk = 3;
-    bs->handF = 0;
-    if (step > 0 && (attack || bsLive(runner, BS_F_BULLET) != nullptr)) step = 0;
-    now = bomb ? 0 : now + step;
-    bs->place.bottomDy = (int16_t) -now;
-    bs->hideY = bs->viewTop + perPx * (float) now;
-}
-
-// Group 56 (11-12: each object in one place). In mode 5 every BS_BOTH draw's arena copy is cut at
-// battlesplit17's row, as the automatic straddle's is: an object of class both (obj_spiderpour) and one the guard made
-// BS_BOTH for the rest of the battle (a bottom draw in the rows a lifted place hides). Their copies put the rows above
-// the cut on the arena layer again, which a later centred place shows on the bottom screen under the top screen's copy.
-// maintainer's play1 log (11-12, kit-playtest7) has the case: in 3 of his 6 fights the guard promoted the sign spider in a
-// close seam, and from then on it was doubled (r4 below keeps it from being promoted at all; the cut stays for the
-// pour and any other promoted object). bsRouteAt11f's plain route calls this in place
-// of bsRouteAt (same call, only the target differs: battlesplit14 and 11f keep their sizes); BS_AGAIN's switch to the
-// arena layer, the next, takes the cut (__wrap_CtrRenderer_bsLayer). The guard's own draw (bsBoth17, unmarked) is
-// whole: that frame's lift hides the rows the cut would take. Outside mode 5 nothing changes.
-// r3, the climbs (turn14 3, bsPlaceTurn14's bottom whole, kept until the menu box): no arena copy at all. There the cut
-// is the box top (room y 90 at its highest: border setup's 22 and 23, yzero - 10, yzero down to 100), so a cut copy
-// would show its rows from there to the band on both screens. The case: as climbs 4 and 9 end, the next turn's sign
-// spider walks in (obj_spiderb Step at mnfight 3) while the box takes about 11 frames to come back down (obj_uborder,
-// 15 px a frame); its body's layer rows 110..119 were on both screens. Bound (11-12): in a climb the
-// only BS_BOTH draws are the pour, not drawn (obj_spiderpour Create sets visible 0 once obj_spiderb_body.purple > 80,
-// which only grows, by 4 a landed pour, after attack 0), and the sign spider, layer rows 55..119, all above the
-// standard band: the top screen shows them whole. A climb BS_BOTH draw reaching row 125 would lose those rows
-// (test_battlesplit_g56.py's climb list fails then). A split begun mid-attack (turn14 5) keeps the cut copy.
-// r4 (11-13: one copy in one place in every fight): in her fight a draw of obj_signspider is never
-// made BS_BOTH. Its want loses BS_GUARD here, so bsRouteAt's guard is not asked: it stays a bottom draw, as in every
-// fight where the guard never saw it, and is on the bottom screen in every menu. The cost: while a close seam's narrow
-// box hides its rows (attack 0's start, the box narrowing as it walks out; in maintainer's log 0.5 to 0.8 s after the pick),
-// those rows are not shown. They are above the bottom screen, and the top screen does not draw a bottom object.
-// bsGuard's seam log (dev builds) is not written for it. 11f's check for the guard's own draw reads its own want and
-// the class cache, which stays BS_BOTTOM: no both. By index, as bsfollow's objects (BS_F_OBJECTS: UNDERTALE 1.08's
-// Steam and GOG data, the same indices); data with another count keeps the guard.
-// noinline and noclone but not noipa (BS_CODEF's): with noipa, 11f's callers no longer knew which registers it keeps
-// (IPA-RA), and nine routed wrappers in .text_battlesplit grew (184 B of late text).
-#define BS_G56_SIGN 358 // obj_signspider
-#define BS_CODEF56 __attribute__((noinline, noclone, optimize("Os"), section(".text_bsfollow")))
-// Mettaton EX's whole place (z_bsmex.c, scene mode 8: his heart turns): turn14 BS_MEX_WHOLE, and every draw goes on
-// the arena layer, whatever its class (so no BS_BOTH copy and no guard). Only mode 5 reads turn14 otherwise (0 to 5),
-// and mode 8's mode14 is 0. A BY_CALL straddle never reaches here first: the whole place's splitY is a screen above
-// the view (bsRouteAt11f's first branch needs a draw that starts above it).
-#define BS_MEX_WHOLE 8
-_Static_assert(BS_MEX_WHOLE == CTR_BSMEX_WHOLE, "z_bsmex.c's whole flag");
-static BS_CODEF56 bool bsRouteAt56(Renderer* renderer, int32_t want, const float* r) {
-    Bs* bs = bsState.bs;
-    if (bs->turn14 == BS_MEX_WHOLE) want = BS_BOTTOM; // Mettaton EX's whole place
-    if (bs->group == BS_MUFFET && bs->lastObject == BS_G56_SIGN && bs->count == BS_F_OBJECTS) want &= ~BS_GUARD; // r4
-    bool both = bsRouteAt(renderer, want, r);
-    if (both && bs->mode14 == BS_MODE_TURN) {
-        if (bs->turn14 == 3) return false; // a climb: the top screen's copy only (r3)
-        bs->spare14[0] = 1;
-    }
-    return both;
-}
 #endif // ENABLE_WAD16 (battlesplit14)
 
 #ifdef CTRPORT_STALECARRY
@@ -2984,206 +2090,37 @@ __attribute__((noinline, noipa, optimize("Os"), section(".text_stalecarry"))) bo
     return (bsState.probe & 32) != 0 && CtrBench_running();
 }
 #endif
-
-// ===[ arenaclr: the arena layer's second clear, skipped when it would write the bytes already there (change asgsmart,
-// 11-14; gpuburst's lever 3), own section, appended ]===
-// bsClearScreen clears the top layer, then (the application surface bound) the arena layer: BS_AGAIN's switch there,
-// a memory fill of the whole layer behind a frame split (the switch marks the target drawn), and the switch back.
-// At drawViews' own clear, the frame's first, that fill rewrites what the layer already holds: bsClearLayer9's
-// CtrRenderer_bsClearLayer has just filled it with 0x000000FF (C3D_CLEAR_ALL; the layer target has no depth buffer),
-// and nothing has drawn on it since. A draw reaches the layer only while the application surface's target is the
-// layer, and only CtrRenderer_bsLayer(renderer, 1) makes it so; in this file that is bsplitSwitch, which counts
-// bs->switches, and the entry flight's bsDrawSpriteE, which does not (bsClearLayerE puts it in the table only when
-// spare14[1] is not 0, and then this twin is not installed). So with bs->switches 0 the layer is the fill's value
-// everywhere, and a clear to black at alpha 1 or more (makeColor: 0, 0, 0, 255, the value 0x000000FF) writes the same
-// bytes again, by memory fill or quad, whatever the colour mask. That fill alone is skipped. The two switches stay,
-// so the renderer leaves the bind as before (the layer bound and left: boundTargetDrawn set, clearedTarget none, the
-// state put back), the band clip's wrapper sees the same two calls, and bs->switches ends at 2 as before. Changed:
-// no fill and no frame split (the GPU queue only), and the application surface's content serial is bumped once less
-// (versions are only compared for equality). Any other clear is bsClearScreen's own. bsClearScreen's switch to the top
-// layer does nothing here: bs->layer is BS_TOP until the frame's first counted switch. The twin goes in by
-// CtrRenderer_bsClearLayer's wrap (-Wl,--wrap, CMakeLists.txt), whose only caller is bsClearLayer9, on every split
-// frame after bsInstall. bsClearScreen is called by its assembler name (no new call edge; bsInstall still takes its
-// address, so it stays as it is). No new data: 0 B late data and BSS.
-#ifndef CTRPORT_LATERECLAIM_ARENA_SECTION
-#define CTRPORT_LATERECLAIM_ARENA_SECTION ".text_arenaclr"
-#endif
-#line 2942
-#define BS_CODEL3 __attribute__((noinline, noipa, section(CTRPORT_LATERECLAIM_ARENA_SECTION)))
-void bsClearScreenL3old(Renderer* renderer, uint32_t color, float alpha) __asm__("bsClearScreen");
-void CtrBattlesplit_clearScreenL3(Renderer* renderer, uint32_t color, float alpha);
-void __real_CtrRenderer_bsClearLayer(Renderer* renderer);
-void __wrap_CtrRenderer_bsClearLayer(Renderer* renderer);
-BS_CODEL3 void CtrBattlesplit_clearScreenL3(Renderer* renderer, uint32_t color, float alpha) {
-    Bs* bs = bsState.bs;
-    if (bs->switches != 0 || (color & 0xFFFFFFu) != 0 || !(alpha >= 1.0f)) {
-        bsClearScreenL3old(renderer, color, alpha);
-        return;
-    }
-    bs->inner->clearScreen(renderer, color, alpha);
-    if (!CtrRenderer_bsAppBound(renderer)) return;
-    CtrRenderer_bsLayer(renderer, BS_BOTTOM);
-    CtrRenderer_bsLayer(renderer, BS_TOP);
-    bs->switches = 2;
-}
-BS_CODEL3 void __wrap_CtrRenderer_bsClearLayer(Renderer* renderer) {
-    __real_CtrRenderer_bsClearLayer(renderer);
-    Bs* bs = bsState.bs;
-    if (bs != nullptr && bs->spare14[1] == 0) bs->outer.clearScreen = CtrBattlesplit_clearScreenL3;
-}
-
-// ===[ asgsmart S1: the sprite draw's fast change (change asgsmart, 11-14), own section, appended ]===
-// Smart's fine sprites cost the most in Split: each draw went through bsWant, bsRouteAt11f, bsRouteAt56, bsRouteAt and
-// bsplitSwitch, five calls in three late sections, before the renderer's own (gpuburst splitprof2: the router is
-// 9 us of an ember's 69 us on the Old 2DS). Most draws need none of it: their class is TOP or BOTTOM (BY_ROW
-// resolved), and the layer is already theirs. For those this is bsWant's own work (its class cache read and written
-// the same way) and the inner table's call; every other draw goes to bsDrawSprite before anything is written.
-// Exact: for such a want the chain does nothing else. bsRouteAt11f's straddle test needs want >= BS_BY_CALL;
-// bsRouteAt56 changes a want only under Mettaton EX's whole place (turn14 8, sent the full way here) or by clearing
-// BS_GUARD (never set here: a bottom draw with the lift's rows hidden goes the full way); bsRouteAt passes a plain
-// TOP or BOTTOM to bsplitSwitch, which does nothing when the layer is already that one; and no BS_BOTH copy is made.
-// The detector (bs->probe) sends every draw the full way. bsDrawSprite is called by its assembler name: no new call
-// edge, so the order of this file's old functions stays (RULES: strict-layout objects).
-// bsInstall keeps its old store of bsDrawSprite ahead of this one's. It is dead (the compiler drops it: 0 B), but without
-// it GCC emitted bsDrawSprite's two callers in .aacout.text.battlesplit14 the other way round in dev builds (build #14's
-// check_layout). A pointer constant or a never-called function taking bsDrawSprite's address did not bring the old
-// order back; this store does, and every old function's code stays the same. It is intentional and only there for the
-// order: do not remove it as a dead store.
-void bsDrawSpriteFullQ(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale,
-                       float angleDeg, uint32_t color, float alpha) __asm__("bsDrawSprite");
-#ifndef CTRPORT_LATERECLAIM_ASG_SECTION
-#define CTRPORT_LATERECLAIM_ASG_SECTION ".text_asgsmart"
-#endif
-#line 2984
-__attribute__((noinline, section(CTRPORT_LATERECLAIM_ASG_SECTION))) void CtrBattlesplit_drawSpriteQ(Renderer* renderer, int32_t tpagIndex, float x, float y,
-                                                                                    float originX, float originY, float xscale, float yscale,
-                                                                                    float angleDeg, uint32_t color, float alpha) {
-    Bs* bs = bsState.bs;
-    VMContext* vm = renderer->runner->vmContext;
-    Instance* inst = vm->currentInstance;
-    int32_t want = BS_TOP;
-    if (inst != nullptr && vm->currentEventType == EVENT_DRAW) {
-        int32_t object = inst->objectIndex;
-        if (inst == bs->lastInst && object == bs->lastObject) {
-            want = bs->lastWant;
-        } else {
-            if (bs->probe || 0 > object || bs->count <= (uint32_t) object) goto full;
-            int32_t c = bs->cls[object] & BS_CLASS;
-            if (c == BS_BY_ROW) c = inst->y >= bs->splitY ? BS_BOTTOM : BS_TOP;
-            if (c > BS_BOTTOM || (c == BS_BOTTOM && bs->hideY > bs->viewTop)) goto full;
-            bs->cls[object] = (uint8_t) (bs->cls[object] | BS_SEEN);
-            bs->lastInst = inst;
-            bs->lastObject = object;
-            bs->lastWant = c;
-            want = c;
-        }
-    }
-    // A cached want with BS_CHECK or BS_GUARD, BS_BOTH or a place class never equals a layer (0 or 1).
-    if (want != bs->layer || bs->turn14 == BS_MEX_WHOLE) goto full;
-    bs->inner->drawSprite(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
-    return;
-full:
-    bsDrawSpriteFullQ(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
-}
 #endif
 
 // Game-over presentation unit: presentation eligibility and automatic-role return only.
 #if defined(ENABLE_WAD16) && defined(__3DS__)
 #define GO_BS __attribute__((noinline, noipa, used, optimize("Os"), section(".text_gameoverscreen")))
+// The battle's picture was composed across the screens, independently of the stylus setting.
 GO_BS bool CtrBattlesplit_gameoverOther(void) {
-    return bsState.armed || bsState.touch != 0;
+#ifdef CTRPORT_M0B
+    if (CtrM0b_touchShown()) return true;
+#endif
+    return bsState.armed;
 }
-void goTouchReturn(Renderer*, int32_t, int32_t, bool) __asm__("bsTouchMove");
 GO_BS void CtrBattlesplit_gameoverReturn(Renderer* renderer) {
-    if (bsState.touch != 0) goTouchReturn(renderer, renderer->runner->currentRoomIndex, -1, false);
     if (CtrLayout_autoUp()) CtrLayout_moveUp(renderer, false);
 }
 #endif
 
-// ===[ The flash (change battlesplit2, 11-14; the top Split's flash) ]===
+// ===[ The flash ]===
 // A cover draw (class COVER: the white flash, Asgore's fire storm maker, Mettaton's attack maker, Undyne's darkener)
-// that covers the view goes on both layers (bsRouteAt), so the box's screen has it whole; the top screen showed it on the
-// band alone. PC lights the whole screen (Azahar f831 of the oracle rows: only rows 53..186 x 40..359 lit). Here each
-// such draw's colour and alpha are noted in the frame's order, and present (CtrRenderer_bsPresentFlash, ctr_renderer.c's
-// end) puts them on the top screen outside the band.
-// - Noted: the frame's sprite and rectangle draws pass bsFlSprite and bsFlRect (the outer table's entries, after
-//   bsClearLayer6 and the modes have set theirs, which they call). A draw is a cover draw on both layers when its
-//   instance's class is COVER (bsWant's class cache, set by the draw) and the draw switched layers at least twice
-//   (BS_AGAIN's switch to the arena layer and back: a top draw switches once at most). A rectangle's colour is what
-//   it draws. A sprite's is its blend times its texels, which are not known here: only a sprite drawn at least 10000
-//   times its size is noted, which in UNDERTALE is the white flash's alone (its fader, drawn 99999 times its size from
-//   the view's corner, so only its first texel shows, white). Undyne's darkener (a marker's black pixel at 600 times)
-//   is black and not noted.
-// - With each, where the draw's vertices went in the renderer's ring (CtrRenderer_bsFlashMark before and after it): a
-//   cover reaching above the view is in a batch battlesplit22 draws again on the top margin's strip, and present
-//   takes it out of that batch, so the margin has it once (CtrRenderer_bsPresentFlash).
-// - Kept for the game frame (runner->frameCount): a paused present (the same frame again, nothing drawn) has them too.
-// Nothing the game reads changes. Same-size edits only: drawViews calls bsClearLayerFl in place of bsClearLayer6 and
-// bsPresent8 calls bsPresentFl in place of CtrRenderer_bsPresent5 (static and noipa, so the callers' code stays).
+// that covers the view went on both layers, and the legacy present put the noted ones on the top screen outside the
+// band. That route and its present are gone, so nothing notes a draw any more; bsFl keeps the
+// notes' storage for the tall-frame strip readers (CtrBattlesplit_row0TallStrip), which see none.
 #ifdef ENABLE_WAD16 // AAC tenants carry an explicit guard (test_aacslot_shared.py)
 #ifdef __3DS__
-#define BS_CODEFL __attribute__((noinline, noipa, optimize("Os"), section(".aacout.text.bsflash")))
 static struct {
-    void (*sprite)(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale,
-                   float angleDeg, uint32_t color, float alpha);
-    void (*rect)(Renderer* renderer, float x1, float y1, float x2, float y2, uint32_t color, float alpha, bool outline);
-    int32_t game; // runner->frameCount of the split frame the notes are for
     CtrBsFlash notes;
 } bsFl __attribute__((section(".bss_bsflash_late,\"aw\",%nobits @")));
-
-// After a draw: noted when it was a cover draw on both layers (switches: bs->switches before it, from: the ring then).
-static BS_CODEFL void bsFlNote(Renderer* renderer, uint32_t switches, const uint32_t* from, uint32_t color, float alpha) {
-    Bs* bs = bsState.bs;
-    if ((bs->lastWant & BS_CLASS) != BS_COVER || 2u > bs->switches - switches || bsFl.notes.n >= CTR_BS_FLASH_MAX) return;
-    uint32_t n = bsFl.notes.n, to[2];
-    CtrRenderer_bsFlashMark(renderer, to);
-    bsFl.notes.color[n] = color;
-    bsFl.notes.alpha[n] = alpha;
-    // Its vertices, and the ring's generation at each end (its second word changes only when the ring starts over).
-    bsFl.notes.from[n] = from[0];
-    bsFl.notes.to[n] = to[0];
-    bsFl.notes.gen[n][0] = from[1];
-    bsFl.notes.gen[n][1] = to[1];
-    bsFl.notes.n = n + 1;
-}
-
-static BS_CODEFL void bsFlSprite(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale,
-                                 float yscale, float angleDeg, uint32_t color, float alpha) {
-    uint32_t switches = bsState.bs->switches, from[2];
-    CtrRenderer_bsFlashMark(renderer, from);
-    bsFl.sprite(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
-    if (xscale >= 10000.0f) bsFlNote(renderer, switches, from, color, alpha);
-}
-
-static BS_CODEFL void bsFlRect(Renderer* renderer, float x1, float y1, float x2, float y2, uint32_t color, float alpha, bool outline) {
-    uint32_t switches = bsState.bs->switches, from[2];
-    CtrRenderer_bsFlashMark(renderer, from);
-    bsFl.rect(renderer, x1, y1, x2, y2, color, alpha, outline);
-    if (!outline) bsFlNote(renderer, switches, from, color, alpha);
-}
-
-// In place of bsClearLayer6 in drawViews: it, then the frame's notes start empty and the two draws pass bsFl's.
-static BS_CODEFL void bsClearLayerFl(Renderer* renderer) {
-    bsTallClear(renderer); // bstall: G47 clear, then tall lift/hinge for this game draw
-    Bs* bs = bsState.bs;
-    bsFl.notes.n = 0;
-    if (bs == nullptr) return;
-    bsFl.game = renderer->runner != nullptr ? renderer->runner->frameCount : -1;
-    bsFl.sprite = bs->outer.drawSprite;
-    bs->outer.drawSprite = bsFlSprite;
-    bsFl.rect = bs->outer.drawRectangle;
-    bs->outer.drawRectangle = bsFlRect;
-}
-
-// In place of CtrRenderer_bsPresent5 in bsPresent8: the present, then this game frame's notes on the top margins.
-static BS_CODEFL void bsPresentFl(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy) {
-    bool now = renderer->runner != nullptr && renderer->runner->frameCount == bsFl.game;
-    bsRPresent(renderer, band, topDy, bottomDy, now ? &bsFl.notes : nullptr); // bsmexr's band, G47's present, the flash, the gap
-}
 #endif
 #endif
 
-// ===[ Napstablook's way down (change battlesplit2, 11-14; Mad Dummy's D: shift 224, alpha held, R2) ]===
+// ===[ Napstablook's descent in Mad Dummy's fight: shift 224, hold alpha ]===
 // Mad Dummy's fight (group 45): at con2 33 Mad Dummy's object makes its ghost (blook: an NPC marker drawing
 // a Napstablook sprite at twice its size) at room y -200, alpha 0, and it comes down 4 a step (vspeed) fading in by 0.025
 // a step (con2 34) to its stop past y 14 (con2 35: vspeed 0). The Original's top screen starts at room row 0, so the
@@ -3199,7 +2136,7 @@ static BS_CODEFL void bsPresentFl(Renderer* renderer, int32_t band, int32_t topD
 //   Split@N+56 is Original@N bitwise. The hold runs whatever the layout is then (a change to the Original on the way down
 //   leaves the ghost the alpha it would have had), and ends at the stop (vspeed 0) or when the ghost is gone.
 // - The draw: wholly above the view and reaching the top margin's rows, its drawSprite goes through the renderer's
-//   CtrRenderer_bsNapDraw (ctr_renderer.c's end, R2), which lets the culls take it so battlesplit22 can show
+//   CtrRenderer_bsNapDraw (ctr_renderer.c's end), which lets the culls take it so the battle split can show
 //   it on the margin. Only the routed draw onto the half view does: the routing (bs->outer, the layer switches) runs as
 //   for any draw, and the ghost's own draw in it reaches CtrRenderer_bsNapDraw through a copy of the inner table.
 // Same-size edits only: layout's chain18 calls CtrBattlesplit_entryNap in place of CtrBattlesplit_entryW1, bsClearLayer6
@@ -3215,8 +2152,7 @@ static BS_CODEFL void bsPresentFl(Renderer* renderer, int32_t band, int32_t topD
 #define BS_NAP_SHIFT 224.0f // room px: 56 steps of 4
 typedef void (*BsNapDraw)(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale,
                           float yscale, float angleDeg, uint32_t color, float alpha);
-bool CtrRenderer_bsNapDraw(Renderer* renderer, BsNapDraw draw, int32_t tpagIndex, float x, float y, float originX, float originY,
-                           float xscale, float yscale, float angleDeg, uint32_t color, float alpha);
+// (retiredel: CtrRenderer_bsNapDraw's declaration went with ctr_renderer.c's legacy ghost draw)
 static struct {
     BsNapDraw next;  // the outer table's drawSprite bsClearLayerNap found
     BsNapDraw draw;  // the inner table's, during the ghost's routed draw
@@ -3288,65 +2224,35 @@ static BS_CODENAP void bsNapStep(Renderer* renderer) {
     bsNap.held = false;
 }
 
-// In place of CtrBattlesplit_entryW1 in layout's chain18: it, then the ghost's step.
+// Keep chain18's entry and its 24-byte slot. The unused asm operand retains the unreachable ghost code.
 void CtrBattlesplit_entryNap(Renderer* renderer);
-BS_CODENAP void CtrBattlesplit_entryNap(Renderer* renderer) {
-    CtrBattlesplit_entryW1(renderer);
-    bsNapStep(renderer);
+#if defined(__arm__)
+BS_CODENAP __attribute__((naked)) void CtrBattlesplit_entryNap(Renderer* renderer __attribute__((unused))) {
+    __asm__ volatile("push {r4, lr}\n\tmov r4, r0\n\tbl CtrBattlesplit_entryTut\n\t"
+                     "mov r0, r4\n\tpop {r4, lr}\n\tbx lr" :: "X"(bsNapStep));
 }
+#else
+BS_CODENAP void CtrBattlesplit_entryNap(Renderer* renderer) {
+    CtrBattlesplit_entryTut(renderer);
+}
+#endif
 
 // The ghost's draw in the routing: the inner table's drawSprite through CtrRenderer_bsNapDraw.
-static BS_CODENAP void bsNapInner(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale,
-                                  float yscale, float angleDeg, uint32_t color, float alpha) {
-    if (!CtrRenderer_bsNapDraw(renderer, bsNap.draw, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha))
-        bsNap.draw(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
-}
 
 // The outer table's drawSprite while a shifted ghost comes down in the Split: the ghost's draw (its sprite, twice its size,
 // upright) wholly above the view and reaching the top margin's rows is routed with the inner table's drawSprite through
 // bsNapInner; every other draw as before.
-static BS_CODENAP void bsNapSprite(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale,
-                                   float yscale, float angleDeg, uint32_t color, float alpha) {
-    Bs* bs = bsState.bs;
-    Runner* runner = renderer->runner;
-    Instance* inst = runner != nullptr && runner->vmContext != nullptr ? runner->vmContext->currentInstance : nullptr;
-    DataWin* dw = renderer->dataWin;
-    if (inst != nullptr && inst->instanceId == bsNap.id && inst->spriteIndex == BS_NAP_SPRITE && xscale == 2.0f && yscale == 2.0f &&
-        angleDeg == 0.0f && dw != nullptr && 0 <= tpagIndex && dw->tpag.count > (uint32_t) tpagIndex && bs != nullptr && bs->inner != nullptr) {
-        const TexturePageItem* t = &dw->tpag.items[tpagIndex];
-        float bottom = y + ((float) t->targetY - originY + (float) t->targetHeight) * yscale; // the quad's (ctrDrawSprite's)
-        float perPx = (bs->viewBottom - bs->viewTop) / 240.0f;
-        if (bs->viewTop > bottom && bottom > bs->viewTop - perPx * (float) bs->place.topDy) {
-            RendererVtable* was = bs->inner;
-            RendererVtable in = *was;
-            bsNap.draw = was->drawSprite;
-            in.drawSprite = bsNapInner;
-            bs->inner = &in;
-            bsNap.next(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
-            bs->inner = was;
-            return;
-        }
-    }
-    bsNap.next(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
-}
 
 // In place of bsClearLayerE in bsClearLayer6: it, then (a shifted ghost on its way down in Mad Dummy's Split) the ghost's
 // draw entry over the outer table's drawSprite the modes set.
-static BS_CODENAP void bsClearLayerNap(Renderer* renderer) {
-    bsClearLayerE(renderer);
-    Bs* bs = bsState.bs;
-    if (bs == nullptr || bsNap.id == 0 || bs->layout != CTR_BATTLE_LAYOUT_A || bs->group != BS_NAP_GROUP) return;
-    bsNap.next = bs->outer.drawSprite;
-    bs->outer.drawSprite = bsNapSprite;
-}
 #endif
 #endif
 
-// ===[ The endings' decision box in Split (asgsmart, chg-split-choice-screens-1115, maintainer 11-15) ]===
+// ===[ The endings' decision box in Split ]===
 // Flowey's ending room has its own split scene row, as the tutorial's room_floweybattle has,
 // but bsTouchRooms doesn't name it: bsTouchRoom10 makes it a battle room (roomBattle) and answers 0, so with the game
 // on the bottom screen the move up (bsTouchRoom18) never runs and the split is refused (!CtrScreens_gameBelow), and a
-// move up that was on ends at the room's entry (c26rev6 CHOICESCREENS-1). Here a room with its own split scene that
+// move up that was on ends at the room's entry. Here a room with its own split scene that
 // bsTouchRooms doesn't name is a battle's first room (2), as room_floweybattle is, with Battle layout Split or Top
 // screen, or while a move up lasts (so Original picked in the room ends it, as in the tutorial). With Original and no
 // move up it stays 0: step 3b's Stylus move to the bottom screen never starts there (no new Original move).
@@ -3355,123 +2261,100 @@ static BS_CODENAP void bsClearLayerNap(Renderer* renderer) {
 // as bsTouchRoom18 did (static and without "used": a "used" or assembler-name version reorders four sections). The
 // object's other sections keep every byte, symbol and size; only the two calls' relocations change (compiled and
 // compared on the object; check_layout.py on the link). Its own appended section: .text_bschoice, late_reserve.ld
-// after .text_asgfuse (appended last). UNDERTALE only. No data, no constants. Host check: test_battlesplit_choicescr.py.
+// after .text_asgfuse (appended last). UNDERTALE only. Host check: test_battlesplit_choicescr.py.
+// The barrier break (with the Game screen on Bottom the Split picture is inverted, the white
+// rings carrying on onto the Top; the goodbye's dialogue keeps the Text setting). room_goodbyeasriel has no legacy split
+// scene (bsRoomScene10 none: with the game on Top its composer scene is the break and its caption, the room's other
+// frames ordinary), and with the game below the composer's guard never composes (!CtrScreens_gameBelow). So the break
+// alone moves the game up: the composer's ring rule asks for it when a ring of the break is born with Battle layout
+// Split and the game below by the player's Game screen (diag/ctr_m0b.inc, m0bR331Lift: bsBelowBreakAsk(true); the next
+// Step's start moves it up, m0bR331Move), and the guard's first ordinary frame after the break ends it (m0bR331Over:
+// bsBelowBreakAsk(false); the next Step moves it down). While asked for, the room is a battle's first room (2), so
+// bsTouchRoom18 moves the game up as for a battle and keeps it up, and the composer's game_below probe picks the scene's
+// Game screen Bottom form (undertale-rooms.json UT.R331.below.*): PC's view on the Bottom, the rings and the mirrored
+// crack on the Top. Not asked for, the room ends a move as before (0), so bsTouchRoom18 at the end takes the game below.
+// Another layout picked drops the ask (bsTouchRoom18 then ends the move: Original or Top screen), and so does any other
+// room (its entry ends the move as any other). With the game on Top or another layout nothing changes.
 #ifdef ENABLE_WAD16 // UNDERTALE only, as bsTouchRoom18
 #define BS_CODECH __attribute__((noinline, noipa, section(".text_bschoice")))
+static bool bsBelowBreak; // the barrier break's move up is asked for (above)
+static inline void bsBelowBreakAsk(bool on) {
+    // The moves are diag/ctr_m0b.inc m0bR331Move's, at the next Step's start: up for the ask, back below for its end
+    // (with the closed box's top loan lent again if the move took it).
+    bsBelowBreak = on;
+}
+static BS_CODECH bool bsBelowRoom(const Runner* runner, int32_t room) {
+    const DataWin* dw = runner->dataWin;
+    const char* name = 0 > room || (uint32_t) room >= dw->room.count ? nullptr : dw->room.rooms[room].name;
+    return name != nullptr && strcmp(name, "room_goodbyeasriel") == 0;
+}
 static BS_CODECH int32_t bsTouchRoomCh(Runner* runner, int32_t room) {
     int32_t where = bsTouchRoom10(runner, room);
+    bool asked = bsBelowBreak && bsBelowRoom(runner, room);
+    bsBelowBreak = asked && CtrBattlesplit_setting() == CTR_BATTLE_LAYOUT_A;
     if (where == 0 && bsRoomScene10(runner->dataWin, room) != nullptr &&
         (CtrBattlesplit_setting() != CTR_BATTLE_LAYOUT_ORIGINAL || CtrLayout_autoUp())) where = 2;
+    else if (where == 0 && asked &&
+             (CtrLayout_autoUp() || (CtrBattlesplit_setting() == CTR_BATTLE_LAYOUT_A && CtrScreens_gameBelow())))
+        where = 2;
     return where;
 }
 #endif
 
-// ===[ Omega Flowey with the stylus (change battletouch, chg-stylus-move-all-soul-scenes-1115; maintainer 11-15) ]===
-// "shouldnt stylus mode force omega flowey on the bottom screen?" and, 11-15 03:21, "if touch controls are on then we
-// can force override game screen in fights like omega flowey" (lead: keyed on the stylus, not on the layout). Omega
-// Flowey's room (room_floweyx, one 640x480 view, no split picture) is a battle's first room for step 3b: with the game
-// on top and the stylus on, chainBeginFrameBattlesplit's bsTouchMove takes it to the bottom screen with Battle layout
-// Original or 3DS Mode (3DS Mode has nothing to split there), with the held pair (R10; refused, the game stays on top).
-// Top screen keeps it on top, as step 3b everywhere. With the game already below nothing moves (bsTouchRoom10's 0).
-// The way out (asgsmart 11-15, the choice screens' unit): the win's room_flowey_endchoice keeps the game below with
-// Battle layout Original (1), as the fake heart's later unit wants it; with Split or Top screen the move ends here,
-// before bsTouchRoom18 reads the state, so the choice screen's own move (its split scene: the game on top, the box
-// below) starts at the same first frame with no move back and forth. Every other room ends it as before (0).
-// Same-size edit only: chainBeginFrameBattlesplit calls bsTouchRoomOm in place of bsTouchRoom18 (the same call).
-// A Battle layout pick in Omega's room: bsRepickOm (OM-1, below), CtrBattlesplit_repick18's target on the console.
+// Omega's declared Top lease is independent of Stylus.
 #ifdef ENABLE_WAD16 // AAC tenants carry an explicit guard (test_aacslot_shared.py)
 #ifdef __3DS__
+
+#ifdef CTRPORT_M0B
 #define BS_CODEOM __attribute__((noinline, noipa, optimize("Os"), section(".aacout.text.btomega")))
-// Text only (aacout.cmake): the names share the code's section as z_battletouch.c's BT_ROOM does.
 static const char bsOmRooms[] __attribute__((section(".aacout.text.btomega,\"ax\",%progbits @"))) =
-    "room_floweyx\0room_flowey_endchoice";
-static BS_CODEOM int32_t bsTouchRoomOm(Runner* runner, int32_t room) {
-    BsState* st = &bsState;
-    const char* name = 0 > room || (uint32_t) room >= runner->dataWin->room.count ? nullptr : runner->dataWin->room.rooms[room].name;
-    if (name != nullptr && !CtrLayout_autoUp()) {
-        if (st->touch == 0 && CtrScreens_game == 0 && strcmp(name, bsOmRooms) == 0)
-            return CtrBattlesplit_setting() == CTR_BATTLE_LAYOUT_TOP ? 1 : 2;
-        if (st->touch != 0 && strcmp(name, bsOmRooms + sizeof "room_floweyx") == 0) {
-            if (CtrBattlesplit_setting() == CTR_BATTLE_LAYOUT_ORIGINAL) return 1;
-            bsTouchMove(runner->renderer, room, -1, false);
-        }
-    }
-    return bsTouchRoom18(runner, room);
+    "room_floweyx";
+#define BS_OMEGA __attribute__((noinline, optimize("Os"), section(".text_omegatop")))
+extern bool CtrOmega_topLease;
+// The fake title/start, fake save/cutscene, fight, and post-death phrase are dedicated rooms in both UT data sets.
+// The black restart bridge and the separate FIGHT/SPARE choice keep their own screen rules.
+bool CtrBattlesplit_omegaTop(const Runner* runner);
+BS_OMEGA
+bool CtrBattlesplit_omegaTop(const Runner* runner) {
+    if (runner == nullptr || runner->dataWin == nullptr || runner->currentRoom == nullptr) return false;
+    if (CtrBattlesplit_setting() != CTR_BATTLE_LAYOUT_A) return false;
+    const char* name = runner->currentRoom->name;
+    if (name == nullptr) return false;
+    if (strcmp(name, bsOmRooms) == 0) return true;
+    static const char sequence[][14] __attribute__((section(".rodata_omegatop"))) = {
+        "room_f_start", "room_f_intro", "room_f_menu", "room_f_room", "room_f_phrase"
+    };
+    for (size_t i = 0; i < sizeof sequence / sizeof sequence[0]; i++)
+        if (strcmp(name, sequence[i]) == 0) return true;
+    return false;
 }
-// OM-1 (c26rev5; LAY-1: a Battle layout pick applies in the room it was made in). bsRepick18 makes nothing in Omega's
-// room (room_floweyx has no battle for bsTouchRoom10), so on the console CtrBattlesplit_repick18 is this (BS_REPICK:
-// layout's CtrLayout_chain18 makes the same call, another target; bsRepick18's bytes and place are unchanged). With
-// Omega's own move made (the game below for the stylus), a Top screen pick ends it in the room, after the pick's
-// set-up, as bsTouchRoom18 ends step 3b with Top screen in a battle room; Original and 3DS Mode keep it. A pick never
-// starts the move (with the game on top nothing moves here), as everywhere. Every other case is bsRepick18's.
-static BS_CODEOM __attribute__((used)) void bsRepickOm(Renderer* renderer) {
-    BsState* st = &bsState;
-    Runner* runner = renderer != nullptr ? renderer->runner : nullptr;
-    if (BS_DRAWVIEWS_WRAPPED && st->touch != 0 && runner != nullptr && runner->renderer == renderer &&
-        runner->dataWin != nullptr && !CtrLayout_autoUp() && CtrBattlesplit_setting() == CTR_BATTLE_LAYOUT_TOP) {
-        int32_t room = runner->currentRoomIndex;
-        const char* name = room != st->lastRoom || 0 > room || (uint32_t) room >= runner->dataWin->room.count
-            ? nullptr : runner->dataWin->room.rooms[room].name;
-        if (name != nullptr && strcmp(name, bsOmRooms) == 0) {
-            CtrRenderer_bsSetUp18(renderer);
-            bsTouchMove(renderer, room, -1, false);
-            logInfo(bsLogPick18, (int) room, 0);
-            return;
-        }
-    }
-    bsRepick18(renderer);
+#endif
+
+#ifdef CTRPORT_M0B
+void CtrBattlesplit_omegaRelease(Renderer* renderer);
+BS_OMEGA void CtrBattlesplit_omegaRelease(Renderer* renderer) {
+    if (CtrLayout_autoUp()) CtrLayout_moveUp(renderer, false);
 }
+
+#endif
 #endif
 #endif
 
-// ===[ exend: Mettaton EX's ending in Split (change battlesplit2, 11-15; the maintainer's EX ending reports) ]===
-// His concluding speech showed an empty white bubble on the top screen (maintainer, 11-15: "i cant see any of his
-// dialogue"): z_bsmex.c moves splitY to the bottom screen's first row once Mettaton EX is seen, for BY_CALL's shots,
-// and bsWant resolves by_row draws on splitY too, so the speech's writer (by_row, at his y + 30: room y 80 or more) went
-// to the arena layer. In place of bsRouteAt56 in bsRouteAt11f (the same calls): while that line is moved
-// (CtrBsmex_rowsKept), a by_row draw bsWant sent to the bottom from an instance above the band's line (bandY: in mode
-// 8 the band is the standard one, the line splitY has before the move) goes on the top layer, as before he was seen;
-// everything else as bsRouteAt56 routes it. Only in layout A, the one whose frame runs z_bsmex.c (bsClearLayerF): the
-// answer is kept from A's last frame, so after a switch to C (which never refreshes it) a C draw would read A's stale
-// answer (c26rev6 EXEND-1). The whole place is untouched (CtrBsmex_rowsKept is false, and bsRouteAt56
-// sends every draw to the arena layer). A run's later letter (bsRunLeaves11f still reads the moved line) leaves the run
-// and is drawn the full way, through here. Presentation only: no instance moves, nothing the game reads changes. One
-// same-size edit (the call's target); AAC only (.aacout.text.bsexend), with z_bsmex.c's end; its paired constants
-// input stays empty. Without noipa, as bsRouteAt56: its caller's code keeps the registers it kept.
-#ifdef ENABLE_WAD16 // AAC tenants carry an explicit guard (test_aacslot_shared.py)
-#ifdef __3DS__
-#define BS_CODEEXR __attribute__((noinline, noclone, optimize("Os"), section(".aacout.text.bsexend")))
-static BS_CODEEXR bool bsRouteAtEx(Renderer* renderer, int32_t want, const float* r) {
-    Bs* bs = bsState.bs;
-    Instance* inst = bs->lastInst;
-    int32_t o = bs->lastObject;
-    if ((want & BS_CLASS) == BS_BOTTOM && inst != nullptr && 0 <= o && bs->count > (uint32_t) o && (bs->cls[o] & BS_CLASS) == BS_BY_ROW &&
-        bs->bandY > inst->y && bs->layout == CTR_BATTLE_LAYOUT_A && CtrBsmex_rowsKept())
-        want = BS_TOP;
-    // G47 (this file's end): bsRouteAt56, then the arena's move. It gets a copy of the place: r is the drawing
-    // wrapper's own array, and passed on to G47's noipa code its address would escape, so the wrappers' late code
-    // changed (128 B less on Old, #86 11-15). With the copy the late text is byte-identical. bsmexr (this file's end):
-    // bs47Route, with the ratings meter on the top layer in his whole place.
-    float place[4] = { r[0], r[1], r[2], r[3] };
-    return bsRouteAtR(renderer, want, place);
-}
-#endif
-#endif
 
-// ===[ G47: Undyne's arena drawn higher, the HUD in place (change battlesplit2, 11-15; option (i)) ]===
-// maintainer, 11-14 (Split): in Undyne's fight (group 47) the box is not centred, 27.5 px low in her homing spears. A lift
-// under (c) cannot fix it: (c) keeps the HP line and the buttons at the foot (his rule: box and effects move, the HUD
+// ===[ G47: Undyne's arena drawn higher, the HUD in place ]===
+// With Split, in Undyne's fight (group 47) the box is not centred, 27.5 px low in her homing spears. A lift
+// under (c) cannot fix it: (c) keeps the HP line and the buttons at the foot (box and effects move, the HUD
 // fixed) and shows the lifted rows above a seam, so every spear crossing layer row 196 (the homing spears do in 434 of
 // 633 frames) would vanish into the lift's black rows and come back that many rows lower. Here nothing is lifted: the
 // bottom screen shows the arena layer whole (one piece, lift 0 for the present), and the arena's draws are drawn L
 // rows higher on that layer instead, all but the HUD's. So the spears pass over the HP line and the buttons as on PC,
 // L rows higher, and no draw jumps.
 // - L: the box-follow formula (bsfollow's: the box centre's row less BS_F_MID), uncapped up to BS47_MOST, taken each
-//   frame from the box's top and bottom borders, so it changes only while the box does: between the turns. (#86's
-//   first build held L while a spear or arrow was alive; the shots come 1-2 frames before the box's last step, so that
-//   held a passing value for the whole attack: 9 for the green SOUL's 0, 36 for the homing 28. Azahar log, 11-15.)
-//   Below BS47_LEAST rows it is 0 (the green SOUL's box: 1.25 rows,
-//   ruled 0). The menu and the speech box come to 40 (BS_A_UP, as every centred fight), the homing spears' to 28,
+//   frame from the box's top and bottom borders, so it changes only while the box does: between the turns. (Holding L
+//   while a spear or arrow is alive is wrong: the shots come 1-2 frames before the box's last step, so that would
+//   hold a passing value for the whole attack: 9 for the green SOUL's 0, 36 for the homing 28.)
+//   Below BS47_LEAST rows it is 0 (the green SOUL's box: 1.25 rows).
+//   The menu and the speech box come to 40 (BS_A_UP, as every centred fight), the homing spears' to 28,
 //   the rising spears' to 53.
 // - Moved: a draw on the arena layer whose class is not COVER (the darkener's cover stays whole on both layers), from
 //   any object but the HUD's when it draws in the HUD rows (layer row BS_C_SEAM down): the battle controller (its HP
@@ -3487,7 +2370,7 @@ static BS_CODEEXR bool bsRouteAtEx(Renderer* renderer, int32_t want, const float
 // and GOG data (both 1709 objects, the same indices; BS_F_OBJECTS); other data is not moved. Same-size edits only: four
 // calls (bsClearLayerFl's, bsPresentFl's, bsRouteAtEx's, __wrap_CtrRenderer_bsLayer's) name these in place of the
 // functions they call. AAC only (.aacout.text.bsg47, appended last), the same input in every build: no log (its dev
-// log, 1,360 B, did not fit the dev-only tail's 8,192 B cap, and nothing read it: dropped, 11-15). No
+// log, 1,360 B, would not fit the dev-only tail's 8,192 B cap, and nothing would read it). No
 // new memory: the state, the renderer's kept projection among it, is the battle's own Bs, in the last of top14's
 // entries (Muffet's draws above row 0, written only for her body's draws, which group 47 has none of; and only read
 // here in a group 47 split), zero from bsMake's calloc at each battle.
@@ -3508,7 +2391,8 @@ static BS_CODEEXR bool bsRouteAtEx(Renderer* renderer, int32_t want, const float
 #define BS47_SPEAR 272     // the homing spears
 #define BS47_ARROW 266     // the green SOUL's arrows (and their child object)
 void CtrRenderer_bs47Shift(Renderer* renderer, float dy, float* keep);
-bool CtrRenderer_bs47Clip(Renderer* renderer, int32_t rows);
+extern __typeof__(CtrRenderer_bs47Shift) CtrRenderer_g100Shift;
+// (retiredel: CtrRenderer_bs47Clip's declaration went with ctr_renderer.c's legacy G47 present)
 typedef struct {
     Instance* inst;  // the draw the move is for (the class cache's instance and object)
     int32_t object;
@@ -3520,7 +2404,7 @@ typedef struct {
     uint8_t talls;   // bstall (this file's end): the frame's draws kept for the top screen's strip, in Bs's tall[0..talls-1]
     uint8_t hinge;   // bstall: the frame's hinge rows
     float keep[17];  // CtrRenderer_bs47Shift's: the projection before the move (16), the move (1)
-    // bstall: the outer table's drawSprite before its own (bsTallSprite) went in, this frame
+    // bstall: the outer table's drawSprite before the group's own went in, this frame
     void (*next)(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale,
                  float angleDeg, uint32_t color, float alpha);
 } Bs47;
@@ -3534,9 +2418,12 @@ static BS_CODE47 Bs47* bs47Of(Bs* bs) {
 }
 
 // Whether this draw's arena copy is moved (r: its place; nullptr, or r[0] > r[2], when not known).
-static BS_CODE47 int32_t bs47Moves(Bs* bs, Bs47* s, int32_t want, const float* r) {
+__attribute__((used, noipa, optimize("Os"), section(".text_splitall_undyne_corner"))) static int32_t bs47Moves(Bs* bs, Bs47* s, int32_t want, const float* r) {
     (void) s; // unused (the development log's bs47WhyLog reads the same)
     if ((want & BS_CLASS) == BS_COVER) return 0;
+    // The entry fade covers both the lifted box and the fixed HUD.
+    if (bs->group == BS_G47 && r != nullptr && r[0] <= bs->viewLeft && r[1] <= bs->viewTop &&
+        r[2] >= bs->viewRight && r[3] >= bs->viewBottom) return 0;
     int32_t o = bs->lastObject;
     float seam = bs->viewTop + (bs->viewBottom - bs->viewTop) * ((float) BS_C_SEAM / 240.0f);
     bool known = r != nullptr && r[2] >= r[0];
@@ -3546,79 +2433,16 @@ static BS_CODE47 int32_t bs47Moves(Bs* bs, Bs47* s, int32_t want, const float* r
 }
 
 // bsClearLayer6 (the frame's place: bsfollow's lift among it), then this frame's L for a G47 split frame.
-static BS_CODE47 void bs47Clear(Renderer* renderer) {
-    bsClearLayer6(renderer);
-    Bs* bs = bsState.bs;
-    Bs47* s = bs47Of(bs);
-    Runner* runner = renderer->runner;
-    if (s == nullptr) return;
-    s->on = 0;
-    s->inst = nullptr;
-    if (runner == nullptr) return;
-    float perPx = (bs->viewBottom - bs->viewTop) / 240.0f;
-    if (!(0.0f < perPx)) return;
-    int32_t lift = s->seen ? s->lift : BS_A_UP;
-    Instance* u = bsLive(runner, BS47_UBORDER);
-    Instance* d = bsLive(runner, BS47_DBORDER);
-    if (u != nullptr && d != nullptr) {
-        const Room* room = runner->currentRoom;
-        float top = room != nullptr && room->views != nullptr ? (float) room->views[0].viewY : bs->viewTop;
-        float mid = (u->y + d->y) * 0.5f; // the box centre (room y)
-        float c = (mid - top) / perPx - BS_F_MID;
-        int32_t want = !(c >= (float) BS47_LEAST) ? 0 : c >= (float) BS47_MOST ? BS47_MOST : (int32_t) (c + 0.5f); // a NaN: 0
-        lift = want;
-    }
-    s->seen = 1;
-    s->lift = (int16_t) lift;
-    s->on = 1;
-    bs->place.bottomDy = (int16_t) -lift; // touch's view and seam (the present takes 0: bs47Present)
-    bs->hideY = bs->viewTop + perPx * (float) lift;
-}
 
 // The present: one piece (lift 0), the top copy's cut off and the projection as the frame left it taken back first.
-static BS_CODE47 void bs47Present(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy, CtrBsFlash* flash) {
-    Bs47* s = bs47Of(bsState.bs);
-    if (s != nullptr && s->on) {
-        if (s->clip) {
-            s->clip = 0;
-            CtrRenderer_bsClip17(renderer, 0);
-        }
-        CtrRenderer_bs47Shift(renderer, 0.0f, s->keep);
-        bottomDy = 0;
-    }
-    CtrRenderer_bsPresentGap(renderer, band, topDy, bottomDy, flash);
-}
 
 // The arena's move for a draw on layer: up L rows on the arena layer for a moved draw, else none.
 static BS_CODE47 void bs47Apply(Renderer* renderer, Bs* bs, Bs47* s, int32_t layer) {
     float dy = 0.0f;
     if (layer == BS_BOTTOM && s->move) dy = -(bs->viewBottom - bs->viewTop) * ((float) s->lift / 240.0f);
-    CtrRenderer_bs47Shift(renderer, dy, s->keep);
+    CtrRenderer_g100Shift(renderer, dy, s->keep);
 }
 
-// bsRouteAt56, then the move for the layer it bound; a moved bottom draw reaching above row L on both layers, its top
-// copy (drawn first) cut to the rows above L (bs47Layer takes the cut off at the switch to its arena copy).
-static BS_CODE47 bool bs47Route(Renderer* renderer, int32_t want, const float* r) {
-    Bs* bs = bsState.bs;
-    Bs47* s = bs47Of(bs);
-    if (s == nullptr || !s->on) return bsRouteAt56(renderer, want, r);
-    s->inst = bs->lastInst;
-    s->object = bs->lastObject;
-    s->move = (int8_t) bs47Moves(bs, s, want, r);
-    bool both;
-    if (s->move && 0 < s->lift && (want & BS_CLASS) == BS_BOTTOM) {
-        want &= ~BS_GUARD; // nothing is hidden: no guard
-        if (r[2] >= r[0] && bs->hideY > r[1]) {
-            both = bsRouteAt56(renderer, BS_BOTH, r);
-            bs47Apply(renderer, bs, s, bs->layer);
-            if (both && bs->layer != BS_BOTTOM && CtrRenderer_bs47Clip(renderer, s->lift)) s->clip = 1;
-            return both;
-        }
-    }
-    both = bsRouteAt56(renderer, want, r);
-    bs47Apply(renderer, bs, s, bs->layer);
-    return both;
-}
 
 // Every layer switch (in __wrap_CtrRenderer_bsLayer's first call): the top copy's cut off, the switch, then the move.
 // A draw that did not pass bs47Route (an automatic straddle's, bsBoth17) is moved unless it is the HUD's.
@@ -3641,12 +2465,12 @@ static BS_CODE47 void bs47Layer(Renderer* renderer, int32_t layer) {
 #endif
 #endif
 
-// ===[ The entry flight across the seam (change soulfly, 11-15; maintainer's report "a tear/glitched look", review decision A) ]===
+// ===[ The entry flight across the seam (soulfly) ]===
 // An ordinary entry (spare14[1] 1) whose battle has a lift and a seam (placement (c)) showed its bottom as the battle
 // will: layer rows from the lift to the seam at the screen's top, black below them down to the seam, the rows from the
 // seam down where they are. bsEAt lifts the flying SOUL only above the seam, so no frame could show it in the black
 // band: crossing it the SOUL was cut in two pieces |lift| rows apart, or drawn |lift| rows low, and then went back up
-// (Azahar, N11 dev, f243-f246 of bat_snow, bat_water and bat_papyrus). In the entry the bottom holds the SOUL alone, so
+// (Azahar, f243-f246 of bat_snow, bat_water and bat_papyrus). In the entry the bottom holds the SOUL alone, so
 // when it lands at or below the seam its frames run with no lift: bsEAt then reads no seam and no lift (its drop leaves
 // the lift out, as before for such a landing; its layer row is its screen row) and present shows the bottom unlifted in
 // one piece. The rows it lands on and every frame's timing stay, and nothing the game reads changes.
@@ -3701,13 +2525,16 @@ BS_CODESF void CtrBattlesplit_entrySF(Renderer* renderer) {
 #endif
 #endif
 
-// ===[ bshinge: the hinge rows (change battlesplit2, 11-15; the band-unit ruling, Part 1: the table and the knob) ]===
-// maintainer, 11-12: split battles should account for the physical gap between the screens. The hinge rows: how many rows
+// ===[ Physical hinge gap in screen-pitch rows: per-model table and override ]===
+// Split battles account for the gap between the screens. The hinge rows count how many rows
 // of the screens' pitch lie between the top screen's last row and the bottom screen's first, on each model, one byte a
-// model in the system's model order below (the hinge table, 11-15; the Old 3DS's 75 is the maintainer's hingecal pick on
-// his o3ds, 11-15; the others are estimates until his picks). settings.ini's hinge_rows (0 to 160; 0: none) sets them for one console; the options menu does not show
-// it. CtrBattlesplit_hingeRows (ctr_battlesplit.h) gives the rows in effect: the file's line as read at boot, else the
-// model's (an unknown model: 0). Read with battletouch's settings read (at boot, and again before each save), and kept
+// model in the system's model order below. The calibrated defaults are 75 on Old 3DS, 25 on Old 2DS, and 60 on
+// both 3DS XLs. For the two models without a pick, use the mean ratio of those defaults to their in-plane lit gaps
+// (0.7513): New 3DS 90.5 rows maps to 68, New 2DS XL 85.1 to 64. These are estimates, not measurements on those units.
+// settings.ini's hinge_rows (0 to 160; 0: none) overrides the default for
+// one console; the options menu does not show it. CtrBattlesplit_hingeRows (ctr_battlesplit.h) gives the rows in
+// effect: the file's line as read at boot, else the model's (an unknown model: 0). Read with battletouch's settings
+// read (at boot, and again before each save), and kept
 // through the display's rewrite of the file, which keeps only its own keys: the line goes back as the file had it at
 // the read just before (none if it had none). Nothing here draws; the crossing that uses the rows is its own unit.
 // Two same-size edits (ctr_wrap_chain.h: battletouch's settings read and save name CtrBattlesplit_hingeLoad and
@@ -3722,7 +2549,7 @@ BS_CODESF void CtrBattlesplit_entrySF(Renderer* renderer) {
 #define BS_HINGE6(a, b, c, d, e, f)                                                                                              \
     ((uint64_t) (a) | (uint64_t) (b) << 8 | (uint64_t) (c) << 16 | (uint64_t) (d) << 24 | (uint64_t) (e) << 32 | (uint64_t) (f) << 40)
 //                        Old 3DS, Old 3DS XL, New 3DS, Old 2DS, New 3DS XL, New 2DS XL
-#define BS_HINGES BS_HINGE6(75, 82, 97, 34, 80, 88)
+#define BS_HINGES BS_HINGE6(75, 60, 68, 25, 60, 64)
 #define BS_HINGE_MOST 160 // the most hinge_rows takes
 // The key, packed little-endian: its first eight characters, then its last two.
 #define BS_HINGE_KEY0 0x6F725F65676E6968ULL
@@ -3824,158 +2651,17 @@ BS_CODEH int CtrBattlesplit_hingeRows(void) {
 #endif
 #endif
 
-// ===[ bsmexr: Mettaton EX's slide up after his heart turns, his ratings on the top screen (change battlesplit2, 11-15) ]===
-// maintainer, 11-15 (Split): "keep ratings on the top screen when mettaton moves down instead of moving it down"; and after his
-// heart turns he "kinda telleports" back to the top screen. His rule (GO 11-15): whole on the bottom screen
-// through the explosion, the shocked face and the falling limbs, then a slide up over about half a second, eased, the
-// ratings on the top screen throughout.
-// - The ratings: z_bsmex.c's whole place (turn14 BS_MEX_WHOLE) sends every draw to the arena layer (bsRouteAt56), the
-//   ratings meter's too. In place of bs47Route in bsRouteAtEx (the same calls): every draw of the ratings meter (its own
-//   object; it draws its text, its graph and the graph's lines from its own x and y, at the room's top) goes on the top
-//   layer, which the present shows on the top screen at the band's place, as in his other turns. There only: nothing
-//   twice.
-// - The slide (CtrBsmex_slide: z_bsmex.c's steps after the whole place, p above 0 and below 1): the place is the centred
-//   one (the lift at p of the scene's) and every draw takes the full route (turn14 BS_MEX_WHOLE: the sprite fast lane
-//   too). Each draw is routed as the centred place routes it (bsRouteAt: bsRouteAt56's route without the whole place's
-//   force). One the centred place puts on the top layer (but the ratings meter) is drawn where p puts it between its
-//   two places, on one line of rows for both screens: the top screen's rows, the hinge's (CtrBattlesplit_hingeRows),
-//   then the bottom screen's. The whole place shows its layer row y on the bottom screen's row y (lift 0), the centred
-//   place on the top screen's row topDy + y: D = 240 + hinge - topDy rows apart. At p, with P = p * D rounded, the draw
-//   goes on the top layer D - P rows lower and on the arena layer L - P rows lower (L: the lift this frame), so that
-//   both screens show it at the same place on that line, each screen its own rows (the hinge's rows on neither). The
-//   move is the projection's (CtrRenderer_bsmShift, ctr_renderer.c's end: G47's, on either layer). The top copy is cut
-//   to the rows that were above the band's bottom (CtrRenderer_bs47Clip), so the top screen shows what the centred
-//   place shows there, and in a slide step the present shows the top layer down to the top screen's last row (its band
-//   240 - topDy rows). A draw at a known place goes only on the screens that show part of it: the top copy while its
-//   top row is above P - hinge, the arena copy while its bottom row is below P. A cover draw short of the view
-//   (Mettaton's body) is a top draw for the flash's notes: its copy is not a cover's.
-// - At step 15 the place is the centred one: the top copy at its place, the arena copy above the bottom screen, the
-//   band as before.
-// Same-size edits: bsRouteAtEx's last call (bsRouteAtR), bsBoth17's (bsRouteAtB, which calls bsRouteAt),
-// __wrap_CtrRenderer_bsLayer's first (bsRLayer, which calls bs47Layer) and bsPresentFl's (bsRPresent, which calls
-// bs47Present). Only in layout A (the one whose frame runs
-// z_bsmex.c), by index as in UNDERTALE 1.08's Steam and GOG data (BS_F_OBJECTS). The slide's state (the projection kept
-// aside and two flags) is the battle's own Bs, top14's last entries (Muffet's, written only in a mode 5 battle; mode 8's
-// mode14 is 0), zero from bsMake's calloc. bsRouteAt is called by its assembler name (no new call edge). noipa:
-// bsRouteAtEx's code keeps the registers it kept. Presentation only: no instance moves, nothing the game reads changes.
-// Per model (ctr_place.h, with z_bsmex.c's and ctr_renderer.c's ends): AAC text on UNDERTALE Old
-// (.aacout.text.mexslide), appended late text on New (.text_mexslide); no constants.
-#ifdef ENABLE_WAD16 // AAC tenants carry an explicit guard (test_aacslot_shared.py)
+// bsmexr (Mettaton EX's slide up after his heart turns, his ratings on the top screen) went with z_bsmex.c, whose
+// CtrBsmex_slide was its only switch (retiredel): __wrap_CtrRenderer_bsLayer's layer switch is bsTallLayer again. The
+// renderer's cut keeps its assembler name for the seam's clip and the adapter's cut.
+#ifdef ENABLE_WAD16
 #ifdef __3DS__
-#include "ctr_place.h"
-#define BS_CODER __attribute__((noinline, noipa, optimize("Os"))) UT_COLD_TEXT(mexslide)
-#define BS_MEX_RATINGS 403 // the ratings meter
-bool bsRouteAtR0(Renderer* renderer, int32_t want, const float* r) __asm__("bsRouteAt");
-void CtrRenderer_bsmShift(Renderer* renderer, float dy, float* keep);
-typedef struct {
-    float keep[17]; // CtrRenderer_bsmShift's: the projection before the move (16), the move (1)
-    int8_t move;    // this draw slides
-    int8_t clip;    // its top copy's cut is on
-} BsR;
-#define BSR_AT (BS_TOPS14 - (int32_t) ((sizeof(BsR) + sizeof(BsTop14) - 1) / sizeof(BsTop14)))
-_Static_assert(BSR_AT >= BS_TOPS14 / 2, "the slide's state in top14's last entries only");
-
-// A slide step's state, and in m its rows: the top copy's move (D - P), the arena copy's (L - P), P and the hinge's rows;
-// nullptr when this frame is not a slide step.
-// BS13-4 (c26rev8): this block calls existing functions only through these assembler-named declarations (separate
-// external nodes to the compiler), apart from the one each new function stands in for, so the order in which the
-// compiler emits this file's existing functions (and their input sections' layout) stays as before.
-int bsRHinge0(void) __asm__("CtrBattlesplit_hingeRows");
-bool bsRBound0(Renderer* renderer) __asm__("CtrRenderer_bsAppBound");
-bool bsRClip47_0(Renderer* renderer, int32_t rows) __asm__("CtrRenderer_bs47Clip");
 void bsRClip17_0(Renderer* renderer, int32_t row) __asm__("CtrRenderer_bsClip17");
-static BS_CODER BsR* bsROf(Bs* bs, int32_t* m) {
-    float p = CtrBsmex_slide();
-    if (bs == nullptr || !(0.0f < p) || bs->layout != CTR_BATTLE_LAYOUT_A || bs->count != BS_F_OBJECTS || bs->mode14 != 0) return nullptr;
-    int32_t hinge = bsRHinge0(), d = 240 + hinge - bs->place.topDy, at = (int32_t) (p * (float) d + 0.5f);
-    m[0] = d - at;
-    m[1] = -bs->place.bottomDy - at;
-    m[2] = at;
-    m[3] = hinge;
-    return (BsR*) (void*) &bs->top14[BSR_AT];
-}
-
-// Room px a layer row.
-static BS_CODER float bsRPx(const Bs* bs) {
-    return (bs->viewBottom - bs->viewTop) / 240.0f;
-}
-
-// The last draw's cut and move off: a draw that went on the top layer alone keeps them until the next draw's route.
-static BS_CODER void bsROff(Renderer* renderer, BsR* s) {
-    if (s->clip) {
-        s->clip = 0;
-        bsRClip17_0(renderer, 0);
-    }
-    s->move = 0;
-    CtrRenderer_bsmShift(renderer, 0.0f, s->keep);
-}
-
-// In place of bsRouteAt in bsBoth17 (the same call), whose BS_BOTH draws (an automatic straddle, a guard's) never pass
-// bsRouteAtR: in a slide step the last draw's cut and move off first, so they are the centred place's, never a slide's
-// (c26rev8 BS13-3).
-// Not noipa (BS13-4): bsBoth17's callers are compiled with its real register use, as with bsRouteAt before.
-static __attribute__((noinline, noclone, optimize("Os"))) UT_COLD_TEXT(mexslide) bool bsRouteAtB(Renderer* renderer, int32_t want, const float* r) {
-    int32_t m[4];
-    BsR* s = bsROf(bsState.bs, m);
-    if (s != nullptr) bsROff(renderer, s);
-    return bsRouteAt(renderer, want, r);
-}
-
-static BS_CODER bool bsRouteAtR(Renderer* renderer, int32_t want, const float* r) {
-    Bs* bs = bsState.bs;
-    bool ratings = bs->turn14 == BS_MEX_WHOLE && bs->lastObject == BS_MEX_RATINGS && bs->count == BS_F_OBJECTS &&
-                   bs->layout == CTR_BATTLE_LAYOUT_A;
-    int32_t m[4];
-    BsR* s = bsROf(bs, m);
-    if (s == nullptr) {
-        if (ratings) return bsRouteAtR0(renderer, BS_TOP, r);
-        return bsTallRoute(renderer, want, r);
-    }
-    bsROff(renderer, s);
-    bool both = bsRouteAtR0(renderer, ratings ? BS_TOP : want, r); // the centred place's route
-    if (ratings || both || bs->layer != BS_TOP || !bsRBound0(renderer)) return both;
-    float perPx = bsRPx(bs);
-    s->move = 1;
-    if ((bs->lastWant & BS_CLASS) == BS_COVER) bs->lastWant = BS_TOP;
-    bool up = true, down = true;
-    if (r[2] >= r[0]) {
-        up = (float) (m[2] - m[3]) > (r[1] - bs->viewTop) / perPx;
-        down = (r[3] - bs->viewTop) / perPx > (float) m[2];
-    }
-    if (!up && down) return bsRouteAtR0(renderer, BS_BOTTOM, r); // the arena copy only (bsRLayer moves it)
-    CtrRenderer_bsmShift(renderer, perPx * (float) m[0], s->keep);
-    int32_t cut = bs->place.bandRows + m[0];
-    if (240 > cut && bsRClip47_0(renderer, cut)) s->clip = 1;
-    return down; // with its arena copy (BS_AGAIN), which bsRLayer moves
-}
-
-// In place of bs47Layer in __wrap_CtrRenderer_bsLayer: the top copy's cut off, bs47Layer, then the slide's move for the
-// layer: the arena copy's for a sliding draw on the arena layer, else none.
-static BS_CODER void bsRLayer(Renderer* renderer, int32_t layer) {
-    Bs* bs = bsState.bs;
-    int32_t m[4];
-    BsR* s = bsROf(bs, m);
-    if (s != nullptr && s->clip) {
-        s->clip = 0;
-        bsRClip17_0(renderer, 0);
-    }
-    bsTallLayer(renderer, layer);
-    if (s == nullptr) return;
-    if (layer != BS_BOTTOM) s->move = 0;
-    CtrRenderer_bsmShift(renderer, s->move ? bsRPx(bs) * (float) m[1] : 0.0f, s->keep);
-}
-
-// In place of bs47Present in bsPresentFl: in a slide step the top screen shows the top layer down to its last row.
-static BS_CODER void bsRPresent(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy, CtrBsFlash* flash) {
-    int32_t m[4];
-    if (bsROf(bsState.bs, m) != nullptr && 0 <= topDy && 240 > topDy) band = 240 - topDy;
-    bsTallPresent(renderer, band, topDy, bottomDy, flash);
-}
 #endif
 #endif
 
-// ===[ bstall: the Split's tall space for Undyne (group 47) and Asgore (group 100) (change asgtall, 11-15) ]===
-// maintainer, 11-15 (Split): every battle treats both screens and the hinge between them as one play space, the bullets at
+// ===[ bstall: the Split's tall space for Undyne (group 47) and Asgore (group 100) ]===
+// In Split, every battle treats both screens and the hinge between them as one play space, the bullets at
 // their PC places against the box. In the tall space the bottom screen shows the arena rows from L down (G47's lift:
 // the box centred, the HUD in place), the H rows above them sit behind the hinge (CtrBattlesplit_hingeRows: the model's,
 // or settings.ini's hinge_rows), and the rows above those show on the top screen below the band: PC row y on top
@@ -3983,7 +2669,7 @@ static BS_CODER void bsRPresent(Renderer* renderer, int32_t band, int32_t topDy,
 // hinge and comes out on the bottom screen; one that starts higher shows on the top screen first, passes the hinge and
 // comes out on the bottom screen; each drawn once, in PC order. The rows of that space that fall inside the band (a
 // small hinge) stay the band's: the band shows the top layer as on PC (Asgore, the by_row objects above the band, the
-// covers), and the tall space is cut at the band's foot (lead, 11-15).
+// covers), and the tall space is cut at the band's foot.
 // - Groups 47 and 100 (UNDERTALE 1.08's objects, BS_F_OBJECTS), layout A. G47's own code (.aacout.text.bsg47) is
 //   unchanged and still called (each function by one caller, as before): these four are called in place of its four
 //   and call it first. G100 gets G47's lift and arena move here, and both lose G47's top-layer copy of a moved draw
@@ -3994,36 +2680,41 @@ static BS_CODER void bsRPresent(Renderer* renderer, int32_t band, int32_t topDy,
 // - The strip: a moved arena draw (a sprite: the outer table's drawSprite) that reaches the strip's rows is kept, its
 //   arguments in Bs's tall (appended for it). At present, before G47's present: the top layer's last rows made
 //   black, the kept draws drawn there 240 + H - L rows lower in their order, cut at the band's foot, and those rows put
-//   on the top screen's rows below the band, both eyes (battlesplit14's strip clear and copy; CtrRenderer_bsTallClip,
-//   ctr_renderer.c's end, is the cut). On a flash frame too (lead, 11-15: two of Asgore's attacks carry notes on every
-//   frame, 120-150 frames each, so a skip hid their bullets), in the game's order (lead, 11-15: PC draws those attacks'
+//   on the top screen's rows below the band, both eyes (the strip clear and copy; CtrRenderer_bsTallClip,
+//   ctr_renderer.c's end, is the cut). On a flash frame too (two of Asgore's attacks carry notes on every
+//   frame, 120-150 frames each, so a skip hid their bullets), in the game's order (PC draws those attacks'
 //   black half cover before the bullets, so a fill over the strip greyed them): each kept draw holds the count of the
 //   frame's cover notes before it (high), each note is drawn on the strip's rows before the first draw that came after
 //   it (the rest after the last), and after the present, whose fill went over the strip's rows as over the rest of the
 //   margin, those rows get the strip again (CtrRenderer_bsTallCopy, ctr_renderer.c's end). A frame keeps at most
-//   BS_TALLS draws (#116's 22 were reached; Asgore's densest frame kept 82 on Azahar): one past that is not shown on the
+//   BS_TALLS draws (a cap of 22 was reached; Asgore's densest frame kept 82 on Azahar): one past that is not shown on the
 //   top screen (it stays drawn where it was, behind the hinge or above the view), and the battle's first such frame is
 //   logged.
-// - hideY: the lift's row, at least 1, so a run's later draw that reaches above it leaves the run (battlesplit11f) and
+// - hideY: the lift's row, at least 1, so a run's later draw that reaches above it leaves the run and
 //   comes through the outer table's drawSprite; the guard never sees a moved draw (no lift hides anything).
 // Presentation only: no instance moves, nothing the game reads changes. Memory: the battle's Bs (G47's state's spare
 // bytes and one pointer more, still within top14's last two entries; the kept draws in tall, appended to Bs: heap).
 // Four same-size call edits (bsRLayer, bsClearLayerFl, bsRPresent, bsRouteAtR). UT_COLD_TEXT(bstall): the named Old
 // capacity override and New both use ordinary late text. bsLive, bs47Of, bs47Moves and bs47Apply are written out here (a call to one of those
-// statics would be a new call-graph edge, and could move it).
+// statics would be a new call-graph edge, and could move it). BS_FBRT: bstall's
+// strip test, one copy for ctr_fbrtall.c's run wrappers, in its own section at late text's end
+// (late_reserve.ld, after .text_firebreak) on both models.
 #ifdef ENABLE_WAD16 // AAC tenants carry an explicit guard (test_aacslot_shared.py)
 #ifdef __3DS__
 #include "ctr_place.h"
 #define BS_CODET __attribute__((noinline, noipa, optimize("Os"))) UT_COLD_TEXT(bstall)
+#define BS_FBRT __attribute__((noinline, noipa, optimize("Os"), section(".text_fbrtall")))
 #define BS_TALL_G100 100
 #define BS_TALL_PART 480    // the MERCY button's pieces as it shatters: its two objects, 480 and
 #define BS_TALL_SHATTER 481 // 481
-static const char bsLogTall[] UT_COLD_RODATA(bstall) =
-    "battlesplit: room %d frame %d: more than %d draws for the top screen's strip, the rest not shown there (once a battle)\n";
 bool CtrRenderer_bsTallClip(Renderer* renderer, int32_t row);
 bool CtrRenderer_bsTallCopy(Renderer* renderer, int32_t rows);
+// asgtrident (this file's end): CtrRenderer_bs47Shift, then battlesplit17's cut moved with the lift, by an assembler
+// name (no new call edge in this file, as tallq's bsTallApplyTq); bsTallApply's one call names it (a same-size edit).
+void bsTallShiftAt(Renderer* renderer, float dy, float* keep) __asm__("CtrBattlesplit_floorShift"); // asgfloor (this file's end): a floor entry's draw is not moved; then CtrBattlesplit_tallCutMoved
 
 // The battle's tall state: in a group 47 or 100 split's Bs only, else nullptr.
+__attribute__((no_reorder))
 static BS_CODET Bs47* bsTallOf(Bs* bs) {
     if (bs == nullptr || bs->layout != CTR_BATTLE_LAYOUT_A || bs->count != BS_F_OBJECTS) return nullptr;
     if (bs->group != BS_G47 && bs->group != BS_TALL_G100) return nullptr;
@@ -4031,19 +2722,14 @@ static BS_CODET Bs47* bsTallOf(Bs* bs) {
 }
 
 // bsLive, written out: the first live instance of an object (or a child), or nullptr.
-static BS_CODET Instance* bsTallLive(Runner* runner, int32_t o) {
-    if (runner->instancesByObject == nullptr) return nullptr;
-    Instance** list = runner->instancesByObject[o];
-    for (ptrdiff_t j = 0; arrlen(list) > j; j++) {
-        if (!list[j]->destroyed) return list[j];
-    }
-    return nullptr;
-}
 
 // Whether this draw's arena copy is moved (r: its place; nullptr, or r[0] > r[2], when not known): G47's test, with the
 // MERCY button's pieces in the HUD.
-static BS_CODET int32_t bsTallMoves(Bs* bs, int32_t want, const float* r) {
+__attribute__((used, noipa, optimize("Os"), section(".text_splitall_undyne_corner"))) static int32_t bsTallMoves(Bs* bs, int32_t want, const float* r) {
     if ((want & BS_CLASS) == BS_COVER) return 0;
+    // The entry fade covers both the lifted box and the fixed HUD.
+    if (bs->group == BS_G47 && r != nullptr && r[0] <= bs->viewLeft && r[1] <= bs->viewTop &&
+        r[2] >= bs->viewRight && r[3] >= bs->viewBottom) return 0;
     int32_t o = bs->lastObject;
     bool hud = o == BS47_CONTROLLER;
     if (o == BS47_HPLABEL) hud = true;
@@ -4057,25 +2743,30 @@ static BS_CODET int32_t bsTallMoves(Bs* bs, int32_t want, const float* r) {
     return seam > r[1] ? 1 : 0;
 }
 
+// A tall frame's strip test (below), one copy for ctr_fbrtall.c's run wrappers.
+bool CtrBattlesplit_tallKeeps(Renderer* renderer, int32_t tpagIndex, float y, float originX, float originY, float xscale,
+                              float yscale, float angleDeg);
+void bsRow0SaveSprite(Bs* bs, Bs47* tall, int32_t tpag, float x, float y, float originX, float originY,
+                      float xscale, float yscale, float angle, uint32_t color, float alpha)
+    __asm__("CtrBattlesplit_g47SaveSprite");
 // The arena's move for a draw on layer: up L rows on the arena layer for a moved draw, else none.
+__attribute__((no_reorder))
 static BS_CODET void bsTallApply(Renderer* renderer, Bs* bs, Bs47* s, int32_t layer) {
     float dy = 0.0f;
     if (layer == BS_BOTTOM && s->move) dy = -(bs->viewBottom - bs->viewTop) * ((float) s->lift / 240.0f);
-    CtrRenderer_bs47Shift(renderer, dy, s->keep);
+    bsTallShiftAt(renderer, dy, s->keep);
 }
 
-// The outer table's drawSprite in a tall frame: the draw as before (routed, moved), then, for a moved arena draw that
-// reaches the strip's rows, its arguments kept for the present.
-static BS_CODET void bsTallSprite(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale,
-                                  float yscale, float angleDeg, uint32_t color, float alpha) {
-    // In the outer table only after bsTallClear found this battle's state, this frame (every draw comes here: the
-    // cheap tests first).
-    Bs* bs = bsState.bs;
-    Bs47* s = (Bs47*) (void*) &bs->top14[BS47_AT];
-    s->next(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
-    if (bs->layer != BS_BOTTOM || !s->move || !s->on) return;
-    DataWin* dw = renderer->dataWin;
-    if (dw == nullptr || 0 > tpagIndex || dw->tpag.count <= (uint32_t) tpagIndex) return;
+// The strip's test of a draw, the layer, move and on tests in front of it aside: whether this frame's strip
+// (bsState.bs, a group 47 or 100 split's Bs with its strip on) keeps the draw. ctr_fbrtall.c's run wrappers all call
+// it with the arguments the full way would give: one compiled copy decides for every one of them, whatever order or fusing -ffast-math gives its float operations (noipa: never inlined, cloned
+// or specialised; check_fbrtall_keeps.cmake proves it on every UNDERTALE link). In .text_fbrtall (BS_FBRT).
+BS_FBRT bool CtrBattlesplit_tallKeeps(Renderer* renderer, int32_t tpagIndex, float y, float originX, float originY,
+                                       float xscale, float yscale, float angleDeg) {
+    const Bs* bs = bsState.bs;
+    const Bs47* s = (const Bs47*) (const void*) &bs->top14[BS47_AT];
+    const DataWin* dw = renderer->dataWin;
+    if (dw == nullptr || 0 > tpagIndex || dw->tpag.count <= (uint32_t) tpagIndex) return false;
     const TexturePageItem* t = &dw->tpag.items[tpagIndex];
     float y0 = ((float) t->targetY - originY) * yscale, y1 = y0 + (float) t->targetHeight * yscale;
     float top = y0 < y1 ? y0 : y1, low = y0 < y1 ? y1 : y0;
@@ -4089,83 +2780,12 @@ static BS_CODET void bsTallSprite(Renderer* renderer, int32_t tpagIndex, float x
     float perPx = (bs->viewBottom - bs->viewTop) / 240.0f;
     float shift = perPx * (float) (240 + (int32_t) s->hinge - (int32_t) s->lift); // room px: PC row y to top screen row
     float foot = bs->viewTop + perPx * (float) (bs->place.topDy + bs->place.bandRows); // the strip's first row
-    if (!(bs->viewBottom > y + top + shift)) return;
-    if (!(y + low + shift > foot)) return;
-    if (s->talls >= BS_TALLS) {
-        if (bs->tallFull) return;
-        bs->tallFull = 1;
-        logInfo(bsLogTall, (int) bs->room, renderer->runner != nullptr ? (int) renderer->runner->frameCount : -1, BS_TALLS);
-        return;
-    }
-    BsTop14* d = &bs->tall[s->talls++];
-    d->tpagIndex = tpagIndex;
-    d->x = x, d->y = y, d->originX = originX, d->originY = originY;
-    d->xscale = xscale, d->yscale = yscale, d->angleDeg = angleDeg, d->alpha = alpha;
-    d->color = color;
-    d->high = (float) bsFl.notes.n; // the frame's cover notes drawn before it (present keeps the game's order)
+    return bs->viewBottom > y + top + shift && y + low + shift > foot;
 }
 
 // In place of bs47Clear in bsClearLayerFl: it, then this frame's lift (G47's formula, for G100 too), hinge rows and
 // hideY, and the strip's draw entry in the outer table.
-static BS_CODET void bsTallClear(Renderer* renderer) {
-    bs47Clear(renderer);
-    Bs* bs = bsState.bs;
-    Bs47* s = bsTallOf(bs);
-    Runner* runner = renderer->runner;
-    if (s == nullptr) return;
-    s->talls = 0;
-    s->on = 0;
-    s->inst = nullptr;
-    if (runner == nullptr) return;
-    float perPx = (bs->viewBottom - bs->viewTop) / 240.0f;
-    if (!(0.0f < perPx)) return;
-    int32_t lift = s->seen ? s->lift : BS_A_UP;
-    Instance* u = bsTallLive(runner, BS47_UBORDER);
-    Instance* d = bsTallLive(runner, BS47_DBORDER);
-    if (u != nullptr && d != nullptr) {
-        const Room* room = runner->currentRoom;
-        float top = room != nullptr && room->views != nullptr ? (float) room->views[0].viewY : bs->viewTop;
-        float mid = (u->y + d->y) * 0.5f; // the box centre (room y)
-        float c = (mid - top) / perPx - BS_F_MID;
-        int32_t want = !(c >= (float) BS47_LEAST) ? 0 : c >= (float) BS47_MOST ? BS47_MOST : (int32_t) (c + 0.5f); // a NaN: 0
-        lift = want;
-    }
-    // CtrBattlesplit_hingeRows' value, read here: a call to it from this file moved existing code (GCC orders a file's
-    // functions by its call graph; #116's links had bsClearLayerFl, bsPresentFl and __wrap_Runner_drawViews moved).
-    int32_t hinge = bsHinge.read ? bsHinge.rows : bsHingeModel();
-    if (0 > hinge) hinge = 0;
-    if (hinge > BS_HINGE_MOST) hinge = BS_HINGE_MOST;
-    s->seen = 1;
-    s->lift = (int16_t) lift;
-    s->hinge = (uint8_t) hinge;
-    s->on = 1;
-    bs->place.bottomDy = (int16_t) -lift; // touch's view and seam (the present takes 0)
-    bs->hideY = bs->viewTop + perPx * (float) (0 < lift ? lift : 1);
-    if (bs->outer.drawSprite == bsTallSprite) return;
-    s->next = bs->outer.drawSprite;
-    bs->outer.drawSprite = bsTallSprite;
-}
 
-// In place of bs47Route in bsRouteAtR: bs47Route (one call, as before), in a tall frame with a moved arena draw's place
-// from row L down (no top-layer copy, no guard), then the move for the layer it bound.
-static BS_CODET bool bsTallRoute(Renderer* renderer, int32_t want, const float* r) {
-    Bs* bs = bsState.bs;
-    Bs47* s = bsTallOf(bs);
-    bool tall = s != nullptr && s->on;
-    int32_t move = tall ? bsTallMoves(bs, want, r) : 0;
-    float place[4] = { r[0], r[1], r[2], r[3] };
-    if (move && (want & BS_CLASS) == BS_BOTTOM) {
-        want &= ~BS_GUARD; // no lift hides anything
-        if (place[2] >= place[0] && bs->hideY > place[1]) place[1] = bs->hideY;
-    }
-    bool both = bs47Route(renderer, want, place);
-    if (!tall) return both;
-    s->inst = bs->lastInst;
-    s->object = bs->lastObject;
-    s->move = (int8_t) move;
-    bsTallApply(renderer, bs, s, bs->layer);
-    return both;
-}
 
 // In place of bs47Layer in __wrap_CtrRenderer_bsLayer: it (the switch), then the move as bs47Layer makes it, G100's too.
 static BS_CODET void bsTallLayer(Renderer* renderer, int32_t layer) {
@@ -4181,53 +2801,10 @@ static BS_CODET void bsTallLayer(Renderer* renderer, int32_t layer) {
     bsTallApply(renderer, bs, s, layer);
 }
 
+// (retiredel: bsRow0TallSprite and bsRow0TallStrip went with the legacy tall strip)
+
 // In place of bs47Present in bsPresentFl: the projection as the frame left it, the strip, then bs47Present (the present
 // in one piece: bottomDy 0).
-static BS_CODET void bsTallPresent(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy, CtrBsFlash* flash) {
-    Bs* bs = bsState.bs;
-    Bs47* s = bsTallOf(bs);
-    bool strip = false;
-    int32_t rows = 0;
-    uint32_t notes = flash != nullptr ? flash->n : 0;
-    if (notes > CTR_BS_FLASH_MAX) notes = CTR_BS_FLASH_MAX;
-    if (s != nullptr && s->on) {
-        int32_t n = s->talls;
-        __asm__ volatile ("nop"); // Keep records until bsTallClear, and retain this instruction's layout space.
-        CtrRenderer_bs47Shift(renderer, 0.0f, s->keep);
-        bottomDy = 0;
-        rows = 240 - topDy - band;
-        float perPx = (bs->viewBottom - bs->viewTop) / 240.0f;
-        strip = 0 < n;
-        if (0 >= rows || 0 > topDy || 0 >= band) strip = false;
-        if (!(0.0f < perPx)) strip = false;
-        if (bs->inner == nullptr || bs->inner->drawSprite == nullptr || bs->inner->drawRectangle == nullptr) strip = false;
-        if (strip) strip = CtrRenderer_bsStripClear14(renderer, bs->viewLeft, bs->viewTop + perPx * (float) (240 - rows), bs->viewRight, bs->viewBottom);
-        if (strip) strip = CtrRenderer_bsTallClip(renderer, 240 - rows);
-        if (strip) {
-            float shift = perPx * (float) (240 + (int32_t) s->hinge - (int32_t) s->lift);
-            float y0 = bs->viewTop + perPx * (float) (240 - rows);
-            uint32_t done = 0;
-            // the cover notes the game drew before each draw, then the draw; then the notes after the last one
-            for (int32_t k = 0; n > k; k++) {
-                const BsTop14* d = &bs->tall[k];
-                for (; notes > done && (float) done < d->high; done++)
-                    bs->inner->drawRectangle(renderer, bs->viewLeft, y0, bs->viewRight, bs->viewBottom, flash->color[done],
-                                             flash->alpha[done], false);
-                bs->inner->drawSprite(renderer, d->tpagIndex, d->x, d->y + shift, d->originX, d->originY, d->xscale, d->yscale, d->angleDeg,
-                                      d->color, d->alpha);
-            }
-            for (; notes > done; done++)
-                bs->inner->drawRectangle(renderer, bs->viewLeft, y0, bs->viewRight, bs->viewBottom, flash->color[done],
-                                         flash->alpha[done], false);
-            CtrRenderer_bsClip17(renderer, 0);
-            CtrRenderer_bsStripCopy14(renderer, rows, 240);
-        }
-    }
-    // A flash frame: the fill goes over the strip's rows too, so they get the strip (its notes in it) again after it.
-    bool before = strip && notes != 0 && CtrRenderer_bsTallCopy(renderer, 0);
-    bs47Present(renderer, band, topDy, bottomDy, flash);
-    if (strip && notes != 0 && !before) CtrRenderer_bsTallCopy(renderer, rows);
-}
 #endif
 #endif
 
@@ -4239,5 +2816,1334 @@ static BS_CODET void bsTallPresent(Renderer* renderer, int32_t band, int32_t top
 __attribute__((noinline, section(".text_datesplit")))
 int32_t CtrDatesplit_seamOutside(int32_t group) {
     return group == BS_ROOM_SCENE ? 0 : BS_C_SEAM;
+}
+#endif
+
+// (the part run) The table the split's routed draws call (BS_IN) while its outer table is the
+// renderer's, else nullptr: ctr_renderer.c's wrapper of the border script (UNDERTALE Old) stands in that table's
+// drawSpritePart for one call of the script. This wrapper is appended in its own late section.
+#if defined(ENABLE_WAD16) && defined(__3DS__) && defined(CTRPORT_TARGET_O3DS) && defined(CTRPORT_AOT)
+RendererVtable* CtrBattlesplit_innerOf(const Renderer* renderer);
+__attribute__((noinline, noipa, section(".text_firebreak"))) RendererVtable* CtrBattlesplit_innerOf(const Renderer* renderer) {
+    const Bs* bs = bsState.bs;
+    return bs != nullptr && BS_FRONT_IS(renderer, &bs->outer) ? bs->inner : nullptr;
+}
+#endif
+
+// (fine runs and bstall's strip; late text's .text_fbrtall) Whether bstall's strip is
+// on this frame, for ctr_fbrtall.c's run wrappers, which then ask CtrBattlesplit_tallKeeps of each draw. The
+// layer and move tests are the route's, set for each draw as it goes the full way, so the wrappers leave them out (they
+// hand back every draw the strip could keep).
+#ifdef ENABLE_WAD16
+#if defined(UTK_PLAIN_RUNS) && defined(__3DS__) && defined(CTRPORT_TARGET_O3DS) && (!defined(ASG_FORCE_SPLIT) || ASG_FORCE_SPLIT == 0)
+bool CtrBattlesplit_stripOn(void);
+__attribute__((noinline, noipa, optimize("Os"), section(".text_fbrtall"))) bool CtrBattlesplit_stripOn(void) {
+    const Bs* bs = bsState.bs;
+    if (bs == nullptr || (bs->group != BS_G47 && bs->group != BS_TALL_G100)) return false;
+    const Bs47* s = (const Bs47*) (const void*) &bs->top14[BS47_AT];
+    return s->on != 0;
+}
+#endif
+#endif
+
+// ===[ tallq: the tall space's short way for a plain arena sprite (Asgore, group 100) ]===
+// In a tall frame (bstall, above) hideY is always below the view's top, so asgsmart's fast path sends every bottom
+// draw the full way: bsDrawSprite's place, bsRouteAt11f, bsRouteAtEx, bsRouteAtR, bsTallRoute, bs47Route,
+// bsRouteAt56, bsRouteAt and the arena's move, about 1,200 instructions a sprite over eight late sections before the
+// renderer's own draw (Azahar, one Asgore battle frame: 369 sprite draws, 444,000 of the frame's 1,405,625
+// Draw instructions). For Asgore's arena sprites the whole chain ends the same way each time: the layer stays the
+// arena's, the draw is a moved one, no guard runs, and the place it computed is read by nobody.
+// bsTallNext is that draw written out. It stands in Bs47's next for a group 100 tall frame. A draw takes it when all of this holds, and goes to the entry
+// that was there (fast path, then the full path) before anything is written when a condition fails:
+// - the arena layer is bound, the instance is in its Draw event, the detector is off, no Mettaton EX place;
+// - its class is BOTTOM (bsWant's cache, or the table's; a BY_ROW object at or below the standard line, and not above
+//   the band's line: bsRouteAtEx's Mettaton EX test reads that) with the lift's rows hidden (always, in a tall frame);
+// - its object is not the HUD's (bsTallMoves decides those by the draw's place).
+// Then the full way does exactly this and nothing else: bsWant's cache and SEEN writes; bsRouteAt11f passes it on (not
+// BY_CALL); bsRouteAtEx passes it on; bsRouteAtR finds no slide and no ratings meter; bsTallRoute sets move 1, takes
+// the guard off (so the place, its only reader gone, is dead), bs47Route is bsRouteAt56 for group 100, which is
+// bsRouteAt, whose bsplitSwitch finds the layer already bound; bsTallRoute then notes the instance, the object and the
+// move and calls the arena's move (CtrRenderer_bs47Shift, called here with the same value); bsRouteAt11f's guard test
+// fails (the cached want is not BOTH); the inner table draws it once. bsClearLayerTq stands in bsClearLayerFl's call
+// in drawViews (a same-size edit): it, then this frame's entry. Presentation only; nothing the game reads changes.
+#ifdef ENABLE_WAD16 // UNDERTALE only
+#ifdef __3DS__
+#define BS_CODETQ __attribute__((noinline, noipa, section(".text_tallq")))
+// The arena's move by an assembler name: no new call edge in this file (as asgsmart's bsDrawSpriteFullQ), so the
+// order of the old functions stays; noipa, so the call is an ordinary one. tallq v2 (L5) binds it to
+// CtrBattlesplit_tallApplySame (this file's end): bsTallApply's move with ctr_renderer.c's no-change test first.
+void bsTallApplyTq(Renderer* renderer, Bs* bs, Bs47* s, int32_t layer) __asm__("CtrBattlesplit_tallApplySame");
+
+// In place of bsClearLayerFl in drawViews: it, then, for a group 100 tall frame whose strip entry passes on to
+// asgsmart's fast path (the only entry bsTallNext hands back to), bsTallNext in its place. bsTallClear writes next
+// again every tall frame (bsInstall starts each frame's table over), so a frame this does not take runs as before.
+#endif
+#endif
+
+// tallq v2 (a comparator in its narrow form). bsTallNext's move (bsTallApply for a
+// moved BOTTOM draw, called by this assembler name) with the shift's no-change test first: CtrRenderer_bs47Same is
+// true exactly when CtrRenderer_bs47Shift would return at once without a write, so the shift runs only when it would
+// do something. Its own late section (.text_tallq2), after tallq v1's code, at the file's end; v1's bsTallNext is
+// byte for byte as it was but for the call's target.
+#ifdef ENABLE_WAD16 // UNDERTALE only
+#ifdef __3DS__
+bool CtrRenderer_bs47Same(Renderer* renderer, float dy, const float* keep);
+extern __typeof__(CtrRenderer_bs47Same) CtrRenderer_g100Same;
+void CtrBattlesplit_tallApplySame(Renderer* renderer, Bs* bs, Bs47* s, int32_t layer);
+__attribute__((noinline, noipa, section(".text_tallq2"))) void CtrBattlesplit_tallApplySame(Renderer* renderer, Bs* bs, Bs47* s,
+                                                                                             int32_t layer) {
+    (void) layer; // bsTallNext's only call passes BS_BOTTOM, with s->move 1
+    // bsTallApply's dy, bit for bit. -ffast-math compiles bsTallApply's -(viewBottom - viewTop) * ((float) lift /
+    // 240.0f) as ((viewTop - viewBottom) * lift) * (1/240); the same source elsewhere can come out as
+    // (viewTop - viewBottom) * (lift * (1/240)), which can differ in the last bit. So the same steps, the product held
+    // in a register before the last multiply so it cannot be regrouped.
+    float dy = (bs->viewTop - bs->viewBottom) * (float) s->lift;
+    __asm__("" : "+t"(dy));
+    dy *= 1.0f / 240.0f;
+    if (!CtrRenderer_g100Same(renderer, dy, s->keep)) CtrRenderer_g100Shift(renderer, dy, s->keep);
+}
+#endif
+#endif
+
+// ===[ L2: a fine run's moved arena draws stay in the run in a tall frame ]===
+// In a tall frame (bstall, above) the split's run test (bsRunLeaves11f) sends back every later draw of a run that
+// reaches the rows above hideY, and v9's wrappers (ctr_fbrtall.c) every draw bstall's strip keeps, so the runner draws
+// that one the full way and ends the object's runs for the frame (Asgore's flames: about 1 of 9 gathered draws drawn).
+// For a run whose object is a moved arena draw, the full way does the same for every draw (tallq's note,
+// above: the layer stays the arena's, the move is 1, no guard runs, the clamped place is read by nobody): bsTallRoute
+// calls bsTallApply with the same values, and the inner table draws it once. So ctr_fbrtall.c's run entries (in front
+// of the split's run wrappers) ask CtrBattlesplit_runMoves; when it says yes they draw the whole batch in the run and
+// keep, after it and in its order, each drawn draw the strip keeps (CtrBattlesplit_tallKeeps, then
+// CtrBattlesplit_tallRecord). Presentation only; nothing the game reads changes. In late text's own .text_fbrl2.
+#ifdef ENABLE_WAD16
+#if defined(UTK_PLAIN_RUNS) && defined(__3DS__) && defined(CTRPORT_TARGET_O3DS) && (!defined(ASG_FORCE_SPLIT) || ASG_FORCE_SPLIT == 0)
+bool CtrBattlesplit_runMoves(Renderer* renderer);
+void CtrBattlesplit_tallRecord(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale,
+                               float yscale, float angleDeg, uint32_t color, float alpha);
+
+// Whether the run in progress (its first draw went the full way and set the route's state) is a moved arena draw of a
+// group 47 or 100 tall frame, as bsTallNext admits a draw: the split frame's room draws with the outer table in front
+// (bsRunWatch11f's test), the arena layer bound, the move 1 for the run's own instance and object, no detector, an
+// object outside the HUD (bsTallMoves decides those by the draw's place) whose class is BOTTOM with the lift's rows
+// hidden. Then the arena's move again, by bsTallApply itself with the same values (a no-op when
+// the projection is still moved: CtrRenderer_bs47Shift), so the run's draws have the move every full-way draw gets.
+__attribute__((noinline, noipa, optimize("Os"), section(".text_fbrl2"))) bool CtrBattlesplit_runMoves(Renderer* renderer) {
+    Bs* bs = bsState.bs;
+    if (!bsState.armed || bs == nullptr || renderer == nullptr || renderer != bs->renderer || !BS_FRONT_IS(renderer, &bs->outer)) return false;
+    if (bs->layout != CTR_BATTLE_LAYOUT_A || bs->count != BS_F_OBJECTS || (bs->group != BS_G47 && bs->group != BS_TALL_G100)) return false;
+    Bs47* s = (Bs47*) (void*) &bs->top14[BS47_AT];
+    if (!s->on || s->move != 1 || bs->layer != BS_BOTTOM || bs->probe) return false;
+    int32_t object = bs->lastObject;
+    if (0 > object || bs->count <= (uint32_t) object || s->object != object || s->inst != bs->lastInst) return false;
+    if (object == BS47_CONTROLLER || object == BS47_HPLABEL || object == BS47_SOUL || (BS47_FIGHTBT <= object && BS47_SPAREBT >= object) ||
+        (BS_TALL_PART <= object && BS_TALL_SHATTER >= object))
+        return false;
+    if ((bs->cls[object] & BS_CLASS) != BS_BOTTOM || !(bs->hideY > bs->viewTop)) return false;
+    bsTallApplyTq(renderer, bs, s, BS_BOTTOM);
+    return true;
+}
+
+static const char bsLogTall[] UT_COLD_RODATA(bstall) =
+    "battlesplit: room %d frame %d: more than %d draws for the top screen's strip, the rest not shown there (once a battle)\n";
+
+// Keeps a draw the run drew for the strip.
+__attribute__((noinline, noipa, optimize("Os"), section(".text_fbrl2"))) void CtrBattlesplit_tallRecord(
+    Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale, float angleDeg,
+    uint32_t color, float alpha) {
+    Bs* bs = bsState.bs;
+    Bs47* s = (Bs47*) (void*) &bs->top14[BS47_AT];
+    if (s->talls >= BS_TALLS) {
+        if (bs->tallFull) return;
+        bs->tallFull = 1;
+        logInfo(bsLogTall, (int) bs->room, renderer->runner != nullptr ? (int) renderer->runner->frameCount : -1, BS_TALLS);
+        return;
+    }
+    bsRow0SaveSprite(bs, s, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
+}
+#endif
+#endif
+
+// ===[ asgtrident (UT): battlesplit17's cut moved with the lift in a tall frame ]===
+// To match PC, the cut row moves by the lift in a tall frame. Without that:
+// (a) after the blue/orange swipe the crescent covered the box on the bottom screen only from bottom row 125 down, the
+// upper box and the SOUL bare, where PC covers the whole box; (b) in the MERCY button's break the trident showed on
+// the bottom screen only from row 125 down. Both are automatic straddles (bsRouteAt11f's first branch: by_call draws
+// that start above the band and reach below it), drawn on both layers with the arena copy cut by battlesplit17 at
+// bsCut17's row: the lowest of the standard band, the encounter's band and the box top (room row 125 in both). That
+// row is a half-view row; in a tall frame (bstall: groups 47 and 100) a moved draw's arena copy is up L rows
+// (bsTallApply), so the scissor at layer row 125 cut it at room row 125 + L, inside the box. Here the cut is that row
+// less L: the copy is kept from the same room row down as without a lift, the rows above it the top screen's (one copy
+// each side of the cut, as battlesplit17 intends).
+// bsTallApply's one shift call comes here, in every tall-frame layer switch and route, after the switch itself
+// (bsTallLayer: bs47Layer first) and before battlesplit17's wrapper reads its note (__wrap_CtrRenderer_bsLayer calls
+// bsRLayer, then reads spare14[0]). A note (spare14[0] 1, bsBoth17's) is pending only between bsBoth17 and its
+// BS_AGAIN switch to the arena layer, which is this call. With the copy moved (dy < 0) the moved cut goes on here and
+// the note stays: the wrapper's own cut then finds a cut on (CtrRenderer_bsClip17 keeps the first one) and marks it
+// (2), so the switch back takes it off as before. A moved cut at or above the bottom screen's first row takes the note
+// (the copy whole, nothing to take off). A copy that is not moved (dy 0: the HUD's objects, a lift of 0; or a move the
+// renderer declined, CtrRenderer_bs47Shift's keep[16] 0) keeps the wrapper's cut. bsCut17 (a static in battlesplit's AAC tenant) and bsLive are written out (a call to either would be
+// a new call-graph edge). No state of its own. Presentation only: no instance moves, nothing the game reads changes;
+// outside a tall frame bsTallApply is never called.
+#ifdef ENABLE_WAD16 // UNDERTALE only
+#ifdef __3DS__
+void CtrBattlesplit_tallCutMoved(Renderer* renderer, float dy, float* keep);
+__attribute__((noinline, noipa, section(".text_asgtrident"))) void CtrBattlesplit_tallCutMoved(Renderer* renderer, float dy, float* keep) {
+    CtrRenderer_g100Shift(renderer, dy, keep);
+    Bs* bs = bsState.bs;
+    // the move the renderer made (keep[16], Bs47Keep's dy), not the one asked for: it declines one (keep[16] 0) when the
+    // arena target is bound without the game's projection, and then the wrapper's own cut stays
+    if (bs == nullptr || bs->spare14[0] != 1 || !(0.0f > keep[16])) return;
+    // bsCut17's row, written out
+    int32_t cut = BS_BAND_STANDARD;
+    if (cut > bs->place.bandRows) cut = bs->place.bandRows;
+    float perPx = (bs->viewBottom - bs->viewTop) / 240.0f;
+    Runner* runner = renderer->runner;
+    int32_t o = bsState.border[1];
+    if (0.0f < perPx && runner != nullptr && 0 <= o && runner->instancesByObject != nullptr) {
+        Instance** list = runner->instancesByObject[o];
+        for (ptrdiff_t j = 0; arrlen(list) > j; j++) {
+            if (list[j]->destroyed) continue;
+            int32_t top = (int32_t) floorf((list[j]->y - bs->viewTop) / perPx);
+            if (top < cut) cut = top; // bsCut17's bound (written so other tests' anchors stay single)
+            break;
+        }
+    }
+    if (0 > cut) cut = 0;
+    const Bs47* s = (const Bs47*) (const void*) &bs->top14[BS47_AT];
+    cut -= s->lift;
+    if (0 >= cut) {
+        bs->spare14[0] = 0;
+        return;
+    }
+    CtrRenderer_bsClip17(renderer, cut);
+}
+#endif
+#endif
+
+// ===[ asgsmash (UT): the MERCY smash's trident on Split's longer path ]===
+// In Split the MERCY smash stays on the top screen with Asgore centred there,
+// and the trident is thrown all the way down to the MERCY button on the bottom screen: a longer path than PC's, which
+// it covers in the game's own frames (draw-only: no audio delay, no timing change; the hit, the button's break and the
+// sound stay on the game's frames). The final intro's controller (its con 19) sets the thrown trident's vspeed to
+// 100 at its rest in Asgore's hand (room y BS_SM_REST); it falls 100 room px a frame, each frame leaving an
+// afterimage object of its sprite where it is, and the frame after the PC pose (room y BS_SM_POSE: the head just above
+// the button) it meets the button (the breakable MERCY button's collision: the break, then con 40).
+// The drawn place: a stacked row u (the top screen's rows 0..239, the hinge's H rows, the bottom screen's rows), one
+// straight line through the game's own positions: u = topDy + g at the rest (as drawn now, in Asgore's hand), and
+// u = 240 + H + g at the pose (the PC pose on the bottom screen, beside the button, which is not lifted), g a draw's
+// PC row; past the pose (the hit, the fall on) u = 240 + H + g, so the bottom screen shows PC's frames from the pose
+// on; the whole sprite moved with it (not stretched). A draw at u goes on the top layer at top row u (the band
+// shows rows topDy.. topDy + band - 1, the margin the rows above it) and on the arena layer at bottom row
+// u - 240 - H (a moved draw: up L rows; bstall's strip shows it in the top screen's rows below the band, at
+// 240 + H + y - L, the same u), each layer showing its part. In a group 100 tall frame (layout A) whose trident falls
+// at the throw's speed, bsClearLayerSm puts bsSmashSprite in front of the flash's entry for that frame
+// (bsFl.sprite: bsClearLayerFl writes it again every frame, from the entry bsTallClear just wrote, and puts bsFlSprite
+// in the table in front of it); it passes every draw on unchanged but the trident's and its afterimages'
+// (the sprite's) below the rest, which it draws twice, the object's class TOP then BOTTOM for the
+// one draw each (the class and the class cache as they were after). Presentation only: no instance moves, nothing the
+// game reads changes.
+#ifdef ENABLE_WAD16 // UNDERTALE only
+#ifdef __3DS__
+#define BS_CODESM __attribute__((noinline, noipa, no_reorder, section(".text_asgsmash")))
+#define BS_SM_SPEAR 482   // the thrown trident's object
+#define BS_SM_TRAIL 109   // the afterimage object
+#define BS_SM_SPRITE 641  // the trident's sprite
+#define BS_SM_FAST 50.0f  // the throw's vspeed is 100; the drift before it under 3
+// The rest and the pose, read on Azahar (a logging test build, bf_asgintro, Old): y -147.6 to frame 1859, then -47.6,
+// 52.4 (frame 1861, PC's pc-trident-1861: the head just above the button), 152.4 (1862: the button broken); H 82,
+// L 40, topDy 53. The afterimage left at the rest is at the rest's y, so it stays as drawn now.
+#define BS_SM_REST -147.6f // room y of the trident's rest in Asgore's hand (con 19)
+#define BS_SM_POSE 52.4f   // room y two frames on: the PC pose, the frame before the hit
+// The game never destroys the thrown trident: it falls on at the throw's speed to the fight's end (bf_asgintro: frame
+// 3009, y 114,756), so with the entry in, every sprite draw of every group 100 frame went through bsSmashSprite and
+// the off-screen trident was drawn twice (measured on an Old console: 0.17 ms of CPU a frame more). The entry
+// goes in only while the trident is above the view's bottom + BS_SM_PAST (room px; the game's own trident untouched).
+// Below that nothing it could draw reaches a screen: the sprite (641: 240x62, origin 60,31, UT 1.08) at scale 2
+// reaches at most 2 * sqrt(180^2 + 31^2) < 366 room px from its origin at any angle; at view row g (perPx room px a
+// row) its draws land on canvas rows g (as drawn now), g + L (the arena layer's) and 240 + H + g - topDy (the top
+// layer's, topDy <= 240), all >= g, and a canvas row shows at screen row r - L or more (lift L <= 240), less a shake
+// under 240 / perPx rows; g > 240 + 2048 / perPx, so its top row is past 240 + (2048 - 366 - 240) / perPx - L
+// >= 240 for perPx <= 6 (this view: 2), whatever the hinge.
+#define BS_SM_PAST 2048.0f
+
+
+
+// In place of bsTallPresent in bsRPresent (a same-size edit): it, in a tall frame with strip records, with the strip's
+// room rows taken in the camera the present draws under. bstall's strip (its clear, the cover notes, the records) is
+// placed in room px from bs->viewTop, but the present comes after the engine's GUI pass, whose camera (viewY 0, the
+// GUI's size) is the one bound: in a shaken frame (the MERCY smash's hit: viewTop 6 at frames 1863 and 1864) the whole
+// strip landed viewTop / perPx rows low, and the band's last rows above it kept what the frame drew there (bf_asgintro:
+// top rows 187-189 white, the arena's). So bsTallPresent
+// runs with the view and the records moved by the bound camera's top less the view's (a camera of the view's height,
+// unrotated; else as before), which puts them where the game drew them; the view and the records' own y values (saved,
+// exact) go back after: a game frame keeps its records until bsTallClear and can be presented again without one (a
+// pause, the pacer re-presenting, a refused present), so each present starts from the game's values. The
+// renderer's present never reads the view. Tall state: bsTallOf's test, written out (a call would be a new call edge
+// into bstall). Other frames: bsTallPresent as before.
+#endif
+#endif
+
+
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+#define G45_CODE __attribute__((noinline, noipa, section(".text_g45ghost")))
+
+#endif
+// (retiredel: asggoodbye, bsGoodbyeAlive/Check/End, its names, ids and log, and bsTouchRoomGoodbye, went with bsAlive16)
+
+// ===[ bsseam: compose each arena draw at one lift, before the stationary HUD ]===
+// The source-row cut cannot distinguish a leg from the HUD behind it. Keep the existing route and draw order,
+// move the complete arena contribution before rasterization, and present the composed bottom in one piece.
+// The projection move is outside the slide's: take it back before any route/layer operation, let that operation
+// finish (including nested layer changes), then apply it once. No game coordinates, events or random calls change.
+// State follows Bs in its allocation, leaving Bs and every existing member at their old offsets. 0x2080 is an ARM
+// immediate, so the larger calloc keeps bsMake's instruction count. No new late data or BSS.
+// Keep the caller's bounds from escaping through bsSRouteB into noipa bsSMoves: a local copy preserves the old
+// drawing wrappers' tail calls. The flash input's no_reorder and Rect-before-Sprite source order retain S4c's
+// linked order; the new call graph otherwise exchanges its Clear/Present and drawViews/chainBeginFrame pairs.
+#ifdef ENABLE_WAD16
+#ifdef __3DS__
+#define BS_CODES __attribute__((noinline, noipa, optimize("Os"), section(".text_bsseam")))
+typedef struct {
+    float keep[17];
+    Instance* inst;
+    int32_t object;
+    int16_t lift;
+    uint8_t move, depth;
+} BsS;
+_Static_assert(sizeof(Bs) + sizeof(BsS) <= 0x2080, "bsseam state must fit the battle's allocation");
+
+
+
+// The common HUD objects also draw inside the box: classify those contributions by their original draw row.
+// Other arena sprites move in full, even if their entire draw is below the old seam. A full-view overlay stays
+// over both the arena and the HUD in its original order. Unknown bounds never classify an overlay as full-view.
+static BS_CODES uint8_t bsSMoves(Bs* bs, int32_t want, const float* r) {
+    if ((want & BS_CLASS) == BS_COVER) return 0;
+    bool known = r != nullptr && r[2] >= r[0];
+    if (known && r[0] <= bs->viewLeft && r[1] <= bs->viewTop && r[2] >= bs->viewRight && r[3] >= bs->viewBottom) return 0;
+    int32_t o = bs->lastObject;
+    if (o == BS47_CONTROLLER || o == BS47_HPLABEL || o == BS47_SOUL || o == 364 || o == 448 ||
+        (o >= BS47_FIGHTBT && o <= BS47_SPAREBT)) {
+        float seam = bs->viewTop + (bs->viewBottom - bs->viewTop) * ((float) BS_C_SEAM / 240.0f);
+        return known && r[1] < seam;
+    }
+    return 1;
+}
+
+static BS_CODES void bsSApply(Renderer* renderer, Bs* bs, BsS* s) {
+    if (s->depth != 0) return;
+    float dy = bs->layer == BS_BOTTOM && s->move ? -(bs->viewBottom - bs->viewTop) * ((float) s->lift / 240.0f) : 0.0f;
+    CtrRenderer_bs47Shift(renderer, dy, s->keep);
+}
+
+// The band cut belongs to the arena contribution too. Its old source row would clip a moved copy away
+// (the purple pour is one such copy). Zero means no band cut; the renderer keeps the game's own scissor.
+static BS_CODES void bsSClip(Renderer* renderer, int32_t row) {
+    Bs* bs = bsState.bs;
+    if (bs != nullptr && bs->seamActive) {
+        const BsS* s = (const BsS*) (const void*) (bs + 1);
+        if (s->move) {
+            row -= s->lift;
+            if (row < 0) row = 0;
+        }
+    }
+    bsRClip17_0(renderer, row);
+}
+
+
+
+static BS_CODES void bsSLayer(Renderer* renderer, int32_t layer) {
+    Bs* bs = bsState.bs;
+    if (bs == nullptr || !bs->seamActive) {
+        bsTallLayer(renderer, layer);
+        return;
+    }
+    BsS* s = (BsS*) (void*) (bs + 1);
+    CtrRenderer_bs47Shift(renderer, 0.0f, s->keep);
+    bsTallLayer(renderer, layer);
+    if (s->inst != bs->lastInst || s->object != bs->lastObject) {
+        s->inst = bs->lastInst;
+        s->object = bs->lastObject;
+        s->move = bsSMoves(bs, bs->lastWant, nullptr);
+    }
+    // bsplitSwitch writes bs->layer after this callback; apply against the layer being bound now.
+    int32_t was = bs->layer;
+    bs->layer = layer;
+    bsSApply(renderer, bs, s);
+    bs->layer = was;
+}
+
+#endif
+#endif
+
+// ===[ asgfloor: a floor entry's draws keep their PC rows in a tall frame ]===
+// Without it (Asgore, group 100): a black strip behind the HP line and the buttons where PC's purple
+// floor glow goes on to the screen's last row, and the embers rising from that strip's top line instead of from the
+// screen's foot. Cause: the glow is anchored to the room's bottom edge and grows up from it (nothing of it exists below
+// the edge), and the embers are born a few rows past the same edge; both were ordinary arena draws, so bstall moved
+// them up L rows with the box: the room's edge on bottom row 240 - L, the rows below it past the edge, empty, and the
+// floor 12 rows up or down with every change of L between the menu and an attack. (Showing PC's rows again in the
+// strip under the moved copy is no cure: one rising ramp twice, L rows apart, so its value falls where the two
+// meet. No second copy can be continuous; tools/analysis/test_asgfloor.py holds the check and that control.) The
+// floor is the screen's, as the HUD is. A floor entry's draws are not moved: they are drawn on the arena
+// layer at their PC rows, behind the HUD's rows too, to the last row, one copy, the game's own; the box, the shots and
+// the SOUL move as before.
+// The engine's form: a scene entry of class "floor" or "floor_by_row" (tools/layout/build_scenes.py: class bottom or
+// by_row with CTR_LAYOUT_ENTRY_FLOOR in the entry's flags; group 100's glow, and its embers by row, today), read where a
+// tall frame moves a draw:
+// - bsTallApply's shift (every tall-frame route and layer switch; its assembler name) comes to
+//   CtrBattlesplit_floorShift: when the draw the move is for is a floor object's, the tall state's move is 0 (so
+//   CtrBattlesplit_runMoves says no: a draw that is not moved has no rows on the top screen's strip) and the shift asked for is none; then asgtrident's CtrBattlesplit_tallCutMoved as before.
+// - tallq's short way (bsTallNext's one call) came to CtrBattlesplit_floorApplySame; bsTallNext went with the legacy
+//   route (retiredel) and that front with it. The fine-run move that stays (bsTallApplyTq, CtrBattlesplit_tallApplySame)
+//   takes no floor test, as before.
+// Whether an object is a floor entry's is kept in its class byte, in two bits no reader of a class byte asks at run
+// time (each masks it with BS_CLASS or asks one of BS_SEEN and BS_HIT; every write but a battle's build keeps the other
+// bits): BS_FLOOR_ASKED once the battle's scene has been asked about the object (bsFloorAsk: the scene's row, then
+// its few entries; once for an object in a battle, the class bytes being the battle's), and BS_FLOOR when an entry
+// says so. So a draw costs one more test of a byte the route has just read (on the short way BS_FLOOR_NONE, in a
+// front with no frame of its own), and a frame nothing.
+// Old code decides everything else as for a moved arena draw (the arena layer, no guard: nothing of the floor is
+// hidden, the present shows that layer whole). A floor object's fine run (UNDERTALE Old) is not asked for by group
+// 100: the embers differ in scale and alpha, so none forms; one that did would go by the split's own run test (drawn
+// right, by the longer way).
+// A floor entry is of its class everywhere else (other layouts, a frame that is not tall), drawn as the class says.
+// A by-row floor entry (the embers: PC draws them from the floor up past the opponent) is by_row to every old
+// reader, so the instance's row chooses the screen as usual: above the standard line the draw is the top
+// layer's, in the band at its PC place (the full way; nothing moves a top draw); at or below it the arena layer's,
+// and only there is the move taken away. Each ember is drawn once, on one screen. (Class bottom alone would leave the
+// embers above the line on the bottom screen, behind the box drawn higher: PC's embers beside the opponent were
+// gone.)
+// Children of a floor object are not floor objects (an entry's own object only). Presentation only: no instance
+// moves, nothing the game reads changes. Same-size edits: two calls' targets (bsTallApply's shift, bsTallNext's
+// move), both by assembler names, so no old function has a new callee in this file and none is emitted elsewhere.
+// No memory of its own.
+#ifdef ENABLE_WAD16 // UNDERTALE only
+#ifdef __3DS__
+#define BS_CODEFR __attribute__((noinline, noipa, section(".text_asgfloor")))
+#define BS_FLOOR 0x20       // in a class byte at run time (BS_HAZARD's bit while the classes are built): a floor entry's object
+#define BS_FLOOR_ASKED 0x10 // in a class byte at run time (BS_LEDGER's bit while they are built): its scene has been asked
+// Whether class byte c is a floor entry's whose class is still one a floor entry has (bottom or by_row).
+#define BS_FLOOR_IS(c) (((c) & BS_FLOOR) != 0 && (((c) & BS_CLASS) == BS_BOTTOM || ((c) & BS_CLASS) == BS_BY_ROW))
+// Whether the object of class byte c (bs->cls[o], o inside the class bytes) is a floor entry's, of such a class still.
+#define BS_FLOOR_OF(bs, o, c) (((c) & BS_FLOOR_ASKED) == 0 ? bsFloorAsk(bs, o) : BS_FLOOR_IS(c))
+void CtrBattlesplit_floorShift(Renderer* renderer, float dy, float* keep);
+// (retiredel: CtrBattlesplit_floorApplySame's declaration and BS_FLOOR_NONE went with the short way's floor front)
+
+// The first time an object is asked about in a battle: the scene's entries say, and its class byte keeps the answer.
+// The scene is the one the battle's classes were built from (bsSceneS3's lookup, written out).
+static BS_CODEFR bool bsFloorAsk(Bs* bs, int32_t o) {
+    uint8_t c = (uint8_t) (bs->cls[o] | BS_FLOOR_ASKED);
+    const CtrLayoutScene* scene = nullptr;
+    if (0 <= bsState.battleRoom) scene = CtrLayout_scene(bsState.namesFor, bsState.battleRoom, (int32_t) bs->group);
+    if (scene != nullptr && BS_MODE_LAST >= scene->mode) {
+        const CtrLayoutEntry* e = CtrLayout_entries(scene);
+        for (uint32_t k = 0; scene->count > k; k++) {
+            if ((int32_t) e[k].object == o && (e[k].flags & CTR_LAYOUT_ENTRY_FLOOR) != 0) c |= BS_FLOOR;
+        }
+    }
+    bs->cls[o] = c;
+    return BS_FLOOR_IS(c);
+}
+
+BS_CODEFR void CtrBattlesplit_floorShift(Renderer* renderer, float dy, float* keep) {
+    Bs* bs = bsState.bs;
+    if (bs != nullptr) {
+        // the tall state (bsTallApply's s; keep is its keep): the move, and the draw it is for
+        Bs47* s = (Bs47*) (void*) &bs->top14[BS47_AT];
+        int32_t o = s->object;
+        if (s->move && 0 <= o && bs->count > (uint32_t) o) {
+            uint8_t c = bs->cls[o];
+            if (BS_FLOOR_OF(bs, o, c)) {
+                s->move = 0;
+                dy = 0.0f;
+            }
+        }
+    }
+    CtrBattlesplit_tallCutMoved(renderer, dy, keep);
+}
+
+// (retiredel: bsFloorApplyAsk and CtrBattlesplit_floorApplySame went with bsTallNext, their only caller)
+#ifdef CTRPORT_M0B
+#include "../diag/ctr_m0b.inc"
+#endif
+#endif
+#endif
+
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+#define BS_ROW0_CODE __attribute__((noinline, noipa, optimize("Os"), section(".text_row0hazards")))
+
+// (retiredel: CtrRenderer_row0Begin/End's declarations went with ctr_renderer.c's row-zero hazards)
+
+
+void CtrBattlesplit_row0SaveSprite(Bs* bs, Bs47* tall, int32_t tpag, float x, float y, float originX, float originY,
+                                    float xscale, float yscale, float angle, uint32_t color, float alpha);
+BS_ROW0_CODE void CtrBattlesplit_row0SaveSprite(Bs* bs, Bs47* tall, int32_t tpag, float x, float y, float originX, float originY,
+                                                float xscale, float yscale, float angle, uint32_t color, float alpha) {
+    // Invalid texture indices have no sprite to replay. In particular, -1
+    // must never be recorded as the clip tag for texture item zero.
+    if (tpag < 0) return;
+    BsTop14* draw = &bs->tall[tall->talls++];
+    bool clip = bs->group == BS_TALL_G100 && tall->object >= 0 && tall->object == bs->row0Owners[0] - 1;
+    draw->tpagIndex = clip ? ~tpag : tpag;
+    draw->x = x;
+    draw->y = y;
+    draw->originX = originX;
+    draw->originY = originY;
+    draw->xscale = xscale;
+    draw->yscale = yscale;
+    draw->angleDeg = angle;
+    draw->alpha = alpha;
+    draw->color = color;
+    draw->high = (float) bsFl.notes.n; // Preserve the order of sprites and cover notes at present.
+}
+
+// (retiredel: CtrBattlesplit_row0TallSprite and row0TallStrip went with the legacy tall strip's present)
+
+
+#undef BS_ROW0_CODE
+#endif
+
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+__attribute__((noipa, section(".text_splitall_undyne_corner")))
+bool CtrBattlesplit_g100Corner(void) {
+    const Bs* bs = bsState.bs;
+    return bsState.armed && bs != nullptr && bs->layout == CTR_BATTLE_LAYOUT_A &&
+           (bs->group == BS_TALL_G100 || bs->group == BS_G47);
+}
+#endif
+
+// ===[ Mid-fight Options: the rendered layout and Original screen ownership ]===
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+#include "ctr_menu.h"
+__attribute__((noinline, noipa, optimize("Os"), section(".text_midboxrefusal")))
+void CtrBattlesplit_refuseLayout(int32_t fallback) {
+    CtrBattlesplit_setSetting(fallback);
+    CtrFightOptions* fight = &CtrMidfight_active;
+    if (!fight->phase || !fight->ready) return;
+    // A failed allocation tried the running layout. Leave a different pending choice for exit.
+    if (!(fight->pending & MF_LAYOUT)) fight->render.layout = bsState.menu;
+    else if (fight->render.layout == bsState.menu) fight->pending &= ~MF_LAYOUT;
+}
+__attribute__((noinline, section(".text_midfight")))
+void CtrMidfight_splitSettings(CtrFightOptions* m, bool capture) {
+    int8_t old = bsState.menu;
+    if (!capture) bsState.menu = m->render.layout;
+    m->render.layout = old;
+}
+// quickband14: the quick fight's move below (bsQuickFrame, at its fight's first frame start) hands the Bottom to the
+// whole ordinary game. The composed entry's maps stay published (CtrM0b_touchShown: the stylus and the game over screen
+// read them) until that game's first present, but no Split frame begins under the move: room_fastbattle has no split
+// scene, and the quick entry and the composer's door both refuse the game below.
+__attribute__((noinline, section(".text_midfight")))
+bool CtrMidfight_splitShown(void) {
+#ifdef CTRPORT_M0B
+    if (CtrM0b_touchShown() && bsState.quick == 0) return true;
+#endif
+    return bsState.shown;
+}
+
+// Apply the chosen Game screen to the held whole picture.
+__attribute__((noinline, section(".text_midfight")))
+void CtrMidfight_moveOriginal(Renderer* renderer, uint8_t game) {
+    Runner* runner = renderer->runner;
+    if (!runner || !runner->dataWin || runner->currentRoomIndex != bsState.lastRoom) return;
+    CtrMidfight_finishScreen(game);
+}
+#endif
+
+
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+#include "ctr_magic.h"
+
+#define BS_MAGIC_CODE __attribute__((noinline, noipa, optimize("Os"), section(".text_magicrow")))
+
+extern __typeof__(CtrBattlesplit_row0SaveSprite) bsMagicSaveNext __asm__("CtrBattlesplit_row0SaveSprite");
+// (retiredel: bsMagicStripNext went with CtrMagic_row0TallStrip)
+
+void CtrMagic_row0SaveSprite(Bs* bs, Bs47* tall, int32_t tpag, float x, float y, float originX, float originY,
+                            float xscale, float yscale, float angle, uint32_t color, float alpha);
+BS_MAGIC_CODE void CtrMagic_row0SaveSprite(Bs* bs, Bs47* tall, int32_t tpag, float x, float y, float originX, float originY,
+                                           float xscale, float yscale, float angle, uint32_t color, float alpha) {
+    // The existing writer preserves the tag, including when it complements
+    // the item for row-zero clipping. The replay table decodes it after clipping.
+    int32_t tagged = CtrMagic_tagReplayItem(bs->renderer, tpag);
+    bsMagicSaveNext(bs, tall, tagged, x, y, originX, originY, xscale, yscale, angle, color, alpha);
+}
+
+// (retiredel: BsMagicStrip, bsMagicStripSprite and CtrMagic_row0TallStrip went with the legacy tall strip)
+#undef BS_MAGIC_CODE
+#endif
+
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+// ===[ G47 projectile strip ink ]===
+#define BS_G47_STRIP_CODE __attribute__((noinline, noipa, optimize("Os"), section(".text_undynebottom")))
+// A positive non-item goes through the ordinary replay branch, outside G100's negative clip tags.
+#define BS_TALL_NO_INK INT32_MAX
+
+void bsG47SaveNext(Bs* bs, Bs47* tall, int32_t tpag, float x, float y, float originX, float originY,
+                   float xscale, float yscale, float angle, uint32_t color, float alpha)
+    __asm__("CtrMagic_row0SaveSprite");
+// (retiredel: bsG47ReplayNext went with CtrBattlesplit_g47TallSprite)
+
+static inline __attribute__((always_inline)) bool bsG47BottomOnly(const Bs* bs, int32_t tpag) {
+    // Object and sprite IDs are shared by Steam and GOG UNDERTALE 1.08.
+    enum { ARROW = 266, TURNING_ARROW = 267, RISING_SPEAR = 269, HOMING_SPEAR = 272,
+           GENERIC_BULLET = 681, SIDE_SPEAR_SPRITE = 1538 };
+    switch (bs->lastObject) {
+        case ARROW:
+        case TURNING_ARROW:
+        case RISING_SPEAR:
+        case HOMING_SPEAR:
+            return true;
+        case GENERIC_BULLET: {
+            const DataWin* dw = bs->renderer->dataWin;
+            if (dw == nullptr || SIDE_SPEAR_SPRITE >= dw->sprt.count) return false;
+            const Sprite* side = &dw->sprt.sprites[SIDE_SPEAR_SPRITE];
+            return side->textureCount == 1 && side->tpagIndices[0] == tpag;
+        }
+        default:
+            return false;
+    }
+}
+
+BS_G47_STRIP_CODE void CtrBattlesplit_g47SaveSprite(Bs* bs, Bs47* tall, int32_t tpag, float x, float y,
+                                                  float originX, float originY, float xscale, float yscale,
+                                                  float angle, uint32_t color, float alpha) {
+    // The last record owns strip presentation even when it contributes no pixels. Preserve
+    // the count and cover-note order so a projectile-only strip still clears, copies and stashes.
+    // Classify the item before Magic can tag it, and install the sentinel after tagging.
+    bool hide = bs->group == BS_G47 && tpag >= 0 && bsG47BottomOnly(bs, tpag);
+    bsG47SaveNext(bs, tall, tpag, x, y, originX, originY, xscale, yscale, angle, color, alpha);
+    if (hide) bs->tall[tall->talls - 1].tpagIndex = BS_TALL_NO_INK;
+}
+
+// (retiredel: CtrBattlesplit_g47TallSprite went with the legacy tall strip)
+#undef BS_TALL_NO_INK
+#undef BS_G47_STRIP_CODE
+#endif
+
+// origgate A0621 (credits, Original): a text line drawn in 2x pixels (ctr_renderer.c drawTextImpl's snapText 1) starts
+// on the even pixel at or before the PC's first one, floor(s + 0.5), when its Draw is Original's; a Split Draw keeps
+// the legacy start, gridDelta's. The centred credit names start at x.5, where the two differ by 2 px (ctr_textpc.inc).
+// Only with the point sampling that shows the PC's own pixels (pick: grid.pick, no Smart average being emitted). The
+// Draw is read at the line. A composed Split Draw: CtrM0b_views put the composer's own text entries on bs->outer only
+// for a composed frame, and m0bDpViews put that table in front for the Draw (text it draws into a surface too); a
+// refused or fallen-back Draw is taken back to the table below (BS_BACK), and a prepared-but-declined state never goes
+// in front. An armed Split shop: CtrShopsplit_armedNow, answered by the word's owner for its recipe (z_shopsplit.c's
+// bit, or ctr_shopcentre.inc's live ShopFrame split). Read, not kept: the next frame and any other route are Original.
+// Here, not in ctr_renderer.c, whose static layout an added function there moves; its own late section.
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+#include "ctr_textpc.inc"
+void CtrTextpc_lineDelta(Renderer* renderer, bool pick, float x, float y, float kx, float ox, float invKx, float ky,
+                         float oy, float invKy, float* dx, float* dy);
+__attribute__((noinline, noipa, section(".text_textpc"))) void CtrTextpc_lineDelta(Renderer* renderer, bool pick, float x,
+        float y, float kx, float ox, float invKx, float ky, float oy, float invKy, float* dx, float* dy) {
+    bool composed = bsComposedDraw(renderer);
+    bool original = pick && textPcOriginalDraw(composed, CtrShopsplit_armedNow());
+    *dx = -textLineExcess(kx * x + ox, original) * invKx;
+    *dy = -textLineExcess(ky * y + oy, original) * invKy;
+}
+
+bool CtrRectpc_nativeApp(Renderer* renderer);
+bool CtrRectpc_originalApp(Renderer* renderer);
+__attribute__((noinline, noipa, section(".text_textpc"))) bool CtrRectpc_originalApp(Renderer* renderer) {
+    return CtrRectpc_nativeApp(renderer) && !bsComposedDraw(renderer) && !CtrShopsplit_armedNow();
+}
+
+#if defined(CTRPORT_TWOCAM) && defined(CTRPORT_M0B)
+const Renderer* ctrBsReplayDraw;
+#endif
+__attribute__((noinline, noipa, section(".text_g20orig"))) bool CtrBattlesplit_originalPageDraw(const Renderer* renderer) {
+#if defined(CTRPORT_TWOCAM) && defined(CTRPORT_M0B)
+    if (ctrBsReplayDraw == renderer) return false;
+#endif
+    return !bsComposedDraw(renderer) && !CtrShopsplit_armedNow();
+}
+#endif
+
+// A room-only battle can reuse the generic entry: first Flowey and the New Home stories.
+// Live, exact native starters keep their own flashing Draw and flight timing. The source room takes the destination's
+// room scene and the generic entry until the pending room change. Use the destination declaration's first lift from
+// m0bArmsTut; the room's own Draw then puts the settled SOUL in that same arena. No game coordinates change.
+#define BS_TUT_CODE __attribute__((noinline, noipa, optimize("Os"), section(".text_floweyentry")))
+#define BS_TUT_RO __attribute__((aligned(4), section(".rodata_floweyentry_in_text")))
+#define BS_TUT_BSS __attribute__((section(".bss_floweyentry,\"aw\",%nobits @")))
+// The source room + 1 and its destination (0: none this room), and the lift its SOUL lands at there (m0bArmsTut).
+static int16_t bsTut[2] BS_TUT_BSS;
+static int16_t bsTutLift BS_TUT_BSS;
+static inline __attribute__((always_inline)) bool bsTutIn(int32_t room) {
+    return bsTut[0] != 0 && bsTut[0] == room + 1;
+}
+
+#ifdef CTRPORT_M0B
+// quickcentre: the quick fights' source room + 1 when the latch is theirs (bsQuickEntryTo), else 0. Their room
+// (room_fastbattle) has no split scene: the source room's entry takes this one, the standard place with no lift and no
+// entries (CtrBattlesplit_entryTut then sets the entry's band and lift). Only the composer's latch sets it.
+static int16_t bsTutQuick BS_TUT_BSS;
+static const CtrLayoutScene bsTutQuickScene BS_TUT_RO = { CTR_LAYOUT_ANY, CTR_LAYOUT_ANY, 0, 0, 0, 0, 0,
+                                                          CTR_LAYOUT_SCENE_SPLIT };
+#endif
+
+// bsRoomScene10 for bsGroup10 and bsRoomNow10: in the tutorial's source room, its destination's scene.
+static BS_TUT_CODE const CtrLayoutScene* bsRoomSceneTut(DataWin* dw, int32_t room) {
+#ifdef CTRPORT_M0B
+    if (bsTutIn(room) && bsTutQuick == room + 1) return &bsTutQuickScene; // (latched with the every-room row alone)
+#endif
+    return bsRoomScene10(dw, bsTutIn(room) ? bsTut[1] : room);
+}
+
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+#ifdef CTRPORT_M0B // (the entry is armed by the composer's trial alone)
+static const char bsTutNames[3][20] BS_TUT_RO = { "room_area1_2", "room_floweybattle", "obj_battlerflowey" };
+
+static BS_TUT_CODE int32_t bsRoomNamedTut(DataWin* dw, const char* name) {
+    for (uint32_t i = 0; dw->room.count > i; i++) {
+        const char* n = dw->room.rooms[i].name;
+        if (n != nullptr && strcmp(n, name) == 0) return (int32_t) i;
+    }
+    return -1;
+}
+
+// Verified 1.08 room IDs: three house rooms, four basement rooms and the final corridor.
+// Only the exact story starter takes their proved entry (compose_pack.py's ENTRY_TRANSITIONS).
+enum { BS_STORY_ROOM = 309 };
+static const char bsStoryRoomName[] BS_TUT_RO = "room_storybattle";
+
+static BS_TUT_CODE bool bsStoryStarter(const Instance* b, int32_t room) {
+    return b != nullptr && b->objectIndex == BS_E_SOUL + 4 && b->active && !b->destroyed &&
+           b->roomIndex == room && (b->alarm[2] >= 0 || b->alarm[3] >= 0);
+}
+
+static BS_TUT_CODE int32_t bsStoryRoomEntry(DataWin* dw, const Instance* b, int32_t room) {
+    if (room < 220 || room > 230 || (room > 222 && room < 226) || !bsStoryStarter(b, room) || !bsEIs(dw, 4) ||
+        dw->room.count <= BS_STORY_ROOM)
+        return -1;
+    const char* dest = dw->room.rooms[BS_STORY_ROOM].name;
+    return dest != nullptr && strcmp(dest, bsStoryRoomName) == 0 ? BS_STORY_ROOM : -1;
+}
+
+// quickcentre: a quick fight's starter (obj_battlerquick, live in its
+// room) takes the generic entry down to the Bottom when its fight shows there and the game is on Top now: 3DS mode with
+// the stylus on and the Game screen Top (bsQuickFrame moves the game below at room_fastbattle's first frame). Its
+// destination, else -1. The door keys the source room's generic entry (m0bEntryKeyTut); a room the pack does not list
+// for it (compose_pack.py's ENTRY_TRANSITIONS) is refused there with its notice (COMPOSE_REFUSE_SOURCE 3), as an
+// encounter's, and its flight stays on Top. The fight on the game's own screen takes no entry: its flight lands there
+// (bsQuickLand).
+static BS_TUT_CODE bool bsQuickStarter(const Instance* b, int32_t room) {
+    return b != nullptr && b->objectIndex == BS_E_SOUL + 3 && b->active && !b->destroyed && b->roomIndex == room;
+}
+
+static BS_TUT_CODE int32_t bsQuickEntryTo(Runner* runner, const Instance* b, int32_t room) {
+    DataWin* dw = runner->dataWin;
+    if (!bsQuickStarter(b, room) || !bsEIs(dw, 3) || CtrBattlesplit_setting() != CTR_BATTLE_LAYOUT_A || !bsTouchOn() ||
+        CtrScreens_game != 0 || CtrScreens_gameBelow() || CtrLayout_scene(dw, -1, -1) == nullptr)
+        return -1;
+    for (int32_t r = 0; dw->room.count > (uint32_t) r; r++)
+        if (bsQuickNamed(runner, r, BS_QUICK_ROOM)) return r;
+    return -1;
+}
+
+static BS_TUT_CODE bool bsTutLatch(Runner* runner, const Instance* b, int32_t room) {
+    DataWin* dw = runner->dataWin;
+    if (0 > b->alarm[2] && 0 > b->alarm[3]) return false;
+    int32_t dest = bsQuickEntryTo(runner, b, room);
+    bsTutQuick = (int16_t) (0 <= dest ? room + 1 : 0);
+    if (0 > dest) {
+        uint32_t o = (uint32_t) b->objectIndex;
+        const char* name = o == BS_E_SOUL + 2 && dw->objt.count > o ? dw->objt.objects[o].name : nullptr;
+        dest = name != nullptr && strcmp(name, bsTutNames[2]) == 0 && bsRoomNamedTut(dw, bsTutNames[0]) == room
+             ? bsRoomNamedTut(dw, bsTutNames[1]) : bsStoryRoomEntry(dw, b, room);
+        if (bsRoomScene10(dw, dest) == nullptr) return false;
+    }
+    bsTut[0] = (int16_t) (room + 1);
+    bsTut[1] = (int16_t) dest;
+    return true;
+}
+#endif
+
+// chain18's entry (CtrBattlesplit_entryNap's call), around CtrBattlesplit_entryW1: before it, the tutorial's latch where
+// W1 would test its own (the same room tests, and bsLatchE's ordinary latch: no battle latched, a layout that is not
+// Original, last frame not a moved fight's); after it, the entry's Bs the chain made this frame for the destination's
+// scene (W1 marks an encounter's alone) is an ordinary entry at the destination's lift.
+BS_TUT_CODE void CtrBattlesplit_entryTut(Renderer* renderer) {
+    BsState* st = &bsState;
+    Runner* runner = renderer != nullptr ? renderer->runner : nullptr;
+    int32_t room = runner != nullptr ? runner->currentRoomIndex : -2;
+    if (!bsTutIn(room)) bsTut[0] = 0; // (the source room's alone)
+#ifdef CTRPORT_M0B
+    DataWin* dw = runner != nullptr ? runner->dataWin : nullptr;
+    if (bsTutIn(room) && bsTut[1] == BS_STORY_ROOM) {
+        Instance* story = bsLive(runner, BS_E_SOUL + 4);
+        if (!bsStoryStarter(story, room)) {
+            bsTut[0] = 0;
+            st->roomBattle = false;
+        }
+    }
+    if (bsTutIn(room) && bsTutQuick == room + 1 && 0 > bsQuickEntryTo(runner, bsLive(runner, BS_E_SOUL + 1), room)) {
+        bsTut[0] = 0; // (a quick starter gone before its room change, or its fight no longer below)
+        st->roomBattle = false;
+    }
+    if (BS_DRAWVIEWS_WRAPPED && dw != nullptr && runner->renderer == renderer && st->namesFor == dw && 0 <= st->battleRoom &&
+        room == st->lastRoom && room != st->battleRoom && !st->failed && !st->roomBattle &&
+        CtrBattlesplit_layout18() != CTR_BATTLE_LAYOUT_ORIGINAL && bsEIs(dw, 0) && bsEIs(dw, 1)) {
+        Instance* b = bsLive(runner, BS_E_SOUL + 1);
+        if (b != nullptr && bsTutLatch(runner, b, room)) st->roomBattle = true;
+    }
+#endif
+    CtrBattlesplit_entryW1(renderer);
+    Bs* bs = st->bs;
+    if (!bsTutIn(room) || bs == nullptr || bs->room != room || bs->frames != 0 || bs->spare14[1] != 0 ||
+        bs->group != BS_ROOM_SCENE)
+        return;
+    bs->spare14[1] = 1;
+    bs->count = 0;
+    bs->place.bandRows = 240;
+    bs->place.topDy = 0;
+    bs->place.bottomDy = (int16_t) -bsTutLift;
+}
+
+#ifdef CTRPORT_M0B
+// Success belongs to the source entry, not to the compositor's in-Draw state. A skipped present (including the
+// pending room change, which has already switched the runner's room here) cannot publish a new picture.
+static BS_TUT_CODE void bsQuickPresentedE(Renderer* renderer, bool skipped, bool whole, int32_t room, bool entry) {
+    Bs* bs = bsState.bs;
+    if (bs == nullptr || bs->renderer != renderer || bs->room + 1 != bsTutQuick || bs->group != BS_ROOM_SCENE ||
+        bs->spare14[1] == 0 || skipped || renderer->runner->currentRoomIndex != bs->room)
+        return;
+    Instance* soul = whole && entry && room == bs->room ? bsLive(renderer->runner, BS_E_SOUL) : nullptr;
+    bs->quickShown = soul != nullptr && soul->active && soul->roomIndex == room && soul->speed == 0.0f;
+}
+
+static BS_TUT_CODE bool bsQuickCrossedE(Bs* bs) {
+    if (bs == nullptr) return false;
+    bool shown = bs->quickShown && bs->room + 1 == bsTutQuick;
+    bs->quickShown = false;
+    return shown;
+}
+// m0bAdmit's entry key: Compose_entryKey's, and for the tutorial's Bs (its group the destination's room scene, the room
+// alone, which is no entry's key) the generic entry of its source room, as Compose_entryKey does with no exact row.
+static BS_TUT_CODE void m0bEntryKeyTut(const ComposeDeclaration* d, const ComposeSettings* s, ComposeIntervalKey* key) {
+    Compose_entryKey(d, s, key);
+    if (key->group < 0 && bsTutIn(key->room))
+        key->group = (int32_t) (s->gamePanel == COMPOSE_PANEL_BOTTOM ? COMPOSE_PACK_ENTRY_BELOW : COMPOSE_PACK_ENTRY);
+}
+#ifdef M0B_TC_ID
+// The quick laser fight's identity frames (Old's builds; ctr_neonx_m0b.inc nxIdAsk):
+// the battle state a camera frame draws is R147's quick flight as the composer admitted it, and no other. The state
+// this admission recorded (m->battle: its Bs and generation, m0bSplitGen), room 147's own state of the tutorial's group
+// (BS_ROOM_SCENE), in the live quick latch (bsTutIn, and bsTutQuick: bsTutLatch sets it only for bsQuickEntryTo's
+// destination, room_fastbattle; never Flowey's or a story's; CtrBattlesplit_entryTut drops the latch when the starter
+// goes or its fight is no longer below), admitted composed by the generic entry's row on Top (m0bAdmit's key through
+// m0bEntryKeyTut, which takes only an ordinary entry's Bs: not the stand-in, the battle room or a moved fight; not
+// ENTRY_BELOW, not an exact row), the game on top now. (The ordinary entry's note, nxEntryNoteAdmit, never takes this
+// group: its cull is not this fight's.) Inline: nxIdAsk alone calls it, in Neon-X's section.
+// The room, as BS_STORY_ROOM: Hotland's first laser room's 1.08 index (room 147), the one source room
+// of the quick fights (compose_pack.py's ENTRY_TRANSITIONS) whose identity frames were proved.
+enum { BS_QUICK_ID_ROOM = 147 };
+static inline __attribute__((always_inline)) bool bsQuickIdScope(const M0b* m, const Bs* bs) {
+    return bs != nullptr && m->battle.split == bs && m->battle.gen == m0bSplitGen(bs) &&
+           bs->room == BS_QUICK_ID_ROOM && bs->group == BS_ROOM_SCENE && bsTutIn(bs->room) && bsTutQuick == bs->room + 1 &&
+           m->admission.route == COMPOSE_ROUTE_COMPOSED && m->admission.sceneGroup == COMPOSE_PACK_ENTRY &&
+           m->frame.gamePanel == COMPOSE_PANEL_TOP;
+}
+#endif
+
+static const char m0bTutWhy[6][52] BS_TUT_RO = { "", " (no memory for the trial)", " (no memory for the trial frame)",
+                                                 " (no view for the trial frame)",
+                                                 " (no lift on a frame of the destination's scene)", "unexpected" };
+
+// bsEntryArmsE's trial: m0bBattleSplits', but for the tutorial's entry (group BS_ROOM_SCENE in its source room) the
+// destination's own room scene, asked as m0bAdmit keys a room scene (the room alone, -1), never the battle room's or
+// the game's battle group. Composed, the trial also gives the lift its SOUL lands at (bsTutLift): the scene's lift on a
+// frame of the trial's interval with nothing sampled, which is the destination declaration's own lift before any box is
+// there (its arena's lift probe's `missing`); without that frame the entry is not armed. No memory for that frame, or no
+// view of the source room to give it, is no answer of the scene's: nothing is kept, and the next entry probe asks again
+// (as for the trial's own block); a frame the composer refuses with both is the scene's answer and is kept.
+// BS_ROOM_SCENE outside the tutorial's source room is a room's own scene (bsGroup10: room 307 itself), no encounter's
+// entry: the draw path's door admits that room's interval (m0bDpDoor, m0bAdmit), which says its own refusals. No trial
+// and no M0B_ENTRY_UNARMED there: an encounter's trial of (battle room, BS_ROOM_SCENE) would ask
+// for a key no pack has.
+// The kept answer is the entry trials' one (ctr_m0b.inc: m0bArmLast, m0bArmKnown, m0bArmAnswer), m0bBattleSplits' too,
+// and this is the only way to either trial. A kept refusal always stands with its m0bArmSaid (said with it, or after an
+// earlier line of the same admission); only the next admission (m0bAdmit) clears that latch, so a refusal kept with
+// the latch clear is a previous admission's: dropped here before any trial runs, and asked again.
+// Positives stay. Limit: after a no-memory line, a refusal of the same admission
+// is kept but not said (one line an admission).
+static BS_TUT_CODE bool m0bArmsTut(Renderer* renderer, int32_t group) {
+    static Bs* standIn BS_TUT_BSS;
+    if (!m0bArmSaid && !m0bArmAnswer) m0bArmKnown = false;
+    Runner* runner = renderer != nullptr ? renderer->runner : nullptr;
+    if (runner == nullptr || group != BS_ROOM_SCENE) return m0bBattleSplits(renderer, group);
+    if (!bsTutIn(runner->currentRoomIndex)) return false;
+    if (bsTutQuick == runner->currentRoomIndex + 1) { // the quick entry: its destination's picture is Original's own,
+        bsTutLift = 0;                                // no scene to try; the SOUL lands on the fight's own place below
+        return true;                                  // (bsQuickLand), unlifted. The door keys the generic entry.
+    }
+    M0b* m = m0bGet();
+    if (m == nullptr || runner->dataWin == nullptr) return false;
+    if (!m->packTried) m0bOpen(m);
+    if (m->decl == nullptr) return false;
+    int32_t dest = bsTut[1];
+    if (standIn == nullptr) standIn = (Bs*) calloc(1, sizeof(Bs));
+    if (standIn == nullptr) return false;
+    if (standIn->room != dest || standIn->group != group) {
+        memset(standIn, 0, sizeof(*standIn)); // (its global look-ups, bsPickGlobal's, are made again)
+        standIn->room = dest;
+        standIn->group = group;
+        standIn->layout = CTR_BATTLE_LAYOUT_A;
+    }
+    standIn->renderer = renderer;
+    CtrPackKey k = CtrPack_keyFor(runner->dataWin);
+    M0bArmKey now;
+    memset(&now, 0, sizeof(now));
+    now.decl = m->decl;
+    now.room = dest;
+    now.group = group;
+    now.touch = m0bTouch();
+    now.hinge = CtrBattlesplit_hingeRows();
+    now.mode = m0bMode;
+    now.backend = m0bBackendAsked;
+    now.dataWinSize = k.dataWinSize;
+    now.gameId = k.gameId;
+    now.timestamp = k.timestamp;
+    now.motion = m0bExcCan(standIn, runner);
+#ifdef CTRPORT_PLAY_ADMISSION
+    const CtrPlayFight* fight = CtrPlay_entryFight(runner);
+    now.fight = fight;
+    now.flightSplit = fight == nullptr || CtrPlay_flightAllowed(runner, fight->id);
+#endif
+    if (m0bArmKnown && memcmp(&now, &m0bArmLast, sizeof(now)) == 0) return m0bArmAnswer;
+    ComposeIntervalKey key = { k.dataWinSize, k.gameId, k.timestamp, dest, -1, 0, 0 };
+    ComposeCapabilities caps = m0bAskCaps();
+    ComposeSettings settings;
+    m0bAskSettings(&settings, now.touch);
+    void* block = malloc(COMPOSE_ADMIT_BYTES); // (its own block: an admitted interval keeps m->block)
+    ComposeMemory memory = { block, COMPOSE_ADMIT_BYTES, 3, { 0, 0, 0 } };
+    ComposeSourcePlan plan;
+    ComposeAdmission trial;
+    memset(&trial, 0, sizeof(trial));
+    M0bAsk asked;
+#ifdef CTRPORT_PLAY_ADMISSION
+    bool quiet = m->quietFlightAdmission;
+    m->quietFlightAdmission = true; // (its m0bplay line is the battle's to say)
+#endif
+    if (block != nullptr) m0bAsk(m, standIn, runner, &key, &caps, &settings, now.touch, &memory, &plan, &trial, &asked);
+#ifdef CTRPORT_PLAY_ADMISSION
+    m->quietFlightAdmission = quiet;
+#endif
+    bool composed = block != nullptr && trial.route == COMPOSE_ROUTE_COMPOSED && trial.interval != nullptr;
+    bool lifted = false, retry = block == nullptr;
+    uint32_t why = block == nullptr ? 1u : 0u;
+    if (composed) { // the destination's lift before its box is there: a frame with nothing sampled
+        ComposeFrame* f = (ComposeFrame*) malloc(sizeof(ComposeFrame));
+        ComposeProbes none;
+        ComposeLatch fresh;
+        memset(&none, 0, sizeof(none));
+        memset(&fresh, 0, sizeof(fresh));
+        none.version = M0B_PROBE_VERSION;
+        float v[4];
+        bool viewed = m0bView(runner, v);
+        none.viewX = v[0], none.viewY = v[1], none.viewW = v[2], none.viewH = v[3];
+        retry = f == nullptr || !viewed;
+        why = f == nullptr ? 2u : !viewed ? 3u : 0u;
+        if (!retry) Compose_frame(trial.interval, &settings, &none, &fresh, 1, f);
+        lifted = !retry && f->status == COMPOSE_FRAME_OK && f->route == COMPOSE_ROUTE_COMPOSED && 0 <= f->splitLift &&
+                 f->splitLift <= 240;
+        if (lifted) bsTutLift = (int16_t) f->splitLift;
+        if (!retry && !lifted) why = 4u;
+        free(f);
+    }
+    free(block);
+    composed = composed && lifted;
+    if (!retry) { // (no memory or no view: nothing kept, asked again by the next entry probe)
+        memcpy(&m0bArmLast, &now, sizeof(now));
+        m0bArmKnown = true;
+        m0bArmAnswer = composed;
+    }
+    if (!composed && !m0bArmSaid) {
+        m0bArmSaid = true;
+        bool declared = m0bPackReason(m, dest, -1) == COMPOSE_ORIGINAL_SCENE;
+        m0bTutSay((int32_t) runner->currentRoomIndex, group, dest, block != nullptr ? (int32_t) trial.route : -1,
+                  block != nullptr ? (int32_t) trial.reason : -1, block != nullptr ? (uint32_t) trial.detail : 0u,
+                  m0bTutWhy[why], declared ? m0bTutWhy[5] + 2 : m0bTutWhy[5]); // (ctr_m0b.inc: T1's walk)
+    }
+    return composed;
+}
+#endif
+
+#if defined(UTK_PLAIN_RUNS)
+// origdust: whether nothing routes the runner's runs now, so that
+// a run of monster dust's wide pixels may go to ctr_renderer.c's CtrUtk_plainBatchWide, which no run wrapper sees
+// (runner.c's utswDrawSpan). True only when every one of these says plain Original: no split frame armed or last shown,
+// the split's table not in front, the recorder not recording; and in a composer build no composer frame live (its
+// batch off and its gather counting), its runs not answered here, and no camera frame live. Anything else is false:
+// the run keeps one stretch as before, unless the cameras take it (ctr_m0b_twocam.inc's CtrM0b_twocamWide). Appended late code
+// (late_reserve.ld's origdust): the state by its assembler names, so nothing here changes existing code or data.
+extern __typeof__(bsState) odBsState __asm__("bsState");
+#ifdef CTRPORT_M0B
+extern __typeof__(m0bState) odM0bState __asm__("m0bState");
+#ifndef CTRPORT_M0B_T1 // (only the lab and -pt forms set m0bRunsOn; in m0b's T1 it stays 0 and GCC drops it)
+extern __typeof__(m0bRunsOn) odM0bRunsOn __asm__("m0bRunsOn");
+#endif
+#ifdef CTRPORT_TWOCAM
+extern __typeof__(m0bTc) odM0bTc __asm__("m0bTc");
+#endif
+#endif
+#ifdef CTRPORT_ORIGDUST_LAB
+uint32_t CtrBattlesplit_plainRefused __attribute__((section(".bss_origdust,\"aw\",%nobits @"))); // lab: spans refused (z_utkill_vapor.c logs it)
+#define OD_REFUSE() (CtrBattlesplit_plainRefused++, false)
+#else
+#define OD_REFUSE() false
+#endif
+bool CtrBattlesplit_plainRuns(const Renderer* renderer);
+__attribute__((noinline, section(".text_origdust"))) bool CtrBattlesplit_plainRuns(const Renderer* renderer) {
+    const BsState* st = &odBsState;
+    if (st->armed || st->shown) return OD_REFUSE();
+    if (st->bs != nullptr && (const RendererVtable*) renderer->vtable == (const RendererVtable*) &st->bs->outer) return OD_REFUSE();
+#ifdef CTRPORT_M0REC
+    if (M0Rec_active()) return OD_REFUSE();
+#endif
+#ifdef CTRPORT_M0B
+    if (odM0bState != nullptr && odM0bState->live) return OD_REFUSE();
+#ifndef CTRPORT_M0B_T1
+    if (odM0bRunsOn != 0) return OD_REFUSE();
+#endif
+#ifdef CTRPORT_TWOCAM
+    if (odM0bTc != nullptr && odM0bTc->live != 0) return OD_REFUSE();
+#endif
+#endif
+    return true;
+}
+#endif
+#endif
+
+// ===[ soulentry: an encounter's entry flies where its battle shows the SOUL ]===
+// The SOUL flies straight to its place in the battle: it does not move to PC's place first and then jump down to the
+// FIGHT button when the room appears. Two deciders of the entry read another answer than the battle room's own:
+// - bsLatchE took a fight for a moved one (Stylus: an Original battle, the game below, the SOUL to its PC place) by the
+//   scene table's split flag (bsGroupSplits10). The table declares Sans (95) Original, the composer composes his battle,
+//   and the battle room showed it Split. With the game on top and a Split layout the composer's answer decides
+//   (bsLatchSplitsSe: bsArmsSe's trial, the chain's arming); otherwise the table's, as before (it moves nothing there).
+// - The arming trial (m0bBattleSplits) took the composer's answer alone. The adapter then refuses an interval with a
+//   tracked site its sweep cannot read (m0bExcRefused, M0B_MOTION_REFUSED; the Royal Guards 03 + 04, group 76), so the
+//   SOUL flew to Split's FIGHT button and the battle showed Original. bsArmsSe's trial asks that too, on the interval
+//   the composer makes for the battle room, before it is freed.
+// Its own late area (.late.text.soulentry, .bss_soulentry: the trial's stand-in): bsLatchE and bsEntryArmsE call these
+// in place of the calls they wrap (bsGroupSplits10, m0bArmsTut), so nothing warm moves.
+#if defined(ENABLE_WAD16) && defined(__3DS__) && defined(CTRPORT_M0B)
+#define BS_SE_CODE __attribute__((noinline, noipa, optimize("Os"), section(".text_soulentry")))
+#define BS_SE_BSS __attribute__((section(".bss_soulentry,\"aw\",%nobits @")))
+// The kept answer's key marks an entry's checked answer (motion | BS_SE_CHECKED; m0bExcCan gives 0 or 1), so the
+// composer's answer alone, which m0bBattleSplits keeps in the same slot (G100's AsgRoll asks it directly), never stands
+// for a checked one, and a checked one never for the composer's alone.
+#define BS_SE_CHECKED 2u
+static Bs* bsSeStandIn BS_SE_BSS; // the trial's stand-in for the battle room's split (m0bBattleSplits' standIn)
+
+// bsEntryArmsE's trial. The tutorial's (BS_ROOM_SCENE) is m0bArmsTut's, as it was. An encounter's is m0bBattleSplits'
+// ask of (battle room, group) at stage 0 on a stand-in, and, on the interval it composes and before that is freed, the
+// adapter's motion check (m0bAdmit's m0bExcRefused; not in the probes arm, as m0bAdmit). Kept only once checked, in
+// the trials' one slot (m0bArmLast, m0bArmKnown, m0bArmAnswer) under the checked key. A refusal is said once an
+// admission (m0bArmSaid): the motion check's by its own m0bx lines, the composer's by M0B_ENTRY_UNARMED (m0bTutSay,
+// the encounter's format), and no memory for the stand-in or the block by M0B_ENTRY_UNARMED's "no memory for the
+// trial", with nothing kept, so the next entry probe asks again. A kept refusal with m0bArmSaid clear is a previous
+// admission's: dropped and asked again (m0bArmsTut's rule).
+static BS_SE_CODE bool bsArmsSe(Renderer* renderer, int32_t group) {
+    Runner* runner = renderer != nullptr ? renderer->runner : nullptr;
+    if (runner == nullptr || group == BS_ROOM_SCENE) return m0bArmsTut(renderer, group);
+    if (!m0bArmSaid && !m0bArmAnswer) m0bArmKnown = false;
+    M0b* m = m0bGet();
+    if (m == nullptr || runner->dataWin == nullptr || 0 > group) return false;
+    if (!m->packTried) m0bOpen(m);
+    if (m->decl == nullptr) return false;
+    int32_t room = bsState.battleRoom;
+    Bs* standIn = bsSeStandIn;
+    if (standIn == nullptr) standIn = bsSeStandIn = (Bs*) calloc(1, sizeof(Bs));
+    bool asked = false, composed = false, refused = false;
+    ComposeAdmission trial;
+    memset(&trial, 0, sizeof(trial));
+    if (standIn != nullptr) {
+        if (standIn->room != room || standIn->group != group) {
+            memset(standIn, 0, sizeof(*standIn)); // (its global look-ups, bsPickGlobal's, are made again)
+            standIn->room = room;
+            standIn->group = group;
+            standIn->layout = CTR_BATTLE_LAYOUT_A;
+        }
+        standIn->renderer = renderer;
+        CtrPackKey k = CtrPack_keyFor(runner->dataWin);
+        M0bArmKey now;
+        memset(&now, 0, sizeof(now));
+        now.decl = m->decl;
+        now.room = room;
+        now.group = group;
+        now.touch = m0bTouch();
+        now.hinge = CtrBattlesplit_hingeRows();
+        now.mode = m0bMode;
+        now.backend = m0bBackendAsked;
+        now.dataWinSize = k.dataWinSize;
+        now.gameId = k.gameId;
+        now.timestamp = k.timestamp;
+        now.motion = (uint8_t) (m0bExcCan(standIn, runner) | BS_SE_CHECKED);
+#ifdef CTRPORT_PLAY_ADMISSION
+        const CtrPlayFight* fight = CtrPlay_entryFight(runner);
+        now.fight = fight;
+        now.flightSplit = fight == nullptr || CtrPlay_flightAllowed(runner, fight->id);
+#endif
+        if (m0bArmKnown && memcmp(&now, &m0bArmLast, sizeof(now)) == 0) return m0bArmAnswer;
+        void* block = malloc(COMPOSE_ADMIT_BYTES); // (its own block: an admitted interval keeps m->block)
+        if (block != nullptr) {
+            ComposeIntervalKey key = { k.dataWinSize, k.gameId, k.timestamp, room, group, 0, 0 };
+            ComposeCapabilities caps = m0bAskCaps();
+            ComposeSettings settings;
+            m0bAskSettings(&settings, now.touch);
+            ComposeMemory memory = { block, COMPOSE_ADMIT_BYTES, 3, { 0, 0, 0 } };
+            ComposeSourcePlan plan;
+            M0bAsk retry;
+#ifdef CTRPORT_PLAY_ADMISSION
+            bool quiet = m->quietFlightAdmission;
+            m->quietFlightAdmission = true; // (its m0bplay line is the battle's to say)
+#endif
+            m0bAsk(m, standIn, runner, &key, &caps, &settings, now.touch, &memory, &plan, &trial, &retry);
+#ifdef CTRPORT_PLAY_ADMISSION
+            m->quietFlightAdmission = quiet;
+#endif
+            composed = trial.route == COMPOSE_ROUTE_COMPOSED && trial.interval != nullptr;
+            if (composed && m0bMode != M0B_PROBES) { // (the interval lives in block until the free below)
+                ComposeAdmission saved = m->admission;
+                m->admission = trial;
+                refused = m0bExcRefused(m, standIn, runner);
+                m->admission = saved;
+            }
+            free(block);
+            asked = true;
+            memcpy(&m0bArmLast, &now, sizeof(now));
+            m0bArmKnown = true;
+            m0bArmAnswer = composed && !refused;
+            if (refused) m0bArmSaid = true; // (said by m0bExcRefused's lines)
+        }
+    }
+    if (!composed && !m0bArmSaid) {
+        m0bArmSaid = true;
+        bool declared = m0bPackReason(m, room, group) == COMPOSE_ORIGINAL_SCENE;
+        m0bTutSay((int32_t) runner->currentRoomIndex, group, room, asked ? (int32_t) trial.route : -1,
+                  asked ? (int32_t) trial.reason : -1, asked ? (uint32_t) trial.detail : 0u, m0bTutWhy[asked ? 0 : 1],
+                  declared ? m0bTutWhy[5] + 2 : m0bTutWhy[5]);
+    }
+    return composed && !refused;
+}
+
+// bsLatchE's admission: with the game on top and a Split layout, whether the battle shows Split (bsArmsSe, the chain's
+// own trial), so a fight the composer takes is no moved one; otherwise the scene table's (bsGroupSplits10).
+static BS_SE_CODE bool bsLatchSplitsSe(int32_t group) {
+    Runner* runner = m0bRunner;
+    if (runner == nullptr || CtrScreens_gameBelow() || CtrBattlesplit_layout18() == CTR_BATTLE_LAYOUT_ORIGINAL)
+        return bsGroupSplits10(group);
+    return bsArmsSe(runner->renderer, group);
+}
+
+// ===[ soulland: the entry's SOUL lands where its Split battle first shows it ]===
+// In Split the SOUL flies to FIGHT when the battle opens on the menu, to the box when it
+// opens straight into a SOUL turn, and never jumps after it lands. PC's obj_transheart Create aims at FIGHT (view + 20,
+// 223) but at the screen's middle (156, 116) in rooms 134-137 and at the box (154, 156) in rooms 5 and 77 and with
+// global.flag[16] 1, in 8 moves from its start (the spear, laser and story starts, and the barrier's Asgore). The battles
+// a Split entry flies to (room_battle's: the quick and story rooms are moved fights, Original) open on the menu or with
+// the SOUL hidden, then the menu (G091, G092, G095, G100 and every other gallery group), except Undyne's (G047), which
+// shows the SOUL in its box from its first frame (measured over all 110 armed gallery
+// groups, plus room 134); the tutorial (BS_ROOM_SCENE) has its own entry. So the Split flight's target is
+// FIGHT, PC's own count of moves kept, and a battle that opens in a SOUL turn keeps PC's flight, which in its rooms aims
+// at the place it shows the SOUL (unlifted). How a battle opens is the monsters' own code once room_battle
+// runs, so nothing can tell it at the entry: BS_SL_TURN declares it. One entry latch decides it: the
+// encounter's settings
+// held from its live starter (ctr_midfight.inc mfObserveEntry: MF_ENTRY, so no menu edit can take the layout out of Split
+// before the battle room), the door's own Split A answer (m0bDpLayoutA: the legacy preset C and Top screen are drawn
+// Original), the starter itself (obj_battler, which always goes to room_battle; a story or quick starter goes to its own
+// Original room and leaves the global group as the last encounter's), and that battle's arming trial (bsArmsSe). PC's
+// target stays otherwise. The game's own object is
+// retargeted with UT's own builtins (its Create's mychoicex, mychoicey and spdr, then distance_to_point and
+// move_towards_point from the runner's map: colline_gm14's inclusive box edges): the composer's soul_drop and the legacy
+// route's share read that target, and no draw of the flight needs an x of its own. Split game state only; the object
+// dies at the room change. Called by the runner after every Create event (COMPOSE_INSTANCE_MADE; the link wraps
+// CtrM0b_hgCreated, platform/3ds/CMakeLists.txt), so nothing warm moves.
+void __real_CtrM0b_hgCreated(Runner* runner, Instance* inst);
+extern uint32_t CtrBattletouch_shotArmed;
+void CtrBattletouch_shotMade(Runner* runner);
+static const char bsSlNames[3][19] BS_ROE = { "spdr", "distance_to_point", "move_towards_point" };
+
+// A self variable's slot by name (bsETarget's lookup), or nullptr unless it holds a number.
+static BS_SE_CODE RValue* bsSlNumber(VMContext* vm, Instance* inst, const char* name) {
+    ptrdiff_t slot = shgeti(vm->varNameMap, (char*) name);
+    RValue* v = 0 <= slot ? bsPickFind(&inst->selfVars, (int32_t) vm->varNameMap[slot].value) : nullptr;
+    return v != nullptr && (v->type == RVALUE_REAL || v->type == RVALUE_INT32) ? v : nullptr;
+}
+
+// UT's own builtin f, called on inst as its Create calls it.
+static BS_SE_CODE GMLReal bsSlCall(VMContext* vm, BuiltinFunc f, Instance* inst, RValue* args, int32_t count) {
+    Instance* was = vm->currentInstance;
+    vm->currentInstance = inst;
+    RValue r = f(vm, args, count);
+    vm->currentInstance = was;
+    return RValue_toReal(r);
+}
+
+// The encounter's own starter: obj_battler itself, live in this room (the bucket holds its children too).
+static BS_SE_CODE bool bsSlStarter(Runner* runner) {
+    Instance** bucket = runner->instancesByObject != nullptr ? runner->instancesByObject[BS_E_SOUL + 1] : nullptr;
+    for (ptrdiff_t i = 0; arrlen(bucket) > i; i++) {
+        const Instance* b = bucket[i];
+        if (b->objectIndex == BS_E_SOUL + 1 && b->active && !b->destroyed && b->roomIndex == runner->currentRoomIndex)
+            return true;
+    }
+    return false;
+}
+
+static BS_SE_CODE void bsSlLand(Runner* runner, Instance* inst) {
+    VMContext* vm = runner->vmContext;
+    DataWin* dw = runner->dataWin;
+    if (vm == nullptr || dw == nullptr || !bsEIs(dw, 0) || !bsEIs(dw, 1)) return; // obj_transheart, obj_battler by name
+    if (CtrMidfight_active.phase != MF_ENTRY || !m0bDpLayoutA() || !bsSlStarter(runner)) return;
+    int32_t group = bsGroup(runner);
+    if (0 > group || group == BS_SL_TURN || !bsArmsSe(runner->renderer, group)) return;
+    RValue* tx = bsSlNumber(vm, inst, bsEVars[0]);
+    RValue* ty = bsSlNumber(vm, inst, bsEVars[1]);
+    RValue* spdr = bsSlNumber(vm, inst, bsSlNames[0]);
+    BuiltinFunc distance = VM_findBuiltin(vm, bsSlNames[1]), move = VM_findBuiltin(vm, bsSlNames[2]);
+    GMLCamera* camera = Runner_getCameraForView(runner, runner->viewCurrent);
+    if (tx == nullptr || ty == nullptr || spdr == nullptr || distance == nullptr || move == nullptr || camera == nullptr)
+        return;
+    // FIGHT: the Create's xx + 20, yy + 223 (xx, yy: view_xview, view_yview of view_current, read by it just now)
+    GMLReal fx = (GMLReal) camera->viewX + 20.0, fy = (GMLReal) camera->viewY + 223.0;
+    if (RValue_toReal(*tx) == fx && RValue_toReal(*ty) == fy) return;
+    // PC's count of moves: its spdr is distance_to_point of its target over 17, or 8 (flag 16)
+    RValue at[3] = { *tx, *ty, RValue_makeReal(0.0) };
+    GMLReal moves = GMLReal_round(bsSlCall(vm, distance, inst, at, 2) / RValue_toReal(*spdr));
+    if (!(moves >= 1.0)) return;
+    at[0] = RValue_makeReal(fx);
+    at[1] = RValue_makeReal(fy);
+    at[2] = RValue_makeReal(bsSlCall(vm, distance, inst, at, 2) / moves);
+    *tx = at[0];
+    *ty = at[1];
+    *spdr = at[2];
+    bsSlCall(vm, move, inst, at, 3);
+}
+
+// Whether the flight snaps in the eligible frames: GML's real Sub, Abs, Cmp LT, then binary32 motion.
+static BS_SE_CODE __attribute__((optimize("no-fast-math"))) bool bsSlSnaps(
+    const Instance* inst, GMLReal tx, GMLReal ty, int32_t steps) {
+    float x = inst->x, y = inst->y;
+    GMLReal speed = inst->speed;
+    for (int32_t j = 0; j < steps; j++) {
+        if (vmCmpOrder(GMLReal_fabs((GMLReal) x - tx) - speed) < 0 &&
+            vmCmpOrder(GMLReal_fabs((GMLReal) y - ty) - speed) < 0) return true;
+        x += inst->hspeed;
+        y += inst->vspeed;
+    }
+    return false;
+}
+
+// Eight moves by the distance from the SOUL's origin, not its inclusive mask. Let the game's Step snap it.
+// Close to the target, equality and component rounding can stall this flight; then use enough speed to snap at birth.
+static BS_SE_CODE void bsSlAim(VMContext* vm, BuiltinFunc move, Instance* inst, RValue* spdr, RValue at[3],
+                             GMLReal ax, GMLReal ay, int32_t steps) {
+    GMLReal dx = ax - (GMLReal) inst->x, dy = ay - (GMLReal) inst->y;
+    GMLReal way = GMLReal_sqrt(dx * dx + dy * dy);
+    at[2] = RValue_makeReal(way / 8.0);
+    bsSlCall(vm, move, inst, at, 3);
+    if (way != 0.0 && !bsSlSnaps(inst, ax, ay, steps)) {
+        at[2] = RValue_makeReal(2.0 * (way + GML_MATH_EPSILON));
+        bsSlCall(vm, move, inst, at, 3);
+    }
+    *spdr = at[2];
+}
+
+// New Home story: the exact live starter must have a composed entry to the story fight.
+// Its Alarm 2 deadline excludes the room-change frame's Step and motion; keep any native flight that lands in time.
+static BS_SE_CODE const Instance* bsStStarter(Runner* runner, int32_t room) {
+    Instance** bucket = runner->instancesByObject != nullptr ? runner->instancesByObject[BS_E_SOUL + 1] : nullptr;
+    const Instance* one = nullptr;
+    for (ptrdiff_t i = 0; arrlen(bucket) > i; i++) {
+        const Instance* b = bucket[i];
+        if (!b->active || b->destroyed) continue;
+        if (one != nullptr) return nullptr;
+        one = b;
+    }
+    return bsStoryStarter(one, room) && one->alarm[2] >= 0 ? one : nullptr;
+}
+
+static BS_SE_CODE void bsStLand(Runner* runner, Instance* inst) {
+    VMContext* vm = runner->vmContext;
+    DataWin* dw = runner->dataWin;
+    int32_t room = runner->currentRoomIndex;
+    const Bs* bs = bsState.bs;
+    if (vm == nullptr || dw == nullptr || !bsEIs(dw, 0) || !m0bDpLayoutA() || !bsTutIn(room) || bsTut[1] != BS_STORY_ROOM ||
+        bs == nullptr || bs->room != room || bs->group != BS_ROOM_SCENE)
+        return;
+    const Instance* starter = bsStStarter(runner, room);
+    RValue* tx = bsSlNumber(vm, inst, bsEVars[0]);
+    RValue* ty = bsSlNumber(vm, inst, bsEVars[1]);
+    RValue* spdr = bsSlNumber(vm, inst, bsSlNames[0]);
+    BuiltinFunc move = VM_findBuiltin(vm, bsSlNames[2]);
+    if (starter == nullptr || tx == nullptr || ty == nullptr || spdr == nullptr || move == nullptr) return;
+    GMLReal mx = RValue_toReal(*tx), my = RValue_toReal(*ty);
+    int32_t steps = starter->alarm[2];
+    if (bsSlSnaps(inst, mx, my, steps) || (mx == (GMLReal) inst->x && my == (GMLReal) inst->y)) return;
+    RValue at[3] = { *tx, *ty };
+    bsSlAim(vm, move, inst, spdr, at, mx, my, steps);
+}
+
+// Quick fights: from a starter's Alarm 4 (every frame, sixth firing makes the SOUL) it gets Steps +6 through +19.
+// At +20 Alarm 2 and Alarm 3 fire in order, so the pending change blocks that frame's Step and motion.
+// The flight targets the box's shifted place on the panel where the fight will first be shown.
+static BS_SE_CODE const Instance* bsQuickLive(Runner* runner) {
+    Instance** bucket = runner->instancesByObject != nullptr ? runner->instancesByObject[BS_E_SOUL + 1] : nullptr;
+    for (ptrdiff_t i = 0; arrlen(bucket) > i; i++)
+        if (bsQuickStarter(bucket[i], runner->currentRoomIndex)) return bsEIs(runner->dataWin, 3) ? bucket[i] : nullptr;
+    return nullptr;
+}
+
+static BS_SE_CODE void bsQuickLand(Runner* runner, Instance* inst, const Instance* starter) {
+    VMContext* vm = runner->vmContext;
+    DataWin* dw = runner->dataWin;
+    GMLReal flag16, b[4];
+    if (vm == nullptr || dw == nullptr || vm->globalScopeInstance == nullptr || !bsEIs(dw, 0) ||
+        CtrMidfight_active.phase != MF_ENTRY || !bsQuickGlobal(vm, bsQuickVars, 16, &flag16) || flag16 != 1.0 ||
+        !bsQuickBox(vm, b))
+        return;
+    int32_t dest = -1;
+    for (int32_t r = 0; 0 > dest && dw->room.count > (uint32_t) r; r++)
+        if (bsQuickNamed(runner, r, BS_QUICK_ROOM)) dest = r;
+    // room_fastbattle's view: its one view is the whole room (0, 0, 640 by 480, Steam and GOG 1.08), and the 3DS parses a
+    // room's views only when it loads the room (main.c: lazyLoadRooms; quickband14: the flight began while R308's views
+    // were null and kept PC's endpoint). The header's size is always there.
+    const Room* v = 0 <= dest ? &dw->room.rooms[dest] : nullptr;
+    GMLCamera* camera = Runner_getCameraForView(runner, runner->viewCurrent);
+    RValue* tx = bsSlNumber(vm, inst, bsEVars[0]);
+    RValue* ty = bsSlNumber(vm, inst, bsEVars[1]);
+    RValue* spdr = bsSlNumber(vm, inst, bsSlNames[0]);
+    BuiltinFunc move = VM_findBuiltin(vm, bsSlNames[2]);
+    if (v == nullptr || 0 == v->width || 0 == v->height || camera == nullptr || 0 >= camera->viewWidth ||
+        0 >= camera->viewHeight || tx == nullptr || ty == nullptr || spdr == nullptr || move == nullptr)
+        return;
+    bool own = !bsTouchOn() && !CtrScreens_gameBelow() && 0.0f < bsQuickPanel[0] && 0.0f < bsQuickPanel[1];
+    float panel[4] = { 0.0f, 0.0f, own ? bsQuickPanel[0] : 320.0f, own ? bsQuickPanel[1] : 240.0f }, s[2];
+    bsQuickPx(b, 0.0f, 0.0f, (float) v->width, (float) v->height, panel, s);
+    GMLReal ax = RValue_toReal(*tx) + (GMLReal) (s[0] * ((float) camera->viewWidth / panel[2]));
+    GMLReal ay = RValue_toReal(*ty) + (GMLReal) (s[1] * ((float) camera->viewHeight / panel[3]));
+    RValue at[3] = { RValue_makeReal(ax), RValue_makeReal(ay) };
+    *tx = at[0];
+    *ty = at[1];
+    bsSlAim(vm, move, inst, spdr, at, ax, ay, starter->alarm[2]);
+}
+
+BS_SE_CODE void __wrap_CtrM0b_hgCreated(Runner* runner, Instance* inst) {
+    __real_CtrM0b_hgCreated(runner, inst);
+    if ((uint32_t) inst->objectIndex + 1u == CtrBattletouch_shotArmed) CtrBattletouch_shotMade(runner);
+    if (inst->objectIndex != BS_E_SOUL || inst->destroyed) return;
+    const Instance* quick = bsQuickLive(runner);
+    if (quick != nullptr) {
+        bsQuickLand(runner, inst, quick);
+    } else {
+        if (inst->speed > 0.0f) bsSlLand(runner, inst);
+        bsStLand(runner, inst);
+    }
 }
 #endif

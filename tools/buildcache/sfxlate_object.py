@@ -15,7 +15,7 @@ import re
 import struct
 import subprocess
 
-# The devkitARM bin folder. Never a fixed install path (11-17 playtester: devkitPro under the user folder);
+# The devkitARM bin folder. Never a fixed install path (devkitPro may be under the user folder);
 # sfxlate_compile sets it from the compiler command CMake runs.
 ARM = None
 ALLOWED = {'.text_sfxlate', '.rodata_sfxlate'}
@@ -32,7 +32,7 @@ def tool(name):
 
 def run(command):
     return subprocess.run([str(x) for x in command], stdin=subprocess.DEVNULL,
-                          check=True, timeout=900)
+                          check=True, timeout=14400)
 
 
 class Object:

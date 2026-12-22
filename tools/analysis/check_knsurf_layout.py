@@ -67,7 +67,7 @@ def main():
               'B, SHA256', hashlib.sha256(before).hexdigest(), flush=True)
 
     helper = new.symbols.get(('knsurfSurfaceImpl', 't'))
-    # knsurf is the last input inside .late.text (75zg, 10-31 18:5x; never an output section of its own, see
+    # knsurf is the last input inside .late.text (never an output section of its own, see
     # docs/3ds-hardware.md). ld puts its ARM-to-Thumb veneer after the last code input, so the helper takes the
     # veneer's old place and the veneer, unchanged, moves up by exactly the helper's size and still ends .late.text.
     veneer = ('____wrap_Crispart_drawTexture_from_arm', 't')

@@ -104,13 +104,17 @@ NN_READ_FN int Nn_number(const RValue* value) {
 }
 
 NN_READ_FN bool Nn_read(Runner* runner, NnReader* cache, NnMenu* menu,
-                        NnSnapshot* snapshot, CtrBottomView* view) {
+                        NnSnapshot* snapshot, CtrBottomView* view, bool* occupied) {
     if (!runner || !runner->dataWin || !runner->instancesByObject || !runner->vmContext
         || !runner->vmContext->globalScopeInstance) return false;
     if (cache->data != runner->dataWin) Nn_resolve(cache, runner->dataWin);
     if (!cache->named || NN_EXISTS(runner, cache->object[NN_BATTLE])) return false;
     Instance* owner = NN_ONLY(runner, cache->object[NN_OWNER]);
-    if (!owner || !owner->instanceId || !owner->visible || !runner->viewsEnabled || !runner->views[0].enabled) return false;
+    if (!owner || !owner->instanceId || !owner->visible) return false;
+    int phase = Nn_number(Nn_slot(owner, cache->variable[NN_PHASE], -1, 0));
+    if (phase != 1 && phase != 2) return false;
+    *occupied = true; // The keyboard and name confirmation own whitespace and hidden layouts too.
+    if (!runner->viewsEnabled || !runner->views[0].enabled) return false;
     GMLCamera* camera = Runner_getCameraForView(runner, 0);
     if (!camera || camera->viewWidth != 320 || camera->viewHeight != 240
         || !NN_VIEW(runner, cache->object[NN_OWNER], camera, view)
@@ -119,9 +123,9 @@ NN_READ_FN bool Nn_read(Runner* runner, NnReader* cache, NnMenu* menu,
         || !(view->roomPerPx > 0 && view->roomPerPx <= 640)) return false;
     memset(snapshot, 0, sizeof(*snapshot));
     int v[NN_NV];
-    for (int i = 0; i < NN_NV; ++i) v[i] = Nn_number(Nn_slot(owner, cache->variable[i], -1, 0));
-    snapshot->phase = v[NN_PHASE];
-    if (v[NN_PHASE] == 2) {
+    for (int i = NN_PHASE + 1; i < NN_NV; ++i) v[i] = Nn_number(Nn_slot(owner, cache->variable[i], -1, 0));
+    snapshot->phase = phase;
+    if (phase == 2) {
         if ((v[NN_ALLOW] != 0 && v[NN_ALLOW] != 1) || v[NN_SELECTED] < 0
             || v[NN_SELECTED] > (v[NN_ALLOW] ? 1 : 0)) return false;
         snapshot->allow = v[NN_ALLOW];
@@ -134,7 +138,7 @@ NN_READ_FN bool Nn_read(Runner* runner, NnReader* cache, NnMenu* menu,
         }
         return true;
     }
-    if (v[NN_PHASE] != 1 || v[NN_ROWS] < 1 || v[NN_ROWS] > 8 || v[NN_COLS] < 3 || v[NN_COLS] > 15) return false;
+    if (v[NN_ROWS] < 1 || v[NN_ROWS] > 8 || v[NN_COLS] < 3 || v[NN_COLS] > 15) return false;
     RValue* language = Nn_slot(runner->vmContext->globalScopeInstance, cache->variable[NN_NV], -1, 0);
     if (!language || language->type != RVALUE_STRING || !language->string) return false;
     NnGrid* grid = &snapshot->grid;

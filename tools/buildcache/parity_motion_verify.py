@@ -1,8 +1,7 @@
 """Mandatory UT packaging check: current compiler receipt and linked motion bytes.
 
-Uses ELF32 sections/symbols directly, so exported player builds need no frozen
-lab image or Python dependencies. The separate layout gate compares an explicit
-expected base; this check proves the linked body came from the qualified adapter.
+Uses ELF32 sections/symbols directly, so exported player builds need no lab image
+or Python dependencies. It proves the linked body came from the qualified adapter.
 """
 import argparse
 from collections import Counter
@@ -16,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BODY = ROOT / 'engine/src/parity_motion_body.inc'
 ADAPTER = Path(__file__).with_name('parity_motion_compile.py')
 # Measured on both release targets; only external BL displacements are normalized.
-QUALIFIED_BODY = 'c8c61686c1d32552b5d05dd94339480adc694df18667d6e44b9cf98a603767c6'
+QUALIFIED_BODY = '2c1d06d152a30f4b5d3ec7b945198ffbf0ed469459ab99c891f0513c586b1985'
 
 
 def digest(data):
@@ -59,9 +58,8 @@ class Elf:
 
 def normalized_body(code):
     """Only external ARM BL displacement bits differ between object and link."""
-    assert len(code) == 248, 'Motion slot must remain 248 B'
     result = bytearray(code)
-    for offset in range(0, 248, 4):
+    for offset in range(0, len(code), 4):
         word = struct.unpack_from('<I', result, offset)[0]
         if word & 0xff000000 == 0xeb000000:
             struct.pack_into('<I', result, offset, word & 0xff000000)
@@ -76,7 +74,6 @@ def branch_target(word, address):
 
 
 def prove_motion(address, code, entry):
-    assert len(code) == 248, 'Frozen motion slot changed'
     assert normalized_body(code) == QUALIFIED_BODY, 'Unqualified motion instructions'
     returns = [offset for offset in range(0, len(code), 4)
                if struct.unpack_from('<I', code, offset)[0] == 0xe8bd8010]
@@ -85,8 +82,7 @@ def prove_motion(address, code, entry):
     pool = struct.pack('<6I', 0x60000000, 0x400921fb, 0, 0x40668000, 0x38d1b717, 0)
     pool_offset = (end+7) & ~7
     assert code[end:pool_offset] == b'\0'*(pool_offset-end), 'Non-padding after return'
-    assert code[pool_offset:pool_offset+len(pool)] == pool, 'Unexpected motion constants'
-    assert code[pool_offset+len(pool):] == b'\0'*(len(code)-pool_offset-len(pool)), 'Nonzero retained tail'
+    assert code[pool_offset:] == pool, 'Unexpected motion constants'
     calls = Counter()
     targets = {entry(name): name for name in ('cos', 'sin', 'roundf')}
     for offset in range(0, end, 4):
@@ -103,11 +99,10 @@ def prove_motion(address, code, entry):
             assert target in targets, ('Unexpected component call', offset, hex(target))
             calls[targets[target]] += 1
         else:
-            assert address <= target < address+end, ('Branch into retained tail/outside helper', offset)
+            assert address <= target < address+end, ('Branch outside helper', offset)
     assert calls == Counter(cos=1, sin=1, roundf=2), ('Unqualified math call stages', calls)
-    return dict(slot_bytes=len(code), returning_body_bytes=end, literal_pool_bytes=len(pool),
-                zero_padding_bytes=len(code)-end-len(pool), calls=dict(calls),
-                body_sha256=digest(code), normalized_body_sha256=normalized_body(code), no_branch_into_tail=True)
+    return dict(body_bytes=len(code), returning_body_bytes=end, literal_pool_bytes=len(pool), calls=dict(calls),
+                body_sha256=digest(code), normalized_body_sha256=normalized_body(code))
 
 
 def verify(elf_path, receipt_root):

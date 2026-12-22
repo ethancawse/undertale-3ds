@@ -1,5 +1,5 @@
-// Native-M writer adapter, dev default on. The checked store is quizdraw A's
-// public-engine wfFlag (862a69846), with aliases into the unchanged writer.
+// Native-M writer adapter, dev default on. The checked store is the
+// public-engine wfFlag, with aliases into the unchanged writer.
 // The admission walk remains read-only; the run calls the original real and
 // array-store helpers in order. No cross-call cache or allocation is added.
 #if defined(CTRPORT_MEXDLG_NATIVE_M) && defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS)

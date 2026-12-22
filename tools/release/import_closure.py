@@ -1,6 +1,6 @@
 """Static release Python/input closure. Never imports or executes the audited tools.
 
-Walk build drivers, builder entry points, local imports (including sys.path inserts), and fixed repository
+Walk build drivers, the release gate's entry points, local imports (including sys.path inserts), and fixed repository
 inputs. Generated outputs and player files are not release inputs. Optional developer art packers are reported
 separately: build.sh explicitly checks for them, and production kits use the player's runtime assets instead.
 """
@@ -14,26 +14,62 @@ import subprocess
 import sys
 
 DRIVERS = ('platform/3ds/build.sh', 'platform/3ds/CMakeLists.txt', 'tools/texprep/build.sh')
-ENTRY_POINTS = ('tools/release/builder/builder.py', 'tools/release/builder_platform_probe.py',
-                'tools/release/package_builder.py', 'tools/release/check_release.py', 'tools/audio/sfxpack.py')
-OPTIONAL_PACKERS = {'tools/analysis/crispart_pack.py', 'tools/analysis/smalltext_pack.py'}
+# The deprecated builder app is not an entry point (the public source builds the 3DSX/CIA; the builder isn't
+# needed). Its frozen source stays in the monorepo (tools/release/builder/FROZEN.md) and leaves both exports.
+ENTRY_POINTS = ('tools/release/check_release.py', 'tools/audio/sfxpack.py')
 # Explicit optional edges: each owner handles absence without an incomplete release.
 OPTIONAL_INPUTS = {
-    ('tools/release/test_builder_library_pins.py', 'tools/release/undertale_release_day.py'):
-        'Private release driver: test_release_day_driver_does_not_offer_package_inputs checks is_file then skips.',
     ('tools/aot/stglyphs.py', 'tools/analysis/stglyphs_extra.py'):
         'Optional analysis font tables: guarded by isfile; release fonts use only the in-module tables.',
+    # The composed release recipe (m0b, play) imports the next four; the UNDERTALE export lists them with the rest of
+    # composed_source.SOURCES. DELTARUNE makes no composed build, so there they stay optional.
+    ('tools/layout/build_scenes.py', 'tools/layout/compose_code.py'):
+        'Composer: imported only for --compose-out or a names file (build.sh m0b); the scene table alone needs none.',
+    ('tools/layout/build_scenes.py', 'tools/layout/compose_pack.py'):
+        'Composer: imported only for --compose-out (build.sh m0b); the scene table alone needs none.',
+    ('tools/layout/build_scenes.py', 'tools/layout/build_split_original.py'):
+        'Composer admission: reads the Original dispositions only for --compose-out (build.sh m0b).',
+    ('tools/aot/prepare.py', 'tools/aot/playchange.py'):
+        'Split play changes: imported only for --compose (build.sh play); without it, no table.',
+    ('tools/analysis/picture_check.py', 'tools/analysis/settings_leak.py'):
+        'Lab settings-leak check: without it check() refuses every verdict; capture_png.py reads pictures only.',
+    ('tools/release/check_release.py', 'tools/release/release_source.py'):
+        'Prebuilt release source archive and RomFS checks, and the release source policy\'s front rules for the '
+        'hand ports: check_release imports it only for --release-source or --romfs (returns 2 without it) or for an '
+        'export with hand ports (a ValueError names it); run from the checkout. --binary never reaches it.',
+    ('tools/release/check_release.py', 'tools/release/composed_source.py'):
+        'The composed declarations\' projection: check_release imports it only for an export listing tools/layout/ '
+        'members or an archive member at a declaration path (DECLARATION_RE); without it such a member is refused. '
+        'Other files never need it.',
+    ('tools/release/test_check_release.py', 'tools/release/composed_source.py'):
+        'A publisher tool of the release source archive, not an export member. The revision test imports this helper '
+        'only when checking a projected member in the full checkout.',
+    ('tools/release/test_check_release.py', 'tools/release/release_source.py'):
+        'A publisher tool of the release source archive, not an export member. The hand-port export test imports it '
+        'for the front rules and skips without it.',
 }
 GAME_ONLY = {'tools/aot/pixgrid.py': 'undertale', 'tools/aot/btnprompt_build.py': 'undertale',
+             'tools/release/prebuilt_download.py': 'undertale',
              # UNDERTALE Old's covered-star key (build.sh runs it for UNDERTALE only).
              'tools/aot/dskip.py': 'undertale',
+             # UNDERTALE Old's border-self objects for the border run (build.sh runs it for UNDERTALE only).
+             'tools/aot/borderrun.py': 'undertale',
+             # the Ruins Froggit's 3DS Mode hint's guards (build.sh runs it for UNDERTALE only).
+             'tools/aot/froghint.py': 'undertale',
              'tools/aot/chapter_manifest.py': 'deltarune',
              'tools/roomplan/build_sfxplan.py': 'undertale', 'tools/aot/gog_smart.py': 'undertale',
+             # Only build_plan's UNDERTALE path accepts the opening-music output.
+             'tools/roomplan/battle_music.py': 'undertale',
              # layout S3's scene table and its names-only spec (build.sh runs it for UNDERTALE only).
-             'tools/layout/build_scenes.py': 'undertale', 'tools/layout/undertale-scenes.json': 'undertale',
+             'tools/layout/build_scenes.py': 'undertale', 'tools/layout/pack_cache.py': 'undertale',
+             'tools/layout/build_shopcentre.py': 'undertale',
+             'tools/layout/undertale-scenes.json': 'undertale',
+             'tools/aot/touch_original.py': 'undertale',
+             'tools/layout/compose_code.py': 'undertale', 'tools/layout/compose_texels.py': 'undertale',
+             'tools/layout/build_magic.py': 'undertale', 'tools/layout/undertale-magic.json': 'undertale',
              # UNDERTALE Old's half-resolution art (build.sh halfart, the builder's products.HALFART setting).
              'tools/analysis/halfart_pack.py': 'undertale',
-             # stpack.py and stglyphs.py make both games' glyph packs (DELTARUNE New's Crisp text, sansfont round 3).
+             # stpack.py and stglyphs.py make both games' glyph packs (DELTARUNE New's Crisp text, sansfont).
              'tools/roomplan/build_tracks.py': 'deltarune', 'tools/roomplan/build_phases.py': 'deltarune', 'tools/aot/stmenu.py': 'undertale',
              # flowfull's chapter-5 code plan (build.sh flowcode, DELTARUNE New only).
              'tools/roomplan/build_flowcode.py': 'deltarune',
@@ -41,37 +77,100 @@ GAME_ONLY = {'tools/aot/pixgrid.py': 'undertale', 'tools/aot/btnprompt_build.py'
              'tools/roomplan/build_sharebuf.py': 'deltarune',
              # knightgpu dspe's room gate check (build.sh, DELTARUNE New dspe session builds only).
              'tools/aot/check_dspe_gate.py': 'deltarune',
-             # offkill's early-destroy entries (build.sh runs it for UNDERTALE only; pipeline.py's source_wanted agrees).
+             # offkill's early-destroy entries (build.sh runs it for UNDERTALE only).
              'tools/aot/offkill.py': 'undertale',
              # UT builds reject data that references the trimmed collision region builtins.
              'tools/aot/hitcheck_guard.py': 'undertale',
              # Smart smoothing's whole-rows list (fontverdict.py imports it for UNDERTALE only).
              'tools/aot/thinrule.py': 'undertale',
-             # the dialogue script's case table (build.sh runs it for UNDERTALE Old only; pipeline.py's source_wanted agrees).
+             # the dialogue script's case table (build.sh runs it for UNDERTALE Old only).
              'tools/aot/textcase.py': 'undertale'}
 GAME_ONLY.update({
     'tools/audio/' + name: 'undertale' for name in
     ('sfxpack.py',)})
 GAME_ONLY.update({
     path: 'undertale' for path in (
-        'tools/buildcache/loadgame_compile.py', 'tools/buildcache/loadgame-order.json',
-        'tools/buildcache/test_loadgame_compile.py',
+        'tools/buildcache/loadgame_compile.py',
         'engine/src/runner_tile_plan.inc', 'tools/release/sfxpack-versions.json',
         'tools/release/music-versions.json', 'tools/release/manifest-ut.txt',
         'engine/src/utold_tile_assets.h', 'engine/src/utold_tile_command.h', 'engine/src/utold_tile_plan.h',
         'platform/3ds/source/z_utold_tile_assets.c', 'platform/3ds/utold_tile_compile.py',
         'platform/3ds/utold_tile_elf.py', 'platform/3ds/utold_tile_place.py')})
-GAME_ONLY.update({path: 'deltarune' for path in (
-    'tools/release/builder/chapters.py', 'tools/release/builder/audio-deltarune.json',
-    'tools/release/manifest-dr.txt')})
+GAME_ONLY['tools/release/manifest-dr.txt'] = 'deltarune'
+GAME_ONLY['tools/analysis/uisharp_dr.py'] = 'deltarune'   # crispart_pack.py imports it for that game's packs
+
+
+def build_driver_scripts(read):
+    """Inventory repository script paths and recursively sourced shell files without executing Bash."""
+    driver = 'platform/3ds/build.sh'
+    here = pp.dirname(driver)  # build.sh sets $here; its sourced helpers inherit it.
+    roots = (('$repo/', ''), ('${repo}/', ''), ('$here/', here + '/'), ('${here}/', here + '/'))
+    external_sources = {
+        '/etc/profile.d/devkit-env.sh': 'Installed by devkitPro; supplied by the build toolchain, not the kit.',
+    }
+    scripts, visited = set(), set()
+
+    def resolve(operand, owner):
+        operand = operand.strip('\"\'')
+        for prefix, base in roots:
+            if operand.startswith(prefix):
+                operand = base + operand[len(prefix):]
+                break
+        if '$' in operand:
+            raise AssertionError((owner, 'Unresolved script path; resolve or document its scope', operand))
+        path = pp.normpath(operand)
+        if path == '..' or path.startswith(('/', '../')):
+            raise AssertionError((owner, 'Script path outside repository', operand))
+        return path
+
+    def scan(owner):
+        if owner in visited:
+            return
+        visited.add(owner)
+        active = '\n'.join(line for line in read(owner).splitlines() if not line.lstrip().startswith('#'))
+        active = re.sub(r'''("(?:\\.|[^"\\])*"|'[^']*')|(?<!\S)#[^\n]*''',
+                        lambda match: match[1] or '', active)  # Preserve quoted # characters.
+        active = active.replace('""', '')  # Adjacent quoted segments are one shell word.
+        # Bash joins a quoted variable and the following /suffix into one operand.
+        active = re.sub(r'"(\$[^"\n]+)"(?=/)', r'\1', active)
+
+        def cover(match):
+            scripts.add(resolve(match[0], owner))
+            return ' ' * len(match[0])
+
+        # Inspect variable-rooted operands first, before a literal suffix could hide their indirection.
+        uncovered = re.sub(r'\$(?:\{[^}\n]+\}|[A-Za-z_]\w*)[A-Za-z0-9_./${}-]*\.(?:py|sh)\b', cover, active)
+        uncovered = re.sub(r'(?<![/\w${}.-])(?:tools|platform)/[A-Za-z0-9_./-]+\.(?:py|sh)', cover, uncovered)
+        for external in external_sources:
+            uncovered = re.sub(r'(?<![/\w${}.-])' + re.escape(external) + r'(?![/\w${}.-])',
+                               lambda match: ' ' * len(match[0]), uncovered)
+        # Any script name outside a resolved path fails, regardless of command or its position.
+        bare = re.findall(r'\b\w[\w.-]*\.(?:py|sh)\b', uncovered)
+        if bare:
+            raise AssertionError((owner, 'Unresolved bare script path; use $repo/ or $here/', bare))
+        for operand in re.findall(r'(?:^|[;&])\s*(?:(?:then|do)\s+)?(?:source|\.)[ \t]+'
+                                  r'("[^"]+"|\'[^\']+\'|[^\s;&]+)', active, re.M):
+            if operand.strip('\"\'') in external_sources:
+                continue
+            sourced = resolve(operand, owner)
+            scripts.add(sourced)  # Sourced files need not have .sh extensions.
+            scan(sourced)
+
+    scan(driver)
+    return scripts
 
 
 class Repository:
     def __init__(self, root, ref=None):
         self.root, self.ref, self.cache = Path(root), ref, {}
-        command = ['git', 'ls-tree', '-r', '--name-only', '-z', ref] if ref else ['git', 'ls-files', '-z']
-        data = subprocess.check_output(command, cwd=self.root, stdin=subprocess.DEVNULL, timeout=30)
-        self.files = set(data.decode('utf-8').strip('\0').split('\0'))
+        if ref:
+            command = ['git', 'ls-tree', '-r', '--name-only', '-z', ref]
+            files = subprocess.check_output(command, cwd=self.root, stdin=subprocess.DEVNULL, timeout=30).decode('utf-8')
+        else:
+            from check_release import git
+
+            files = git('ls-files', '-z', root=self.root)
+        self.files = set(files.strip('\0').split('\0'))
 
     def read(self, name):
         if name not in self.cache:
@@ -188,6 +287,73 @@ def read_argument(node):
     return None
 
 
+def path_snapshots(tree):
+    """Keys ('name', N) or ('attr', X) whose write-back `sys.path[:] = N` / `= self.X` adds nothing to the search: the
+    whole file stores that name (or attribute) exactly once, and that store is `tuple(sys.path)`, which cannot change
+    afterwards. Any other store, augment, del, parameter, import or setattr of it refuses the write-back, and so does
+    any setattr with a computed name unless its object is an imported module (never an instance of this file's
+    classes). Not seen: another module assigning the attribute on an object of this file."""
+    def tuple_of_path(node):
+        return (isinstance(node, ast.Call) and qualified(node.func) == 'tuple' and not node.keywords
+                and [qualified(a) for a in node.args] == ['sys.path'])
+    stores, good, dynamic_attr = {}, set(), False
+    modules = {(a.asname or a.name.partition('.')[0]) for node in ast.walk(tree) if isinstance(node, ast.Import)
+               for a in node.names}
+    def count(key):
+        stores[key] = stores.get(key, 0) + 1
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            count(('name', node.id))
+        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            count(('attr', node.attr))
+        elif isinstance(node, ast.arg):
+            count(('name', node.arg))
+        elif isinstance(node, ast.alias):
+            count(('name', node.asname or node.name.partition('.')[0]))
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            count(('name', node.name))
+            if isinstance(node, ast.ClassDef):  # a class-body name is a default for its instances' attribute
+                for item in node.body:
+                    if isinstance(item, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                        for target in ast.walk(item):
+                            if isinstance(target, ast.Name) and isinstance(target.ctx, ast.Store):
+                                count(('attr', target.id))
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            count(('name', node.name))
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            for name in node.names:
+                count(('name', name))
+        elif isinstance(node, ast.Call) and qualified(node.func) in ('setattr', 'delattr', 'object.__setattr__'):
+            name = node.args[1] if len(node.args) > 1 else None
+            if isinstance(name, ast.Constant) and isinstance(name.value, str):
+                count(('attr', name.value))
+            elif not (node.args and isinstance(node.args[0], ast.Name) and node.args[0].id in modules):
+                dynamic_attr = True
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and tuple_of_path(node.value):
+            target = node.targets[0]
+            if isinstance(target, ast.Name):
+                good.add(('name', target.id))
+            elif isinstance(target, ast.Attribute) and qualified(target.value) == 'self':
+                good.add(('attr', target.attr))
+    return {key for key in good if stores.get(key) == 1 and not (dynamic_attr and key[0] == 'attr')}
+
+
+def path_snapshot_key(node):
+    """The key of a full write-back `sys.path[:] = N` (or `= self.X`), else None."""
+    if not (isinstance(node, ast.Assign) and len(node.targets) == 1):
+        return None
+    target = node.targets[0]
+    whole = isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Slice) and not (
+        target.slice.lower or target.slice.upper or target.slice.step)
+    if not (whole and qualified(target.value) == 'sys.path'):
+        return None
+    if isinstance(node.value, ast.Name):
+        return ('name', node.value.id)
+    if isinstance(node.value, ast.Attribute) and qualified(node.value.value) == 'self':
+        return ('attr', node.value.attr)
+    return None
+
+
 def scopes(tree, inherited):
     """Resolve constants within their own function; do not leak a helper's locals into its caller."""
     nodes, nested = [], []
@@ -243,10 +409,11 @@ def loaded_path(node, aliases):
         (item.value for item in node.keywords if item.arg == keyword), None)
 
 
-def check(repository, manifest, game, entry_points=None, drivers=None, *, include_exported_python=True):
+def check(repository, manifest, game, entry_points=None, drivers=None, *, include_exported_python=True,
+          cmake_owners=None):
     """Return all missing inputs with their first importing/opening caller. Does not weaken the content gate."""
-    files, required, visited, optional = repository.files, {}, set(), set()
-    pending = []
+    files, required, visited = repository.files, {}, set()
+    pending, unresolved = [], []
     def need(path, caller):
         path = pp.normpath(path).lstrip('/')
         if not relevant(path, game):
@@ -257,8 +424,8 @@ def check(repository, manifest, game, entry_points=None, drivers=None, *, includ
         if path.endswith('.py') and path in files and path not in visited:
             pending.append(path)
     for path in ENTRY_POINTS if entry_points is None else entry_points:
-        need(path, 'builder entry point')
-    # Tests and standalone tools can load siblings without being reachable from a builder entry point.
+        need(path, 'entry point')
+    # Tests and standalone tools can load siblings without being reachable from an entry point.
     if include_exported_python:
         for path in sorted(manifest):
             if path.endswith('.py'):
@@ -270,10 +437,16 @@ def check(repository, manifest, game, entry_points=None, drivers=None, *, includ
         if driver not in files:
             continue
         lines = '\n'.join(line for line in repository.read(driver).splitlines() if not line.lstrip().startswith('#'))
+        # A script CMake names only in commands for the other game (its CTRPORT_GAME branches) is not this game's.
+        owners = {}
+        if driver == 'platform/3ds/CMakeLists.txt':
+            if cmake_owners is None:
+                import cmake_inputs
+
+                cmake_owners = cmake_inputs.Reading(repository.root, driver, repository=repository).mentions()
+            owners = cmake_owners
         for path in re.findall(r'(?:tools|platform)/[A-Za-z0-9_./-]+\.py', lines):
-            if path in OPTIONAL_PACKERS:
-                optional.add(path)
-            elif path not in GAME_ONLY or GAME_ONLY[path] == game:
+            if (path not in GAME_ONLY or GAME_ONLY[path] == game) and game in owners.get(path, {game}):
                 need(path, driver)
     while pending:
         path = pending.pop()
@@ -304,11 +477,37 @@ def check(repository, manifest, game, entry_points=None, drivers=None, *, includ
                 aliases.update({a.asname: a.name for a in node.names if a.asname})
             elif isinstance(node, ast.ImportFrom) and node.module:
                 aliases.update({a.asname or a.name: node.module + '.' + a.name for a in node.names})
+        snapshots = path_snapshots(tree)
         for node, local in scoped_nodes:
+            # sys.path.insert/append(d), sys.path.extend([...]), and sys.path[:0] = [...] (or sys.path += [...]).
+            entries = None
             if isinstance(node, ast.Call) and qualified(node.func) in ('sys.path.insert', 'sys.path.append') and node.args:
-                directory = value(node.args[-1], local)
+                entries = [node.args[-1]]
+            elif isinstance(node, ast.Call) and qualified(node.func) == 'sys.path.extend' and node.args:
+                entries = node.args[0]
+            elif isinstance(node, (ast.Assign, ast.AugAssign)) and any(
+                    qualified(target.value if isinstance(target, ast.Subscript) else target) == 'sys.path'
+                    for target in (node.targets if isinstance(node, ast.Assign) else [node.target])):
+                entries = node.value
+            # Putting back a snapshot (path_snapshots) adds nothing; any other write-back is walked, and refused below.
+            if entries is None or path_snapshot_key(node) in snapshots:
+                continue
+            # Each element on its own: one dynamic entry never hides the known ones, and is itself refused.
+            if isinstance(entries, (ast.List, ast.Tuple)):
+                entries = entries.elts
+            elif not isinstance(entries, list):
+                entries = value(entries, local)
+                entries = entries if isinstance(entries, list) else [None]
+            for entry in entries:
+                # Python's installed user-site directory is external to the repository, not an unknown local sys.path.
+                if (isinstance(entry, ast.Call) and qualified(entry.func) == 'site.getusersitepackages' and
+                        not entry.args and not entry.keywords):
+                    continue
+                directory = value(entry, local) if isinstance(entry, ast.AST) else entry
                 if isinstance(directory, str):
                     searches.insert(0, directory)
+                else:
+                    unresolved.append('%s:%d' % (path, node.lineno))
         asserted = {id(child) for node, _ in scoped_nodes
                     if isinstance(node, ast.Assert) or (isinstance(node, ast.Call) and
                                                          qualified(node.func).rpartition('.')[2].startswith('assert'))
@@ -371,8 +570,10 @@ def check(repository, manifest, game, entry_points=None, drivers=None, *, includ
                             need(child, '%s:%d fixed directory' % (path, getattr(node, 'lineno', 0)))
     missing = [{'path': p, 'required_by': required[p], 'absent_from_source': p not in files}
                for p in sorted(required) if p not in manifest or p not in files]
-    return dict(game=game, missing=missing, python_modules=sorted(visited), required=sorted(required),
-                optional_developer_packers=sorted(optional))
+    # A sys.path entry the walk cannot resolve could hide any import, so the closure fails closed on it.
+    missing += [{'path': where.rpartition(':')[0], 'required_by': where + ' sys.path entry the walk cannot resolve',
+                 'absent_from_source': False} for where in sorted(set(unresolved))]
+    return dict(game=game, missing=missing, python_modules=sorted(visited), required=sorted(required))
 
 
 def main():
@@ -382,7 +583,11 @@ def main():
     parser.add_argument('--game', choices=['undertale', 'deltarune'], required=True)
     parser.add_argument('--json', type=Path)
     args = parser.parse_args()
-    repo = Repository(args.root, args.ref)
+    try:
+        repo = Repository(args.root, args.ref)
+    except ValueError as exc:
+        print('ERROR: ' + str(exc), file=sys.stderr)
+        return 2
     manifest = 'tools/release/manifest-' + ('ut' if args.game == 'undertale' else 'dr') + '.txt'
     if manifest not in repo.files:
         message = 'no %s at %s' % (manifest, args.ref or 'the source checkout')
@@ -402,4 +607,5 @@ def main():
 
 
 if __name__ == '__main__':
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     sys.exit(main())

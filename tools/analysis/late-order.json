@@ -1,5 +1,18 @@
 {
   "schema": 1,
+  "cold": {
+    "release": [
+      "*(.text.cold.bench_settings)",
+      "*(.text.cold.gameclock)",
+      "*(.text.cold.log_rotation)",
+      "*(.rodata.cold.bench_settings)",
+      "*(.rodata.cold.gameclock)",
+      "*(.rodata.cold.log_rotation)",
+      "*(.text.cold.storepack)",
+      "*(.rodata.cold.storepack)"
+    ],
+    "devonly": []
+  },
   "text": [
     "*(.text.late.minigames)",
     "*(.text.late.smartbatch)",
@@ -145,7 +158,8 @@
     "*(.rodata.utflowey_in_text)",
     "KEEP(*aot_late.o(.text.RValue_* .text.aotToInt32Slow .text.AotLate_toInt32Slow))",
     "*(.text.h1hole.aotlhelp)",
-    "*aot_late.o(.text.aotSlotFind* .text.requireMessageFormatted* .text.aotStoreSlow .text.AotLate_storeSlow)",
+    "*aot_late.o(.text.aotSlotFind*)",
+    "*aot_late.o(.text.requireMessageFormatted* .text.aotStoreSlow .text.AotLate_storeSlow)",
     "*(.text.h1hole.aotlgen)",
     "*aot_late.o(.text .text.*)",
     "*aot_late.o(.rodata .rodata.*)",
@@ -185,7 +199,7 @@
     "*(.rodata.bootlog_in_text)",
     "*(.text.late.utasgore)",
     "*(.text.h1hole.utasgore)",
-    "*(SORT_BY_NAME(EXCLUDE_FILE (*z_bottomframe*.o *ctr_optmenu.o *z_bottompaint.o *z_boxcache.o *ctr_screens.o *ctr_rosalina.o *z_rosabl.o *z_dimlight.o *z_utlife.o *z_hitcheck.o *z_utlife_collision.o *z_utlife_collision_membership.o *z_roomload.o *z_upd1_options.o *z_upd1_audio.o *z_upd1_text.o *z_rngexact* *z_thinart.o *z_dlghold.o *z_redpix.o *z_labcut.o *ctr_fpsbox.o *ctr_legal.o *ctr_legal_romfs.o *z_colexact.o *z_utwindow.o *z_asrtext* *z_adpcm* *ctr_adpcm_probe.o *ctr_audio_system.o *z_knightnew_history.o *z_flowcode.o *ctr_data_version.o *z_gogut* *ctr_pixgrid* *z_builderx_review* *z_builderx_new* *z_builderx_old* *z_builderx_receipt* *runner.o *z_loadscreen.o *z_symverdict* *z_smalltext_dr* *z_utstall* *z_sdmigrate* *ctr_renderer.o *z_itemverdict.o *z_phaseplan* *z_utold_scalar* *ctr_benchmark.o *z_sdlat* *vm_builtins.o *z_gamedir* *ctr_flowervramg_promotion.o *ctr_memory.o *ctr_flowervramg_palette.o *ctr_textures.o *z_hashmenu.o *state_hash.o *random.o *z_saveaudit.o *z_saveaudit_format.o *z_saveaudit_scan.o *libswkbd_late.a:* *ctr_input.o *ctr_frame_pacer.o *z_shopsplit.o *z_vramtop.o) .text.late.*))",
+    "*(SORT_BY_NAME(EXCLUDE_FILE (*z_bottomframe*.o *ctr_optmenu.o *z_bottompaint.o *z_boxcache.o *ctr_screens.o *ctr_rosalina.o *z_rosabl.o *z_dimlight.o *z_utlife.o *z_hitcheck.o *z_utlife_collision.o *z_utlife_collision_membership.o *z_roomload.o *z_upd1_options.o *z_upd1_audio.o *z_upd1_text.o *z_rngexact* *z_thinart.o *z_dlghold.o *z_redpix.o *z_labcut.o *ctr_fpsbox.o *ctr_legal.o *ctr_legal_romfs.o *z_colexact.o *z_utwindow.o *z_asrtext* *z_adpcm* *ctr_adpcm_probe.o *ctr_audio_system.o *z_knightnew_history.o *z_flowcode.o *ctr_data_version.o *z_gogut* *ctr_pixgrid* *z_builderx_review* *z_builderx_new* *z_builderx_old* *z_builderx_receipt* *runner.o *z_loadscreen.o *z_argcrash.o *z_symverdict* *z_smalltext_dr* *z_utstall* *z_sdmigrate* *ctr_renderer.o *z_itemverdict.o *z_phaseplan* *z_utold_scalar* *ctr_benchmark.o *z_sdlat* *vm_builtins.o *z_gamedir* *ctr_flowervramg_promotion.o *ctr_memory.o *ctr_flowervramg_palette.o *ctr_textures.o *z_hashmenu.o *state_hash.o *random.o *z_saveaudit_format.o *z_saveaudit_scan.o *libswkbd_late.a:* *ctr_input.o *ctr_frame_pacer.o *z_shopsplit.o *z_vramtop.o) .text.late.*))",
     "*z_builderx_review*(.text .text.* .rodata .rodata.*)",
     "*(.text.h1hole.bxreview)",
     "*(.text.late.builderxnew)",
@@ -323,9 +337,11 @@
     "*(.rodata.utflr4_in_text)",
     "*(.text.utfl2_late)",
     "*(.rodata.utfl2_in_text)",
+    "*(.text.roomdraw_check)",
+    "*(.text.roommap_defs)",
+    "*(.text.roomdraw_end)",
     "*(.text.dodgefront_late)",
-    "*(.rodata.dodgefront_in_text)",
-    "*z_dodgefront.o(.text .text.* .rodata .rodata.*)",
+    "*(.rodata.roomdraw_meta)",
     "*(.text.credcap_late)",
     "*(.text.climbnoise_late)",
     "*(.text.leavekeep_late)",
@@ -353,9 +369,10 @@
     "*(.text_utgapfix_late)",
     "*(.rodata_utgapfix_in_text)",
     "*(.text.freewins_r4_late)",
-    "*(.text.textfront_late)",
-    "*(.rodata.textfront_in_text)",
-    "*z_textfront.o(.text .text.* .rodata .rodata.*)",
+    "*(.text.roomdraw_body)",
+    "*(.text.roomdraw_math)",
+    "*(.text.roomdraw_hook)",
+    "*(.rodata.roomdraw_literal)",
     "*(.text.writerfront_late)",
     "*(.rodata.writerfront_in_text)",
     "*z_writerfront.o(.text .text.* .rodata .rodata.*)",
@@ -415,18 +432,21 @@
     "*(.text.h1hole.relprep)",
     "*(.text.flowstream_late)",
     "*(.rodata.flowstream_in_text)",
-    "*(.text.trailfront_late)",
-    "*(.rodata.trailfront_in_text)",
-    "*z_trailfront.o(.text .text.* .rodata .rodata.*)",
+    "*(.text.strnum_body)",
+    "*(.text.strnum_bind)",
+    "*(.rodata.strnum_slot)",
     "*(.text.late.fpsbox)",
     "*(.text.fpsbox_late)",
     "*(.text.asgborder_late)",
     "*z_asgborder.o(.text .text.* .rodata .rodata.*)",
     "*(.text.h1hole.asgborder)",
     "*(.exitpanic_text)",
-    "*(.text.itemfront_late)",
-    "*(.rodata.itemfront_in_text)",
-    "*z_itemfront.o(.text .text.* .rodata .rodata.*)",
+    "*(.text.roommap_body)",
+    "*(.rodata.roommap_log)",
+    "*(.text.roommap_hook)",
+    "*(.rodata.roommap_meta)",
+    "*z_room_array.o(.text .text.* .rodata .rodata.*)",
+    "*(.roommap_builtin)",
     "*(.text.evguard_late)",
     "*z_evguard.o(.text .text.* .rodata .rodata.*)",
     "*(.text_pacerflt_late)",
@@ -502,7 +522,7 @@
     "*(.text.pacerflush_late)",
     "*(.text.fpsbox75zm_veneer)",
     "*(.text.fpsbox75zm_late)",
-    "*(.rodata.fpsbox75zm_late)",
+    "KEEP(*(.rodata.fpsbox75zm_late))",
     "*(.text.audofix_feed)",
     "*(.rodata.audofix_in_text)",
     "*(.text.late.dlghold)",
@@ -632,7 +652,6 @@
     "*(.text_bulletsplit)",
     "*(.rodata.bulletsplit_in_text)",
     "*z_bulletsplit.o(.text .text.* .rodata .rodata.*)",
-    "KEEP(*z_saveaudit.o(.text.late.saveaudit))",
     "*z_saveaudit_format.o(.text .text.*)",
     "*z_saveaudit_scan.o(.text .text.*)",
     "*(.text_saveauditfatal)",
@@ -760,7 +779,6 @@
     "*(.text_battlesplit6)",
     "*(.text_battletouch3)",
     "*(.rodata_battletouch3)",
-    "*(.rodata_battlesplit8)",
     "*(.text_battlesplit8)",
     "*(.text_layout)",
     "*(.rodata_layout_in_text)",
@@ -846,8 +864,6 @@
     "*(.text_bsmargin22 .rodata_bsmargin22)",
     "*(.text_bsentry .rodata_bsentry)",
     "*(.text_bsfollow .rodata_bsfollow)",
-    "*(.text_bsgroup)",
-    "*(.text_bsmex .rodata_bsmex)",
     "*(.text_stalecarry .rodata_stalecarry)",
     "*(.text.late.parity_collision)",
     "*(.text.late.parity_collision_membership)",
@@ -860,8 +876,6 @@
     "*(.text_dlgretire_late)",
     "*(.text_fpsghost_hintpage)",
     "*(.text_dlgcloseblack_late)",
-    "*(.text_asgsmart)",
-    "*(.text_arenaclr)",
     "*(.text_noticegate_late)",
     "*(.text_gofps_late)",
     "*(.text_asgfuse)",
@@ -869,7 +883,6 @@
     "*(.text_soulfly)",
     "*(.text_samestart)",
     "*(.text_btchoice)",
-    "*(.text_mexslide)",
     "*(.text_popuphome)",
     "*(.rodata.popuphome_in_text)",
     "*z_popup_home.o(.rodata .rodata.*)",
@@ -880,8 +893,187 @@
     "*(.text_datesplit)",
     "*(.text_smoothold)",
     "*(.text_bstall)",
+    "*(.text_smartcompact)",
+    "*(.text_shotepoch)",
+    "*(.rodata_shotepoch)",
+    "*(.text_rxpersist)",
+    "*(.text_tallq)",
+    "*(.text_tallq2)",
+    "*(.text_firebreak)",
+    "*(.text_fbrtall)",
+    "*(.text_fbrl2)",
+    "*(.text_gameoverwait)",
+    "*(.text_benchwindow)",
+    "*(.text_asgtrident)",
+    "*(.text_asgsmash)",
+    "*(.text_castnext)",
+    "*(.text_g45ghost)",
+    "*(.text_froghint_known)",
+    "*(.text_froghint)",
+    "*(.rodata_froghint)",
+    "*(.text_benchclose)",
+    "*(.rodata_benchclose)",
+    "*(.text_action_move_exact)",
+    "*(.rodata_action_move_exact)",
+    "*z_action_move_exact.o(.text .text.* .rodata .rodata.*)",
+    "*(.text_optbugs)",
+    "*(.rodata_optbugs)",
+    "*(.text.late.audhandle)",
+    "*(.text_bsseam)",
+    "*(.text_asgfloor)",
+    "*(.text.late.exitcrash)",
+    "*(.text_shopmove)",
+    "*(.text_row0hazards)",
+    "*(.text_varscopebench)",
+    "*(.rodata_varscopebench)",
+    "*(.text_splitall_g100_corner)",
+    "*(.text_bottomrgb8)",
+    "*(.rodata_bottomrgb8)",
+    "*(.text_midfight)",
+    "*(.rodata_midfight)",
+    "*(.text_splitall_undyne_corner)",
     "*(.repack_test)",
-    "*(.repack_test_ro)"
+    "*(.repack_test_ro)",
+    "*(.text_drawsnap_off)",
+    "*(.text_midpending)",
+    "*(.text_rgb8inval)",
+    "*(.text_midparents)",
+    "*(.text_midfps)",
+    "*(.text_froghint_digest)",
+    "*(.text_pacerboot)",
+    "*(.text_storyhitch)",
+    "*(.text_storyhitch_tail)",
+    "*(.rodata_storyhitch_tail)",
+    "*(.text_midrefusal)",
+    "*(.text_midboxrefusal)",
+    "*(.text_midopenrefusal)",
+    "*(.text_splitall_undyne_guard)",
+    "*(.text_drawbasepmu)",
+    "*ctr_drawbase_pmu.o(.rodata .rodata.*)",
+    "*(.text_instpool)",
+    "*(.rodata_instpool_in_text)",
+    "*(.text_cdtopup)",
+    "*(.rodata_cdtopup_in_text)",
+    "*(.text_asgprobefix)",
+    "*(.rodata_asgprobefix)",
+    "*(.text_utashadow)",
+    "*(.rodata_utashadow)",
+    "*(.text_storyhitch_heap_skip)",
+    "*(.rodata_storyhitch_heap_skip)",
+    "*(.text_savewarn)",
+    "*(.rodata_savewarn_in_text)",
+    "*(.text_savewarntest)",
+    "*(.rodata_savewarntest_in_text)",
+    "*(.text_exitstuck)",
+    "*(.text_rosawatch)",
+    "*(.rodata_rosawatch)",
+    "*(.text_inputaudit)",
+    "*(.rodata_inputaudit)",
+    "*(.text_silentaudit*)",
+    "*(.rodata_silentaudit*)",
+    "*z_silentaudit.o(.rodata .rodata.*)",
+    "*(.text_fallscan)",
+    "*(.rodata_fallscan)",
+    "*ctr_fallback.o(.rodata .rodata.*)",
+    "*(.text_sansmusic)",
+    "*(.rodata_sansmusic_in_text)",
+    "*(.text_middate)",
+    "*(.text_splitall_stylus_defer)",
+    "*(.text_splitall_steered)",
+    "*(.text_scissorwrap)",
+    "*(.text_taphold)",
+    "*(.text_substrcursor)",
+    "*(.rodata_substrcursor)",
+    "*z_substrcursor.o(.text .text.* .rodata .rodata.*)",
+    "*(.text_storyhitch_report)",
+    "*(.rodata_storyhitch_report)",
+    "*(.text_opera_petal)",
+    "*(.rodata_opera_petal_in_text)",
+    "*(.text_benchsilent)",
+    "*(.rodata_benchsilent_in_text)",
+    "*(.text_benchpanel)",
+    "*(.text_reacttouch)",
+    "*(.text_audioid)",
+    "*(.rodata_audioid_in_text)",
+    "*(.text_audiolock)",
+    "*(.rodata_audiolock_in_text)",
+    "*(.text_round_gm14)",
+    "*z_round_gm14.o(.text .text.* .rodata .rodata.*)",
+    "*(.text_gamedir_log_rotation)",
+    "*(.text_selectland)",
+    "*(.rodata_selectland)",
+    "*(.text_magicrow)",
+    "*(.rodata_magicmenu)",
+    "*(.text_fpshonest)",
+    "*(.rodata_fpshonest_in_text)",
+    "*(.text_fpshonest_followup)",
+    "*(.text_exitsend)",
+    "*(.text_gameclock)",
+    "*(.text_stockscissor)",
+    "*(.text.C3D_GetFrameBuf)",
+    "*(.text_stockfade)",
+    "*(.text_benchclock)",
+    "*(.text_memreclaim)",
+    "*(.rodata_memreclaim_in_text)",
+    "*(.text_memreclaimtest)",
+    "*(.rodata_memreclaimtest_in_text)",
+    "*(.text_asgstep)",
+    "*(.rodata_asgstep)",
+    "*(.text_asgbind)",
+    "*(.rodata_asgbind)",
+    "*(.text_perfsignals)",
+    "*(.text_perfsignals_cold)",
+    "*(.rodata_perfsignals_in_text)",
+    "*(.text_tracesend)",
+    "*(.rodata_tracesend)",
+    "*(.text_storepackboot)",
+    "*(.text_storepackdev)",
+    "*(.text_vertex_ring)",
+    "*(.rodata_vertex_ring)",
+    "*(.text_dropin)",
+    "*(.text_benchbottom)",
+    "*(.text_sdboot)",
+    "*(.text_m0rec)",
+    "*(.text_lever1)",
+    "*(.rodata_lever1)",
+    "*(.text_stripfront)",
+    "*(.rodata_stripfront)",
+    "*z_stripfront.o(.text .text.* .rodata)",
+    "*(.text_drawpath)",
+    "*(.text_smartsprite)",
+    "*(.text_seamavg)",
+    "*(.text_smartgate)",
+
+    "*(.text_stepmotion)",
+    "*(.text_stepbbox)",
+    "*(.text_stepangle)",
+    "*z_step_angle.o(.rodata .rodata.*)",
+    "*(.text_waverbatch)",
+    "*z_ctr_waverbatch.o(.rodata .rodata.*)",
+    "*z_battlesplit.o(.rodata_waverbatch)",
+    "*(.text_undynebottom)",
+    "*(.text_exitsafe_quit)",
+    "*(.text_exitsafe_exit)",
+    "*(.rodata_exitsafe_exit)",
+    "*(.text_exitsafe_fatal)",
+    "*(.rodata_exitsafe_fatal)",
+    "*(.text_btdrag)",
+    "*(.text_rend2)",
+    "*(.text_rend2_lab)",
+    "*(.rodata_rend2)",
+    "*(.text_asgstep8)",
+    "*(.rodata_asgstep8)",
+    "*(.text_settings_edit)",
+    "*(.rodata_settings_edit)",
+    "*(.text_settingsline)",
+    "*(.rodata_settingsline)",
+    "*(.text_held_timing)",
+    "*(.rodata_held_timing)",
+    "*(.text_listflush)",
+    "*(.text_m0b)",
+    "*(.text.compose_cold)",
+    "*(.text.compose_hot)",
+    "*(.text_m0b_lean)"
   ],
   "rodata": [
     "*(.rodata.late.benchromfs)",
@@ -926,7 +1118,7 @@
     "*(.rodata.late.inputlate)",
     "*(.rodata.late.pacer)",
     "*(.rodata.late.oomport)",
-    "*(SORT_BY_NAME(EXCLUDE_FILE (*z_bottomframe*.o *z_bottompaint.o *z_boxcache.o *ctr_log.o *z_rosabl.o *z_dimlight.o *z_upd1_options.o *z_upd1_audio.o *z_upd1_text.o *z_saveaudit.o *z_saveaudit_format.o *z_saveaudit_scan.o *z_thinart.o *z_dlghold.o *z_redpix.o *ctr_legal.o *z_utwindow.o *z_asrtext* *z_adpcm* *ctr_adpcm_probe.o *ctr_audio_system.o *z_knightnew_history.o *z_flowcode.o *ctr_flowervramg_promotion.o *ctr_flowervramg_palette.o *z_gogut* *z_builderx_new* *z_builderx_receipt* *z_sdlat* *ctr_input.o *ctr_fpsbox.o) .rodata.late.*))",
+    "*(SORT_BY_NAME(EXCLUDE_FILE (*z_bottomframe*.o *z_bottompaint.o *z_boxcache.o *ctr_log.o *z_rosabl.o *z_dimlight.o *z_upd1_options.o *z_upd1_audio.o *z_upd1_text.o *z_saveaudit_format.o *z_saveaudit_scan.o *z_thinart.o *z_dlghold.o *z_redpix.o *ctr_legal.o *z_utwindow.o *z_asrtext* *z_adpcm* *ctr_adpcm_probe.o *ctr_audio_system.o *z_knightnew_history.o *z_flowcode.o *ctr_flowervramg_promotion.o *ctr_flowervramg_palette.o *z_gogut* *z_builderx_new* *z_builderx_receipt* *z_sdlat* *ctr_input.o *ctr_fpsbox.o) .rodata.late.*))",
     "*(.rodata.late.builderxnew)",
     "*(.rodata.late.builderxreceipt)",
     "*(.rodata.late.gogut)",
@@ -964,7 +1156,6 @@
     "*z_datarefuse.o(.rodata .rodata.*)",
     "*(.rodata.late.thinart)",
     "*(.rodata.utcredepi_late)",
-    "*z_saveaudit.o(.rodata.late.saveaudit)",
     "*z_saveaudit_format.o(.rodata .rodata.*)",
     "*z_saveaudit_scan.o(.rodata .rodata.*)",
     "*(.rodata.late.audpar)",
@@ -981,7 +1172,13 @@
     "*(.rodata_btchoice)",
     "*(.rodata_undlg_speech)",
     "*(.rodata_opt3ds)",
-    "*(.rodata_bstall)"
+    "*(.rodata_bstall)",
+    "*(.rodata.late.audhandle)",
+    "*(.rodata_splitall_steered)",
+    "*(.rodata_magicrow)",
+    "*(.rodata_dropin)",
+    "*(.rodata_dlghome)",
+    "*(.rodata_omegahold)"
   ],
   "data": [
     "*(.data.late.benchromfs)",
@@ -1054,7 +1251,10 @@
     "*(.data_dlgflash)",
     "*(.data_letterdraw_memo)",
     "*(.data_letterdraw_plan)",
-    "*(.data_smoothold)"
+    "*(.data_smoothold)",
+    "*(.data_storyhitch)",
+    "*(.data_utfix1130)",
+    "*(.data_utfix2)"
   ],
   "bss": [
     "*(.bss.late.benchromfs)",
@@ -1146,6 +1346,8 @@
     "KEEP(*(.bss.soulahead_late))",
     "KEEP(*(.bss.samestart_late))",
     "KEEP(*(.bss_framelead_late))",
+    "KEEP(*(.bss_savewarn_late))",
+    "KEEP(*(.bss_gameclock_late))",
     "KEEP(*z_sdmigrate.o(.bss.sdmigrate_spare))",
     "*z_sdmigrate.o(.bss .bss.* COMMON)",
     "*(.bss.late.swkbd)",
@@ -1190,8 +1392,7 @@
     "*(.bss.late.flowfullcode)",
     "*(.bss.late.knightnew)",
     "*(.bss.utfl2_late)",
-    "*(.bss.dodgefront_late)",
-    "*z_dodgefront.o(.bss .bss.* COMMON)",
+    "*(.bss.roomdraw_cache)",
     "*(.bss.leavekeep_late)",
     "*z_leavekeep.o(.bss .bss.* COMMON)",
     "*(.bss.exittrail_late)",
@@ -1205,8 +1406,6 @@
     "*(.bss.stallfix_late)",
     "*(.bss.utorder_late)",
     "*(.bss.utgapfix_late)",
-    "*(.bss.textfront_late)",
-    "*z_textfront.o(.bss .bss.* COMMON)",
     "*(.bss.writerfront_late)",
     "*z_writerfront.o(.bss .bss.* COMMON)",
     "*(.bss.freebies_late)",
@@ -1234,10 +1433,10 @@
     "*(.bss.pacebot_late)",
     "*(.bss.flowpre_late)",
     "*(.bss.flowstream_late)",
-    "*(.bss.trailfront_late)",
+    "*(.bss.strnum_slot)",
     "*(.bss.late.fpsbox)",
     "*(.bss_exitpanic_late)",
-    "*(.bss.itemfront_late)",
+    "*(.bss.roommap_cache)",
     "*(.bss.evguard_late)",
     "*(.bss.flowhitch_late)",
     "*(.bss.flowhitch4_late)",
@@ -1354,8 +1553,6 @@
     "*(.bss_bsmargin22_late)",
     "*(.bss_bsentry_late)",
     "*(.bss_bsfollow_late)",
-    "*(.bss_bsgroup_late)",
-    "*(.bss_bsmex_late)",
     "*(.bss.stalecarry_late)",
     "*(.bss_exitfiles_late)",
     "*(.bss_bootbar_late)",
@@ -1365,9 +1562,86 @@
     "*(.bss_bsflash_late)",
     "*(.bss_bsnap_late)",
     "*(.bss_bshinge_late)",
-    "*(.bss_bsmexr_late)",
     "*(.bss_undlg_speech)",
     "*(.bss_frameleadaudio_late)",
+    "*(.bss_firebreak_late)",
+    "*(.bss_gameoverwait)",
+    "*(.bss_castnext)",
+    "*(.bss_g45ghost_late)",
+    "*(.bss.shopmove_late)",
+    "*(.bss_splitall_g100_corner)",
+    "*(.bss_bottomrgb8_counter)",
+    "*(.bss_midfight)",
+    "*(.bss_storyhitch)",
+    "*(.bss_drawbasepmu)",
+    "*(.bss_instpool)",
+    "*(.bss_cdtopup)",
+    "*(.bss_storyhitch_heap_skip)",
+    "*(.bss_rosawatch)",
+    "*(.bss_inputaudit)",
+    "*(.bss_silentaudit)",
+    "*(.bss_splitall_stylus)",
+    "*(.bss_splitall_steered)",
+    "*(.bss_benchpanel)",
+    "*(.bss_audioid)",
+    "*(.bss_audiolock)",
+    "*(.bss_memreclaim)",
+    "*(.bss_memreclaimtest)",
+    "*(.bss_asgstep)",
+    "*(.bss_asgbind)",
+    "*(.bss_perfsignals)",
+    "*(.bss_vertex_ring)",
+    "*(.bss.dropin)",
+    "*(.bss_exitsafe_fatal)",
+    "*(.bss_btdrag_late)",
+    "*(.bss_drawpath)",
+    "*(.bss.stripfront_late)",
+    "*z_stripfront.o(.bss .bss.* COMMON)",
+    "*(.bss_lever1)",
+    "*(.bss_probeadmit)",
+
+    "*z_step_motion.o(.bss .bss.* COMMON)",
+    "*z_step_angle.o(.bss .bss.* COMMON)",
+    "*(.bss_listflush)",
+    "*(.bss.play_state_late)",
+    "*(.bss_asgstep8)",
+    "*(.bss_presentpub)",
+    "*(.bss_gspswap_late)",
+    "*(.bss_livelist)",
+    "*(.bss_heldblack_late)",
+    "*(.bss_btdrag_route)",
+    "*(.bss_touchorig)",
+    "*(.bss_heat)",
+    "*(.bss.textship_late)",
+    "*(.bss_omegahold)",
+    "*(.bss_floweyentry)",
+    "*(.bss_uifix4)",
+    "*(.bss_borderrun)",
+    "*(.bss_cdpool)",
+    "*(.bss_twocam)",
+    "*(.bss_origsans)",
+    "*(.bss_slamghost)",
+    "*(.bss_roomcache)",
+    "*(.bss_kick)",
+    "*(.bss_trackpadshake)",
+    "*(.bss_hgcam)",
+    "*(.bss_shopcentre)",
+    "*(.bss_hintsafe)",
+    "*(.bss_hintsafe2)",
+    "*(.bss_asgroll)",
+    "*(.bss_g140gate)",
+    "*(.bss_gosplit)",
+    "*(.bss_wide3doff)",
+    "*(.bss_omegatop)",
+    "*(.bss_newgame)",
+    "*(.bss_undyswipe)",
+    "*(.bss_soulentry)",
+    "*(.bss_fieldfade)",
+    "*(.bss_origdust)",
+    "*(.bss_bluejump)",
+    "*(.bss_twinone)",
+    "*(.bss_quickahead)",
+    "*(.bss_quizblackout)",
     "*(.bss.ballast_late)"
   ],
   "aac_text": [
@@ -1377,18 +1651,14 @@
     ".aacout.text.battlesplit14",
     ".aacout.text.layoutup",
     ".aacout.text.bsup",
-    ".aacout.text.btup",
     ".aacout.text.touchquiz",
     ".aacout.text.touchmenus",
     ".aacout.text.touchoverworld",
-    ".aacout.text.btgrey",
     ".aacout.text.bsflash",
     ".aacout.text.bsnap",
     ".aacout.text.asgfuse",
     ".aacout.text.btswitch",
     ".aacout.text.latereclaim_dlg",
-    ".aacout.text.latereclaim_asg",
-    ".aacout.text.latereclaim_arena",
     ".aacout.text.latereclaim_choice",
     ".aacout.text.latereclaim_notice",
     ".aacout.text.latereclaim_gofps",
@@ -1397,8 +1667,6 @@
     ".aacout.text.soulahead",
     ".aacout.text.msglock",
     ".aacout.text.btomega",
-    ".aacout.text.bsexend",
-    ".aacout.text.bsgap",
     ".aacout.text.bsg47",
     ".aacout.text.storyentry",
     ".aacout.text.soulfly",
@@ -1406,11 +1674,14 @@
     ".aacout.text.soulahead2",
     ".aacout.text.bshinge",
     ".aacout.text.btchoice",
-    ".aacout.text.mexslide",
     ".aacout.text.undlg_speech",
     ".aacout.text.opt3ds",
     ".aacout.text.framelead",
-    ".aacout.text.bstall"
+    ".aacout.text.bstall",
+    ".aacout.text.castnext",
+    ".aacout.text.sdboot",
+    ".aacout.text.btdrag",
+    ".aacout.text.listflush"
   ],
   "aac_rodata": [
     ".aacout.rodata.dlgtop4",
@@ -1419,19 +1690,15 @@
     ".aacout.rodata.battlesplit14",
     ".aacout.rodata.layoutup",
     ".aacout.rodata.bsup",
-    ".aacout.rodata.btup",
     ".aacout.rodata.touchquiz",
     ".aacout.rodata.touchmenus",
     ".aacout.rodata.touchoverworld",
-    ".aacout.rodata.btgrey",
     ".aacout.rodata.bsflash",
     ".aacout.rodata.bsnap",
     ".aacout.rodata.btswitch",
     ".aacout.rodata.listfree",
     ".aacout.rodata.soulahead",
     ".aacout.rodata.msglock",
-    ".aacout.rodata.bsexend",
-    ".aacout.rodata.bsgap",
     ".aacout.rodata.bsg47",
     ".aacout.rodata.storyentry",
     ".aacout.rodata.bshinge",
@@ -1447,11 +1714,14 @@
     "soulfly",
     "samestart",
     "btchoice",
-    "mexslide",
     "undlg_speech",
     "opt3ds",
     "framelead",
-    "bstall"
+    "bstall",
+    "castnext",
+    "sdboot",
+    "btdrag",
+    "listflush"
   ],
   "devonly": {
     "aac_text": [
@@ -1490,6 +1760,675 @@
     }
   },
   "old_late_text": [
-    "bstall"
+    "bstall",
+    "castnext",
+    "sdboot",
+    "btdrag",
+    "listflush"
+  ],
+  "composer_tail": [
+    "*(.text_m0b)",
+    "*(.text.compose_cold)",
+    "*(.text.compose_hot)",
+    "*(.text_m0b_lean)"
+  ],
+  "release_areas": [
+    {
+      "name": "musahead",
+      "selectors": [
+        "*(.text_musahead)",
+        "*(.rodata_musahead)"
+      ]
+    },
+    {
+      "name": "presentpub",
+      "selectors": [
+        "*(.text_presentpub)",
+        "*(.rodata_presentpub_in_text)"
+      ]
+    },
+    {
+      "name": "g20orig",
+      "selectors": [
+        "*(.text_g20orig)"
+      ]
+    },
+    {
+      "name": "gspswap",
+      "selectors": [
+        "*(.text_gspswap)",
+        "*(.rodata_gspswap_in_text)",
+        "*z_gspglyph.o(.text .text.* .rodata)"
+      ]
+    },
+    {
+      "name": "dlghome",
+      "selectors": [
+        "*(.text_dlghome)"
+      ]
+    },
+    {
+      "name": "gameoverlate",
+      "selectors": [
+        "*(.text_gameoverlate)",
+        "*(.rodata_gameoverlate)"
+      ]
+    },
+    {
+      "name": "livelist",
+      "selectors": [
+        "*(.text_livelist)",
+        "*(.rodata_livelist)"
+      ]
+    },
+    {
+      "name": "utfix1130",
+      "selectors": [
+        "*(.text_utfix1130)",
+        "*(.rodata_utfix1130)"
+      ]
+    },
+    {
+      "name": "heldblack",
+      "selectors": [
+        "*(.text_heldblack)",
+        "*(.text_heldblack.constants)"
+      ]
+    },
+    {
+      "name": "statsline",
+      "selectors": [
+        "*(.text_statsline)",
+        "*(.rodata_statsline)"
+      ]
+    },
+    {
+      "name": "codereads",
+      "selectors": [
+        "*(.text_roomprefetchaudit)",
+        "*(.rodata_roomprefetchaudit)"
+      ]
+    },
+    {
+      "name": "stylus2",
+      "selectors": [
+        "*(.text_btdrag_route)"
+      ]
+    },
+    {
+      "name": "relperf",
+      "selectors": [
+        "*(.text_benchstatus)",
+        "*(.rodata_benchstatus)"
+      ]
+    },
+    {
+      "name": "touchorig",
+      "selectors": [
+        "*(.text_touchorig)",
+        "*(.text_touchorig_gameover)",
+        "*(.text_touchorig_stockfade)",
+        "*(.rodata_touchorig_in_text)",
+        "*(.rodata_touchorig)"
+      ]
+    },
+    {
+      "name": "midstarcolumn",
+      "selectors": [
+        "*(.text_midstarcolumn)"
+      ]
+    },
+    {
+      "name": "uiclose",
+      "selectors": [
+        "*(.text_uiclose)"
+      ]
+    },
+    {
+      "name": "utfix2",
+      "selectors": [
+        "*(.text_utfix2)",
+        "*(.rodata_utfix2)"
+      ]
+    },
+    {
+      "name": "uifix3",
+      "selectors": [
+        "*(.text_uifix3)",
+        "*(.rodata_uifix3)"
+      ]
+    },
+    {
+      "name": "hudslash",
+      "selectors": [
+        "*(.text_hudslash)"
+      ]
+    },
+    {
+      "name": "bootreads",
+      "selectors": [
+        "*(.text_bootreads)",
+        "*(.rodata_bootreads)"
+      ]
+    },
+    {
+      "name": "undynecrisp",
+      "selectors": [
+        "*(.text_undynecrisp)",
+        "*(.rodata_undynecrisp_in_text)"
+      ]
+    },
+    {
+      "name": "heat",
+      "selectors": [
+        "*(.text_heat)",
+        "*(.rodata_heat)",
+        "*(.rodata.heat)"
+      ]
+    },
+    {
+      "name": "r16linger",
+      "selectors": [
+        "*(.text_r16linger)"
+      ]
+    },
+    {
+      "name": "r16rect",
+      "selectors": [
+        "*(.text_r16rect)"
+      ]
+    },
+    {
+      "name": "textship",
+      "selectors": [
+        "*(.text_textship)",
+        "*(.rodata_textship)"
+      ]
+    },
+    {
+      "name": "metfire",
+      "selectors": [
+        "*(.text_metfire)"
+      ]
+    },
+    {
+      "name": "textpc",
+      "selectors": [
+        "*(.text_textpc)"
+      ]
+    },
+    {
+      "name": "omegahold",
+      "selectors": [
+        "*(.text_omegahold)"
+      ]
+    },
+    {
+      "name": "floweyentry",
+      "selectors": [
+        "*(.text_floweyentry)",
+        "*(.rodata_floweyentry_in_text)"
+      ]
+    },
+    {
+      "name": "battletouchhint_intro",
+      "selectors": [
+        "*(.text_battletouchhint_intro)",
+        "*(.rodata_battletouchhint_intro)"
+      ]
+    },
+    {
+      "name": "sfxdup",
+      "selectors": [
+        "*(.text_sfxdup)",
+        "*(.rodata_sfxdup)"
+      ]
+    },
+    {
+      "name": "twintap",
+      "selectors": [
+        "*(.text_twintap)"
+      ]
+    },
+    {
+      "name": "uifix4",
+      "selectors": [
+        "*(.text_uifix4)",
+        "*(.rodata_uifix4)"
+      ]
+    },
+    {
+      "name": "uifix5",
+      "selectors": [
+        "*(.text_uifix5)",
+        "*(.rodata_uifix5)"
+      ]
+    },
+    {
+      "name": "presets",
+      "selectors": [
+        "*(.text_presets)",
+        "*(.rodata_presets)"
+      ]
+    },
+    {
+      "name": "uifix5numbers",
+      "selectors": [
+        "*(.text_uifix5numbers)"
+      ]
+    },
+    {
+      "name": "uifix5rgb8",
+      "selectors": [
+        "*(.text_uifix5rgb8)"
+      ]
+    },
+    {
+      "name": "borderrun",
+      "selectors": [
+        "*(.text_borderrun)",
+        "*(.rodata_borderrun_in_text)"
+      ]
+    },
+    {
+      "name": "cdpool",
+      "selectors": [
+        "*(.text_cdpool)",
+        "*(.rodata_cdpool_in_text)"
+      ]
+    }
+  ],
+  "twocam_area": [
+    "*(.text_twocam)",
+    "*(.rodata_twocam)",
+    "*(.text_twocamspec)",
+    "*(.rodata_twocamspec)"
+  ],
+  "post_camera_areas": [
+    {
+      "name": "fadefix",
+      "selectors": [
+        "*(.text_fadefix)",
+        "*(.rodata_fadefix)"
+      ]
+    },
+    {
+      "name": "origfield",
+      "selectors": [
+        "*(.text_origfield)",
+        "*(.rodata_origfield)"
+      ]
+    },
+    {
+      "name": "origsans",
+      "selectors": [
+        "*(.text_origsans)",
+        "*(.rodata_origsans_in_text)"
+      ],
+      "bss": [
+        "*(.bss_origsans)"
+      ]
+    },
+    {
+      "name": "holdon",
+      "selectors": [
+        "*(.text_holdon)"
+      ]
+    },
+    {
+      "name": "soulpick",
+      "selectors": [
+        "*(.text_soulpick)",
+        "*(.rodata_soulpick_in_text)"
+      ]
+    },
+    {
+      "name": "slamghost",
+      "selectors": [
+        "*(.text_slamghost)"
+      ],
+      "bss": [
+        "*(.bss_slamghost)"
+      ]
+    },
+    {
+      "name": "roomcache",
+      "selectors": [
+        "*(.text_roomcache)",
+        "*(.rodata_roomcache)"
+      ],
+      "bss": [
+        "*(.bss_roomcache)"
+      ]
+    },
+    {
+      "name": "kick",
+      "selectors": [
+        "*(.text_kick)",
+        "*(.rodata_kick)"
+      ],
+      "bss": [
+        "*(.bss_kick)"
+      ]
+    },
+    {
+      "name": "origfade",
+      "selectors": [
+        "*(.text_origfade)",
+        "*(.rodata_origfade)"
+      ]
+    },
+    {
+      "name": "omegafall",
+      "selectors": [
+        "*(.text_omegafall)"
+      ]
+    },
+    {
+      "name": "camdraw",
+      "selectors": [
+        "*(.text_camdraw)"
+      ]
+    },
+    {
+      "name": "fieldpredraw",
+      "selectors": [
+        "*(.text_fieldpredraw)"
+      ]
+    },
+    {
+      "name": "playappend",
+      "selectors": [
+        "*(.text_playappend)",
+        "*(.rodata_playappend_in_text)"
+      ]
+    },
+    {
+      "name": "trackpadshake",
+      "selectors": [
+        "*(.text_trackpadshake)",
+        "*(.rodata_trackpadshake)"
+      ],
+      "bss": [
+        "*(.bss_trackpadshake)"
+      ]
+    },
+    {
+      "name": "hgcam",
+      "selectors": [
+        "*(.text_hgcam)",
+        "*(.rodata_hgcam_in_text)"
+      ],
+      "bss": [
+        "*(.bss_hgcam)"
+      ]
+    },
+    {
+      "name": "trackpadgeom",
+      "selectors": [
+        "*(.text_trackpadgeom)",
+        "*(.rodata_trackpadgeom)"
+      ]
+    },
+    {
+      "name": "shopcentre",
+      "selectors": [
+        "*(.text_shopcentre)",
+        "*(.rodata_shopcentre)"
+      ],
+      "bss": [
+        "*(.bss_shopcentre)"
+      ]
+    },
+    {
+      "name": "optart",
+      "selectors": [
+        "*(.text_optart)",
+        "*(.rodata_optart)"
+      ]
+    },
+    {
+      "name": "hintsafe",
+      "selectors": [
+        "*(.text_hintsafe)",
+        "*(.rodata_hintsafe_in_text)"
+      ],
+      "bss": [
+        "*(.bss_hintsafe)"
+      ]
+    },
+    {
+      "name": "shoptaken",
+      "selectors": [
+        "*(.text_shoptaken)"
+      ]
+    },
+    {
+      "name": "tcexcship",
+      "selectors": [
+        "*(.text_tcexcship)"
+      ]
+    },
+    {
+      "name": "hintsafe2",
+      "selectors": [
+        "*(.text_hintsafe2)"
+      ],
+      "bss": [
+        "*(.bss_hintsafe2)"
+      ]
+    },
+    {
+      "name": "exclean",
+      "selectors": [
+        "*(.text_exclean)"
+      ]
+    },
+    {
+      "name": "asgroll",
+      "selectors": [
+        "*(.text_asgroll)",
+        "*(.rodata_asgroll)"
+      ],
+      "bss": [
+        "*(.bss_asgroll)"
+      ]
+    },
+    {
+      "name": "origparity",
+      "selectors": [
+        "*(.text_origparity)"
+      ]
+    },
+    {
+      "name": "g140gate",
+      "selectors": [
+        "*(.text_g140gate)",
+        "*(.rodata_g140gate)"
+      ],
+      "bss": [
+        "*(.bss_g140gate)"
+      ]
+    },
+    {
+      "name": "gosplit",
+      "selectors": [
+        "*(.text_gosplit)",
+        "*(.rodata_gosplit)"
+      ],
+      "bss": [
+        "*(.bss_gosplit)"
+      ]
+    },
+    {
+      "name": "phaselate",
+      "selectors": [
+        "*(.text_phaselate)",
+        "*(.rodata_phaselate)"
+      ]
+    },
+    {
+      "name": "wide3doff",
+      "selectors": [
+        "*(.text_wide3doff)",
+        "*(.rodata_wide3doff)"
+      ],
+      "bss": [
+        "*(.bss_wide3doff)"
+      ]
+    },
+    {
+      "name": "omegatop",
+      "selectors": [
+        "*(.text_omegatop)",
+        "*(.rodata_omegatop)"
+      ],
+      "bss": [
+        "*(.bss_omegatop)"
+      ]
+    },
+    {
+      "name": "seamhalo",
+      "selectors": [
+        "*(.text_seamhalo)"
+      ]
+    },
+    {
+      "name": "followgone",
+      "selectors": [
+        "*(.text_followgone)",
+        "*(.rodata_followgone)"
+      ]
+    },
+    {
+      "name": "starlever",
+      "selectors": [
+        "*(.text_starlever)"
+      ]
+    },
+    {
+      "name": "capanchor",
+      "selectors": [
+        "*(.text_capanchor)",
+        "*(.rodata_capanchor)"
+      ]
+    },
+    {
+      "name": "newgame",
+      "selectors": [
+        "*(.text_newgame)",
+        "*(.rodata_newgame)"
+      ],
+      "bss": [
+        "*(.bss_newgame)"
+      ]
+    },
+    {
+      "name": "hingetransit",
+      "selectors": [
+        "*(.text_hingetransit)",
+        "*(.rodata_hingetransit_in_text)"
+      ]
+    },
+    {
+      "name": "undyswipe",
+      "selectors": [
+        "*(.text_undyswipe)",
+        "*(.rodata_undyswipe)"
+      ],
+      "bss": [
+        "*(.bss_undyswipe)"
+      ]
+    },
+    {
+      "name": "w5tight",
+      "selectors": [
+        "*(.text_w5tight)"
+      ]
+    },
+    {
+      "name": "soulentry",
+      "selectors": [
+        "*(.text_soulentry)"
+      ],
+      "bss": [
+        "*(.bss_soulentry)"
+      ]
+    },
+    {
+      "name": "fieldfade",
+      "selectors": [
+        "*(.text_fieldfade)"
+      ],
+      "bss": [
+        "*(.bss_fieldfade)"
+      ]
+    },
+    {
+      "name": "origdust",
+      "selectors": [
+        "*(.text_origdust)",
+        "*(.rodata_origdust)"
+      ],
+      "bss": [
+        "*(.bss_origdust)"
+      ]
+    },
+    {
+      "name": "bluejump",
+      "selectors": [
+        "*(.text_bluejump)",
+        "*(.rodata_bluejump)"
+      ],
+      "bss": [
+        "*(.bss_bluejump)"
+      ]
+    },
+    {
+      "name": "twinone",
+      "selectors": [
+        "*(.text_twinone)"
+      ],
+      "bss": [
+        "*(.bss_twinone)"
+      ]
+    },
+    {
+      "name": "cacheupgrade",
+      "selectors": [
+        "*z_cacheupgrade.o(.text .text.* .rodata .rodata.*)"
+      ]
+    },
+    {
+      "name": "quickahead",
+      "selectors": [
+        "*(.text_quickahead)",
+        "*(.rodata_quickahead)"
+      ],
+      "bss": [
+        "*(.bss_quickahead)"
+      ]
+    },
+    {
+      "name": "yellowshot",
+      "selectors": [
+        "*(.post_hot.text.yellowshot)"
+      ]
+    },
+    {
+      "name": "neonxreact",
+      "selectors": [
+        "*(.post_hot.text.neonxreact)"
+      ]
+    },
+    {
+      "name": "quizblackout",
+      "selectors": [
+        "*(.post_hot.text.quizblackout)"
+      ],
+      "bss": [
+        "*(.bss_quizblackout)"
+      ]
+    }
   ]
 }

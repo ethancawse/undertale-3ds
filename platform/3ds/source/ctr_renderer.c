@@ -1,6 +1,7 @@
 #include "ctr_array.h"
 #include "ctr_renderer_tpaggrow_layout.inc"
-#line 2
+#include "ctr_vertex_ring.h"
+#include "twocam_bss.h"
 
 // Preserve main diagnostic line immediates as well as section order.
 // safe allocation/require macros embed __LINE__ in ARM instructions.
@@ -14,6 +15,7 @@
 
 #include "ctr_dialogue.h"
 #include "ctr_display.h"
+#include "ctr_bottom_view.h"
 #include "ctr_frame_pacer.h"
 #include "ctr_gpu_queue.h"
 #include "ctr_link_files.h"
@@ -95,12 +97,28 @@ static bool cutQuadToGpuEdge(float x0, float* x1, float u0, float* u1, float sca
 #define SMART_COPIES_MAX 16 // fine items kept with black transparent texels (smartCleanCopy)
 #define SMART_KEEP_SHARP_MAX 8 // data items Smart smoothing never averages (smartKeepSharp)
 
-#define DISPLAY_TRANSFER_FLAGS                                                                                                   \
+#define DISPLAY_TRANSFER_TO(format)                                                                                              \
     (GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) | GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | \
-     GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) | GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO))
-#define BOTTOM_TRANSFER_FLAGS                                                                                                    \
-    (GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) | GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | \
-     GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565) | GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO))
+     GX_TRANSFER_OUT_FORMAT(format) | GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO))
+#define DISPLAY_TRANSFER_FLAGS DISPLAY_TRANSFER_TO(GX_TRANSFER_FMT_RGB8)
+#define RGB565_TRANSFER_FLAGS DISPLAY_TRANSFER_TO(GX_TRANSFER_FMT_RGB565)
+#ifdef ENABLE_WAD16
+// Top and bottom now have the same format. Emit the existing one-instruction
+// bottom argument explicitly so GCC retains createScreenTarget's flags parameter.
+static inline __attribute__((always_inline)) u32 bottomTransferFlags(void) {
+    u32 flags;
+    __asm__("mov %0, %1" : "=r"(flags) : "I"(DISPLAY_TRANSFER_FLAGS));
+    return flags;
+}
+#define BOTTOM_TRANSFER_FLAGS bottomTransferFlags()
+#include "ctr_bottomrgb8.h"
+#define SCREENSHOT_SHOWN CtrRgb8_peekShown
+#define SCREENSHOT_TRANSFER CtrRgb8_captureTransfer
+#else
+#define BOTTOM_TRANSFER_FLAGS RGB565_TRANSFER_FLAGS
+#define SCREENSHOT_SHOWN CtrPacer_shownFramebuffer
+#define SCREENSHOT_TRANSFER C3D_SyncDisplayTransfer
+#endif
 
 #define LOG_ONCE(...)                     \
     do {                                  \
@@ -110,8 +128,6 @@ static bool cutQuadToGpuEdge(float x0, float* x1, float u0, float* u1, float sca
             logWarn(__VA_ARGS__);         \
         }                                 \
     } while (0)
-#include "ctr_renderer_oomport_bss.inc"
-#line 113
 
 typedef struct {
     float x, y, z;
@@ -243,6 +259,7 @@ typedef struct {
     struct CtrSkipRec* skipRec;
     uint32_t skipRealRefs;
     bool skipLive;
+    bool bindHeld;         // a temporary pass must be able to restore this target
     uint32_t version;      // from CtrRenderer.contentSerial, bumped on every draw or clear
     // Set when VRAM was full (see spillSurface): tex is then in linear
     // memory, and target is the render target of scratches[scratch], which
@@ -286,7 +303,6 @@ typedef struct {
     // (promoteRecorded), tried at most once a frame.
     bool noVram;
     bool recDropped; // occupies existing padding; reset on clear
-#line 284
     uint32_t promoteFrame;
     // Quads replayed from it in frame replayFrame, over every draw of it (see
     // drawSurfaceQuad).
@@ -372,6 +388,7 @@ typedef struct {
 typedef struct {
     C3D_Tex tex;
     uint32_t frame; // when it was freed
+    uint32_t drawDue;
 } CtrSpareTexture;
 
 #define SPARE_TEXTURES_MAX 2
@@ -549,6 +566,22 @@ typedef struct {
     bool needX, needY;
     bool tileX, tileY;
 } CtrPalPlan;
+
+#ifdef ENABLE_WAD16
+typedef struct {
+    uint32_t frame;
+    C3D_RenderTarget *target, *app;
+    void *color, *appData;
+    float top;
+    bool failed;
+    uint8_t receipt;
+#ifdef CTRPORT_PLAYER_SHOTS
+    bool published;
+#endif
+    int32_t shownGame;
+    __typeof__(((RendererVtable*) nullptr)->drawTriangle) triangle;
+} CtrHeldBeam;
+#endif
 
 typedef struct {
     Renderer base;
@@ -864,8 +897,8 @@ typedef struct {
         uint8_t* rgba;     // width * height * 4
     } readback;
 
-    bool inFrame;
-    bool skipPresent; // this frame keeps the screens as they are
+    bool inFrame, skipPresent; // skipPresent keeps the screens as they are
+    uint16_t tapHoldFrame; // battletouch's frame stamp, in existing padding
     // Frame skip (CtrRenderer_setFrameSkip): a skipped frame runs the game's
     // Draw events, but what they draw on the application surface is dropped
     // and nothing is presented. Draws on other surfaces still happen, since
@@ -894,6 +927,7 @@ typedef struct {
         uint32_t unrecNotedCount;
         bool restoring;                       // a replay is putting the target back
         bool wrapped;                         // the wrappers are in
+        uint16_t snapshotSlots;               // spare slots for shared recordings not currently being materialized
         const void* towerUni;                 // TowerUniforms of the recorded shd_tower draw being replayed, or nullptr
         int32_t policy;    // CtrPacer_setSkipPolicy
         bool half;         // fixed 2:1: the frames CtrRenderer_setHalfRate names go unshown, every other one
@@ -938,6 +972,19 @@ typedef struct {
     CtrRect scissor;
     bool hostPass; // projection already maps the top of the image to NDC -1
     C3D_Mtx projection;
+#ifdef CTRPORT_DRAWPATH
+#define CTR_CULL_VIEW(r) ((r)->cullView) // the field is the struct's last: other files keep this struct's offsets
+#define CTR_CULL_VIEW_AT(r, m) ((r)->cullView)
+#define CTR_SMART_VIEW(r) ({ const C3D_Mtx* CtrDrawpath_smartProjection(const CtrRenderer*); CtrDrawpath_smartProjection(r); }) // ctr_drawpath.inc
+#define CTR_SMART_PLAN_VIEW(r) ({ const C3D_Mtx* CtrDrawpath_smartPlanProjection(const CtrRenderer*); CtrDrawpath_smartPlanProjection(r); }) // the full path's
+#define CTR_GAME_VIEW(r) ({ const C3D_Mtx* CtrDrawpath_gameProjection(const CtrRenderer*); CtrDrawpath_gameProjection(r); }) // the game's under a carried move
+#else
+#define CTR_CULL_VIEW(r) (&(r)->projection)
+#define CTR_CULL_VIEW_AT(r, m) (m) // m is &r->projection: the caller's own expression, so its code does not change
+#define CTR_SMART_VIEW(r) (&(r)->projection)
+#define CTR_SMART_PLAN_VIEW(r) (&(r)->projection)
+#define CTR_GAME_VIEW(r) (&(r)->projection)
+#endif
     // applyEyeViewport's viewport, ended at window 1023 where it reached 1024
     // (gpuEdgeViewport): while it is the GPU's (live), uploadProjection scales
     // clip space by ax, ay about its far-left, bottom corner to keep the
@@ -970,6 +1017,10 @@ typedef struct {
 
     CtrTargetState savedAppState;
     bool savedAppStateValid;
+#ifdef CTRPORT_SHOT_EPOCH
+    // In the padding before primitiveType; independent of the screenshot's filename.
+    bool screenshotPlayerNotice;
+#endif
 
     // primitive_begin / draw_vertex / primitive_end
     int32_t primitiveType;
@@ -1237,15 +1288,82 @@ typedef struct {
         uint32_t frame;  // the frame being probed, 0 if none
         bool listing;    // it lists its batches
     } probe;
+#ifdef ENABLE_WAD16
+    uint8_t stockFadeAlpha;
+    bool stockFadeEnabled;
+#endif
+#ifdef CTR_VERTEX_RING_LIMIT
+    CtrVertexRing ring;
+#endif
+#ifdef CTRPORT_DRAWPATH
+    const C3D_Mtx* cullView; // ctr_drawpath.inc: what the view tests cull against (the projection, or a placed one)
+#endif
+#ifdef CTRPORT_M0B
+    C3D_Mtx m0bEngineProjection; // setProjectionFromEngine's matrix before a Split layer or placed piece moves it
+    bool m0bEngineProjectionKnown;
+#if defined(ENABLE_WAD16) && defined(CTRPORT_DRAWPATH)
+    uint8_t dpLight, dpBattleLight, dpBattleCandidate;
+#endif
+#endif
+#ifdef CTRPORT_REND2_LAB
+    uint32_t rend2Off;
+    struct { uint32_t deferred, declined, rebind, fill; } rend2Bind;
+    uint32_t rend2ClearsOmitted;
+    bool rend2ClearBound;
+#endif
+#ifdef ENABLE_WAD16
+    CtrHeldBeam heldBeam;
+#ifdef __3DS__
+    const CtrRectpcOutline* pcOutline;
+#endif
+#endif
 } CtrRenderer;
 
+#if !defined(CTRPORT_REND2_ROUTED) || defined(CTRPORT_REND2_HELPER)
+#define REND2_TEXT __attribute__((noinline, noclone, section(".text_rend2")))
+#define REND2_NOSPLIT 1u
+#endif
+#ifdef CTRPORT_REND2_LAB
+#define REND2_DIAG_TEXT __attribute__((noinline, noclone, section(".text_rend2_lab")))
+static REND2_DIAG_TEXT void rend2BindReport(const CtrRenderer* r);
+static REND2_DIAG_TEXT void rend2TopClear(CtrRenderer* r);
+static REND2_DIAG_TEXT void rend2ReadLaunch(Renderer* renderer);
+#endif
+#ifndef CTRPORT_REND2_ROUTED
+static inline bool rend2Enabled(const CtrRenderer* r, uint32_t bit);
+static REND2_TEXT void rend2BindBarrier(CtrRenderer* r, C3D_RenderTarget* target, const CtrSurface* next);
+static REND2_TEXT void rend2ClearBarrier(CtrRenderer* r);
+#endif
 static void queueDeferredFree(CtrRenderer* r, CtrDeferredFree f);
 static bool oomRemakeRoom(CtrSurface* s, int32_t** remade, int32_t* kept);
 static void oomPrimitiveVertex(CtrRenderer* r, const CtrVertex* vertex);
 #ifdef ENABLE_WAD17
 static void oomRecOpBounds(const float* x, const float* y, float* x0, float* y0, float* x1, float* y1);
 #endif
-#line 1234
+// Each tile of a drawn part is tested against the cull view on its own (emitPageTiles, seamTiles) under a moved set,
+// and in a two-camera build also under the cameras' set when it is not moved (the
+// cull view is then PC's own projection, so a tile past the view's edge draws nothing on either panel; Asriel's HG
+// -1.68 ms). ctrTcSetIn is the mask of the cameras' set while it is the set in force, else 0 (ctr_drawpath.inc's
+// dpSetOn/dpSetOff and frame start, ctr_drawpath_twocam.inc's dpTwocamOpen and its frame's begin and end).
+#if defined(CTRPORT_TWOCAM) && defined(CTRPORT_DRAWPATH)
+static uint8_t ctrTcSetIn TWOCAM_BSS;
+#define CTR_TILE_CULL(r) (CTR_CULL_VIEW(r) != &(r)->projection || ctrTcSetIn != 0)
+#else
+#define CTR_TILE_CULL(r) (CTR_CULL_VIEW(r) != &(r)->projection)
+#endif
+// emitPageTiles is warm text: it keeps the camera-off build's tile test, so its code is that build's. The cameras' half
+// (ctrTcSetIn, under the projection, with CTR_TILE_INSIDE's skip) is CtrDrawpath_twocamTileQuad's, which the tile
+// loop's emitQuad call is routed to after the compile (ctr_drawpath_twocam.inc; utwindow_compile.py
+// route_twocam_tiles). Other builds test as CTR_TILE_CULL does.
+#if defined(CTRPORT_TWOCAM) && defined(CTRPORT_DRAWPATH)
+#define EPT_TILE_CULL(r) (CTR_CULL_VIEW(r) != &(r)->projection)
+#else
+#define EPT_TILE_CULL(r) (CTR_TILE_CULL(r) && !CTR_TILE_INSIDE)
+#endif
+#ifdef CTRPORT_QUICK_REPEAT
+// Only the native renderer owns original atlas limits. Never downcast a replacement renderer.
+static Renderer* quickRenderer TWOCAM_BSS;
+#endif
 
 static RendererVtable ctrVtable;
 
@@ -2248,6 +2366,9 @@ static void applyEyeViewport(CtrRenderer* r, bool rightEye) {
         s.w = sx1 - s.x;
         s.h = sy1 - s.y;
     }
+#ifdef CTRPORT_DRAWPATH
+    { bool CtrDrawpath_viewport(CtrRenderer*, CtrRect, bool, CtrRect); if (CtrDrawpath_viewport(r, v, scissor, s)) return; } // ctr_drawpath.inc: a piece's placement
+#endif
     v.y = targetH - v.y - v.h;
     if (0 > v.x) { v.w += v.x; v.x = 0; }
     if (0 > v.y) { v.h += v.y; v.y = 0; }
@@ -2304,6 +2425,9 @@ static void nativeOffset(const CtrRenderer* r, C3D_Mtx* m) {
 }
 
 static void uploadProjection(CtrRenderer* r, const C3D_Mtx* m) {
+#ifdef CTRPORT_DRAWPATH
+    { void CtrDrawpath_uploaded(const void*); CtrDrawpath_uploaded(__builtin_return_address(0)); } // ctr_drawpath.inc: who sent it (the grid line)
+#endif
     r->gameProjection = m == &r->projection;
     if (!r->gameProjection && m != &r->uploadedOwn) r->uploadedOwn = *m;
     r->gridMap.surface = -2;
@@ -2313,6 +2437,9 @@ static void uploadProjection(CtrRenderer* r, const C3D_Mtx* m) {
         C3D_Mtx out = *m;
         nativeOffset(r, &out);
         if (cut) edgeRemap(&out, r->edgeCut.ax, r->edgeCut.ay);
+#ifdef CTRPORT_DRAWPATH
+        { void CtrDrawpath_volume(const CtrRenderer*, C3D_Mtx*); CtrDrawpath_volume(r, &out); } // ctr_drawpath.inc: a test's wider volume
+#endif
         C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, r->projectionLoc, &out);
         return;
     }
@@ -2461,6 +2588,16 @@ static void checkCitroLayout(CtrRenderer* r) {
     if (r->citroBlendAt == 0) logWarn("Renderer: citro3d's blend word not found, smart smoothing changes blends the slow way\n");
 }
 
+// The word the GPU holds is written before a changed one (BLEND_WORDS, setBlendFunc). On Old models a draw's last
+// pixel can wait for the next write to a fragment-operation register and is blended with what that write leaves: a
+// changed blend word applied its alpha twice (docs/3ds-hardware-2.md, the stray ember pixel). The held word changes no
+// state and lets the pixel go; where it isn't known, a framebuffer flush does. Straight after a blend word nothing
+// waits; words of other kinds let nothing go.
+#define BLEND_WORDS 2
+#if defined(ENABLE_WAD17) && !defined(CTRPORT_TARGET_O3DS)
+#define DR_BLEND_CODE __attribute__((noinline, optimize("Os"), section(".text.knightgpu_texenv_late")))
+static void DR_BLEND_CODE putDrBlendWord(uint32_t held, uint32_t word);
+#endif
 // C3D_AlphaBlend, but while citro3d's state is as our last draw left it (see
 // drawWithTexture) written straight into the command buffer and the
 // context's effect without marking the effect changed, so the next batch
@@ -2472,18 +2609,38 @@ static void checkCitroLayout(CtrRenderer* r) {
 static void setBlendFunc(CtrRenderer* r, GPU_BLENDEQUATION colorEq, GPU_BLENDEQUATION alphaEq, GPU_BLENDFACTOR srcClr, GPU_BLENDFACTOR dstClr,
                          GPU_BLENDFACTOR srcAlpha, GPU_BLENDFACTOR dstAlpha) {
     uint32_t at = r->citroBlendAt;
-    if (at != 0 && r->citroCleanValid && CITRO_FLAGS == r->citroCleanFlags && gpuCmdBuf != nullptr && gpuCmdBufSize >= gpuCmdBufOffset + 2) {
-        uint32_t word = blendFuncWord(colorEq, alphaEq, srcClr, dstClr, srcAlpha, dstAlpha);
-        if (CITRO_WORD(at) != word) {
+    if (at != 0 && r->citroCleanValid && CITRO_FLAGS == r->citroCleanFlags && gpuCmdBuf != nullptr && gpuCmdBufSize >= gpuCmdBufOffset + 2 * BLEND_WORDS) {
+        uint32_t word = blendFuncWord(colorEq, alphaEq, srcClr, dstClr, srcAlpha, dstAlpha), held = CITRO_WORD(at);
+        if (held != word) {
+#if defined(ENABLE_WAD17) && !defined(CTRPORT_TARGET_O3DS)
+            putDrBlendWord(held, word);
+#else
+            bool repeat = false;
+            if (gpuCmdBufOffset == 0 || gpuCmdBuf[gpuCmdBufOffset - 1] != (GPUREG_BLEND_FUNC | 0xF0000u)) {
+                bool known = true;
+#ifdef CTRPORT_DRAWPATH
+                bool CtrDrawpath_blendHeld(uint32_t* held);
+                known = CtrDrawpath_blendHeld(&held);
+#endif
+                repeat = known && held != word;
+                if (repeat || !known) {
+                    gpuCmdBuf[gpuCmdBufOffset++] = known ? held : 1;
+                    gpuCmdBuf[gpuCmdBufOffset++] = (known ? GPUREG_BLEND_FUNC : GPUREG_FRAMEBUFFER_FLUSH) | 0xF0000u;
+                }
+            }
             gpuCmdBuf[gpuCmdBufOffset++] = word;
             gpuCmdBuf[gpuCmdBufOffset++] = GPUREG_BLEND_FUNC | 0xF0000u;
+#ifdef CTRPORT_DRAWPATH
+            void CtrDrawpath_blendNote(CtrRenderer* r, uint32_t by, uint32_t words);
+            CtrDrawpath_blendNote(r, 1, repeat ? 2 : 1); // ctr_drawpath.inc: the GPU's blend word followed
+#endif
+#endif
             CITRO_WORD(at) = word;
         }
         return;
     }
     C3D_AlphaBlend(colorEq, alphaEq, srcClr, dstClr, srcAlpha, dstAlpha);
 }
-
 // Writes the draw of [first, first + count) (as C3D_DrawArrays): 22 words.
 static uint32_t* putDrawArrays(uint32_t* c, uint32_t first, uint32_t count) {
     const uint32_t words[22] = {
@@ -2537,8 +2694,14 @@ static uint32_t* putDraw(const CtrRenderer* r, uint32_t* c, uint32_t first, uint
 // quads (batchQuads) goes through quadIndices: each quad's two triangles, as
 // the six vertices other batches give it would make them.
 static void drawRange(CtrRenderer* r, int first, int count) {
+#ifdef CTRPORT_DRAWPATH
+    { void CtrDrawpath_draw(CtrRenderer*, bool); CtrDrawpath_draw(r, true); } // ctr_drawpath.inc: a kind's target's blend rule
+#endif
     if (r->batchQuads) C3D_DrawElements(GPU_TRIANGLES, count / 4 * 6, C3D_UNSIGNED_SHORT, r->quadIndices + first / 4 * 6);
     else C3D_DrawArrays(GPU_TRIANGLES, first, count);
+#ifdef CTRPORT_DRAWPATH
+    { void CtrDrawpath_draw(CtrRenderer*, bool); CtrDrawpath_draw(r, false); } // and the renderer's word back after the draw
+#endif
 }
 
 // Draws [first, first + count) with tex. When only the texture changed since the last draw (citroCleanValid, which is
@@ -2790,7 +2953,9 @@ static bool prophecyBatches(const CtrRenderer* r) {
            !r->fxSuspended && !r->plainTexEnv && r->texgenProgram != nullptr && r->layer.mode == 0;
 }
 #endif
-#line 2775
+#ifdef CTR_VERTEX_RING_LIMIT
+CTR_VERTEX_RING_CODE
+#endif
 static void makeVertexRoom(CtrRenderer* r, uint32_t count);
 
 #ifdef CTRPORT_RENDER_TIMING
@@ -2940,7 +3105,6 @@ static void traceBatch(CtrRenderer* r, const uint32_t* cmd, bool special) {
     if (!CTR_ARRAY_PUT(r->trace.batches, batch)) return;
     if (!special && r->gameProjection) splitFrame(r);
 }
-#line 2904
 
 // What the memory at addr is: a surface's texture, a scratch, a screen.
 static void traceMemoryName(const CtrRenderer* r, uint32_t addr, char* out, size_t size) {
@@ -3141,7 +3305,56 @@ static void probeCheckAll(CtrRenderer* r) {
 #include "ctr_pillar_exact.h"
 #define drawPairBatch pillarDrawPairBatch
 #endif
-#line 3100
+#ifndef FBR_VSH
+#define FBR_VSH 0
+#endif
+#if FBR_VSH
+// Test builds (FBR_VSH 1): two hashes of every vertex the frame wrote, a "[vsh]" line a frame. Two
+// builds that draw the same write the same lines; a draw that differs in any vertex, or in order, changes them. The
+// planted differences that prove the check sees one are chosen by <game dir>/fbrplant.txt (1: one fine run draw in 97
+// is drawn at x + 1; 2, UTA_SHADOW builds: one of the run loop's checked draws in 97 has a kept vertex moved by 1).
+static uint32_t fbrVshMark, fbrVshA = 2166136261u, fbrVshB = 0x9e3779b9u, fbrVshN, fbrVshLooked, fbrBatchN, fbrCov[8], fbrPcov[8];
+static int fbrPlant;
+_Static_assert(sizeof(CtrVertex) == 24, "vsh: six words a vertex");
+static __attribute__((noinline)) void fbrVshRange(CtrRenderer* r) {
+    if (r->vertexCount > fbrVshMark) {
+        const uint8_t* p = (const uint8_t*) &r->vertices[fbrVshMark];
+        uint32_t n = (r->vertexCount - fbrVshMark) * 6u;
+        for (uint32_t i = 0; n > i; i++) {
+            uint32_t w;
+            memcpy(&w, p + 4u * i, 4);
+            fbrVshA = (fbrVshA ^ w) * 16777619u;
+            fbrVshB = (fbrVshB + w) * 0x85ebca6bu;
+            fbrVshB ^= fbrVshB >> 15;
+        }
+        fbrVshN += r->vertexCount - fbrVshMark;
+    }
+}
+static __attribute__((noinline)) void fbrVshFrame(CtrRenderer* r) {
+    if (!fbrVshLooked) {
+        fbrVshLooked = 1;
+        FILE* f = fopen(CTRPORT_GAME_DIR "/fbrplant.txt", "r");
+        if (f != nullptr) {
+            int c = fgetc(f);
+            fbrPlant = c >= '0' && '9' >= c ? c - '0' : 0;
+            fclose(f);
+        }
+        logInfo("[vsh] plant %d\n", fbrPlant);
+    }
+    fbrVshRange(r);
+    fbrVshMark = r->vertexCount;
+    logInfo("[vsh] f=%d n=%lu used=%lu dc=%lu a=%08lx b=%08lx | bn=%lu cov=%lu/%lu/%lu/%lu/%lu/%lu/%lu/%lu pc=%lu/%lu/%lu/%lu/%lu/%lu/%lu/%lu\n",
+            r->base.runner != nullptr ? (int) r->base.runner->frameCount : -1, (unsigned long) fbrVshN, (unsigned long) r->vertexUsed,
+            (unsigned long) r->frameStats.drawCalls, (unsigned long) fbrVshA, (unsigned long) fbrVshB, (unsigned long) fbrBatchN,
+            (unsigned long) fbrCov[0], (unsigned long) fbrCov[1], (unsigned long) fbrCov[2], (unsigned long) fbrCov[3], (unsigned long) fbrCov[4],
+            (unsigned long) fbrCov[5], (unsigned long) fbrCov[6], (unsigned long) fbrCov[7],
+            (unsigned long) fbrPcov[0], (unsigned long) fbrPcov[1], (unsigned long) fbrPcov[2], (unsigned long) fbrPcov[3],
+            (unsigned long) fbrPcov[4], (unsigned long) fbrPcov[5], (unsigned long) fbrPcov[6], (unsigned long) fbrPcov[7]);
+    fbrVshA = 2166136261u;
+    fbrVshB = 0x9e3779b9u;
+    fbrVshN = 0;
+}
+#endif
 static void flushBatch(CtrRenderer* r) {
     // Held batches go first, as they came before the pending one.
     if (r->addHold.mode != ADD_HOLD_OFF) addHoldRelease(r);
@@ -3155,6 +3368,7 @@ static void flushBatch(CtrRenderer* r) {
     if (gpuCmdBuf == nullptr || gpuCmdBufOffset + CMDBUF_RESERVE_WORDS > gpuCmdBufSize) {
         if (gpuCmdBuf == nullptr || !r->inFrame) {
             LOG_ONCE("Renderer: GPU command buffer nearly full outside a frame, dropping draws\n");
+
             r->batchStart = r->vertexCount;
             resetBatchTextures(r);
             return;
@@ -3169,6 +3383,11 @@ static void flushBatch(CtrRenderer* r) {
     bool special = r->shrink.batchMode != 0 || r->layer.mode == LAYER_OBJECTS || r->layer.mode == LAYER_TILES || r->layer.mode == LAYER_MASKED ||
                    prophecyBatches(r) || r->shoujoBands || r->colorMask || r->palSurfPass || r->crtPass != 0;
     uint64_t smartFlushStart = svcGetSystemTick();
+#endif
+#ifdef CTRPORT_DRAWPATH
+    bool CtrDrawpath_batch(CtrRenderer*, uint32_t);
+    if (CtrDrawpath_batch(r, count)) { // ctr_drawpath.inc: the batch under each placement of a set
+    } else
 #endif
     if (r->shrink.batchMode != 0) {
         drawShrinkBatch(r, count);
@@ -3247,7 +3466,6 @@ static void flushBatch(CtrRenderer* r) {
 #ifdef ENABLE_WAD17
 #undef drawPairBatch
 #endif
-#line 3202
 
 // ===[ Repeated additive passes ]===
 //
@@ -3298,9 +3516,7 @@ static void addHoldClose(CtrRenderer* r) {
 
 // Draws held batches [from, to) once each, through flushBatch. The loop is
 // asgHoldDraw's (asgdraw, at this file's end), which also draws a held
-// run of fine draws (Runs of fine draws held as one) as they were made. In
-// Release the rest of this function's slot is padding after its branch
-// there (asgHoldSlot), so nothing after it moves.
+// run of fine draws (Runs of fine draws held as one) as they were made.
 static int8_t __attribute__((noinline, section(".text.late.asgdraw"))) asgBegin(CtrRenderer* r);
 static void __attribute__((noinline, section(".text.late.asgdraw"))) asgEnd(CtrRenderer* r, int8_t keep);
 static void __attribute__((noinline, section(".text.late.asgdraw"))) asgHoldDraw(CtrRenderer* r, uint32_t from, uint32_t to);
@@ -3704,7 +3920,6 @@ static void flushPendingStoresSharing(CtrRenderer* r, int32_t k) {
 // The independent vine helper pass can call this even when the original pass inlines every use.
 __attribute__((used))
 #endif
-#line 3663
 static void cancelQueuedStore(CtrRenderer* r, CtrSurface* s) {
     if (!s->storeQueued) return;
     s->storeQueued = false;
@@ -3789,7 +4004,84 @@ __attribute__((noipa, section(".text.late.oomport"))) static void initRecordedSu
     s->replayFrame = 0;
     s->replayedOps = 0;
 }
-#line 3737
+#ifdef ENABLE_WAD16
+// A Draw-local receipt, not a living panel or paint-lifetime claim. Keep it out of
+// the recorded-op layout and reset it with the recorder, not when the ID changes.
+static struct {
+    const CtrRenderer* renderer;
+    const Instance* actor;
+    int32_t object;
+    uint32_t owner, wanted, written, starts;
+    bool bad, staged, replayed, dropped;
+    uint8_t labels;
+    struct { uint16_t first, end; uint8_t cell; } label[6];
+} liftInk __attribute__((section(".bss.late.liftink")));
+
+// The SAVE page (ctr_savepage.h): this frame's native label calls, then what was staged from them. One native Draw
+// draws the Choices' two labels in order, or the Result's one, and nothing after them; the page is the picture those
+// calls inked, on the Bottom: the game's own picture there (direct), or the Other screen's popup replay (recorded).
+ #include "z_saveresult.h"
+ // Separate from the renderer's pinned clearBoundTarget once-flag anchors.
+ __attribute__((section(".bss.late.saveink")))
+ static struct {
+     const CtrRenderer* renderer;
+     const Instance* actor;
+     int32_t object;
+     uint32_t owner, appVersion;
+    const C3D_RenderTarget *appTarget, *copyTarget;
+    const void *appColor, *copyColor;
+    const C3D_Tex* sample;
+    float viewX, viewY;
+    uint16_t glyphs;
+    uint8_t slots, labels, appShift; // slots: SAVE 1, RETURN 2, the Result 4, each once, in call order
+    bool bad, closed, recorded, ja, noting, complete, staged, replayed;
+    const char *why, *logged; // the frame's first refusal; the last one logged
+    struct { uint16_t first, end; } label[2];
+    // The last Other page staged, for a kept box (z_boxcache.c) whose label ops are its retained draw.
+    struct {
+        const void *target, *color;
+        const Runner* runner;
+        const Instance* actor;
+        uint32_t owner, key, shownFrames;
+        float roomX0, roomY0;
+        GPU_COLORBUF format;
+        struct { uint16_t first, end; } label[2];
+    } base;
+} saveInk;
+
+static void saveRefuse(const char* why) {
+    saveInk.bad = true;
+    if (saveInk.why == nullptr) saveInk.why = why;
+}
+
+static __attribute__((noinline, section(".text_popuphome"))) void finishRecOp(CtrRenderer* r, CtrSurface* s, const CtrRecOp* op) {
+    s->version = ++r->contentSerial;
+    // Nothing may draw over the SAVE labels in the popup: the native Draw itself draws nothing after them.
+    if (s == &r->dlg.rec && saveInk.labels && !saveInk.noting && (op->c[0].a | op->c[1].a | op->c[2].a | op->c[3].a))
+        saveRefuse("UNEXPECTED a later popup draw over the labels");
+    if (s != &r->dlg.rec || liftInk.bad || !(op->c[0].a | op->c[1].a | op->c[2].a | op->c[3].a)) return;
+    Runner* runner = r->base.runner;
+    VMContext* vm = runner != nullptr ? runner->vmContext : nullptr;
+    const Instance* actor = vm != nullptr && vm->currentEventType == EVENT_DRAW ? vm->currentInstance : nullptr;
+    if (liftInk.actor == nullptr) {
+        unsigned CtrPopupHome_liftFloors(Renderer*, const Instance*);
+        unsigned floors = CtrPopupHome_liftFloors(&r->base, actor);
+        if (floors != 0) {
+            liftInk.renderer = r;
+            liftInk.actor = actor;
+            liftInk.object = actor->objectIndex;
+            liftInk.owner = actor->instanceId;
+            liftInk.wanted = floors;
+            return;
+        }
+    } else if (liftInk.renderer == r && liftInk.actor == actor && liftInk.object == actor->objectIndex &&
+               liftInk.owner == actor->instanceId) {
+        return;
+    }
+    // A real foreign write (including a prompt) can cover a complete list.
+    liftInk.bad = true;
+}
+#endif
 
 __attribute__((no_reorder)) static void pushRecOp(CtrRenderer* r, CtrSurface* s, const CtrRecOp* op) {
     if (arrlen(s->ops) >= REC_MAX_OPS) {
@@ -3806,9 +4098,12 @@ __attribute__((no_reorder)) static void pushRecOp(CtrRenderer* r, CtrSurface* s,
         s->recDropped = true;
         return;
     }
+#ifdef ENABLE_WAD16
+    finishRecOp(r, s, op);
+#else
     s->version = ++r->contentSerial;
+#endif
 }
-#line 3746
 
 // Where world point (x, y) lands on the bound target or surface, in its pixels.
 static void worldToPixel(CtrRenderer* r, float x, float y, float* outX, float* outY) {
@@ -3846,7 +4141,6 @@ static void recordQuad(CtrRenderer* r, CtrSurface* s, int32_t pageId, float sx0,
     pushRecOp(r, s, &op);
 #endif
 
-#line 3777
 }
 
 // Clips the span a..b (positions, either order) to [lo, hi], moving the
@@ -3917,12 +4211,40 @@ static void skipFreeAll(CtrRenderer* r);
 // (batchQuadsAuto), from a multiple of four, and a batch of quads takes them
 // as four vertices each, their corners in order: the caller checks
 // batchQuads. Other vertices draw that batch first.
+#if defined(CTRPORT_DRAWPATH) && defined(CTRPORT_M0B) && defined(ENABLE_WAD16)
+// A piece arms one reservation. Zero means no usable quad, UINT32_MAX means
+// armed, and a successful reservation holds the actual starting index plus one.
+static uint32_t dpCoverVertex, dpCoverRing;
+#endif
+
+// Turned sprites wholly in view (the two-camera builds): a turned draw of utkEmit's
+// that utflOffView did not drop and utflInView (this file's end says why its answer holds) proves in view has its part
+// drawn with CTR_TILE_INSIDE set, so emitPageTiles and seamTiles skip their tile tests (each would have said "not
+// outside" of every quad). utkEmit is warm text, so it is the camera-off build's in every build: the answer is
+// ctr_drawpath_twocam.inc's (CtrDrawpath_twocamUtkOff and twocamUtkPart, with twocamUtkEmit at utkEmit's three
+// callers), whose calls utwindow_compile.py route_twocam_utk sets after the compile. utkOutside's
+// own test stays in utkEmit and says "not outside" there too.
+#if defined(CTRPORT_TWOCAM) && defined(CTRPORT_DRAWPATH) && !defined(ENABLE_WAD17) && !defined(CTRPORT_RENDER_TIMING)
+extern uint32_t TwoCam_h11Off; // twocam.c: 2 turns the answer off (lab A/B only)
+static uint8_t ctrTileInside TWOCAM_BSS;
+#define CTR_TILE_INSIDE (ctrTileInside != 0)
+#define UTFL_IN_VIEW_DECLARE static __attribute__((noinline, section(".text_twocam"))) bool utflInView(CtrRenderer* r, const UtkPlain* d, float x, float y);
+#else
+#define CTR_TILE_INSIDE false
+#define UTFL_IN_VIEW_DECLARE
+#endif
 static CtrVertex* reserveBatch(CtrRenderer* r, C3D_Tex* tex, uint32_t count, bool multiSafe, uint32_t quads) {
+#if defined(CTRPORT_DRAWPATH) && defined(CTRPORT_M0B) && defined(ENABLE_WAD16)
+    const bool cover = dpCoverVertex == UINT32_MAX;
+    // Claim the stamp before any nested reservations, and invalidate it if
+    // the draw makes a second reservation of its own.
+    if (dpCoverVertex != 0) dpCoverVertex = 0;
+#endif
     // Another draw: what is held goes first (see Repeated additive passes).
     if (r->addHold.mode == ADD_HOLD_HELD) flushBatch(r);
     if (!r->inFrame) {
         LOG_ONCE("Renderer: draw call outside of a frame dropped\n");
-        return nullptr;
+        goto dropped;
     }
     if (r->boundTarget == nullptr) {
         if (recordingSurface(r) != nullptr) {
@@ -3931,7 +4253,7 @@ static CtrVertex* reserveBatch(CtrRenderer* r, C3D_Tex* tex, uint32_t count, boo
         } else {
             LOG_ONCE("Renderer: draw call without a render target dropped\n");
         }
-        return nullptr;
+        goto dropped;
     }
     // Draws recorded or put off on the surface go first. Recordings are drawn by the frame skip wrappers before
     // they get here; one drawn here is logged, as the caller may hold pointers into the surfaces.
@@ -3968,9 +4290,15 @@ static CtrVertex* reserveBatch(CtrRenderer* r, C3D_Tex* tex, uint32_t count, boo
     if (quads != 0 && r->batchQuads) count = 4 * quads;
     if (r->vertexCount + count > r->vertexLimit) {
         LOG_ONCE("Renderer: a draw of %u vertices is larger than the vertex buffer (%u), dropped\n", (unsigned) count, VERTEX_CAPACITY);
-        return nullptr;
+        goto dropped;
     }
     CtrVertex* v = &r->vertices[r->vertexCount];
+#if defined(CTRPORT_DRAWPATH) && defined(CTRPORT_M0B) && defined(ENABLE_WAD16)
+    if (cover) {
+        dpCoverVertex = r->vertexCount + 1;
+        dpCoverRing = r->vertexCount - r->vertexUsed;
+    }
+#endif
     r->vertexCount += count;
     r->vertexUsed += count;
     r->boundTargetDrawn = true;
@@ -3979,10 +4307,21 @@ static CtrVertex* reserveBatch(CtrRenderer* r, C3D_Tex* tex, uint32_t count, boo
     if (0 <= r->boundSurface) {
         r->surfaces[r->boundSurface].drawnSinceSplit = true;
         r->surfaces[r->boundSurface].version = ++r->contentSerial;
+#ifdef ENABLE_WAD16
+        if (saveInk.noting && count && r->vertexCount - count == r->batchStart) liftInk.starts++;
+    } else if (count && r->vertexCount - count == r->batchStart) {
+        liftInk.starts++;
+#endif
     }
     if (0 <= r->spillBound) r->spillDirty = true;
     r->vertexZ = depthDisparity(r) + MULTI_UNIT_Z * (float) unit;
     return v;
+
+dropped:
+#ifdef ENABLE_WAD16
+    liftInk.dropped = true;
+#endif
+    return nullptr;
 }
 
 static CtrVertex* reserveBatchVertices(CtrRenderer* r, C3D_Tex* tex, uint32_t count, bool multiSafe) {
@@ -4053,6 +4392,10 @@ static void castleQuad(CtrRenderer* r, CtrPage* page, C3D_Tex* tex, float sx0, f
                        const float* px, const float* py, const CtrColor* c);
 
 // Corners in the order top-left, top-right, bottom-right, bottom-left.
+#ifdef CTRPORT_SHOPCENTRE_TRACE
+static inline bool shopTracing(void);
+static void shopBoundsQuad(CtrRenderer* r, const float* px, const float* py);
+#endif
 static void emitQuad(CtrRenderer* r, C3D_Tex* tex, const float* px, const float* py, float u0, float v0, float u1, float v1, const CtrColor* c) {
     // Sprite pages take this path in castleRegion. Rectangles, lines and
     // surface quads need the same fragment-position fade before emission.
@@ -4089,6 +4432,9 @@ static void emitQuad(CtrRenderer* r, C3D_Tex* tex, const float* px, const float*
     bool multiSafe = v0 >= MULTI_MIN_V && v1 >= MULTI_MIN_V && 1.0f >= v0 && 1.0f >= v1;
     CtrVertex* v = reserveBatch(r, tex, 6, multiSafe, 1);
     if (v == nullptr) return;
+#ifdef CTRPORT_SHOPCENTRE_TRACE
+    if (shopTracing()) shopBoundsQuad(r, px, py);
+#endif
     float z = r->vertexZ;
     setVertex(&v[0], px[0], py[0], z, u0, v0, c[0]);
     setVertex(&v[1], px[1], py[1], z, u1, v0, c[1]);
@@ -4209,7 +4555,7 @@ static void drawWindowed(CtrRenderer* r, int32_t surfaceId, float sx0, float sy0
 // disparity further along, so the view is widened by that much.
 static bool quadOutsideView(CtrRenderer* r, const float* px, const float* py) {
     if (!r->gameProjection) return false;
-    const C3D_Mtx* m = &r->projection;
+    const C3D_Mtx* m = CTR_CULL_VIEW(r);
     float margin = 0.0f;
     if (drawingBothEyes(r)) {
         // The right eye's projection (drawBothEyes): its own half-width
@@ -4293,6 +4639,9 @@ static void updateGridMap(CtrRenderer* r) {
     r->gridMap.ky = r->gridMap.oy = r->gridMap.invKy = 0.0f;
     if (!(r->grid.x || r->grid.y) || !r->gameProjection || r->boundSurface != r->base.runner->applicationSurfaceId) return;
     const C3D_Mtx* m = &r->projection;
+#ifdef CTRPORT_DRAWPATH
+    { const C3D_Mtx* CtrDrawpath_gridProjection(const CtrRenderer*); m = CtrDrawpath_gridProjection(r); } // ctr_drawpath.inc: the game's, under a carried move
+#endif
     if (m->r[0].y != 0.0f || m->r[1].x != 0.0f || m->r[3].x != 0.0f || m->r[3].y != 0.0f || m->r[3].w != 1.0f) return; // rotated view
     // The top of the image is NDC +1 on every target (setProjectionFromEngine).
     float kx = m->r[0].x * 0.5f * (float) r->viewport.w;
@@ -4437,12 +4786,152 @@ static inline C3D_Tex* palTileTex(CtrRenderer* r, CtrPage* page, int32_t tile, C
     return t == tex ? CtrTextures_drawTex(&page->tiles[tile]) : t;
 }
 
+// Whether the draw now goes onto the grid the PC way: left where it is (UNDERTALE). At native
+// drawing without averaging (grid.pick) each output pixel shows the one point the PC reference samples there, so an
+// upright quad left where the game put it shows the PC's picture, which pixels it covers and which texel each shows
+// alike, in both axes and at every scale. The even move (below) shows 1:1 art from the other texel phase (ACT and
+// ITEM) and art in 2x pixels one output pixel left or up of the PC's wherever its first pixel is odd; where it is even
+// the move changes no sample. Not while Smart smoothing averages the draw (smart.emitting: the 2x2 block the average
+// takes is what the even move picks, and the fine planners copy it), nor under Full smoothing or 3D depth (no
+// grid.pick). DELTARUNE keeps the even move: its fixes (spr_hpname, the nine-slice corners) are built on it.
+static inline bool gridPcPlace(const CtrRenderer* r) {
+#ifdef ENABLE_WAD16
+    return r->grid.pick && !r->smart.emitting;
+#else
+    (void) r;
+    return false;
+#endif
+}
+
+// The PC's place, with every sample in the middle of its texel. Along one axis,
+// an upright quad whose edges a, b lie on texel boundaries (source edges s0, s1 whole texels) and which shows each
+// texel k surface pixels wide (k a whole number) shows output pixel X the texel holding its sample point 2X + 0.5, and
+// covers that pixel when the point is inside it. Samples are two surface pixels apart, so every one sits at the same
+// phase (0.5 - lo) mod P past a texel boundary, lo = min(a, b), P = 1 for odd k, 2 for even k (at 4x the samples P
+// apart sit alike in their 4-pixel texels). A phase next to 0 or P is not the GPU's to keep: it rounds each vertex to
+// its subpixel grid first, which moves the edge across the samples. A bomb drawn from y 178.5024 (2x, phase 1.9976)
+// showed on Azahar every row the texel the PC shows one row further on, and one row more at the top. The quad's own
+// edges are texel boundaries, so moving it by phase - P / 2 (under P / 2 either way) moves no sample across any texel
+// boundary or edge: the samples it covers and the texel each shows stay the PC's, and every one ends P / 2 from any
+// edge, under any subpixel grid or fill rule. Returns that move in surface pixels; +-0 where it is centred already, or
+// where the precondition fails (a fractional source edge, as a draw_sprite_part from mid-texel, or a scale that isn't
+// whole), which leaves the quad where the game put it.
+static inline float gridPcCentre(float a, float b, float s0, float s1) {
+    float src = fabsf(s1 - s0), t = fabsf(b - a);
+    if (s0 != (float) (int32_t) s0 || s1 != (float) (int32_t) s1 || !(src >= 1.0f)) return 0.0f;
+    int32_t k = (int32_t) (t / src + 0.5f);
+    if (1 > k || !(GRID_SIZE_SLACK > fabsf(t - (float) k * src))) return 0.0f;
+    float p = (k & 1) != 0 ? 1.0f : 2.0f;
+    // (0.5 - lo) / p less its floor (the bias makes the truncation a floor near the surface), times p.
+    float x = (0.5f - minF(a, b)) * ((k & 1) != 0 ? 1.0f : 0.5f);
+    return (x - (float) ((int32_t) (x + 16384.0f) - 16384)) * p - 0.5f * p;
+}
+
+// gridPcCentre for a run of draws of one item at one scale under one grid map (CtrUtk_plainBatch): the source edges s0,
+// s1 are the run's, and so, but for the rounding of each draw's edges, is the size t = |b - a| in surface pixels. So
+// the precondition on the source, its size src, and the k and P of the run's size are worked out once (gridPcRunSet,
+// from the run's nominal size), with gridPcCentre's own expressions. gridPcRunCentre then gives each draw gridPcCentre's
+// value bit for bit. Where its own t lies within GRID_SIZE_SLACK / 4 of the run's k * src (kSrc), gridPcCentre's k is
+// the run's: t / src + 0.5 lies within 1/1024 of k + 1/2, src being 1 or more. Its slack test passes too: kSrc is 1 or
+// more and t within a factor 2 of it, so t - kSrc is exact (Sterbenz) and at most a quarter of the slack. Any other t
+// (a size off the run's, a run whose size isn't whole: kSrc -1) takes gridPcCentre's own k and slack test, as written
+// there. The phase is the same expression under the same multipliers either way. knownOdd is a constant at each call
+// (CtrUtk_plainBatch's bodies, utkPlaceOf): the run's source passed the precondition (g->whole), so the test goes, and
+// the run's k is odd, so on the run's k mul and p are 1 and the phase is gridPcPhase with literal ones: x * 1.0f is x
+// and y * 1.0f - 0.5f * 1.0f is y - 0.5f, exactly, for every finite float, so the bits are those of g->mul and g->p
+// (both 1.0f for an odd k) and the multiplies fold away.
+typedef struct {
+    bool whole;
+    float src, kSrc, mul, p;
+} GridPcRun;
+static inline __attribute__((always_inline)) void gridPcRunSet(GridPcRun* g, float t, float s0, float s1) {
+    g->src = fabsf(s1 - s0);
+    g->whole = !(s0 != (float) (int32_t) s0 || s1 != (float) (int32_t) s1 || !(g->src >= 1.0f));
+    int32_t k = g->whole && 16384.0f > t ? (int32_t) (t / g->src + 0.5f) : 0;
+    g->kSrc = 1 > k ? -1.0f : (float) k * g->src;
+    g->mul = (k & 1) != 0 ? 1.0f : 0.5f;
+    g->p = (k & 1) != 0 ? 1.0f : 2.0f;
+}
+// gridPcCentre's phase, lo = min(a, b), under its multipliers mul and p.
+static inline __attribute__((always_inline)) float gridPcPhase(float lo, float mul, float p) {
+    float x = (0.5f - lo) * mul;
+    return (x - (float) ((int32_t) (x + 16384.0f) - 16384)) * p - 0.5f * p;
+}
+static inline __attribute__((always_inline)) float gridPcRunCentre(const GridPcRun* g, float a, float b, bool knownOdd) {
+    if (!knownOdd && !g->whole) return 0.0f;
+    float t = fabsf(b - a);
+    if (0.25f * GRID_SIZE_SLACK >= fabsf(t - g->kSrc)) return knownOdd ? gridPcPhase(minF(a, b), 1.0f, 1.0f) : gridPcPhase(minF(a, b), g->mul, g->p);
+    float src = g->src;
+    int32_t k = (int32_t) (t / src + 0.5f);
+    if (1 > k || !(GRID_SIZE_SLACK > fabsf(t - (float) k * src))) return 0.0f;
+    return gridPcPhase(minF(a, b), (k & 1) != 0 ? 1.0f : 0.5f, (k & 1) != 0 ? 1.0f : 2.0f);
+}
+
+// The one place every route takes the PC's place from: gridSnapAt (so gridSnapQuad's callers), CtrUtk_plainBatch's
+// copy and the predictors that work out a draw's quad before it is drawn. The quad's x edges x0, x1 and y edges y0, y2
+// (drawing units; upright), its source rectangle from sx0, sy0, sw x sh texels (either may run backwards). The move,
+// in drawing units, in dx and dy (gridPcCentre per gridded axis); false when both are +-0.
+static inline bool gridPcMove(const CtrRenderer* r, float x0, float x1, float y0, float y2, float sx0, float sy0, float sw, float sh, float* dx,
+                              float* dy) {
+    *dx = r->gridMap.x ? gridPcCentre(r->gridMap.kx * x0 + r->gridMap.ox, r->gridMap.kx * x1 + r->gridMap.ox, sx0, sx0 + sw) * r->gridMap.invKx
+                       : 0.0f;
+    *dy = r->gridMap.y ? gridPcCentre(r->gridMap.ky * y0 + r->gridMap.oy, r->gridMap.ky * y2 + r->gridMap.oy, sy0, sy0 + sh) * r->gridMap.invKy
+                       : 0.0f;
+    return (floatBits(*dx) | floatBits(*dy)) << 1 != 0;
+}
+
+#ifdef ENABLE_WAD16
 // Onto the pixel grid, if upright: a rotated quad matches no grid. Text and
-// recorded surfaces place their quads as a whole instead (gridHold). Moving
-// at most a pixel left or up, no quad out of view comes into it. The first
-// corner stands for the quad: a mirrored sprite's is its right edge, on the
-// same parity as its left one when it is in 2x pixels. The moved quad goes
-// in gx/gy; false if it stays where it is.
+// recorded surfaces place their quads as a whole instead (gridHold). The even
+// move goes at most a pixel left or up, so no quad out of view comes into it;
+// the PC's place moves under half a texel either way, and no sample with it.
+// The first corner stands for the quad: a mirrored sprite's is its right
+// edge, on the same parity as its left one when it is in 2x pixels. sx0, sy0
+// and sw x sh: the source rectangle (texels). The moved quad goes in gx/gy;
+// false if it stays where it is. kept: the even move whatever the sampling
+// (gridSnapKept).
+static inline __attribute__((always_inline)) bool gridSnapAt(CtrRenderer* r, const float* px, const float* py, float sx0, float sy0, float sw,
+                                                             float sh, float* gx, float* gy, bool kept) {
+    if (r->gridHold != 0 || !gridActive(r) || !quadUpright(px, py)) return false;
+    float dx, dy;
+    int32_t qx, qy;
+    if (gridItemParity(r, px, py, sw, sh, &qx, &qy)) {
+        dx = -gridExcessTo(r->gridMap.kx * px[0] + r->gridMap.ox, qx) * r->gridMap.invKx;
+        dy = -gridExcessTo(r->gridMap.ky * py[0] + r->gridMap.oy, qy) * r->gridMap.invKy;
+        if ((floatBits(dx) | floatBits(dy)) << 1 == 0) return false;
+    } else if (!kept && gridPcPlace(r)) {
+        if (!gridPcMove(r, px[0], px[1], py[0], py[2], sx0, sy0, sw, sh, &dx, &dy)) return false;
+    } else {
+        gridDelta(r, px[0], py[0], &dx, &dy);
+        // Quads already on it (dx and dy +-0) are drawn as they are.
+        if ((floatBits(dx) | floatBits(dy)) << 1 == 0 || (r->gridMap.x && !gridDoubled((px[1] - px[0]) * r->gridMap.kx, sw)) ||
+            (r->gridMap.y && !gridDoubled((py[2] - py[0]) * r->gridMap.ky, sh))) {
+            return false;
+        }
+    }
+    gx[0] = px[0] + dx, gx[1] = px[1] + dx, gx[2] = px[2] + dx, gx[3] = px[3] + dx;
+    gy[0] = py[0] + dy, gy[1] = py[1] + dy, gy[2] = py[2] + dy, gy[3] = py[3] + dy;
+    return true;
+}
+
+// Every sprite-like quad's placement, drawing source rectangle [sx0, sx1) x [sy0, sy1): the PC's (gridPcPlace, its
+// samples centred), else the even move.
+static inline bool gridSnapQuad(CtrRenderer* r, const float* px, const float* py, float sx0, float sy0, float sx1, float sy1, float* gx,
+                                float* gy) {
+    return gridSnapAt(r, px, py, sx0, sy0, sx1 - sx0, sy1 - sy0, gx, gy, false);
+}
+
+// The even move for the two designed shapes that are built on it, whatever the sampling: drawSymmetric's halved
+// copies (the SOUL kept symmetric) and Smalltext_drawTexture's remade glyphs.
+static inline bool gridSnapKept(CtrRenderer* r, const float* px, const float* py, float sw, float sh, float* gx, float* gy) {
+    return gridSnapAt(r, px, py, 0.0f, 0.0f, sw, sh, gx, gy, true);
+}
+#else
+// DELTARUNE keeps the even move only (gridPcPlace is false there), so its gridSnapQuad remains
+// a plain inline function GCC splits as gridSnapQuad.part.0: hotpin/deltarune-o3ds.ld pins that part and
+// the hot code after it, and the origphase form (gridSnapAt always inlined) inlined it whole into ctrDrawSprite, past
+// its 4,276 B oomport slot (relreset). The callers' new arguments map onto the old ones; the macros name the function
+// in parentheses, so they never expand into themselves.
 static inline bool gridSnapQuad(CtrRenderer* r, const float* px, const float* py, float sw, float sh, float* gx, float* gy) {
     if (r->gridHold != 0 || !gridActive(r) || !quadUpright(px, py)) return false;
     float dx, dy;
@@ -4463,6 +4952,9 @@ static inline bool gridSnapQuad(CtrRenderer* r, const float* px, const float* py
     gy[0] = py[0] + dy, gy[1] = py[1] + dy, gy[2] = py[2] + dy, gy[3] = py[3] + dy;
     return true;
 }
+#define gridSnapQuad(r, px, py, sx0, sy0, sx1, sy1, gx, gy) (gridSnapQuad)(r, px, py, (sx1) - (sx0), (sy1) - (sy0), gx, gy)
+#define gridSnapKept(r, px, py, sw, sh, gx, gy) (gridSnapQuad)(r, px, py, sw, sh, gx, gy)
+#endif
 
 static void castleRegion(CtrRenderer* r, CtrPage* page, float sx0, float sy0, float sx1, float sy1, const float* px, const float* py, const CtrColor* c);
 static void rainbowRegion(CtrRenderer* r, CtrPage* page, float sx0, float sy0, float sx1, float sy1, const float* px, const float* py, const CtrColor* c);
@@ -4492,6 +4984,265 @@ static inline bool regionTilePart(float sx0, float sy0, float w, float h, float 
     return true;
 }
 
+// ===[ The PC's raster where a scale isn't whole ]===
+//
+// gridPcPlace leaves a quad where the game put it, and gridPcCentre moves it so every sample sits mid-texel where its
+// scale is whole. At any other scale (the FIGHT meter shrinking by 0.06 a step) a sample can sit on a texel boundary,
+// and then the GPU's rounding of the vertices picks the texel, not the geometry. The PC's GPU rounds the corners of
+// the whole quad to a 256th of its pixel; ours rounds each vertex it is given, and a page draw that spans tiles gives
+// it one at each tile seam, which the PC's quad doesn't have. Example (the FIGHT meter at 0.82 a texel, page x 430..976
+// on game x 91.96..539.68): the PC's corners go to 91.9609375 and 539.6796875, so PC column 294 samples the item's
+// column 246.9995, texel 246 (black); our middle tile's part starts at its seam, game x 159.2, which Azahar rounds to
+// 159.203125, and samples column 247.0009, texel 247 (the edge's dark green): 43 output pixels down the meter's left
+// edge.
+// So along an axis whose scale isn't whole (gridPcAxisSet: gridPcCentre's precondition fails), a draw's parts are put
+// on the PC's raster: each edge goes to the output pixel boundary between the samples (2X + 0.5 in gridMap's pixels,
+// the PC's) that the PC's rounded quad puts on its two sides there, a quad edge where the PC's rounded edge is, a tile
+// seam where the PC's quad shows the seam; and each texture coordinate is the PC's quad's at that boundary. Every
+// sample then shows the texel the PC's sample shows, under any subpixel grid or fill rule: the vertices are on whole
+// output pixels, which no GPU moves, and a sample exactly on a texel boundary is the PC's float arithmetic's to settle
+// (not modelled).
+// Release layout: no warm function changes but for a call target. emitPageRegionVisible's tiles go
+// through g20origRegionTiles (REGION_TILES, appended late code, .text_g20orig), which begins the raster per draw
+// (gridPcRasterBegin, state on its own stack) and draws a draw that is on it with g20origRasterTiles, per tile: the
+// PC's quad in every tile part shows the texels a seam copy's would. Every other draw goes on to seamEmitRegion (or
+// emitPageTiles) as before. g20origRasterTiles is a copy of emitPageTiles' source with the raster's lines added (each
+// marked "// raster"), and reads palReadyPlan's copy, g20origPalReadyPlan: emitPageTiles and palReadyPlan keep their
+// source and code, palReadyPlan its one caller (test_pcraster_host.py checks the copies). A shared always-inline body
+// gave emitPageTiles the same size but other code (register and stack slots, vdiv order), and a second palReadyPlan
+// caller outlines it.
+#ifdef ENABLE_WAD16
+typedef struct {
+    bool on;
+    float pa, pb;            // the quad's corner-0 and corner-1 (or 3) edges on the PC's subpixel grid, gridMap pixels
+    float ua, ub;            // their page edges
+    float perPage, perPixel; // pixels a page texel along the quad, and its reciprocal
+    float o, invK;           // gridMap's axis: drawing unit = (pixel - o) * invK
+} GridPcAxis;
+typedef struct GridPcRaster {
+    GridPcAxis x, y;
+} GridPcRaster;
+
+// p (gridMap pixels) on the PC's GPU's subpixel grid: the nearest 256th of a pixel.
+static inline float gridPcSubpixel(float p) {
+    float v = p * 256.0f + 0.5f;
+    int32_t n = (int32_t) v;
+    n -= (float) n > v ? 1 : 0;
+    return (float) n * (1.0f / 256.0f);
+}
+
+// The output pixel boundary 2n - 0.5 that an edge at p (gridMap pixels) puts samples 2X + 0.5 on the same sides of as
+// p does under the top-left rule: n = ceil((p - 0.5) / 2), the first sample at or past p.
+static inline float gridPcBoundary(float p) {
+    float y = (p - 0.5f) * 0.5f;
+    int32_t n = (int32_t) y;
+    n += (float) n < y ? 1 : 0;
+    return 2.0f * (float) n - 0.5f;
+}
+
+// One axis of gridPcRasterBegin: the quad's edges a, b (drawing units, corner 0's first) showing page edges s0, s1,
+// under gridMap's pixel = k * unit + o. On where gridPcCentre's precondition fails (a source edge mid-texel, or a size
+// that isn't a whole number of times the source's), so a whole scale keeps gridPcCentre's place.
+static inline void gridPcAxisSet(GridPcAxis* g, float k, float o, float invK, float a, float b, float s0, float s1) {
+    float pa = k * a + o, pb = k * b + o;
+    float src = fabsf(s1 - s0), t = fabsf(pb - pa);
+    bool whole = s0 == (float) (int32_t) s0 && s1 == (float) (int32_t) s1 && src >= 1.0f;
+    if (whole) {
+        int32_t n = (int32_t) (t / src + 0.5f);
+        whole = n >= 1 && GRID_SIZE_SLACK > fabsf(t - (float) n * src);
+    }
+    g->on = false;
+    if (whole || src == 0.0f || !(4000.0f > fabsf(pa)) || !(4000.0f > fabsf(pb))) return;
+    pa = gridPcSubpixel(pa), pb = gridPcSubpixel(pb);
+    if (pa == pb) return;
+    g->on = true;
+    g->pa = pa, g->pb = pb, g->ua = s0, g->ub = s1;
+    g->perPage = (pb - pa) / (s1 - s0);
+    g->perPixel = (s1 - s0) / (pb - pa);
+    g->o = o, g->invK = invK;
+}
+
+// Whether what is drawn now is kept only at the points the PC's raster is checked at (2X + 0.5, 2Y + 0.5): the
+// application surface held at half resolution, where nativeOffset puts each texel at the first pixel of its 2x2 block,
+// drawn through the projection the grid map was worked out from. The raster puts an edge on the boundary between two
+// of those points (gridPcBoundary), which is the centre of the odd pixel between them. At full resolution that pixel is
+// drawn and shown (Stereo HD's right eye shows the odd columns; the magnifier, Full drawing and wide mode show every
+// pixel), and an edge on it can take or lose a whole column: draw_rectangle(101, 10, 101, 469) covers x 101.5 on the
+// PC and the base, both its x edges went to 101.5, and the right eye lost column 101. A move the projection carries
+// past the grid map by a part of a texel, or a turn (a drawpath placement: CtrDrawpath_offLattice), puts the GPU's
+// samples off those points; a move of whole texels keeps them. Either way off them, the draw keeps the game's edges.
+// Only while gridActive: the bound surface is then the application surface.
+static inline bool gridPcLattice(const CtrRenderer* r) {
+    const CtrSurface* s = &r->surfaces[r->boundSurface];
+    if (s->shift == 0 || s->windowed) return false;
+#ifdef CTRPORT_DRAWPATH
+    { bool CtrDrawpath_offLattice(const CtrRenderer*); if (CtrDrawpath_offLattice(r)) return false; } // ctr_drawpath.inc: a carried move
+#endif
+    return true;
+}
+
+// Whether px/py is an axis-aligned rectangle: both pairs of sides. quadUpright checks the left and top sides only,
+// which a draw_sprite_pos trapezoid such as (100,100) (106,100) (114,106) (100,106) passes; the raster's parts are
+// rectangles, so it would lose that quad's slanted coverage.
+static inline bool gridPcRectangle(const float* px, const float* py) {
+    return quadUpright(px, py) && floatBits(px[1]) == floatBits(px[2]) && floatBits(py[2]) == floatBits(py[3]);
+}
+
+// Whether the four corner colours are one colour. emitPageTiles interpolates a gradient's colours at the parts' corners
+// before the raster moves those corners, so a gradient would keep its corner colours at moved edges (draw_sprite_general
+// red 0 to 240 at 1.5x: red 40 instead of 20 at x 100.5).
+static inline bool gridPcUniform(const CtrColor* c) {
+    for (int32_t i = 1; 4 > i; i++)
+        if (c[i].r != c[0].r || c[i].g != c[0].g || c[i].b != c[0].b || c[i].a != c[0].a) return false;
+    return true;
+}
+
+// Whether the page region [sx0, sx1) x [sy0, sy1) about to be drawn on px/py in colours c goes on the PC's raster (g,
+// in the axes gridPcAxisSet takes): the draw goes onto the grid the PC way (gridPcPlace), is an axis-aligned rectangle
+// in one colour, and samples its texture nearest. The model is nearest sampling: under linear filtering a sample next
+// to a tile seam reads both tiles' texels, which a part clamped to its own tile can't, and Old's seam copies (which
+// seamEmitRegion would draw from) are bypassed. The raster branch checks the surface lattice.
+static inline bool gridPcRasterBegin(CtrRenderer* r, GridPcRaster* g, const float* px, const float* py, float sx0, float sy0, float sx1,
+                                     float sy1, const CtrColor* c) {
+    g->x.on = g->y.on = false;
+    bool linear = r->filterOverride != 0 ? r->filterOverride == FILTER_LINEAR : r->base.texFilter;
+    if (!gridPcPlace(r) || r->gridHold != 0 || !gridActive(r) || !gridPcRectangle(px, py)) return false;
+    if (linear) return false;
+    if (!gridPcUniform(c)) return false;
+    if (r->gridMap.x) gridPcAxisSet(&g->x, r->gridMap.kx, r->gridMap.ox, r->gridMap.invKx, px[0], px[1], sx0, sx1);
+    if (r->gridMap.y) gridPcAxisSet(&g->y, r->gridMap.ky, r->gridMap.oy, r->gridMap.invKy, py[0], py[2], sy0, sy1);
+    return g->x.on || g->y.on;
+}
+
+// Page edge c's place on the PC's raster: in drawing units (unit) and as a page coordinate (page), the PC's quad's at
+// the output pixel boundary there.
+static inline float gridPcEdge(const GridPcAxis* g, float c, float* unit, float* page) {
+    float p = c == g->ua ? g->pa : c == g->ub ? g->pb : g->pa + (c - g->ua) * g->perPage;
+    float e = gridPcBoundary(p);
+    *unit = (e - g->o) * g->invK;
+    *page = g->ua + (e - g->pa) * g->perPixel;
+    return e;
+}
+
+#ifdef __3DS__
+// PICA interpolation can put a near-tie on the wrong side of a texel (G024's fading FIGHT meter). Shift the
+// rounded UVs only when every covered sample has room inside its intended texel. Keep exact ties unmodified.
+static __attribute__((noinline, noclone, section(".text_g20orig"))) void gridPcCentreUv(float* u0, float* u1, float tile,
+                                                                                       float origin, const GridPcAxis* g) {
+    float unusedUnit, unusedPage;
+    float e0 = gridPcEdge(g, origin, &unusedUnit, &unusedPage);
+    float e1 = gridPcEdge(g, origin + tile, &unusedUnit, &unusedPage);
+    const double margin = 1.0 / 256.0;
+    int32_t count = (int32_t) fabsf(e1 - e0) / 2;
+    double a = (double) *u0 * tile, b = (double) *u1 * tile;
+    double step = (b - a) / (double) count, u = a + step * 0.5;
+    double ratio = ((double) g->ub - g->ua) / ((double) g->pb - g->pa);
+    double dir = e1 > e0 ? 1.0 : -1.0;
+    double exact = (double) g->ua - origin + ((double) e0 + dir - g->pa) * ratio;
+    double exactStep = 2.0 * dir * ratio;
+    double lower = 1.0, upper = 1.0;
+    for (int32_t i = 0; i < count; i++, u += step, exact += exactStep) {
+        int32_t texel = (int32_t) exact;
+        texel -= (double) texel > exact;
+        double f = exact - texel;
+        if (f < 1e-9 || f > 1.0 - 1e-9) return;
+        f = u - texel;
+        if (lower > f) lower = f;
+        if (upper > 1.0 - f) upper = 1.0 - f;
+        if (lower + upper <= 2.0 * margin) return;
+    }
+    if (lower > margin && upper > margin) return;
+    double du = (upper - lower) * 0.5;
+    float p = (float) ((a + du) / tile), q = (float) ((b + du) / tile);
+    // Every sample's shift lies between the shifts of the rounded endpoints.
+    double d0 = (double) p * tile - a, d1 = (double) q * tile - b;
+    if (d0 + lower > margin && d1 + lower > margin && upper - d0 > margin && upper - d1 > margin) {
+        *u0 = p, *u1 = q;
+    }
+}
+
+static __attribute__((noinline, noclone, section(".text_g20orig"))) void gridPcCentreFullTile(
+        const GridPcRaster* g, int32_t tx, int32_t ty, float tileW, float tileH,
+        float minX, float minY, float maxX, float maxY, float* uv) {
+    float ox = (float) tx * tileW, oy = (float) ty * tileH;
+    if (g->x.on && minX <= ox && ox + tileW <= maxX) gridPcCentreUv(&uv[0], &uv[2], tileW, ox, &g->x);
+    if (g->y.on && minY <= oy && oy + tileH <= maxY) gridPcCentreUv(&uv[1], &uv[3], tileH, oy, &g->y);
+}
+#endif
+
+// A part showing page edges cx0 (corner 0's side), cx1 and cy0 (corner 0's side), cy1 on the PC's raster in the axes
+// it is on: its corners qx/qy and texture coordinates uv (u0, v0, u1, v1) on a tile at page (ox, oy). False if it
+// covers no sample.
+static inline bool gridPcPart(const GridPcRaster* g, float cx0, float cx1, float cy0, float cy1, float ox, float oy, float tileW, float tileH,
+                              float* uv, float* qx, float* qy) {
+    float a, b, pa, pb;
+    if (g->x.on) {
+        gridPcEdge(&g->x, cx0, &a, &pa);
+        gridPcEdge(&g->x, cx1, &b, &pb);
+        if (a == b) return false;
+        qx[0] = qx[3] = a, qx[1] = qx[2] = b;
+        uv[0] = (pa - ox) / tileW, uv[2] = (pb - ox) / tileW;
+    }
+    if (g->y.on) {
+        gridPcEdge(&g->y, cy0, &a, &pa);
+        gridPcEdge(&g->y, cy1, &b, &pb);
+        if (a == b) return false;
+        qy[0] = qy[1] = a, qy[2] = qy[3] = b;
+        uv[1] = (pa - oy) / tileH, uv[3] = (pb - oy) / tileH;
+    }
+    return true;
+}
+#else
+// DELTARUNE keeps the even move (gridPcPlace): never on the PC's raster (emitPageTilesOn's g is always nullptr).
+typedef struct GridPcRaster GridPcRaster;
+static inline bool gridPcPart(const GridPcRaster* g, float cx0, float cx1, float cy0, float cy1, float ox, float oy, float tileW, float tileH,
+                              float* uv, float* qx, float* qy) {
+    (void) g, (void) cx0, (void) cx1, (void) cy0, (void) cy1, (void) ox, (void) oy, (void) tileW, (void) tileH, (void) uv, (void) qx, (void) qy;
+    return true;
+}
+#endif
+
+// Tile (tx, ty)'s part of the page region (regionTilePart's: [minX, maxX) x [minY, maxY) on tileW x tileH tiles), its
+// corners qx/qy and texture coordinates uv as emitPageTiles made them, put on the PC's raster (gridPcPart).
+static inline bool gridPcTilePart(const GridPcRaster* g, int32_t tx, int32_t ty, float tileW, float tileH, float minX, float minY, float maxX,
+                                  float maxY, float* uv, float* qx, float* qy) {
+    float ox = (float) tx * tileW, oy = (float) ty * tileH;
+    return gridPcPart(g, ox > minX ? ox : minX, ox + tileW < maxX ? ox + tileW : maxX, oy > minY ? oy : minY, oy + tileH < maxY ? oy + tileH : maxY,
+                      ox, oy, tileW, tileH, uv, qx, qy);
+}
+
+// A filled rectangle on the PC's raster (for example, the full-width bands):
+// ctrDrawRectangle fills [x1, x2 + 1) x [y1, y2 + 1) in drawing units. The PC's GPU rounds each
+// corner to a 256th of its pixel and covers the samples 2X + 0.5 that its rounded edges hold, under the top-left rule.
+// Ours meets the same edge through its own projection, a hair off either way, so an edge exactly on a sample went the
+// other side and a whole output row took a band the PC's row doesn't. G100's background gradient's ten bands do this
+// whenever their edges land on half rows: G100 f2024 (edges 478.5, 466.5, ... exact; our projection 1.6e-5 past),
+// f8087 (477.5001, 458.5009: the PC's rounding takes them back to 477.5, 458.5). Along each gridded axis, each edge goes
+// to the output pixel boundary between the samples the PC's rounded edge puts on its two sides (gridPcBoundary). That
+// boundary is half an output pixel from every sample the half-resolution surface keeps, which no GPU's rounding moves.
+// The preconditions are the sprite raster's: gridPcPlace, no gridHold, gridActive, and only those samples kept
+// (gridPcLattice; anything else keeps the game's edges). An edge past 4000 pixels stays where it is. Where the PC's
+// rectangle covers no sample along an axis, both edges go to one boundary and ours covers none either. UNDERTALE only,
+// as gridPcPlace.
+#ifdef ENABLE_WAD16
+static inline float gridPcFillEdge(float k, float o, float invK, float a) {
+    float p = k * a + o;
+    if (!(4000.0f > fabsf(p))) return a;
+    return (gridPcBoundary(gridPcSubpixel(p)) - o) * invK;
+}
+static inline void gridPcFillRect(CtrRenderer* r, float* x0, float* y0, float* x1, float* y1) {
+    if (!gridPcPlace(r) || r->gridHold != 0 || !gridActive(r) || !gridPcLattice(r)) return;
+    if (r->gridMap.x) {
+        *x0 = gridPcFillEdge(r->gridMap.kx, r->gridMap.ox, r->gridMap.invKx, *x0);
+        *x1 = gridPcFillEdge(r->gridMap.kx, r->gridMap.ox, r->gridMap.invKx, *x1);
+    }
+    if (r->gridMap.y) {
+        *y0 = gridPcFillEdge(r->gridMap.ky, r->gridMap.oy, r->gridMap.invKy, *y0);
+        *y1 = gridPcFillEdge(r->gridMap.ky, r->gridMap.oy, r->gridMap.invKy, *y1);
+    }
+}
+#endif
+// ===[ end of the PC's raster ]===
 // Whether drawing page region [sx0, sx1) x [sy0, sy1) of data page pageId onto
 // the quad px/py keeps the bound surface a pattern (CtrPattern): it is one,
 // and this draw puts the same region, with the same alpha cut and nothing
@@ -4559,9 +5310,18 @@ static bool repackSmartTile(CtrRenderer* r, CtrPage* page, float sx0, float sy0,
 static CtrPage* repackSmartPage(CtrTextureCache* cache, CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h);
 #define emitPageTiles repackEmitPageTiles
 #endif
-#line 4480
 
 static void smartNote(CtrRenderer* r, const float* px, const float* py, int32_t n) __attribute__((noinline)); static void smartNoteGate(CtrRenderer* r, const float* px, const float* py, int32_t n);
+
+static inline int32_t smartLeadingFringe(int32_t odd) {
+    return odd - 1;
+}
+static inline int32_t smartTrailingFringe(int32_t odd) {
+    return odd + 1;
+}
+static inline float smartSpanRoom(float pixel, float back, float origin, float scale) {
+    return (pixel - back - origin) / scale;
+}
 
 // One axis of a fine draw in native drawing (smartEmitAveraged): the quad from
 // surface pixel a0 to a1 (whole pixels, a1 > a0) shows texels t0 to t1
@@ -4577,13 +5337,13 @@ static int32_t nativeSpans(int32_t a0, int32_t a1, float t0, float t1, float out
     int32_t n = 0, m0 = a0, m1 = a1;
     float u0 = t0, u1 = t1;
     if ((a0 & 1) != 0) {
-        float span[5] = { (float) (a0 - 1), (float) (a0 + 1), t0, t0 + dir, 0.5f };
+        float span[5] = { (float) smartLeadingFringe(a0), (float) (a0 + 1), t0, t0 + dir, 0.5f };
         memcpy(out[n++], span, sizeof(span));
         m0 = a0 + 1;
         u0 = t0 + dir;
     }
     if ((a1 & 1) != 0 && a1 - 1 >= a0 + ((a0 & 1) != 0 ? 1 : 0)) {
-        float span[5] = { (float) (a1 - 1), (float) (a1 + 1), t1 - dir, t1, 0.5f };
+        float span[5] = { (float) (a1 - 1), (float) smartTrailingFringe(a1), t1 - dir, t1, 0.5f };
         memcpy(out[n++], span, sizeof(span));
         m1 = a1 - 1;
         u1 = t1 - dir;
@@ -4614,7 +5374,7 @@ static int32_t fullSpans(int32_t a0, int32_t a1, float t0, float t1, bool averag
         return n;
     }
     if ((a0 & 1) != 0) {
-        float span[5] = { (float) (a0 - 1), (float) a0, t0, t0 + dir, 0.5f };
+        float span[5] = { (float) smartLeadingFringe(a0), (float) a0, t0, t0 + dir, 0.5f };
         memcpy(out[n++], span, sizeof(span));
     }
     if (a1 - 1 > a0) {
@@ -4737,7 +5497,7 @@ static bool smartEmitTile(CtrRenderer* r, const SmartTile* t, const SmartAxis* x
 static void smartDirectCheck(const SmartTile* t, const SmartAxis* xa, int32_t nx, const SmartAxis* ya, int32_t ny, CtrColor (*cc)[3]);
 #endif
 #endif
-// change drawbatch (UNDERTALE only, the end of this file): a page draw whose texels span tiles draws each tile's part
+// drawbatch (UNDERTALE only, the end of this file): a page draw whose texels span tiles draws each tile's part
 // from one copy of them all, so its quads share a texture. Build with -DCTRPORT_SEAM_OFF for the per-tile draws alone.
 #if defined(SMART_DIRECT) && !defined(CTRPORT_SEAM_OFF)
 #define SEAM_COPY 1
@@ -4748,9 +5508,14 @@ static void seamEmitRegion(CtrRenderer* r, CtrPage* page, float sx0, float sy0, 
 #define SMART_STRADDLE_TILES seamEmitPageTiles
 #define REGION_TILES seamEmitRegion
 // The copies are looked after at each frame's start and freed before their cache is destroyed (z_seamcopy.c).
+#ifdef CTRPORT_TWOCAM
+void CtrSeam_beginFrameCamera(CtrTextureCache* cache, uint32_t frame);
+#define SEAM_BEGIN_FRAME CtrSeam_beginFrameCamera
+#else
 void CtrSeam_beginFrame(CtrTextureCache* cache, uint32_t frame);
-void CtrSeam_destroy(CtrTextureCache* cache);
 #define SEAM_BEGIN_FRAME CtrSeam_beginFrame
+#endif
+void CtrSeam_destroy(CtrTextureCache* cache);
 #define SEAM_DESTROY_NEXT CtrSeam_destroy
 void CtrSeam_prefetchRoom(CtrTextureCache* cache, Runner* runner);
 #define SEAM_PREFETCH_ROOM CtrSeam_prefetchRoom
@@ -4769,11 +5534,23 @@ C3D_RenderTarget* CtrSeam_renderTarget(int width, int height, GPU_COLORBUF color
 #define SEAM_TEX_INIT __real_C3D_TexInitWithParams
 #define SEAM_RENDER_TARGET __real_C3D_RenderTargetCreate
 #endif
-#line 4643
+#ifdef ENABLE_WAD16
+// emitPageRegionVisible's tiles go through the PC's raster's dispatch (appended late code; see "The PC's raster").
+static void g20origRegionTiles(CtrRenderer* r, CtrPage* page, float sx0, float sy0, float sx1, float sy1, const float* px, const float* py,
+                               const CtrColor* c) __attribute__((noinline, noclone, section(".text_g20orig")));
+#undef REGION_TILES
+#define REGION_TILES g20origRegionTiles
+// ctrDrawRectangle's filled rectangles go onto the PC's raster (appended late code; see "A filled rectangle on the
+// PC's raster").
+static void g20origFillRect(CtrRenderer* r, float x0, float y0, float x1, float y1, CtrColor c) __attribute__((noinline, noclone, section(".text_r16rect")));
+#define FILL_RECT g20origFillRect
+#else
+#define FILL_RECT emitRect
+#endif
 
 static inline void smartAxes(const float (*span)[5], int32_t n, float back, float o, float k, int32_t a0, float len, bool flip, SmartAxis* out) {
     for (int32_t i = 0; n > i; i++, out++) {
-        float q0 = (span[i][0] - back - o) / k, q1 = (span[i][1] - back - o) / k;
+        float q0 = smartSpanRoom(span[i][0], back, o, k), q1 = smartSpanRoom(span[i][1], back, o, k);
         // Colours at the span's middle (gradients interpolate across the
         // draw; the original corner order is top left first).
         float f = ((span[i][0] + span[i][1]) * 0.5f - (float) a0) / len;
@@ -4886,51 +5663,13 @@ static void smartTileEnd(CtrRenderer* r, SmartTile* t) {
 // nothing, for a quad that isn't upright at one texel a surface pixel.
 static bool smartEmitAveraged(CtrRenderer* r, CtrPage* page, float sx0, float sy0, float sx1, float sy1, const float* px, const float* py,
                               const CtrColor* c) {
-    const C3D_Mtx* m = &r->projection;
-    if (!r->gameProjection || m->r[0].y != 0.0f || m->r[1].x != 0.0f || m->r[3].x != 0.0f || m->r[3].y != 0.0f || m->r[3].w != 1.0f) return false;
-    if (px[0] != px[3] || px[1] != px[2] || py[0] != py[1] || py[2] != py[3]) return false;
-    // Surface pixel = k * drawing unit + o; the top of the image is NDC +1.
-    float kx = m->r[0].x * 0.5f * (float) r->viewport.w, ky = -m->r[1].y * 0.5f * (float) r->viewport.h;
-    float ox = (m->r[0].w + 1.0f) * 0.5f * (float) r->viewport.w + (float) r->viewport.x;
-    float oy = (1.0f - m->r[1].w) * 0.5f * (float) r->viewport.h + (float) r->viewport.y;
-    if (kx == 0.0f || ky == 0.0f) return false;
-    // Corner 0 shows texel (sx0, sy0); left to right and top to bottom on
-    // the surface, mirrored or not.
-    float x0 = kx * px[0] + ox, x1 = kx * px[1] + ox, y0 = ky * py[0] + oy, y1 = ky * py[2] + oy;
-    float tx0 = sx0, tx1 = sx1, ty0 = sy0, ty1 = sy1;
-    if (x0 > x1) {
-        float t = x0; x0 = x1; x1 = t;
-        t = tx0; tx0 = tx1; tx1 = t;
-    }
-    if (y0 > y1) {
-        float t = y0; y0 = y1; y1 = t;
-        t = ty0; ty0 = ty1; ty1 = t;
-    }
-    if (fabsf((x1 - x0) - fabsf(tx1 - tx0)) > 0.01f || fabsf((y1 - y0) - fabsf(ty1 - ty0)) > 0.01f) return false;
-    // At one texel a surface pixel the full-resolution surface shows each
-    // texel at the pixel its centre falls in, rounded to whole pixels here.
-    int32_t ax0 = (int32_t) floorf(x0 + 0.5f), ay0 = (int32_t) floorf(y0 + 0.5f);
-    int32_t ax1 = ax0 + (int32_t) floorf(x1 - x0 + 0.5f), ay1 = ay0 + (int32_t) floorf(y1 - y0 + 0.5f);
-    if (ax1 <= ax0 || ay1 <= ay0) return false;
-    float xs[3][5], ys[3][5];
-    bool native = 0 <= r->boundSurface && r->surfaces[r->boundSurface].shift > 0;
-    int32_t nx = native ? nativeSpans(ax0, ax1, tx0, tx1, xs) : fullSpans(ax0, ax1, tx0, tx1, !r->smart.vertical, xs);
-    int32_t ny = native ? nativeSpans(ay0, ay1, ty0, ty1, ys) : fullSpans(ay0, ay1, ty0, ty1, true, ys);
-    // nativeOffset moves everything drawn at half resolution half a surface
-    // pixel right and down; these quads go where they are.
-    float back = native ? 0.5f : 0.0f;
-    float w = (float) (ax1 - ax0), h = (float) (ay1 - ay0);
-    SmartAxis xa[3], ya[3];
-    smartAxes((const float (*)[5]) xs, nx, back, ox, kx, ax0, w, px[0] > px[1], xa);
-    smartAxes((const float (*)[5]) ys, ny, back, oy, ky, ay0, h, py[0] > py[2], ya);
+#include "ctr_smart_region_axes.inc"
     CtrColor cc[3][3];
 #ifndef SMART_DIRECT
-#line 4797
     for (int32_t j = 0; ny > j; j++) {
         for (int32_t i = 0; nx > i; i++) cc[j][i] = nativeCornerColor(c, xa[i].f, ya[j].f, xa[i].weight * ya[j].weight, r->smart.straight);
     }
 #endif
-#line 4800
     SmartTile tile;
 #ifdef CTRPORT_RENDER_TIMING
     {
@@ -4945,7 +5684,6 @@ static bool smartEmitAveraged(CtrRenderer* r, CtrPage* page, float sx0, float sy
     smartTileBegin(r, page, tx0, ty0, tx1, ty1, &tile);
 #endif
 #ifndef SMART_DIRECT
-#line 4813
     if (tile.tile != nullptr) {
         for (int32_t i = 0; nx > i; i++) smartAxisTile(&xa[i], tile.whole, tile.tileW, tile.tx);
         for (int32_t j = 0; ny > j; j++) smartAxisTile(&ya[j], tile.whole, tile.tileH, tile.ty);
@@ -4956,7 +5694,6 @@ static bool smartEmitAveraged(CtrRenderer* r, CtrPage* page, float sx0, float sy
 #if defined(SMART_DIRECT) && !defined(CTRPORT_SMART_DIRECT_CHECK)
     if (r->smart.copy != nullptr || tile.tile == nullptr || !smartEmitTile(r, &tile, xa, nx, ya, ny, cc))
 #endif
-#line 4817
     {
         for (int32_t j = 0; ny > j; j++) {
             const SmartAxis* y = &ya[j];
@@ -4994,7 +5731,6 @@ static bool smartEmitAveraged(CtrRenderer* r, CtrPage* page, float sx0, float sy
 #if defined(SMART_DIRECT) && defined(CTRPORT_SMART_DIRECT_CHECK)
     if (r->smart.copy == nullptr && tile.tile != nullptr) smartDirectCheck(&tile, xa, nx, ya, ny, cc);
 #endif
-#line 4851
     {
         SMART_COUNT_TIMED(r, tileEndTicks);
         smartTileEnd(r, &tile);
@@ -5011,27 +5747,7 @@ static bool smartEmitAveraged(CtrRenderer* r, CtrPage* page, float sx0, float sy
     return true;
 }
 
-// smartEmitAveraged's slot. The hoist (smartAxes, smartAxisTile) left its
-// body 40 bytes shorter than b3bd752f's on all four targets, so in Release
-// the rest of the slot is padding after the body: a later subsection of the
-// function's own section, which the assembler places after its code and
-// literal pool, outside its symbol size. Nothing branches there, and
-// nothing after the function moves. The asm sits in a function of its own
-// (never called), emitted after smartEmitAveraged, so smartEmitAveraged's
-// code is the same as without it (an asm inside would be a scheduling
-// barrier). On UNDERTALE the direct tile path (change smartcut) took another
-// 416 bytes out (into smartColoursAxes and smartEmitTile, late).
-#if defined(__3DS__) && defined(NDEBUG) && !defined(CTRPORT_RENDER_TIMING)
-static void __attribute__((used, noinline, section(".text.late.smartbatch"))) smartEmitSlot(void) {
-#if !defined(ENABLE_WAD16) || defined(CTRPORT_SMART_NO_DIRECT)
-    __asm__(".pushsection .text.smartEmitAveraged, 1\n.space 40\n.popsection");
-#else
-    __asm__(".pushsection .text.smartEmitAveraged, 1\n.space 456\n.popsection");
-#endif
-}
-#endif
-
-// ===[ Whole rows (change thinrule, first update; UNDERTALE) ]===
+// ===[ Whole rows (UNDERTALE) ]===
 // Smart smoothing averages a fine sprite only at exactly two texels a surface
 // pixel (smartEmitAveraged); any other shrink fell back to a linear blur, so
 // a one-texel line drawn between 2/3 and 1 raster pixel a texel went grey
@@ -5205,7 +5921,7 @@ static THINRULE_TEXT bool thinruleSharp(CtrRenderer* r, CtrPage* page, float sx0
     const CtrSurface* app = &r->surfaces[r->boundSurface];
     if (app->shift != 1 || !(app->nativeScale || r->boundSurface == r->base.runner->applicationSurfaceId)) return false;
     if (r->textures.pages > page || page >= r->textures.pages + r->textures.pageCount) return false;
-    const C3D_Mtx* m = &r->projection;
+    const C3D_Mtx* m = CTR_SMART_VIEW(r);
     if (!r->gameProjection || m->r[0].y != 0.0f || m->r[1].x != 0.0f || m->r[3].x != 0.0f || m->r[3].y != 0.0f || m->r[3].w != 1.0f) return false;
     if (px[0] != px[3] || px[1] != px[2] || py[0] != py[1] || py[2] != py[3]) return false;
     float fw = sx1 - sx0, fh = sy1 - sy0;
@@ -5273,18 +5989,27 @@ static THINRULE_TEXT bool thinruleAveraged(CtrRenderer* r, CtrPage* page, float 
 }
 #define smartEmitAveraged thinruleAveraged
 #endif
-#line 4881
 
+static inline __attribute__((always_inline)) void smartShiftQuad(CtrRenderer* r, const float* px, const float* py, float* gx, float* gy) {
+    float dx = r->smart.vertical ? 0.0f : -0.5f * r->gridMap.invKx, dy = r->gridMap.y ? -0.5f * r->gridMap.invKy : 0.0f;
+    for (int32_t i = 0; 4 > i; i++) {
+        gx[i] = px[i] + dx;
+        gy[i] = py[i] + dy;
+    }
+}
 // The visible-quad part of a page draw, after effects and recording are
 // resolved. Keep per-draw hooks (including native Smart smoothing) here,
 // after grid placement; the tiled loop must not resolve them just once.
 static void emitPageRegionVisible(CtrRenderer* r, CtrPage* page, bool dataPage, float sx0, float sy0, float sx1, float sy1,
                                   const float* px, const float* py, const CtrColor* c) {
     float gx[4], gy[4];
-    if (gridSnapQuad(r, px, py, sx1 - sx0, sy1 - sy0, gx, gy)) {
+    if (gridSnapQuad(r, px, py, sx0, sy0, sx1, sy1, gx, gy)) {
         px = gx;
         py = gy;
     }
+#ifdef CTRPORT_SHOPCENTRE_TRACE
+    if (shopTracing()) shopBoundsQuad(r, px, py);
+#endif
     CtrColor premultiplied[4];
     if (r->smart.emitting) {
         // A pattern being kept (patternAdd) gets the draw as it was asked for.
@@ -5307,11 +6032,7 @@ static void emitPageRegionVisible(CtrRenderer* r, CtrPage* page, bool dataPage, 
         // its four (two) pixels meet: in native drawing, nativeOffset's back.
         smartNoteGate(r, px, py, 4);
         if (!pattern && 0 <= r->boundSurface && gridActive(r)) {
-            float dx = r->smart.vertical ? 0.0f : -0.5f * r->gridMap.invKx, dy = r->gridMap.y ? -0.5f * r->gridMap.invKy : 0.0f;
-            for (int32_t i = 0; 4 > i; i++) {
-                gx[i] = px[i] + dx;
-                gy[i] = py[i] + dy;
-            }
+            smartShiftQuad(r, px, py, gx, gy);
             px = gx;
             py = gy;
         }
@@ -5342,7 +6063,6 @@ static void emitPageRegionVisible(CtrRenderer* r, CtrPage* page, bool dataPage, 
 #if defined(ENABLE_WAD16)
 #undef smartEmitAveraged
 #endif
-#line 4946
 
 // Tiled draws can resolve the stable page/effect/recording checks once,
 // but every quad still needs its own clip test, grid and pattern handling.
@@ -5397,7 +6117,6 @@ static void emitPageRegion(CtrRenderer* r, CtrPage* page, float sx0, float sy0, 
 #if defined(ENABLE_WAD17) && !defined(CTRPORT_TARGET_O3DS)
 #undef emitPageTiles
 #endif
-#line 4984
 
 // emitPageRegion's drawing, per tile.
 static void emitPageTiles(CtrRenderer* r, CtrPage* page, float sx0, float sy0, float sx1, float sy1, const float* px, const float* py, const CtrColor* c) {
@@ -5482,6 +6201,13 @@ static void emitPageTiles(CtrRenderer* r, CtrPage* page, float sx0, float sy0, f
                 quadPoint(px, py, c, s[2], s[3], &qx[2], &qy[2], &qc[2]);
                 quadPoint(px, py, c, s[0], s[3], &qx[3], &qy[3], &qc[3]);
             }
+#ifdef CTRPORT_DRAWPATH
+            // Under a moved set (ctr_drawpath.inc: the cull view is a placed one, never in Original), each tile's quad
+            // is tested on its own, as the whole part was: a tile the placed view cannot show is neither made nor
+            // drawn, and does not break the batch's texture run (some strips cross five tiles, and each panel shows a
+            // band of a few of them).
+            if (EPT_TILE_CULL(r) && quadOutsideView(r, qx, qy)) continue;
+#endif
             C3D_Tex* tex = fromCopy ? palDrawFrom(r, &plan, copies[k], nullptr, tileW, tileH, &uv[0], &uv[1], &uv[2], &uv[3])
                                     : palTileTex(r, page, ty * page->tilesX + tx, &tile->tex, &uv[0], &uv[1], &uv[2], &uv[3]);
             emitQuad(r, tex, qx, qy, uv[0], uv[1], uv[2], uv[3], qc);
@@ -5492,7 +6218,6 @@ static void emitPageTiles(CtrRenderer* r, CtrPage* page, float sx0, float sy0, f
 #if defined(ENABLE_WAD17) && !defined(CTRPORT_TARGET_O3DS)
 #define emitPageTiles repackEmitPageTiles
 #endif
-#line 5075
 
 // ===[ Castle reflections ]===
 //
@@ -5524,7 +6249,7 @@ static void castleQuad(CtrRenderer* r, CtrPage* page, C3D_Tex* tex, float sx0, f
     float posY = fxUniform(r, "pos_y")[0], half = fxUniform(r, "shadowheight")[0] * 0.5f;
     // Onto the grid as a whole, so the bands keep together.
     float gx[4], gy[4];
-    if (page != nullptr && recordingSurface(r) == nullptr && gridSnapQuad(r, px, py, sx1 - sx0, sy1 - sy0, gx, gy)) {
+    if (page != nullptr && recordingSurface(r) == nullptr && gridSnapQuad(r, px, py, sx0, sy0, sx1, sy1, gx, gy)) {
         px = gx;
         py = gy;
     }
@@ -5694,11 +6419,11 @@ static void rainbowRegion(CtrRenderer* r, CtrPage* page, float sx0, float sy0, f
             }
         }
     } else {
-        OOMPORT_LOG_ONCE(rainbow, "Renderer: shd_rainbow's hue turns more than %d times across a quad, drawn with its corners' hues\n", RAINBOW_MAX_BANDS / 6);
+        LOG_ONCE("Renderer: shd_rainbow's hue turns more than %d times across a quad, drawn with its corners' hues\n", RAINBOW_MAX_BANDS / 6);
     }
     cuts[n++] = 1.0f;
     float gx[4], gy[4];
-    if (recordingSurface(r) == nullptr && gridSnapQuad(r, px, py, sx1 - sx0, sy1 - sy0, gx, gy)) {
+    if (recordingSurface(r) == nullptr && gridSnapQuad(r, px, py, sx0, sy0, sx1, sy1, gx, gy)) {
         px = gx;
         py = gy;
     }
@@ -5780,9 +6505,9 @@ static void emitWaveRun(CtrRenderer* r, CtrPage* page, float sx0, float sy0, flo
 // shd_palettemapper_withwave samples its texture at
 // u + sin(iWave.x + v * iWave.z) * iWave.y, in the texture page's 0-1
 // coordinates: each row of what is drawn shifted sideways by its own amount
-// (DELTARUNE Chapter 5's shop draws its sun and its glow shimmering so, about
-// 0.7 texels either way). Its palette part, with paletteHeight 0 as the shop
-// sets it, changes nothing. An upright quad is drawn a pixel row of the
+// (a shimmer).
+// Its palette part, with paletteHeight 0,
+// changes nothing. An upright quad is drawn a pixel row of the
 // target at a time (world units taken as pixels), each from its source
 // shifted by the wave at the row's pixel centres, so the GPU's nearest texel
 // is the shader's. Where the quad is drawn at the source's own width on whole
@@ -5791,7 +6516,7 @@ static void emitWaveRun(CtrRenderer* r, CtrPage* page, float sx0, float sy0, flo
 // alpha under 0.01, which this leaves in (2/255 at most). False for anything
 // else, which is drawn as it is.
 //
-// shd_windwave (Chapter 5's wind boosts and the crater's whirlwind) shifts
+// shd_windwave shifts
 // its texture the same way, the amplitude times sin(iWaveModifier.x) +
 // iWaveModifier.y + iWaveModifier.z * iWave.x, and has no palette.
 #define WAVE_MAX_ROWS 1024
@@ -6775,7 +7500,6 @@ static CtrPalCopy* palCopyFor(CtrRenderer* r, int32_t pageId, int32_t tile, cons
                 free(slot);
                 return nullptr;
             }
-#line 6354
         }
         copy = slot;
         memset(copy, 0, sizeof(*copy));
@@ -6812,7 +7536,6 @@ static CtrPalCopy* palCopyFor(CtrRenderer* r, int32_t pageId, int32_t tile, cons
     copy->lastUsedFrame = r->frame;
     return copy;
 }
-#line 6390
 
 // The palette shader's map with *p filled in, or nullptr if there is none
 // (tiles draw unshaded).
@@ -7088,9 +7811,9 @@ static void drawLayerBatch(CtrRenderer* r, uint32_t count) {
 
 // ===[ Prophecy shaders ]===
 //
-// DELTARUNE Chapter 4's prophecy panels (obj_layershader on a layer of the
-// church rooms) and the legend's pictures (obj_legend, also in Chapter 5)
-// fill the shapes they draw with textures that scroll by room position:
+// Two shaders that
+// fill the shapes they draw
+// with textures that scroll by room position:
 //
 // - shd_prophecy: at uv = (mod(x / 2 + time, 256) / 256, mod(y / 2 + time,
 //   256) / 256), rgb = col * (sampler_1(uv) + sampler_2(uv) * 0.4 * (1 +
@@ -7254,8 +7977,8 @@ static void drawProphecyBatch(CtrRenderer* r, uint32_t count) {
 
 // ===[ Scrolling texture ]===
 //
-// DELTARUNE Chapter 5's shadow platforms (obj_shadowplatformController) are
-// drawn with shd_texscroll_ext, which takes rgb from scroll_tex, a sprite on
+//
+// shd_texscroll_ext takes rgb from scroll_tex, a sprite on
 // a shared page, at its region's (mod(floor(x + floor(time) * speed.x), 32) /
 // 32, the same for y) for the fragment's room position (x, y), times the
 // average of the base colour's channels; alpha is the base's. Nearest
@@ -7384,8 +8107,8 @@ static void drawTexScrollBatch(CtrRenderer* r, uint32_t count) {
 
 // ===[ Hologram ]===
 //
-// DELTARUNE Chapter 5's platforming minibosses (obj_plat_enm_*_miniboss, the
-// UFO hat, the final Flowery) shimmer with shd_chromatic_reflection, which
+//
+// shd_chromatic_reflection makes a shimmer and
 // takes no colour from the texture or the vertices: for the pixel at (X, Y)
 // from the target's top left (gl_FragCoord),
 //
@@ -7560,8 +8283,8 @@ static void drawHologramBatch(CtrRenderer* r, uint32_t count) {
 
 // ===[ Shoujo ]===
 //
-// DELTARUNE Chapter 5's title (obj_intro_ch5) draws its logo with shd_shoujo,
-// which fills it by where each pixel lands on the target: at its centre (x,
+//
+// shd_shoujo fills what it draws by where each pixel lands on the target: at its centre (x,
 // y) from the top left (gl_FragCoord), with w = appSurfWidth,
 //
 //   rgb = vertex colour * (G + E + B(1.25, 1.20) + 0.15 * B(2.65, 2.60) +
@@ -7727,7 +8450,7 @@ static void shoujoRegion(CtrRenderer* r, CtrPage* page, float sx0, float sy0, fl
         return;
     }
     float gx[4], gy[4];
-    if (gridSnapQuad(r, px, py, sx1 - sx0, sy1 - sy0, gx, gy)) {
+    if (gridSnapQuad(r, px, py, sx0, sy0, sx1, sy1, gx, gy)) {
         px = gx;
         py = gy;
     }
@@ -7911,10 +8634,10 @@ static bool recOpUpright(const CtrRecOp* op) {
 // Part of a recorded surface drawn onto the upright quad px/py: if a quad of
 // it that crosses the part's edge can't be cut (rotated), the scissor that
 // does it, in the bound target's pixels (the pixels whose centres are in the
-// quad, met with the game's scissor), in out. DELTARUNE Chapter 4's incense
-// clouds are drawn rotated onto a 600x600 surface (recorded when VRAM is
-// full) and shown in 150 strips two rows high, two rows apart: replayed
-// whole each time, they showed as solid white instead of striped.
+// quad, met with the game's scissor), in out. A picture
+// drawn rotated onto a 600x600 surface (recorded when VRAM is
+// full) and shown in 150 strips two rows high, two rows apart, replayed
+// whole each time, would show as solid white instead of striped.
 static bool replayScissor(CtrRenderer* r, const CtrSurface* s, float minX, float minY, float maxX, float maxY, const float* px,
                           const float* py, CtrRect* out) {
     if (!r->inFrame || r->boundTarget == nullptr) return false;
@@ -8126,6 +8849,11 @@ static void setProjectionFromEngine(CtrRenderer* r) {
     out.r[2].y = -0.5f * out.r[3].y;
     out.r[2].z = -0.5f * out.r[3].z;
     out.r[2].w = -0.5f * out.r[3].w;
+#ifdef CTRPORT_M0B
+    // This also refreshes the bounds source if the new game camera equals a projection left by a placed draw.
+    r->m0bEngineProjection = out;
+    r->m0bEngineProjectionKnown = true;
+#endif
     // Views and GUI passes often set the projection that is already in place;
     // the batch then carries on.
     if (r->inFrame && r->gameProjection && memcmp(&out, &r->projection, sizeof(out)) == 0 && boundWindow(r) == nullptr) return;
@@ -8221,10 +8949,13 @@ static void bindTarget(CtrRenderer* r, C3D_RenderTarget* target, int32_t surface
         return;
     }
     flushBatch(r);
-    // Commands for the previous surface have to reach the GPU before anything
-    // samples it; splitting here covers every surface-to-surface hand-off.
+#ifdef CTRPORT_REND2_ROUTED
+    // Submit draws to a surface before another target can sample it.
     // Nothing samples the screens, so leaving one needs no split.
     if (r->boundTarget != nullptr && r->boundTargetDrawn && 0 <= r->boundSurface) splitFrame(r);
+#else
+    rend2BindBarrier(r, target, s);
+#endif
     storeSpill(r);
     // Whatever the scratch holds is about to be drawn over (or, for the same
     // surface, may be sampled from its own texture while bound). Draws
@@ -8268,21 +8999,46 @@ typedef enum { SCRATCH_FREE, SCRATCH_DEMOTE, SCRATCH_ALIAS } CtrScratchReach;
 
 static int32_t scratchFor(CtrRenderer* r, int32_t texW, int32_t texH, int32_t rows, int32_t forSurface, CtrScratchReach reach);
 
-static void bindSurface(CtrRenderer* r, int32_t surfaceId) {
+// main.c's fatalScreen: shows the message, waits for START, exits.
+void CtrMain_fatalScreen(const char* fmt, ...) __attribute__((noreturn));
+static bool unparkSurface(CtrRenderer* r, CtrSurface* s, uint32_t idleFrames);
+
+// These surfaces already have a drawable target when the obligation is taken. Keep it until
+// its last use instead of trying to re-fund an entire graph of waiting draws under pressure.
+// The stack is contiguous; a freed slot is a tombstone, not the end of the stack.
+static bool targetInUse(const CtrRenderer* r, int32_t id) {
+    const CtrSurface* s = &r->surfaces[id];
+    if (s->bindHeld || s->skipRec != nullptr || s->lazy != nullptr || id == r->boundSurface) return true;
+    const Runner* runner = r->base.runner;
+    if (runner == nullptr) return false;
+    if (id == runner->applicationSurfaceId || (runner->inGuiPass && id == runner->guiPassTarget)) return true;
+    for (int32_t i = 0; i < MAX_SURFACES && runner->surfaceStack[i] != -1; i++) {
+        if (runner->surfaceStack[i] == id) return true;
+    }
+    return false;
+}
+
+// Saved IDs, not pointers: replay can grow the surface array. Restore the prior hold on nested use.
+static bool holdSurface(CtrRenderer* r, int32_t id, bool held) {
+    CtrSurface* s = getSurface(r, id);
+    if (s == nullptr) return false;
+    bool was = s->bindHeld;
+    s->bindHeld = held;
+    return was;
+}
+
+// A recorder may have acquired real storage during the temporary pass. Its old null target
+// is not the target to restore. Non-surface passes have only their saved GPU pointer.
+static void restoreHeldTarget(CtrRenderer* r, int32_t id, C3D_RenderTarget* target, bool held) {
+    if (id >= 0) target = r->surfaces[id].target;
+    bindTarget(r, target, id);
+    holdSurface(r, id, held);
+}
+
+// Allocate without claiming the scratch. Its current owner may still be drawing through an alias.
+static bool acquireSurface(CtrRenderer* r, int32_t surfaceId) {
     CtrSurface* s = getSurface(r, surfaceId);
-    if (s == nullptr) return;
-    // Bound to be changed: recorded draws (frame skip) that read what it holds now go first.
-    if (s->skipRealRefs != 0 && !r->skip.restoring) {
-        skipResolveRealRefs(r, surfaceId);
-        s = getSurface(r, surfaceId);
-        if (s == nullptr) return;
-    }
-    // Bound to be changed: draws put off that sample it go first.
-    if (s->lazyRefs != 0) flushLazyUsing(r, surfaceId);
-    if (s->boundFrame != r->frame || s->boundFrames == 0) {
-        s->boundFrame = r->frame;
-        if (2 > s->boundFrames) s->boundFrames++;
-    }
+    if (s == nullptr) return false;
     if (s->spilled && s->target == nullptr) {
         // Its scratch was released (releaseIdleScratches). If VRAM has filled
         // since, the other scratches make room in turn, idle ones first, then
@@ -8304,19 +9060,56 @@ static void bindSurface(CtrRenderer* r, int32_t surfaceId) {
         if (0 > k && demoteSurfaces(r, surfaceId, (size_t) texW * (size_t) rows * 4u, true)) {
             k = scratchFor(r, texW, texH, rows, surfaceId, SCRATCH_DEMOTE);
         }
-        if (0 <= k) {
-            s->scratch = k;
-            s->target = r->scratches[k].target;
-        } else {
-            // Bound without a target, its draws are dropped.
-            LOG_ONCE("Renderer: no VRAM to draw on a %dx%d surface in linear memory\n", s->width, s->height);
-        }
+        if (0 > k) return false;
+        s->scratch = k;
+        s->target = r->scratches[k].target;
+    }
+    // Packed contents cannot be replaced by an empty recording. Blank and unmade surfaces can
+    // still take the ordinary recording route in touchSurface once the switch commits.
+    if (s->parkedSizes != nullptr && !unparkSurface(r, s, r->frame - s->touchedFrame)) return false;
+    return s->recorded || s->target != nullptr;
+}
+
+static void settleReaders(CtrRenderer* r, int32_t id) {
+    CtrSurface* s = &r->surfaces[id];
+    bool skip = s->skipRealRefs != 0 && !r->skip.restoring;
+    if (!skip && !s->lazyRefs) return;
+    bool held = holdSurface(r, id, true);
+    if (skip) skipResolveRealRefs(r, id);
+    if (r->surfaces[id].lazyRefs != 0) flushLazyUsing(r, id);
+    holdSurface(r, id, held);
+}
+
+// The only fallible step precedes both replay and publishing the new binding.
+static bool prepareSurface(CtrRenderer* r, int32_t id) {
+    if (!acquireSurface(r, id)) return false;
+    settleReaders(r, id);
+    return true;
+}
+
+static void bindPrepared(CtrRenderer* r, int32_t surfaceId) {
+    CtrSurface* s = &r->surfaces[surfaceId];
+    if (s->boundFrame != r->frame || s->boundFrames == 0) {
+        s->boundFrame = r->frame;
+        if (2 > s->boundFrames) s->boundFrames++;
     }
     bindTarget(r, s->target, surfaceId);
     if (s->needsClear && r->inFrame) {
         s->needsClear = false;
         clearBoundTarget(r, (CtrColor) { 0, 0, 0, 0 }, s->tex.width, textureRows(&s->tex));
     }
+}
+
+// Only for already funded targets: the app, a held pass, a queued writer or a fresh allocation.
+// A switch to an arbitrary surface must use prepareSurface before changing any state.
+#if defined(ENABLE_WAD17) && defined(CTRPORT_TARGET_O3DS) && !defined(CTRPORT_VINE_DIAGNOSTIC_HELPER)
+// The separately compiled vine and drpix sections need this entry even if every base call inlines.
+__attribute__((used))
+#endif
+static void bindSurface(CtrRenderer* r, int32_t surfaceId) {
+    if (!r->inFrame) return;
+    settleReaders(r, surfaceId);
+    bindPrepared(r, surfaceId);
 }
 
 static void saveState(CtrRenderer* r, CtrTargetState* st) {
@@ -8395,7 +9188,11 @@ static void clearBoundTarget(CtrRenderer* r, CtrColor color, int32_t targetW, in
     }
     flushBatch(r);
     if (whole && !r->quadClears) {
+#ifdef CTRPORT_REND2_ROUTED
         if (r->boundTargetDrawn) splitFrame(r);
+#else
+        rend2ClearBarrier(r);
+#endif
         if (0 <= r->boundSurface) {
             CtrSurface* s = &r->surfaces[r->boundSurface];
             s->version = ++r->contentSerial;
@@ -8448,7 +9245,6 @@ static void clearBoundTarget(CtrRenderer* r, CtrColor color, int32_t targetW, in
     applyViewport(r);
     uploadProjection(r, &r->projection);
 }
-#line 8025
 
 // Size of the bound render target's buffer. Screens are portrait buffers, so
 // for those the width is 240.
@@ -8461,16 +9257,24 @@ static void targetSize(CtrRenderer* r, int32_t* w, int32_t* h) {
 // state (DELTARUNE keeps them in variables): a slot freed only because VRAM
 // ran out (reclaimVram) and handed to the next surface_create gave Chapter 3's
 // Roaring Knight cone surface id 3 where Full drawing gave 4.
-#line 7864
-static int32_t allocSurfaceSlot(CtrRenderer* r) {
+static int32_t allocSurfaceSlot(CtrRenderer* r, bool optional) {
+    // A draw can replay a frozen recording while it still holds pointers into this array. Leave one
+    // free slot per possible snapshot, not particular ids: the game still gets the lowest free id.
+    uint32_t leave = r->skip.snapshotSlots, first = r->surfaceCount;
     for (uint32_t i = 0; r->surfaceCount > i; i++) {
-        if (!r->surfaces[i].used && !r->surfaces[i].reserved) return (int32_t) i;
+        if (r->surfaces[i].used || r->surfaces[i].reserved) continue;
+        if (first == r->surfaceCount) first = i;
+        if (leave == 0) return (int32_t) first;
+        leave--;
     }
     // The open batch may point at a surface's C3D_Tex, which is about to move.
     flushBatch(r);
-    r->surfaces = safeRealloc(r->surfaces, (r->surfaceCount + 1) * sizeof(CtrSurface));
-    memset(&r->surfaces[r->surfaceCount], 0, sizeof(CtrSurface));
-    return (int32_t) r->surfaceCount++;
+    size_t bytes = (r->surfaceCount + 1) * sizeof(CtrSurface);
+    CtrSurface* grown = optional ? realloc(r->surfaces, bytes) : safeRealloc(r->surfaces, bytes);
+    if (grown == nullptr) return -1;
+    r->surfaces = grown;
+    memset(&r->surfaces[r->surfaceCount++], 0, sizeof(CtrSurface));
+    return (int32_t) first;
 }
 
 // Rows kept past a surface's last one (rounded up to the 8-row tiles): what
@@ -8535,7 +9339,6 @@ bool kgsyYieldCall(CtrRenderer* r, size_t need);
 #else
 #define KG_YIELD_MIRRORS yieldMirrors
 #endif
-#line 7928
 
 // A VRAM texture with a render target over its stored rows, or false if
 // VRAM is short, even without tiles' copies in it (see "Tiles in VRAM").
@@ -8680,13 +9483,13 @@ static void cancelPark(CtrRenderer* r, int32_t id) {
     r->park.id = -1;
 }
 
-// The spilled surface idle longest, if one has been idle long enough; -1 if not.
-static int32_t parkCandidate(CtrRenderer* r) {
+// Keep the low-memory scan out of beginFrame's retained slot. Pick the longest-idle spill, or -1.
+static __attribute__((noinline)) int32_t parkCandidate(CtrRenderer* r) {
     int32_t pick = -1;
     for (int32_t i = 0; (int32_t) r->surfaceCount > i; i++) {
         CtrSurface* s = &r->surfaces[i];
-        if (!s->used || !s->spilled || s->recorded || s->tex.data == nullptr || i == r->boundSurface || i == r->spillBound) continue;
-        if (PARK_IDLE_FRAMES > r->frame - s->touchedFrame) continue;
+        if (!s->used || !s->spilled || s->recorded || s->tex.data == nullptr || i == r->spillBound) continue;
+        if (PARK_IDLE_FRAMES > r->frame - s->touchedFrame || s->skipRealRefs || s->lazyRefs || targetInUse(r, i)) continue;
         // Its newest pixels are still in its scratch (storeSpill).
         const CtrScratch* sc = &r->scratches[s->scratch];
         if (sc->pendingStore && sc->owner == i) continue;
@@ -8705,6 +9508,10 @@ static int32_t parkCandidate(CtrRenderer* r) {
 static void parkIdleSurface(CtrRenderer* r) {
     uint64_t start = svcGetSystemTick();
     bool allowed = CtrMemory_allowRelief(false);
+    if (r->park.id >= 0) {
+        CtrSurface* candidate = &r->surfaces[r->park.id];
+        if (candidate->skipRealRefs || candidate->lazyRefs || targetInUse(r, r->park.id)) cancelPark(r, r->park.id);
+    }
     if (0 > r->park.id) {
         int32_t pick = linearSpaceFree() >= PARK_BELOW_FREE ? -1 : parkCandidate(r);
         if (0 > pick) {
@@ -8805,44 +9612,43 @@ static void recordParked(CtrRenderer* r, CtrSurface* s) {
 // pixels (a flicker audit). A fresh allocation is safe already: the allocator holds
 // freed blocks until the GPU is done with them (ctr_memory.c).
 //
-// So those callers take spares here, and one freed within the last SPARE_FENCE_FRAMES frames waits for the GPU's
-// draws first. Freed in frame P, it is stamped P as frame P + 1 begins, and is safe once frame P's draws are done:
-// always within frame P + 2, since frame P + 1's end waited for P (CtrRenderer_endFrame), except when P + 1 was a
-// fixed 2:1 skip frame, which ends without waiting; then frame P + 2's end waits for both. Hence 2 frames. The callers that fill a spare with GPU copies queued after the frame before (demoteSurface,
-// copyIntoLinear, recenterWindow, the VRAM moves) need no wait and still call initLinearTexture.
-//
-// Waiting only on such a claim, rather than keeping spares back until their frame is done, keeps every allocation
-// as it was: a spare kept back means a new texture, more linear memory taken for up to SPARE_TEXTURE_FRAMES, and
-// on the Old 3DS, where the texture cache already runs at its floor, tiles evicted for it.
-#define SPARE_FENCE_FRAMES 2u
+// processDeferredFrees runs outside the recording, after submission. Stamp the newest
+// submitted draw generation there. A normal P+1 end waits for P. When P+1 is
+// queued behind P, a spare last used by P still needs only P's draws and copies.
 
 __attribute__((section(".rodata.late.engfix")))
-static const char spareFenceLog[] =
-    "Renderer: waited %.2f ms for the GPU's draws before writing a %dx%d spare texture freed %u frames ago (first of these)\n";
-__attribute__((section(".bss.late.engfix"))) static bool spareFenceLogged;
+// Preserve the existing release constant slot.
+static const char spareFenceLog[120] =
+    "Renderer: REND_SPARE_DRAW_WAIT count=%u ms=%.2f width=%d rows=%d age=%u\n";
+// Retain the one-byte release slot formerly used by the one-shot message.
+#if defined(__arm__) && defined(__ELF__)
+__attribute__((used, section(".bss.late.engfix,\"awR\",%nobits @"))) static bool spareFenceLogged;
+#endif
+CTR_VERTEX_RING_BSS static unsigned spareFenceWaits;
 
-__attribute__((noinline, section(".text.late.engfix")))
+__attribute__((noipa, section(".text_vertex_ring")))
+static void waitForSpare(uint32_t due, int texW, int rows, uint32_t age) {
+    uint64_t ticks = CtrGpu_waitSpareDrawFence(due);
+    if (ticks) {
+        logInfo(spareFenceLog, ++spareFenceWaits, (double) ticks / (double) (SYSCLOCK_ARM11 / 1000), texW, rows, (unsigned) age);
+    }
+}
+
+__attribute__((aligned(8), noinline, section(".text.late.engfix")))
 static bool initLinearTextureForCpu(CtrRenderer* r, C3D_Tex* tex, int32_t texW, int32_t texH, int32_t rows) {
     for (ptrdiff_t i = arrlen(r->spareTextures) - 1; i >= 0; i--) {
         const CtrSpareTexture* spare = &r->spareTextures[i];
         if (spare->tex.width != texW || spare->tex.height != texH || textureRows(&spare->tex) != rows) continue;
         uint32_t age = r->frame - spare->frame;
+        uint32_t due = spare->drawDue;
         *tex = spare->tex;
         arrdel(r->spareTextures, i);
-        if (SPARE_FENCE_FRAMES >= age && CtrGpu_busy()) {
-            uint64_t start = svcGetSystemTick();
-            CtrGpu_waitDraws();
-            if (!spareFenceLogged) {
-                spareFenceLogged = true;
-                logInfo(spareFenceLog, (double) (svcGetSystemTick() - start) / (double) (SYSCLOCK_ARM11 / 1000), texW, rows, (unsigned) age);
-            }
-        }
+        waitForSpare(due, texW, rows, age);
         return true;
     }
     return initLinearTexture(r, tex, texW, texH, rows);
 }
 
-#line 8359
 static void runFrameSoFar(CtrRenderer* r);
 
 // Restoring retained pixels, or replacing replay before an unsupported blend,
@@ -8886,7 +9692,6 @@ static bool initRequiredLinearTexture(CtrRenderer* r, C3D_Tex* tex, int32_t texW
 // one beginFrame to the next and steps come before it), as making it would
 // have given one; first used later, as a parked blank surface comes back.
 static bool makeTextureNow(CtrRenderer* r, CtrSurface* s);
-static bool unparkSurface(CtrRenderer* r, CtrSurface* s, uint32_t idleFrames);
 
 static bool touchSurface(CtrRenderer* r, CtrSurface* s) {
 #ifdef CTRPORT_RENDER_TIMING
@@ -8918,11 +9723,10 @@ static bool unparkSurface(CtrRenderer* r, CtrSurface* s, uint32_t idleFrames) {
                 unmade ? "unmade" : "parked", id, s->width, s->height, (unsigned) evicted, (double) linearSpaceFree() / (1024.0 * 1024.0));
     }
     if (!ok) {
-        logWarn("Renderer: no linear memory to bring back %s surface %d (%dx%d) with every texture tile evicted (%.1f MB free, in pieces); "
-                "recording its draws from now on%s\n",
+        logWarn("Renderer: no linear memory to bring back %s surface %d (%dx%d) with every texture tile evicted (%.1f MB free, in pieces); %s\n",
                 unmade ? "unmade" : "parked", id, s->width, s->height, (double) linearSpaceFree() / (1024.0 * 1024.0),
-                blank ? " (it was blank)" : ", without what was on it");
-        recordParked(r, s);
+                blank ? "recording draws on the blank surface" : "keeping its packed pixels for retry");
+        if (blank) recordParked(r, s);
         return false;
     }
     uint32_t chunkBytes = parkChunkBytes(&tex);
@@ -8931,9 +9735,9 @@ static bool unparkSurface(CtrRenderer* r, CtrSurface* s, uint32_t idleFrames) {
         uint32_t offset = c * chunkBytes;
         uint32_t bytes = tex.size - offset < chunkBytes ? tex.size - offset : chunkBytes;
         if (!CtrLz_decompress(src, s->parkedSizes[c], (uint8_t*) tex.data + offset, bytes)) {
-            logError("Renderer: a parked surface's pixels didn't unpack; it is cleared\n");
-            blank = true;
-            break;
+            logError("Renderer: a parked surface's pixels didn't unpack; keeping the packed copy\n");
+            C3D_TexDelete(&tex);
+            return false;
         }
         src += s->parkedSizes[c];
     }
@@ -9038,8 +9842,8 @@ static int32_t scratchFor(CtrRenderer* r, int32_t texW, int32_t texH, int32_t ro
     int32_t appId = r->base.runner != nullptr ? r->base.runner->applicationSurfaceId : -1;
     for (int32_t i = (int32_t) r->surfaceCount - 1; i >= 0; i--) {
         CtrSurface* v = &r->surfaces[i];
-        if (!v->used || v->spilled || v->recorded || i == forSurface || i == appId || i == r->boundSurface) continue;
-        if (v->tex.width != texW || v->tex.height != texH || rows > textureRows(&v->tex)) continue;
+        if (!v->used || v->spilled || v->recorded || i == forSurface || i == appId) continue;
+        if (v->tex.width != texW || v->tex.height != texH || rows > textureRows(&v->tex) || targetInUse(r, i)) continue;
         return demoteSurface(r, i, freeSlot) ? freeSlot : -1;
     }
     if (reach != SCRATCH_ALIAS) return -1;
@@ -9058,7 +9862,7 @@ static int32_t scratchFor(CtrRenderer* r, int32_t texW, int32_t texH, int32_t ro
         int32_t victim = -1;
         for (int32_t i = 0; (int32_t) r->surfaceCount > i; i++) {
             CtrSurface* v = &r->surfaces[i];
-            if (!v->used || v->spilled || v->recorded || v->windowed || i == forSurface || i == appId || i == r->boundSurface) continue;
+            if (!v->used || v->spilled || v->recorded || v->windowed || i == forSurface || i == appId || targetInUse(r, i)) continue;
             if (need > v->tex.size || (0 <= victim && v->tex.size >= r->surfaces[victim].tex.size)) continue;
             victim = i;
         }
@@ -9070,7 +9874,6 @@ static int32_t scratchFor(CtrRenderer* r, int32_t texW, int32_t texH, int32_t ro
     }
     return aliasScratch(r, base, freeSlot, texW, texH, rows) ? freeSlot : -1;
 }
-#line 8586
 
 // VRAM is full, and the GPU only renders to VRAM: the surface's pixels stay
 // in linear memory (where they can still be sampled) and it is drawn through
@@ -9485,6 +10288,8 @@ static bool materializeRecorded(CtrRenderer* r, int32_t id, bool mayDemote, bool
         s->target = nullptr;
         return false;
     }
+    bool previousHeld = holdSurface(r, previous, true);
+    bool targetHeld = holdSurface(r, id, true);
     CtrRecOp* ops = s->ops;
     // The surfaces the quads show catch up on draws put off, get cleared, and
     // are split from (surfaceTexture) now, before the GPU state below is set
@@ -9500,6 +10305,7 @@ static bool materializeRecorded(CtrRenderer* r, int32_t id, bool mayDemote, bool
             surfaceSpritePage(r, (int16_t) pageId);
         }
     }
+    s = &r->surfaces[id];
     s->ops = nullptr;
     s->recorded = false;
     s->noVram = false;
@@ -9551,6 +10357,9 @@ static bool materializeRecorded(CtrRenderer* r, int32_t id, bool mayDemote, bool
     arrfree(ops);
     if (0 <= previous) bindSurface(r, previous);
     else bindTarget(r, previousTarget, -1);
+    holdSurface(r, id, targetHeld);
+    holdSurface(r, previous, previousHeld);
+    s = &r->surfaces[id];
     applyViewport(r);
     uploadProjection(r, &r->projection);
     applyBlend(r);
@@ -9760,7 +10569,6 @@ static void recenterWindow(CtrRenderer* r, CtrSurface* s) {
     applyViewport(r);
     uploadProjection(r, &r->projection);
 }
-#line 9275
 
 // Textures and targets may still be referenced by commands queued this
 // frame, so they are released at the start of the next one.
@@ -9823,7 +10631,6 @@ static void deferSurfaceFree(CtrRenderer* r, CtrSurface* s) {
         s->spilled = false;
     }
 }
-#line 9337
 
 static void deleteSpareTextures(CtrRenderer* r, bool all) {
     while (arrlen(r->spareTextures) > 0 &&
@@ -9845,7 +10652,12 @@ static void releaseShrink(CtrRenderer* r) {
     queueDeferredFree(r, strip);
     r->shrink.stripTarget = nullptr;
 }
-#line 9358
+
+__attribute__((noinline, section(".text_vertex_ring")))
+static void keepDeferredSpare(CtrRenderer* r, const C3D_Tex* tex) {
+    CtrSpareTexture spare = { *tex, r->frame, CtrGpu_submittedDrawFence() };
+    if (!CTR_ARRAY_PUT(r->spareTextures, spare)) C3D_TexDelete(&spare.tex);
+}
 
 static void processDeferredFrees(CtrRenderer* r) {
     // C3D_RenderTargetDelete waits for the GPU and must run outside a frame.
@@ -9856,8 +10668,7 @@ static void processDeferredFrees(CtrRenderer* r) {
             C3D_RenderTargetDelete(r->deferredFrees[i].target);
             C3D_TexDelete(&r->deferredFrees[i].tex);
         } else {
-            CtrSpareTexture spare = { r->deferredFrees[i].tex, r->frame };
-            if (!CTR_ARRAY_PUT(r->spareTextures, spare)) C3D_TexDelete(&spare.tex);
+            keepDeferredSpare(r, &r->deferredFrees[i].tex);
         }
     }
     arrsetlen(r->deferredFrees, 0);
@@ -9884,10 +10695,9 @@ static void processDeferredFrees(CtrRenderer* r) {
         sc->base = -1;
     }
 }
-#line 9396
 
 static int32_t createSurface(CtrRenderer* r, int32_t width, int32_t height, bool record) {
-    int32_t id = allocSurfaceSlot(r);
+    int32_t id = allocSurfaceSlot(r, false);
     CtrSurface* s = &r->surfaces[id];
     if (r->forceMaterialize && record && MAX_SURFACE_SIZE >= width && MAX_SURFACE_SIZE >= height && 0 < width && 0 < height) {
         // Debug: recorded as one VRAM has no room for is (initSurfaceTexture),
@@ -9942,35 +10752,37 @@ static float ctrGetSurfaceHeight(Renderer* renderer, int32_t surfaceId) {
     return s != nullptr ? (float) s->height : 0.0f;
 }
 
-static void ctrSurfaceResize(Renderer* renderer, int32_t surfaceId, int32_t width, int32_t height) {
+static bool ctrSurfaceResize(Renderer* renderer, int32_t surfaceId, int32_t width, int32_t height) {
     CtrRenderer* r = (CtrRenderer*) renderer;
     CtrSurface* s = getSurface(r, surfaceId);
-    if (s == nullptr || (s->width == width && s->height == height)) return;
+    if (s == nullptr) return false;
+    if (s->width == width && s->height == height) return true;
+    // main and hostSurface use the same fixed logical size on every pass. Reject a change before resolving
+    // deferred reads or freeing anything. Native resolution changes only the texture view, not that size.
+    if (surfaceId == renderer->runner->applicationSurfaceId) return false;
+    // As for surface_create, keep at least one pixel, including in the oversized recording path.
+    if (1 > width) width = 1;
+    if (1 > height) height = 1;
     // Recorded draws (frame skip) that read what it holds go first.
     if (s->skipRealRefs != 0) {
         skipResolveRealRefs(r, surfaceId);
         s = getSurface(r, surfaceId);
-        if (s == nullptr) return;
+        if (s == nullptr) return false;
     }
-    bool notApp = surfaceId != renderer->runner->applicationSurfaceId;
     bool wasBound = r->boundSurface == surfaceId;
     flushBatch(r);
-    if (surfaceId == renderer->runner->applicationSurfaceId) r->depth.active = false; // until the next frame checks the new size
     deferSurfaceFree(r, s);
     if (wasBound) r->boundTarget = nullptr;
-    // The application surface is presented from its texture, so it never records.
-    r->keepDetail = notApp && callerReadsSurfaces(r);
-    bool made = initSurfaceTexture(r, s, width, height, notApp, notApp);
+    // A user surface always succeeds: initSurfaceTexture records draws when neither VRAM nor a spill fits.
+    r->keepDetail = callerReadsSurfaces(r);
+    initSurfaceTexture(r, s, width, height, true, true);
     r->keepDetail = false;
-    if (!made) {
-        s->used = false;
-        return;
-    }
     s->edgeLogged = false;
     s->version = ++r->contentSerial;
     s->touchedFrame = r->frame;
     if (wasBound) bindSurface(r, surfaceId);
     logInfo("Renderer: resized surface %d to %dx%d\n", surfaceId, width, height);
+    return true;
 }
 
 static void ctrSurfaceFree(Renderer* renderer, int32_t surfaceId) {
@@ -9994,15 +10806,23 @@ static void ctrSurfaceFree(Renderer* renderer, int32_t surfaceId) {
     s->used = false;
 }
 
+// The application surface at this size, or the game stops: every frame draws to it and presents it, so neither -1
+// nor a surface of another size is an answer.
 static int32_t ctrEnsureApplicationSurface(Renderer* renderer, int32_t width, int32_t height) {
     CtrRenderer* r = (CtrRenderer*) renderer;
     int32_t id = renderer->runner->applicationSurfaceId;
-    if (getSurface(r, id) == nullptr) {
+    const CtrSurface* s = getSurface(r, id);
+    if (s != nullptr && s->width == width && s->height == height) return id;
+    if (s == nullptr) {
         id = createSurface(r, width, height, false);
-        renderer->runner->applicationSurfaceId = id;
-        return id;
+        s = getSurface(r, id);
     }
-    if (r->surfaces[id].width != width || r->surfaces[id].height != height) ctrSurfaceResize(renderer, id, width, height);
+    if (s == nullptr || s->width != width || s->height != height) {
+        CtrMain_fatalScreen("Renderer: could not make the %dx%d application surface.\n", width, height);
+    }
+    renderer->runner->applicationSurfaceId = id;
+    // hostSurface establishes the base before the first Step on 3DS, even on a skipped frame.
+    renderer->runner->surfaceBaseReady = true;
     return id;
 }
 
@@ -10012,26 +10832,55 @@ static int32_t hostSurface(CtrRenderer* r) {
     return ctrEnsureApplicationSurface(&r->base, r->appW, r->appH);
 }
 
+static void ctrCameraDestroyed(Renderer* renderer, int32_t id) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    // Restore the pass's matrices, but never the ID of a camera that died during a surface draw.
+    if (r->savedAppStateValid && r->savedAppState.cameraCurrent == id) r->savedAppState.cameraCurrent = -1;
+}
+
 static GMLCamera* currentViewCamera(CtrRenderer* r) {
     Runner* runner = r->base.runner;
     int32_t viewCurrent = runner->viewsEnabled ? runner->viewCurrent : 0;
-    r->base.cameraCurrent = runner->views[viewCurrent].cameraId;
-    return Runner_getCameraById(runner, r->base.cameraCurrent);
+    int32_t id = runner->views[viewCurrent].cameraId;
+    GMLCamera* camera = Runner_getCameraById(runner, id);
+    r->base.cameraCurrent = camera != nullptr ? id : -1;
+    return camera;
+}
+
+// A view without a camera (view_set_camera(v, -1), or camera_destroy, which
+// detaches its views) is drawn the way Runner_drawViews draws a room when no
+// view is: through the room area x, y, w, h at angle. No camera is made,
+// attached or changed, so camera_get_active stays -1. Out of line, so that
+// only this path has the room camera on its stack.
+static NOINLINE void applyRoomArea(CtrRenderer* r, float x, float y, int32_t w, int32_t h, float angle) {
+    LOG_ONCE("Renderer: view %d has no camera; drawn through the room's area (expected, as with views off)\n",
+             (int) (r->base.runner->viewsEnabled ? r->base.runner->viewCurrent : 0));
+    GMLCamera room = { .viewX = x, .viewY = y, .viewWidth = w, .viewHeight = h, .viewAngle = angle };
+    Runner_updateCameraViewSimple(&room);
+    ctrApplyProjection(&r->base, &room.viewMatrix, &room.projectionMatrix);
+}
+
+// Applies the current view's camera, or for a view without one the room area.
+static void applyViewCamera(CtrRenderer* r, float x, float y, int32_t w, int32_t h, float angle) {
+    GMLCamera* camera = currentViewCamera(r);
+    if (camera == nullptr) applyRoomArea(r, x, y, w, h, angle);
+    else ctrApplyProjection(&r->base, &camera->viewMatrix, &camera->projectionMatrix);
 }
 
 static bool ctrSetRenderTarget(Renderer* renderer, int32_t surfaceId, bool implicitApplicationSurface) {
     CtrRenderer* r = (CtrRenderer*) renderer;
     RENDER_TIMED(r, TIME_TARGETS);
+    // bindTarget does nothing outside a GPU frame. Preserve the projection and the runner's stack too.
+    if (!r->inFrame) return false;
     Runner* runner = renderer->runner;
-    CtrSurface* s = getSurface(r, surfaceId);
-    if (s == nullptr) return false;
+    if (!prepareSurface(r, surfaceId)) return false;
     int32_t appId = runner->applicationSurfaceId;
 
     if (r->boundSurface == appId && surfaceId != appId) {
         saveState(r, &r->savedAppState);
         r->savedAppStateValid = true;
     }
-    bindSurface(r, surfaceId);
+    bindPrepared(r, surfaceId);
 
     if (surfaceId == appId && implicitApplicationSurface) {
         if (r->savedAppStateValid) {
@@ -10045,18 +10894,17 @@ static bool ctrSetRenderTarget(Renderer* renderer, int32_t surfaceId, bool impli
         renderer->CPortH = r->gameH;
         r->hostPass = false;
         setViewport(r, 0, 0, r->gameW, r->gameH, true);
-        GMLCamera* camera = currentViewCamera(r);
-        ctrApplyProjection(renderer, &camera->viewMatrix, &camera->projectionMatrix);
+        applyViewCamera(r, 0.0f, 0.0f, (int32_t) runner->currentRoom->width, (int32_t) runner->currentRoom->height, 0.0f);
         return true;
     }
 
+    CtrSurface* s = getSurface(r, surfaceId);
     r->hostPass = false;
     setViewport(r, 0, 0, s->width, s->height, false);
     int32_t viewCurrent = runner->viewsEnabled ? runner->viewCurrent : 0;
-    GMLCamera* camera;
-    if (surfaceId == runner->views[viewCurrent].surfaceId) {
-        camera = currentViewCamera(r);
-    } else {
+    // The current view's surface takes its camera; a view without one draws there as on any other surface.
+    GMLCamera* camera = surfaceId == runner->views[viewCurrent].surfaceId ? currentViewCamera(r) : nullptr;
+    if (camera == nullptr) {
         renderer->cameraCurrent = SURFACE_CAMERA;
         camera = &runner->surfaceCamera;
         camera->allocated = true;
@@ -10092,16 +10940,20 @@ static C3D_Tex* surfaceTexture(CtrRenderer* r, int32_t surfaceId) {
         // It shows after all.
         s->seenFrame = r->frame;
         flushLazy(r, surfaceId);
+        s = &r->surfaces[surfaceId];
     }
     if (s->needsClear && r->inFrame) {
         // Never drawn to: give it defined (transparent) contents first.
         int32_t previous = r->boundSurface;
         C3D_RenderTarget* previousTarget = r->boundTarget;
-        bindSurface(r, surfaceId);
-        if (previousTarget != nullptr) {
-            if (0 <= previous) bindTarget(r, previousTarget, previous);
-            else bindTarget(r, previousTarget, -1);
+        if (!prepareSurface(r, surfaceId)) {
+            LOG_ONCE("Renderer: no scratch to clear surface %d before sampling\n", surfaceId);
+            return nullptr;
         }
+        bool held = holdSurface(r, previous, true);
+        bindPrepared(r, surfaceId);
+        restoreHeldTarget(r, previous, previousTarget, held);
+        s = &r->surfaces[surfaceId];
     }
     if (s->drawnSinceSplit && r->boundSurface != surfaceId) splitFrame(r);
     if (s->spilled) {
@@ -10210,10 +11062,27 @@ static C3D_RenderTarget* createScreenTarget(int32_t width, gfxScreen_t screen, g
 
 // gsp::Lcd is opened only for the call: while the game held a session,
 // pressing HOME froze the console with the HOME Menu never appearing.
+#ifdef ENABLE_WAD16
+static bool originalPadPresented __attribute__((section(".bss_touchorig,\"aw\",%nobits @")));
+static void applyOriginalBottomBacklight(CtrRenderer* r);
+#endif
+#if defined(ENABLE_WAD16) && defined(CTRPORT_DRAWPATH) && defined(CTRPORT_M0B)
+// Target preparation precedes the Draw that admits Split. Defer the LCD request until the frame has an owner.
+enum { DP_LIGHT_IDLE, DP_LIGHT_DEFER, DP_LIGHT_RECHECK };
+bool CtrM0b_battleLightEnabled(void);
+uint8_t CtrMidfight_battleLightPhase(const Renderer* renderer);
+extern bool CtrGpu_lastPassKeptScreens;
+#endif
 static void applyBottomBacklight(CtrRenderer* r) {
+#if defined(ENABLE_WAD16) && defined(CTRPORT_DRAWPATH) && defined(CTRPORT_M0B)
+    if (r->dpLight == DP_LIGHT_DEFER) return;
+#endif
     const CtrDisplaySettings* d = &r->display;
     bool backlightOff = d->bottomMode == BOTTOM_MODE_OFF && !r->bottomYielded && r->screenshotNoticeUntil == 0 &&
                         !r->dlg.shown;
+#if defined(ENABLE_WAD16) && defined(CTRPORT_DRAWPATH) && defined(CTRPORT_M0B)
+    if (r->dpBattleLight) backlightOff = false;
+#endif
     if (backlightOff != r->bottomBacklightOff && R_SUCCEEDED(gspLcdInit())) {
         if (backlightOff) GSPLCD_PowerOffBacklight(GSPLCD_SCREEN_BOTTOM);
         else GSPLCD_PowerOnBacklight(GSPLCD_SCREEN_BOTTOM);
@@ -10223,17 +11092,61 @@ static void applyBottomBacklight(CtrRenderer* r) {
     }
 }
 
+#if defined(ENABLE_WAD16) && defined(CTRPORT_DRAWPATH) && defined(CTRPORT_M0B)
+static inline void finishDrawpathLight(CtrRenderer* r, bool presented) {
+    if (r->dpBattleLight || r->dpBattleCandidate) {
+        uint8_t phase = CtrM0b_battleLightEnabled() ? CtrMidfight_battleLightPhase((Renderer*) r) : 0;
+        if (r->dpBattleLight && r->dpBattleLight != phase) {
+            r->dpBattleLight = 0;
+            if (r->dpLight == DP_LIGHT_IDLE) r->dpLight = DP_LIGHT_RECHECK;
+        }
+        if (r->dpBattleCandidate) {
+            r->dpBattleCandidate = r->dpBattleLight ? 0 : phase;
+            if (r->dpBattleCandidate) return; // the queue can still discard a held pass
+        }
+    }
+    if (r->dpLight == DP_LIGHT_IDLE) return;
+    // skipPresent also means a direct presenter has bound its output instead of stock present().
+    if (r->skip.active || (!presented && !(r->topTarget != nullptr && r->topTarget->used) &&
+                           !(r->bottomTarget != nullptr && r->bottomTarget->used))) {
+        r->dpLight = DP_LIGHT_RECHECK; // a real setting may have changed during setup; recompute at the next present
+        return;
+    }
+    r->dpLight = DP_LIGHT_IDLE;
+    CTR_GO_BOTTOM_BACKLIGHT(r);
+    if (r->dpBattleLight && r->bottomBacklightOff) r->dpLight = DP_LIGHT_RECHECK;
+}
+
+static inline void publishDrawpathLight(CtrRenderer* r) {
+    if (!r->dpBattleCandidate) return;
+    r->dpLight = DP_LIGHT_RECHECK;
+    if (!CtrGpu_lastPassKeptScreens) {
+        // Battle power follows the published encounter, not the lifetime of its Split targets.
+        r->dpBattleLight = r->dpBattleCandidate;
+        CTR_GO_BOTTOM_BACKLIGHT(r);
+        if (!r->bottomBacklightOff) r->dpLight = DP_LIGHT_IDLE;
+    }
+    r->dpBattleCandidate = 0;
+}
+#endif
+
 // (Re)creates the screen render targets for the current display settings.
 // Modes whose targets don't fit in VRAM are left off. Must run outside a frame.
 // screens-port: the body is screensConfigure (late code, just below), which can put the game on the bottom screen.
-// A branch over padding that never runs, then the tail call, keep main's start and size (the padding goes in the
-// compaction round). Main's body is there too, as screensConfigure with the game on top.
-static void screensConfigureKeepBottom(CtrRenderer* r);
+// Main's body is there too, as screensConfigure with the game on top.
+#ifdef ENABLE_WAD16
+struct CtrTopOffProof;
+#define CTR_KEEP_TOP_PROOF , const struct CtrTopOffProof* preparedTop
+#else
+#define CTR_KEEP_TOP_PROOF
+#endif
+static void screensConfigureKeepBottom(CtrRenderer* r CTR_KEEP_TOP_PROOF);
 static void fps75Configure(CtrRenderer* r);
-#line 9789
 WAD17_ONLY(static void screensConfigure(CtrRenderer* r);)
 static void __attribute__((noinline)) configureScreens(CtrRenderer* r) {
-    __asm__ volatile("push {r0, r1, r2, r3, ip, lr}\n\tbl CtrScreens_preConfigure\n\tpop {r0, r1, r2, r3, ip, lr}\n\tb 1f\n\t.space 688\n1:"); // gsfix, layout (file end): r0 = r
+#ifndef ENABLE_WAD16 // UNDERTALE's layout preconfigure runs inside fps75Configure, with its own receipt.
+    __asm__ volatile("push {r0, r1, r2, r3, ip, lr}\n\tbl CtrScreens_preConfigure\n\tpop {r0, r1, r2, r3, ip, lr}"); // gsfix (file end): r0 = r
+#endif
     fps75Configure(r);
 }
 
@@ -10241,7 +11154,7 @@ static void __attribute__((noinline)) configureScreens(CtrRenderer* r) {
 //
 // Late code (platform/3ds/late_reserve.ld, "screens"): game_screen bottom shows the game on the bottom screen, and
 // other_screen (main's bottom_mode, its magnifier no longer selectable) says what the screen without the game shows,
-// Off or the stats and log. Main's functions keep their addresses and sizes: configureScreens and
+// Off or the stats and log. configureScreens and
 // saveScreenScreenshots branch to late copies (here and after saveScreenScreenshot), and the link sends
 // CtrRenderer_create, CtrRenderer_setDisplay, CtrRenderer_yieldBottomScreen and CtrRenderer_leaveForExit's callers to
 // the __wrap_ functions at the end of this file (CMakeLists.txt). The settings are in ctr_screens.c, the pacer's game
@@ -10263,6 +11176,11 @@ static void __attribute__((noinline)) configureScreens(CtrRenderer* r) {
 
 // ctr_screens.c's state.
 extern uint8_t CtrScreens_game;
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+extern uint8_t CtrShopmove_effective;
+#else
+#define CtrShopmove_effective CtrScreens_game
+#endif
 extern bool CtrScreens_onBottom;
 extern bool CtrScreens_topBacklightOff;
 extern bool CtrScreens_otherOff;
@@ -10280,7 +11198,6 @@ void* Loadgame_carryCopy(void*, const void*, size_t);
 #else
 #define SCREENS_CARRY_COPY memcpy
 #endif
-#line 9832
 void CtrScreens_moveConsoles(bool top);
 void CtrScreens_flushConsoles(void);
 void CtrScreens_screenshotNotice(bool paint);
@@ -10290,12 +11207,12 @@ static const char screensTop[4] SCREENS_RO = "top";
 static const char screensBottom[8] SCREENS_RO = "bottom";
 
 // Clears both of a screen's buffers (the GPU idle), RGB8-sized so a buffer of either format is wholly black.
-SCREENS_LATE static void screensClearBuffers(gfxScreen_t screen) {
+static inline __attribute__((always_inline)) void screensClearPages(gfxScreen_t screen, const void* preparedShown) {
     u16 w = 0, h = 0;
     u8* shown = CtrPacer_shownFramebuffer(screen, GFX_LEFT, &w, &h);
     u8* back = CtrPacer_backFramebuffer(screen, GFX_LEFT);
     u32 bytes = (u32) w * h * 3u;
-    if (shown != nullptr) {
+    if (shown != nullptr && (shown != preparedShown || w != 240 || h != 400)) {
         memset(shown, 0, bytes);
         GSPGPU_FlushDataCache(shown, bytes);
     }
@@ -10303,6 +11220,10 @@ SCREENS_LATE static void screensClearBuffers(gfxScreen_t screen) {
         memset(back, 0, bytes);
         GSPGPU_FlushDataCache(back, bytes);
     }
+}
+
+SCREENS_LATE static void screensClearBuffers(gfxScreen_t screen) {
+    screensClearPages(screen, nullptr);
 }
 
 // The top backlight: off for Off with the game on the bottom screen, except on the original 2DS. gsp::Lcd is opened
@@ -10325,9 +11246,31 @@ SCREENS_LATE CTR_COLD_OS static void screensTopBacklight(CtrRenderer* r, bool of
 #define SCREENS_CARRY_BYTES (BOTTOM_SCREEN_W * SCREENS_COLUMN_BYTES)
 #define SCREENS_CARRY_AT (40u * SCREENS_COLUMN_BYTES)
 
+#ifdef ENABLE_WAD16
+#include "ctr_layout.h"
+static SCREENS_LATE CTR_COLD_OS u8* screensQuickCarry(gfxScreen_t to, uint32_t quick) {
+    if (quick == CTR_LAYOUT_QUICK_KEEP) {
+        void CtrScreens_pacerWaitShown(gfxScreen_t, bool);
+        while (!CtrPacer_screenReady(to)) CtrScreens_pacerWaitShown(to, true);
+    }
+    u16 w = 0, h = 0;
+    u8* dst = CtrPacer_shownFramebuffer(to, GFX_LEFT, &w, &h);
+    bool bottom = to == GFX_BOTTOM;
+    bool fits = dst != nullptr && w == 240 && h == (bottom ? BOTTOM_SCREEN_W : 400);
+    if (fits) CtrLayout_quickCarry18(dst + (bottom ? 0 : SCREENS_CARRY_AT), SCREENS_CARRY_BYTES, quick, bottom);
+    gfxSetDoubleBuffering(to, false);
+    return fits ? dst : nullptr;
+}
+#endif
+
 // Copies the frame on screen `from` (the game's) into the buffer on screen `to`, whose consoles move anyway, and
 // returns that buffer; nullptr in wide mode or with unexpected buffers, the screen then starting black.
 SCREENS_LATE CTR_COLD_OS static u8* screensCarry(gfxScreen_t from, gfxScreen_t to) {
+#ifdef ENABLE_WAD16
+    // The held pair's move can decline (including Wide). Use the same hand-off before this path's old-copy checks.
+    uint32_t quick = CtrLayout_takeQuickCarry();
+    if (quick != 0) return screensQuickCarry(to, quick);
+#endif
     if (gfxIsWide() || gfxGetScreenFormat(from) != GSP_BGR8_OES) return nullptr;
     u16 fw = 0, fh = 0, tw = 0, th = 0;
     u8* src = CtrPacer_shownFramebuffer(from, GFX_LEFT, &fw, &fh);
@@ -10371,6 +11314,11 @@ SCREENS_LATE CTR_COLD_OS static bool screensShowCarried(gfxScreen_t screen, u8* 
 // more bytes per pixel than they were made for, and gfxInitDefault made both screens' for RGB8, so the buffers never
 // move.
 SCREENS_LATE CTR_COLD_OS static void screensMoveGame(CtrRenderer* r, bool onBottom) {
+#ifdef ENABLE_WAD16
+    void CtrPacer_utfadeBlack(bool fill);
+    CtrPacer_utfadeBlack(false);
+    CtrLift_forget();
+#endif
     gfxScreen_t game = onBottom ? GFX_BOTTOM : GFX_TOP, other = onBottom ? GFX_TOP : GFX_BOTTOM;
     // The last frame's transfer from the target done first.
     CtrGpu_waitIdle();
@@ -10379,6 +11327,9 @@ SCREENS_LATE CTR_COLD_OS static void screensMoveGame(CtrRenderer* r, bool onBott
     // A screenshot's notice on the consoles goes with them (screensConfigure paints it again).
     CtrScreens_noticeShown = false;
     u8* carried = screensCarry(other, game);
+#ifdef ENABLE_WAD16
+    CtrFpscarry_reset();
+#endif
     if (onBottom) {
         gfxSetWide(false);
         gfxSet3D(false);
@@ -10450,7 +11401,7 @@ SCREENS_LATE __attribute__((noipa)) static void screensConfigure(CtrRenderer* r)
     r->stereoRetryFrame = 0;
     if (!stereo) deleteTarget(&r->topRightTarget);
 
-    // The console keeps the bottom screen RGB565.
+    // The console and the render target share the physical bottom LCD format.
     if (bottom && r->bottomTarget == nullptr) {
         r->bottomTarget = createScreenTarget(BOTTOM_SCREEN_W, GFX_BOTTOM, GFX_LEFT, BOTTOM_TRANSFER_FLAGS);
     } else if (!bottom) {
@@ -10488,7 +11439,6 @@ SCREENS_LATE __attribute__((noipa)) static void screensConfigure(CtrRenderer* r)
     r->displayDirty = false;
 }
 #endif
-#line 9786
 
 // The HOME Menu takes a capture of the screens when it opens, and the console
 // froze on the way there with the top screen in 800 px mode. Show the last
@@ -10513,6 +11463,10 @@ static void leaveWideMode(void) {
 // display settings again when the game comes back.
 static void onAptEvent(APT_HookType hook, void* param) {
     CtrRenderer* r = param;
+#ifdef ENABLE_WAD16
+    if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONSLEEP || hook == APTHOOK_ONRESTORE || hook == APTHOOK_ONWAKEUP)
+        CtrLift_interrupt();
+#endif
     if (hook == APTHOOK_ONSUSPEND && gfxIsWide()) leaveWideMode();
     if (hook == APTHOOK_ONRESTORE || hook == APTHOOK_ONWAKEUP) r->bottomBacklightOff = false;
     if (hook == APTHOOK_ONRESTORE || hook == APTHOOK_ONWAKEUP || hook == APTHOOK_ONSUSPEND) r->displayDirty = true;
@@ -10563,7 +11517,7 @@ static void ctrInit(Renderer* renderer, DataWin* dataWin) {
 
     configureScreens(r);
     aptHook(&r->aptCookie, onAptEvent, r);
-    CtrPacer_init();
+    CtrPacer_rendererInit();
 
     C3D_TexInit(&r->white, 8, 8, GPU_RGBA8);
     memset(r->white.data, 0xFF, r->white.size);
@@ -10622,6 +11576,12 @@ static void ctrInit(Renderer* renderer, DataWin* dataWin) {
     initRecordedSurface(&r->dlg.rec, r->appW, r->appH);
 
     Mtx_Identity(&r->projection);
+#ifdef CTRPORT_DRAWPATH
+    r->cullView = &r->projection; // ctr_drawpath.inc: the view tests cull against the projection until a placement says otherwise
+#endif
+#ifdef CTRPORT_QUICK_REPEAT
+    quickRenderer = renderer;
+#endif
     logInfo("Renderer: citro3d, application surface %dx%d, texture budget %.1f MB (%.1f MB linear free)\n", r->appW, r->appH,
             (double) budget / (1024.0 * 1024.0), (double) linearSpaceFree() / (1024.0 * 1024.0));
 }
@@ -10629,7 +11589,13 @@ static void ctrInit(Renderer* renderer, DataWin* dataWin) {
 static void freeTowerCaches(void);
 
 static void ctrDestroy(Renderer* renderer) {
+#ifdef CTRPORT_QUICK_REPEAT
+    if (quickRenderer == renderer) quickRenderer = nullptr;
+#endif
     CtrRenderer* r = (CtrRenderer*) renderer;
+#ifdef ENABLE_WAD16
+    CtrLift_forget();
+#endif
     CtrSlotDiag_end(renderer->dataWin);
     for (uint32_t i = 0; r->surfaceCount > i; i++) {
         if (r->surfaces[i].used) deferSurfaceFree(r, &r->surfaces[i]);
@@ -10717,8 +11683,7 @@ static void ctrBeginView(Renderer* renderer, MAYBE_UNUSED int32_t viewX, MAYBE_U
     renderer->CPortH = portH;
     r->hostPass = false;
     setViewport(r, portX, portY, portW, portH, true);
-    GMLCamera* camera = currentViewCamera(r);
-    ctrApplyProjection(renderer, &camera->viewMatrix, &camera->projectionMatrix);
+    applyViewCamera(r, (float) viewX, (float) viewY, viewW, viewH, viewAngle);
 }
 
 static void ctrEndView(Renderer* renderer) {
@@ -10936,11 +11901,9 @@ static int32_t symMakeCopy(CtrRenderer* r, const uint32_t* rows, int32_t w, int3
     }
     return (int32_t) arrlen(r->symTex) - 1;
 }
-#line 10230
 
 // The half-width copy to draw tpag's sprite from, or nullptr to draw it as it
 // is. Looked at once per item, when first drawn with its tiles resident.
-#line 10067
 static C3D_Tex* symCopy(CtrRenderer* r, int32_t tpagIndex, TexturePageItem* tpag, CtrPage* page) {
     // Only the data's own items.
     if (0 > tpagIndex || (uint32_t) tpagIndex >= r->originalTpagCount) return nullptr;
@@ -11033,10 +11996,12 @@ static bool drawSymmetric(CtrRenderer* r, int32_t tpagIndex, TexturePageItem* tp
     }
     C3D_Tex* copy = symCopy(r, tpagIndex, tpag, page);
     if (copy == nullptr) return false;
-    // Onto the grid in the rows as usual, then the left edge onto an even
-    // column (the copy is symmetric, so a mirrored quad shows it the same).
+    // Onto the grid in the rows by the even move (gridSnapKept: the copy is a
+    // designed shape, no sample of the item, so it keeps its own geometry at
+    // every sampling), then the left edge onto an even column (the copy is
+    // symmetric, so a mirrored quad shows it the same).
     float gx[4], gy[4];
-    if (gridSnapQuad(r, px, py, (float) tpag->sourceWidth, (float) tpag->sourceHeight, gx, gy)) {
+    if (gridSnapKept(r, px, py, (float) tpag->sourceWidth, (float) tpag->sourceHeight, gx, gy)) {
         px = gx;
         py = gy;
         sx0 = r->gridMap.kx * minF(px[0], px[1]) + r->gridMap.ox;
@@ -11133,16 +12098,12 @@ extern bool ctrGogutSmartDecoded;
 #ifdef ENABLE_WAD16
 GOGUT_SMART_LATE static bool gogutSmartStored(const CtrTile* tile, size_t i, bool clear, uint32_t* out);
 GOGUT_SMART_LATE static bool gogutSmartTexel(CtrPage* page, int32_t x, int32_t y, uint32_t* out);
-#line 10249
 static bool __attribute__((noinline, noclone)) smartTexel(CtrPage* page, int32_t x, int32_t y, uint32_t* out);
 #endif
-#line 10249
 #else
-#line 10247
 // Texel (x, y) of the page as stored, 0 where transparent; false if its tile
 // isn't resident.
 #endif
-#line 10249
 static bool smartTexel(CtrPage* page, int32_t x, int32_t y, uint32_t* out) {
     int32_t tx = x / page->tileW, ty = y / page->tileH;
     CtrTile* tile = &page->tiles[ty * page->tilesX + tx];
@@ -11174,9 +12135,7 @@ static bool smartTexel(CtrPage* page, int32_t x, int32_t y, uint32_t* out) {
 }
 
 #if defined(CTRPORT_GOG_COMPAT)
-#line 10279
 #endif
-#line 10279
 // The first look's scans (texcache-f1): Smart smoothing looks at a font's glyphs or an item's texels once, and the
 // ARM11 has no divide instruction, so smartTexel's two divisions per texel were most of a font's first look (about
 // 50 ms on the New 3DS for UNDERTALE's fnt_curs and fnt_main at the first battle, 150 on the Old). The late copies
@@ -11270,9 +12229,7 @@ static inline __attribute__((always_inline)) bool smartF1Read(CtrPage* page, Sma
     }
 }
 #endif
-#line 10351
 #else
-#line 10314
 static inline __attribute__((always_inline)) bool smartF1Read(CtrPage* page, SmartF1Reader* rd, int32_t x, uint32_t* out) {
     if (x < rd->x0 || x >= rd->x1) {
         int32_t tx = x / page->tileW, ty = rd->y / page->tileH;
@@ -11310,26 +12267,17 @@ static inline __attribute__((always_inline)) bool smartF1Read(CtrPage* page, Sma
     }
 }
 #endif
-#line 10350
 
 #if defined(CTRPORT_GOG_COMPAT)
 
-#line 10351
 #endif
-#line 10351
 // Whether the w x h texels at (x0, y0) of the page average correctly drawn
 // premultiplied (smartEmitAveraged): each one opaque, or transparent and black,
 // so that linear filtering's average of their colours is already their
 // colours times their alpha. 1 yes; 3 once the transparent ones that have a
 // colour are made black (smartCleanCopy); 2 no, some are partly transparent;
 // 0 while a tile isn't resident.
-SMART_F1_LATE static uint8_t smartRegionCleanF1(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h);
-static uint8_t __attribute__((noinline)) smartRegionClean(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h) {
-    __asm__("b 1f\n\t.space 436\n1:" : "+r"(page));
-    return smartRegionCleanF1(page, x0, y0, w, h);
-}
-
-SMART_F1_LATE static uint8_t smartRegionCleanF1(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h) {
+SMART_F1_LATE static uint8_t smartRegionClean(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h) {
     if (x0 + w > page->width || y0 + h > page->height) return 2;
     uint8_t clean = 1;
     for (int32_t y = y0; y0 + h > y; y++) {
@@ -11372,7 +12320,6 @@ SMART_F1_LATE static uint8_t smartRegionCleanF1(CtrPage* page, int32_t x0, int32
     }
     return clean;
 }
-#line 10482
 
 // Whether the w x h texels at (x0, y0) of the page all have one colour,
 // transparent ones included, whatever their alpha (a font's glyphs stored
@@ -11381,21 +12328,11 @@ SMART_F1_LATE static uint8_t smartRegionCleanF1(CtrPage* page, int32_t x0, int32
 // colour, which plain alpha blending turns into the exact average: averaged
 // with straight colours (smart.straight). False while a tile isn't
 // resident, or if the region holds no stored texel.
-SMART_F1_LATE static bool smartRegionOneColourF1(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h, uint32_t* colour);
-static bool __attribute__((noinline)) smartRegionOneColour(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h, uint32_t* colour) {
-    __asm__("b 1f\n\t.space 396\n1:" : "+r"(page));
-    return smartRegionOneColourF1(page, x0, y0, w, h, colour);
-}
-
 #if defined(CTRPORT_GOG_COMPAT)
 #ifdef ENABLE_WAD16
-GOGUT_SMART_LATE static bool gogutSmartOneColour(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h, uint32_t* colour);
-SMART_F1_LATE static bool smartRegionOneColourF1(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h, uint32_t* colour) {
-    __asm__("b 1f\n\t.space 644\n1:" : "+r"(page));
-    return gogutSmartOneColour(page, x0, y0, w, h, colour);
-}
+GOGUT_SMART_LATE static bool smartRegionOneColour(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h, uint32_t* colour);
 #else
-SMART_F1_LATE static bool smartRegionOneColourF1(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h, uint32_t* colour) {
+SMART_F1_LATE static bool smartRegionOneColour(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h, uint32_t* colour) {
     if (x0 + w > page->width || y0 + h > page->height) return false;
     uint32_t c = *colour;
     bool one = true;
@@ -11448,13 +12385,10 @@ SMART_F1_LATE static bool smartRegionOneColourF1(CtrPage* page, int32_t x0, int3
     return one;
 }
 #endif
-#line 10548
 
 
-#line 10548
 #else
-#line 10496
-SMART_F1_LATE static bool smartRegionOneColourF1(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h, uint32_t* colour) {
+SMART_F1_LATE static bool smartRegionOneColour(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h, uint32_t* colour) {
     if (x0 + w > page->width || y0 + h > page->height) return false;
     uint32_t c = *colour;
     bool one = true;
@@ -11507,8 +12441,6 @@ SMART_F1_LATE static bool smartRegionOneColourF1(CtrPage* page, int32_t x0, int3
     return one;
 }
 #endif
-#line 10548
-#line 10514
 
 // A slot for a new copy (smartCleanCopy): an unused or free one, else the
 // one drawn longest ago, its copy freed, if no frame since the one before
@@ -11557,7 +12489,6 @@ static int32_t smartCopySlot(CtrRenderer* r, int32_t tpagIndex) {
 // Out of line in the late code: reading through repackSmartPage made smartSpriteFine, which had it inline, 12 B longer.
 __attribute__((noinline, section(".text.repack_late")))
 #endif
-#line 10558
 static const struct SmartCopy* smartCleanCopy(CtrRenderer* r, int32_t tpagIndex, TexturePageItem* tpag, CtrPage* page) {
     for (int32_t i = 0; r->smart.copyCount > i; i++) {
         if (r->smart.copies[i].tpag == tpagIndex) {
@@ -11574,10 +12505,8 @@ static const struct SmartCopy* smartCleanCopy(CtrRenderer* r, int32_t tpagIndex,
 #if defined(ENABLE_WAD17) && !defined(CTRPORT_TARGET_O3DS)
     page = repackSmartPage(&r->textures, page, x0, y0, w, h);
 #else
-#line 10571
     CtrTextures_ensureTiles(&r->textures, page, x0 / page->tileW, y0 / page->tileH, (x0 + w - 1) / page->tileW, (y0 + h - 1) / page->tileH);
 #endif
-#line 10572
     // A slot given up stays free (tpag -1) if the copy can't be made.
     struct SmartCopy* copy = &r->smart.copies[slot];
     if (!C3D_TexInit(&copy->tex, (u16) texW, (u16) texH, GPU_RGBA8)) return nullptr;
@@ -11638,21 +12567,11 @@ typedef struct {
 // Counts the visible and the one-colour 2x2 blocks of the w x h texels at
 // (x0, y0) in each phase, sampling up to SMART_SAMPLE_BLOCKS a side; false if
 // a tile isn't resident.
-SMART_F1_LATE static bool smartTallyF1(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h, SmartTally* t);
-static bool __attribute__((noinline)) smartTally(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h, SmartTally* t) {
-    __asm__("b 1f\n\t.space 524\n1:" : "+r"(page));
-    return smartTallyF1(page, x0, y0, w, h, t);
-}
-
 #if defined(CTRPORT_GOG_COMPAT)
 #ifdef ENABLE_WAD16
-GOGUT_SMART_LATE static bool gogutSmartTally(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h, SmartTally* t);
-SMART_F1_LATE static bool smartTallyF1(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h, SmartTally* t) {
-    __asm__("b 1f\n\t.space 1160\n1:" : "+r"(page));
-    return gogutSmartTally(page, x0, y0, w, h, t);
-}
+GOGUT_SMART_LATE static bool smartTally(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h, SmartTally* t);
 #else
-SMART_F1_LATE static bool smartTallyF1(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h, SmartTally* t) {
+SMART_F1_LATE static bool smartTally(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h, SmartTally* t) {
     memset(t, 0, sizeof(*t));
     if (2 > w || 2 > h || x0 + w > page->width || y0 + h > page->height) return true;
     int32_t bw = (w + 1) / 2, bh = (h + 1) / 2;
@@ -11681,13 +12600,10 @@ SMART_F1_LATE static bool smartTallyF1(CtrPage* page, int32_t x0, int32_t y0, in
     return true;
 }
 #endif
-#line 10666
 
 
-#line 10666
 #else
-#line 10638
-SMART_F1_LATE static bool smartTallyF1(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h, SmartTally* t) {
+SMART_F1_LATE static bool smartTally(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h, SmartTally* t) {
     memset(t, 0, sizeof(*t));
     if (2 > w || 2 > h || x0 + w > page->width || y0 + h > page->height) return true;
     int32_t bw = (w + 1) / 2, bh = (h + 1) / 2;
@@ -11716,8 +12632,6 @@ SMART_F1_LATE static bool smartTallyF1(CtrPage* page, int32_t x0, int32_t y0, in
     return true;
 }
 #endif
-#line 10666
-#line 10657
 
 static int32_t smartBestPhase(const SmartTally* t) {
     int32_t best = 0;
@@ -11804,7 +12718,6 @@ static bool smartInk(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h
     return 0 < inked;
 }
 #else
-#line 10682
 static bool smartInk(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h, bool* ok, uint8_t* ink, bool* kept) {
     *ok = true;
     uint32_t* t = malloc((size_t) w * (size_t) h * sizeof(uint32_t));
@@ -11865,7 +12778,6 @@ static bool smartInk(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h
     return 0 < inked;
 }
 #endif
-#line 10741
 
 // Sprites Smart smoothing leaves as smoothing off shows them though they are
 // fine: DELTARUNE's "HP" label beside each HP bar (spr_hpname, 16x11), which
@@ -11915,7 +12827,6 @@ static bool smartKeepSharp(CtrRenderer* r, int32_t tpagIndex) {
 //   names, buttons, labels and head icons;
 // - anything else (larger or more colourful art not in 2x2 blocks): coarse,
 //   placed as before (to phase 0 when its sides are even).
-#line 10626
 static uint8_t itemVerdict(CtrRenderer* r, int32_t tpagIndex, TexturePageItem* tpag, CtrPage* page) {
     if (0 > tpagIndex || (uint32_t) tpagIndex >= r->originalTpagCount || 0 > tpag->texturePageId || !page->layoutKnown) return 0;
     if (r->smart.itemState == nullptr) r->smart.itemState = safeCalloc(r->originalTpagCount, 1);
@@ -11926,10 +12837,8 @@ static uint8_t itemVerdict(CtrRenderer* r, int32_t tpagIndex, TexturePageItem* t
 #if defined(ENABLE_WAD17) && !defined(CTRPORT_TARGET_O3DS)
     page = repackSmartPage(&r->textures, page, x0, y0, w, h);
 #else
-#line 10633
     CtrTextures_ensureTiles(&r->textures, page, x0 / page->tileW, y0 / page->tileH, (x0 + w - 1) / page->tileW, (y0 + h - 1) / page->tileH);
 #endif
-#line 10634
     SmartTally t;
     if (!smartTally(page, x0, y0, w, h, &t)) return 0;
     int32_t p = smartBestPhase(&t);
@@ -11962,7 +12871,6 @@ static uint8_t itemVerdict(CtrRenderer* r, int32_t tpagIndex, TexturePageItem* t
     void itemVerdictCheck(Renderer* renderer, int32_t i, uint8_t v);
     itemVerdictCheck(&r->base, tpagIndex, v);
 #endif
-#line 10662
     if ((v & ITEM_FINE) != 0) logInfo("Smart smoothing: item %d (%dx%d) is fine\n", (int) tpagIndex, (int) w, (int) h);
     else if ((v & ITEM_PHASED) != 0) logInfo("Smart smoothing: item %d (%dx%d) is line art, at phase %d\n", (int) tpagIndex, (int) w, (int) h, (int) (v & 3u));
     return v;
@@ -12075,6 +12983,13 @@ static bool smartSpriteFine(CtrRenderer* r, int32_t tpagIndex, TexturePageItem* 
         return SMART_EXIT(6), false;
     // smartLinearEnd lets go of the copy.
     r->smart.copy = copy;
+#ifdef ENABLE_WAD16
+    // trackpadpensoul: this draw averaged, for the pen SOUL's record of it while the trackpad field is up. By assembler
+    // names: no call edge or reference to this file's own definitions, so GCC's output order of old code stays.
+    extern bool ssfPenArmed __asm__("CtrRenderer_penArmed");
+    void ssfPenFine(Renderer* renderer, int32_t tpag, const void* copy) __asm__("CtrRenderer_penSoulFine");
+    if (ssfPenArmed) ssfPenFine(&r->base, tpagIndex, copy);
+#endif
 #ifdef CTRPORT_RENDER_TIMING
     r->timing.smartCount.sprites++;
 #endif
@@ -12287,11 +13202,8 @@ static __attribute__((noinline, section(".text.late.knfuse"))) bool addHoldGate(
     return recordingSurface(r) == nullptr && !drawingBothEyes(r);
 }
 
-static __attribute__((optimize("no-reorder-blocks-and-partition")))
-void ctrDrawSpriteTiled(Renderer* renderer, int32_t tpagIndex, float originX, float originY, float x, float y, float xscale, float yscale,
+static void ctrDrawSpriteTiled(Renderer* renderer, int32_t tpagIndex, float originX, float originY, float x, float y, float xscale, float yscale,
                                bool tileX, bool tileY, float roomW, float roomH, uint32_t color, float alpha) {
-    // Keep the tail block in the function, without emitting a branch to it.
-    __asm__ goto ("" : : : : knfuseRetainedTail);
     CtrRenderer* r = (CtrRenderer*) renderer;
     RENDER_TIMED(r, TIME_DRAW);
     TexturePageItem* tpag;
@@ -12387,12 +13299,6 @@ void ctrDrawSpriteTiled(Renderer* renderer, int32_t tpagIndex, float originX, fl
     }
     snapItemEnd(r);
     if (hold && h->mode == ADD_HOLD_EMITTING) addHoldEndPass(r);
-    return;
-
-knfuseRetainedTail:
-    __attribute__((cold));
-#include "ctr_knfuse_tail.inc"
-    __builtin_unreachable();
 }
 
 static void ctrDrawSpritePos(Renderer* renderer, int32_t tpagIndex, float x1, float y1, float x2, float y2, float x3, float y3, float x4, float y4,
@@ -12539,6 +13445,9 @@ static void z_thinart_rectOutline(CtrRenderer* r, float x1, float y1, float x2, 
 #else
 #define z_thinart_rectOutline z_utqa_rectOutline
 #endif
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+static bool CtrRectpc_drawOutline(CtrRenderer* r, const CtrRectpcOutline* pc, CtrColor color, float alpha);
+#endif
 static void ctrDrawRectangle(Renderer* renderer, float x1, float y1, float x2, float y2, uint32_t color, float alpha, bool outline) {
     CtrRenderer* r = (CtrRenderer*) renderer;
     RENDER_TIMED(r, TIME_DRAW);
@@ -12548,6 +13457,16 @@ static void ctrDrawRectangle(Renderer* renderer, float x1, float y1, float x2, f
     }
     CtrColor c = makeColor(color, alpha);
     if (outline) {
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+        const CtrRectpcOutline* pc = r->pcOutline;
+        // ABQ preserves the PC alpha byte and the open (0,1) interval, not the raw float.
+        // A wrapper that changed the effective arguments owns the resulting draw.
+        if (pc != nullptr && color == pc->color &&
+            (alpha == pc->alpha || (0.0f < alpha && alpha < 1.0f && 0.0f < pc->alpha && pc->alpha < 1.0f &&
+                                    (int32_t)(alpha * 255.0f) == (int32_t)(pc->alpha * 255.0f))) &&
+            memcmp(pc->passed, (float[]){x1, y1, x2, y2}, sizeof(pc->passed)) == 0 &&
+            CtrRectpc_drawOutline(r, pc, c, alpha)) return;
+#endif
         // The four edges, each a whole texel across on a half-resolution
         // target (z_utqa_rectOutline, at the end of this file).
         z_thinart_rectOutline(r, x1, y1, x2, y2, c);
@@ -12555,10 +13474,9 @@ static void ctrDrawRectangle(Renderer* renderer, float x1, float y1, float x2, f
     }
     {
         // GameMaker's filled rectangles include the far edge.
-        emitRect(r, x1, y1, x2 + 1, y2 + 1, c);
+        FILL_RECT(r, x1, y1, x2 + 1, y2 + 1, c);
     }
 }
-#line 11251
 
 static void ctrDrawRectangleColor(Renderer* renderer, float x1, float y1, float x2, float y2, uint32_t color1, uint32_t color2, uint32_t color3,
                                   uint32_t color4, float alpha, bool outline) {
@@ -12628,9 +13546,13 @@ static void ctrDrawLineColor(Renderer* renderer, float x1, float y1, float x2, f
 // instead as a parallelogram whose ends stay where they were and whose
 // height (width, for a steep line) is a whole number of texels, the
 // nearest, at least 1: every column (row) then holds exactly that many
-// sample points, at any angle and position. Wider lines, and lines under a
-// projection that isn't upright, keep the old quad. Full drawing (no half
-// resolution) never comes here. Statics are reached through assembler-name
+// sample points, at any angle and position. In UNDERTALE, across an axis
+// line on a full native half-resolution target, take the texels whose
+// top-left PC pixels are covered. If only the other pixel is covered,
+// keep its texel so a thin stroke still draws. Put the quad edges on texel
+// boundaries and keep nativeOffset along the line to preserve the caps.
+// Diagonals retain their previous placement. Wider lines and non-upright
+// projections keep the old quad. Full drawing never comes here. Statics use assembler-name
 // aliases, so this file's other functions compile and are emitted as
 // before.
 #define UTLINE_LATE __attribute__((noipa, section(".text.late.utpolish.line")))
@@ -12641,6 +13563,10 @@ typedef struct {
     float aw;     // how far a line's quad reaches from it, at most, in drawing units
     float hx, hy; // half a texel across and down, in drawing units
     float wx, wy; // the game's width in texels across and down
+#ifdef ENABLE_WAD16
+    float scaleX, scaleY; // signed drawing unit to surface pixel, 0 when ineligible
+    float originX, originY;
+#endif
 } UtLine;
 
 // Per draw, not per line (draw_path sends thousands of lines at once), and
@@ -12650,6 +13576,9 @@ static inline __attribute__((always_inline)) void utLineSetup(const CtrRenderer*
     u->halfW = t > fabsf(width) ? t * (0.0f > width ? -0.5f : 0.5f) : width * 0.5f;
     u->aw = fabsf(u->halfW);
     u->kx = u->ky = u->hx = u->hy = u->wx = u->wy = 0.0f;
+#ifdef ENABLE_WAD16
+    u->scaleX = u->scaleY = u->originX = u->originY = 0.0f;
+#endif
     const C3D_Mtx* m = &r->projection;
     if (r->gameProjection && m->r[0].y == 0.0f && m->r[1].x == 0.0f && m->r[3].x == 0.0f && m->r[3].y == 0.0f && m->r[3].w == 1.0f) {
         // Surface pixels a drawing unit (as smartEmitAveraged), then texels:
@@ -12665,6 +13594,20 @@ static inline __attribute__((always_inline)) void utLineSetup(const CtrRenderer*
             u->aw = fmaxf(u->aw, 3.5f * fmaxf(u->hx, u->hy)); // 3 texels and the rounding's half
             u->wx = fabsf(width) * kx;
             u->wy = fabsf(width) * ky;
+#ifdef ENABLE_WAD16
+            if (s->shift == 1 && !s->windowed && !((s->width | s->height) & 1) &&
+                r->viewport.x == 0 && r->viewport.y == 0 && r->viewport.w == s->width && r->viewport.h == s->height &&
+                r->base.runner != nullptr &&
+                (s->nativeScale || r->boundSurface == r->base.runner->applicationSurfaceId)) {
+                u->scaleX = copysignf(2.0f * kx, m->r[0].x);
+                u->scaleY = copysignf(2.0f * ky, -m->r[1].y);
+                u->originX = (m->r[0].w + 1.0f) * (0.5f * (float) s->width);
+                u->originY = (1.0f - m->r[1].w) * (0.5f * (float) s->height);
+                // A covered block can reach 1.5 surface pixels past the
+                // line edge, plus the half-pixel projection correction.
+                u->aw = fmaxf(u->aw, fmaxf((u->wx + 2.0f) * u->hx, (u->wy + 2.0f) * u->hy));
+            }
+#endif
         }
     }
 }
@@ -12672,7 +13615,13 @@ static inline __attribute__((always_inline)) void utLineSetup(const CtrRenderer*
 // The corners' offset from the line's ends (dx, dy apart, len2 the length
 // squared): the quad is p1 + o, p1 - o, p2 - o, p2 + o, as
 // ctrDrawLineColor's. Whole texels need no square root and no division.
-static inline __attribute__((always_inline)) void utLineOffset(const UtLine* u, float dx, float dy, float len2, float* ox, float* oy) {
+static inline __attribute__((always_inline))
+#ifdef ENABLE_WAD16
+bool
+#else
+void
+#endif
+utLineOffset(const UtLine* u, float dx, float dy, float len2, float* ox, float* oy) {
     if (u->kx > 0.0f) {
         float ax = fabsf(dx), ay = fabsf(dy);
         bool flat = ax * u->kx >= ay * u->ky; // more texels across than down: whole texels down
@@ -12688,13 +13637,94 @@ static inline __attribute__((always_inline)) void utLineOffset(const UtLine* u, 
             float h = n * (flat ? u->hy : u->hx);
             *ox = flat ? 0.0f : copysignf(h, -dy * u->halfW);
             *oy = flat ? copysignf(h, dx * u->halfW) : 0.0f;
+#ifdef ENABLE_WAD16
+            return true;
+#else
             return;
+#endif
         }
     }
     float len = sqrtf(len2);
     *ox = (-dy / len) * u->halfW;
     *oy = (dx / len) * u->halfW;
+#ifdef ENABLE_WAD16
+    return false;
+#endif
 }
+
+#ifdef ENABLE_WAD16
+static inline __attribute__((always_inline)) int32_t utLineFirstSample(double edge) {
+    double phase = edge - 0.5;
+    int32_t first = (int32_t) phase;
+    return first + (phase > (double) first);
+}
+
+// Even PC indices are the top-left samples. Retain the odd sample's block
+// when it is the only covered pixel.
+static inline __attribute__((always_inline)) bool utLineSpan(float scale, float origin, float invScale, float halfWidth,
+                                                            float* a, float* b, float* offset) {
+    double sample = (double) scale * (double) *a + (double) origin;
+    if (!(sample > -8388600.0 && sample < 8388600.0)) return true;
+    int32_t first = utLineFirstSample(sample - (double) halfWidth);
+    int32_t after = utLineFirstSample(sample + (double) halfWidth);
+    if (first == after) return false;
+    int32_t lo = (first + 1) >> 1;
+    int32_t hi = (after + 1) >> 1;
+    if (lo == hi) {
+        lo = first >> 1;
+    }
+    // lo + hi is the centre in surface pixels. Subtract nativeOffset's
+    // half pixel before the projection uploads it again.
+    *a = *b = *a + (float) ((double) (lo + hi) - 0.5 - sample) * copysignf(invScale, scale);
+    *offset = copysignf((float) (hi - lo) * invScale, *offset);
+    return true;
+}
+
+static inline __attribute__((always_inline)) bool utLineAlign(const UtLine* u, bool whole, float dx, float dy,
+                                                             float* x1, float* y1, float* x2, float* y2, float* ox, float* oy) {
+    if (!whole) return true;
+    if (dy == 0.0f && u->scaleY != 0.0f) {
+        return utLineSpan(u->scaleY, u->originY, u->hy, u->wy, y1, y2, oy);
+    }
+    if (dx == 0.0f && u->scaleX != 0.0f) {
+        return utLineSpan(u->scaleX, u->originX, u->hx, u->wx, x1, x2, ox);
+    }
+    return true;
+}
+#endif
+
+#ifdef ENABLE_WAD16
+// Point-sampled glyphs at integral scale have integer steps within a line.
+// Alignment and line stride can give successive lines different phases.
+UTLINE_LATE static bool glyphTieEligible(const CtrRenderer* r, float scaleX, float scaleY) {
+    if (r->boundSurface < 0 || r->base.runner == nullptr || r->boundTarget == nullptr ||
+        (r->filterOverride != 0 ? r->filterOverride == FILTER_LINEAR : r->base.texFilter) || r->smart.emitting) return false;
+    const CtrSurface* s = &r->surfaces[r->boundSurface];
+    if (s->shift != 1 || s->windowed || !(s->nativeScale || r->boundSurface == r->base.runner->applicationSurfaceId) ||
+        r->viewport.x != 0 || r->viewport.y != 0 || r->viewport.w != s->width || r->viewport.h != s->height) return false;
+    const C3D_Mtx* m = &r->projection;
+    if (!r->gameProjection || m->r[0].y != 0.0f || m->r[1].x != 0.0f || m->r[3].x != 0.0f ||
+        m->r[3].y != 0.0f || m->r[3].w != 1.0f) return false;
+    float sx = fabsf(m->r[0].x * (0.5f * (float) s->width) * scaleX);
+    float sy = fabsf(m->r[1].y * (0.5f * (float) s->height) * scaleY);
+    if (!(sx >= 1.0f && sy >= 1.0f && sx < 8388608.0f && sy < 8388608.0f)) return false;
+    return sx == (float) (int32_t) sx && sy == (float) (int32_t) sy;
+}
+
+// Before nativeOffset, PC's textured edge at s rounds to floor(s + 0.5).
+// Moving the glyph there preserves PC coverage and point
+// sampling, since all source texel boundaries share that phase. Afterwards
+// nativeOffset puts the edge 0.5 surface pixels away from any sample centre.
+UTLINE_LATE static void glyphTieDelta(const CtrRenderer* r, float x, float y, float* dx, float* dy) {
+    const C3D_Mtx* m = &r->projection;
+    float hw = 0.5f * (float) r->viewport.w, hh = 0.5f * (float) r->viewport.h;
+    float kx = m->r[0].x * hw, ky = -m->r[1].y * hh;
+    float sx = kx * x + (m->r[0].w + 1.0f) * hw;
+    float sy = ky * y + (1.0f - m->r[1].w) * hh;
+    *dx = (floorf(sx + 0.5f) - sx) / kx;
+    *dy = (floorf(sy + 0.5f) - sy) / ky;
+}
+#endif
 
 // ctrDrawLineColor on a half-resolution target.
 UTLINE_LATE static void z_utpolish_lineHalf(CtrRenderer* r, CtrSurface* s, float x1, float y1, float x2, float y2, float width, uint32_t color1,
@@ -12716,7 +13746,12 @@ UTLINE_LATE static void z_utpolish_lineHalf(CtrRenderer* r, CtrSurface* s, float
     float len2 = dx * dx + dy * dy;
     if (1e-8f > len2) return; // shorter than 0.0001
     float ox, oy;
+#ifdef ENABLE_WAD16
+    bool whole = utLineOffset(&u, dx, dy, len2, &ox, &oy);
+    if (!utLineAlign(&u, whole, dx, dy, &x1, &y1, &x2, &y2, &ox, &oy)) return;
+#else
     utLineOffset(&u, dx, dy, len2, &ox, &oy);
+#endif
     float px[4] = { x1 + ox, x1 - ox, x2 - ox, x2 + ox };
     float py[4] = { y1 + oy, y1 - oy, y2 - oy, y2 + oy };
     CtrColor a = makeColor(color1, alpha);
@@ -12725,18 +13760,6 @@ UTLINE_LATE static void z_utpolish_lineHalf(CtrRenderer* r, CtrSurface* s, float
     utEmitQuad(r, &r->white, px, py, 0.5f, 0.5f, 0.5f, 0.5f, cs);
 }
 
-// ctrDrawLineColor and ctrDrawLines handing half resolution here made them
-// 8 and 12 bytes shorter. Each keeps its slot, so that nothing after it
-// moves: the padding is a later subsection of the function's own section,
-// after its code and literal pool, outside its symbol size (as
-// smartEmitSlot's).
-#if defined(__3DS__) && defined(NDEBUG) && !defined(CTRPORT_RENDER_TIMING)
-static void __attribute__((used, noinline, section(".text.late.utpolish.line"))) utLineSlots(void) {
-    __asm__(".pushsection .text.ctrDrawLineColor, 1\n.space 8\n.popsection\n"
-            ".pushsection .text.ctrDrawLines, 1\n.space 12\n.popsection");
-}
-#endif
-#line 11303
 
 static void ctrDrawLine(Renderer* renderer, float x1, float y1, float x2, float y2, float width, uint32_t color, float alpha) {
     ctrDrawLineColor(renderer, x1, y1, x2, y2, width, color, color, alpha);
@@ -12855,7 +13878,12 @@ UTLINE_LATE static void z_utpolish_linesHalf(CtrRenderer* r, CtrSurface* s, cons
             float len2 = dx * dx + dy * dy;
             if (1e-8f > len2) continue; // shorter than 0.0001
             float ox, oy;
+#ifdef ENABLE_WAD16
+            bool whole = utLineOffset(&u, dx, dy, len2, &ox, &oy);
+            if (!utLineAlign(&u, whole, dx, dy, &x1, &y1, &x2, &y2, &ox, &oy)) continue;
+#else
             utLineOffset(&u, dx, dy, len2, &ox, &oy);
+#endif
             float* q = &quads[8 * kept++];
             q[0] = x1 + ox;
             q[1] = y1 + oy;
@@ -12886,7 +13914,6 @@ UTLINE_LATE static void z_utpolish_linesHalf(CtrRenderer* r, CtrSurface* s, cons
         }
     }
 }
-#line 11388
 
 static void ctrDrawTriangle(Renderer* renderer, float x1, float y1, float x2, float y2, float x3, float y3, uint32_t color1, uint32_t color2,
                             uint32_t color3, float alpha, bool outline) {
@@ -12963,7 +13990,21 @@ static bool ctrRectOutsideView(Renderer* renderer, float x0, float y0, float x1,
     if (recordingSurface(r) != nullptr) return false;
     float px[4] = { x0, x1, x1, x0 };
     float py[4] = { y0, y0, y1, y1 };
+#ifdef CTRPORT_DRAWPATH
+    // The game asks this before its draw (Renderer_drawEllipseColor for draw_circle, the room loop's text test
+    // rdOutside), so before the draw's placement: the cull view in force is the last draw's move, not this draw's.
+    // Asked so under s12's per-screen clip (reverted), it dropped Asriel's red circles on the top panel (azclip2, G255
+    // frames 1358, 1548 and 1556). The PC view's answer, which the draw path keeps only where no placement can show
+    // past the PC view (CtrDrawpath_asked).
+    bool CtrDrawpath_asked(const CtrRenderer* r, bool out);
+    const C3D_Mtx* was = r->cullView;
+    r->cullView = CTR_GAME_VIEW(r);
+    bool out = quadOutsideView(r, px, py);
+    r->cullView = was;
+    return CtrDrawpath_asked(r, out);
+#else
     return quadOutsideView(r, px, py);
+#endif
 }
 
 // ===[ Primitives ]===
@@ -13015,7 +14056,7 @@ static bool resolveTextureHandle(CtrRenderer* r, uint32_t handle, CtrTexRef* out
         return true;
     }
     if (mapped != nullptr) {
-        OOMPORT_LOG_ONCE(primitiveSurface, "Renderer: a sprite of a surface larger than %d pixels can't texture a primitive\n", MAX_SURFACE_SIZE);
+        LOG_ONCE("Renderer: a sprite of a surface larger than %d pixels can't texture a primitive\n", MAX_SURFACE_SIZE);
         return false;
     }
     int32_t tx = tpag->sourceX / page->tileW;
@@ -13030,7 +14071,7 @@ static bool resolveTextureHandle(CtrRenderer* r, uint32_t handle, CtrTexRef* out
     }
     if (!tile->valid) return false;
     if ((tpag->sourceX + tpag->sourceWidth - 1) / page->tileW != tx || (tpag->sourceY + tpag->sourceHeight - 1) / page->tileH != ty) {
-        OOMPORT_LOG_ONCE(primitiveTiles, "Renderer: primitive texture %u spans texture tiles; drawing part of it\n", handle);
+        LOG_ONCE("Renderer: primitive texture %u spans texture tiles; drawing part of it\n", handle);
     }
     out->tex = CtrTextures_drawTex(tile);
     out->scaleU = (float) page->width / (float) page->tileW;
@@ -13186,7 +14227,6 @@ static CtrVertex perspectiveVertex(const CtrVertex* const* v, const float* const
     return out;
 }
 
-#line 11566
 static void drawPerspectiveTriangle(CtrRenderer* r, const CtrVertex* const* v, const float* const* stq, uint32_t texture, float texW, float texH) {
     int32_t n = perspectiveCuts(stq[0], stq[1], stq[2], texW, texH);
     bool oneColour = memcmp(&v[0]->r, &v[1]->r, 4) == 0 && memcmp(&v[0]->r, &v[2]->r, 4) == 0;
@@ -13265,7 +14305,6 @@ static void ctrDrawVertex(Renderer* renderer, float x, float y, float z, uint32_
     CtrVertex vert = { x, y, z, u, v, c.r, c.g, c.b, c.a };
     oomPrimitiveVertex(r, &vert);
 }
-#line 11644
 
 static void ctrPrimitiveEnd(Renderer* renderer) {
     CtrRenderer* r = (CtrRenderer*) renderer;
@@ -13274,7 +14313,6 @@ static void ctrPrimitiveEnd(Renderer* renderer) {
     arrsetlen(r->primitiveVertices, 0);
 }
 
-#line 11652
 static void ctrDrawVertexBuffer(Renderer* renderer, VertexBuffer* buffer, int32_t primitive, int32_t texture, int32_t offset, int32_t number) {
     CtrRenderer* r = (CtrRenderer*) renderer;
     RENDER_TIMED(r, TIME_DRAW);
@@ -13415,7 +14453,6 @@ struct CtrFontReach {
     float advance, extent, height;
 };
 
-#line 11792
 static const struct CtrFontReach* fontReach(CtrRenderer* r, int32_t fontIndex, Font* font) {
     if ((uint32_t) fontIndex >= r->fontReachCount) {
         // Fonts added at run time grow the table.
@@ -13472,11 +14509,9 @@ static uint8_t smartFontState(CtrRenderer* r, int32_t fontIndex, Font* font) {
 #if defined(ENABLE_WAD17) && !defined(CTRPORT_TARGET_O3DS)
         fontPage = repackSmartPage(&r->textures, fontPage, x0, y0, fontTpag->sourceWidth, fontTpag->sourceHeight);
 #else
-#line 11845
         CtrTextures_ensureTiles(&r->textures, fontPage, x0 / fontPage->tileW, y0 / fontPage->tileH,
                                 (x0 + fontTpag->sourceWidth - 1) / fontPage->tileW, (y0 + fontTpag->sourceHeight - 1) / fontPage->tileH);
 #endif
-#line 11847
     }
     uint32_t uniform = 0, visible = 0;
     uint32_t step = font->glyphCount > 64 ? font->glyphCount / 64 : 1;
@@ -13492,11 +14527,9 @@ static uint8_t smartFontState(CtrRenderer* r, int32_t fontIndex, Font* font) {
 #if defined(ENABLE_WAD17) && !defined(CTRPORT_TARGET_O3DS)
             page = repackSmartPage(&r->textures, page, tpag->sourceX, tpag->sourceY, tpag->sourceWidth, tpag->sourceHeight);
 #else
-#line 11859
             CtrTextures_ensureTiles(&r->textures, page, tpag->sourceX / page->tileW, tpag->sourceY / page->tileH,
                                     (tpag->sourceX + tpag->sourceWidth - 1) / page->tileW, (tpag->sourceY + tpag->sourceHeight - 1) / page->tileH);
 #endif
-#line 11861
             if (!smartTally(page, tpag->sourceX, tpag->sourceY, tpag->sourceWidth, tpag->sourceHeight, &t)) return 0;
         } else {
             if (glyph->sourceWidth == 0 || glyph->sourceHeight == 0) continue;
@@ -13530,11 +14563,9 @@ static uint8_t smartFontClean(CtrRenderer* r, int32_t fontIndex, Font* font) {
 #if defined(ENABLE_WAD17) && !defined(CTRPORT_TARGET_O3DS)
             page = repackSmartPage(&r->textures, page, tpag->sourceX, tpag->sourceY, tpag->sourceWidth, tpag->sourceHeight);
 #else
-#line 11891
             CtrTextures_ensureTiles(&r->textures, page, tpag->sourceX / page->tileW, tpag->sourceY / page->tileH,
                                     (tpag->sourceX + tpag->sourceWidth - 1) / page->tileW, (tpag->sourceY + tpag->sourceHeight - 1) / page->tileH);
 #endif
-#line 11893
             clean = smartRegionClean(page, tpag->sourceX, tpag->sourceY, tpag->sourceWidth, tpag->sourceHeight);
         }
     } else {
@@ -13544,11 +14575,9 @@ static uint8_t smartFontClean(CtrRenderer* r, int32_t fontIndex, Font* font) {
 #if defined(ENABLE_WAD17) && !defined(CTRPORT_TARGET_O3DS)
         page = repackSmartPage(&r->textures, page, tpag->sourceX, tpag->sourceY, tpag->sourceWidth, tpag->sourceHeight);
 #else
-#line 11899
         CtrTextures_ensureTiles(&r->textures, page, tpag->sourceX / page->tileW, tpag->sourceY / page->tileH,
                                 (tpag->sourceX + tpag->sourceWidth - 1) / page->tileW, (tpag->sourceY + tpag->sourceHeight - 1) / page->tileH);
 #endif
-#line 11901
         for (uint32_t g = 0; font->glyphCount > g && clean == 1; g++) {
             FontGlyph* glyph = &font->glyphs[g];
             if (glyph->sourceWidth == 0 || glyph->sourceHeight == 0) continue;
@@ -13569,7 +14598,6 @@ static uint8_t smartFontClean(CtrRenderer* r, int32_t fontIndex, Font* font) {
 #if defined(ENABLE_WAD17) && !defined(CTRPORT_TARGET_O3DS)
                 if (page != nullptr) page = repackSmartPage(&r->textures, page, tpag->sourceX, tpag->sourceY, tpag->sourceWidth, tpag->sourceHeight);
 #endif
-#line 11918
                 one = page != nullptr && smartRegionOneColour(page, tpag->sourceX, tpag->sourceY, tpag->sourceWidth, tpag->sourceHeight, &colour);
             }
         } else {
@@ -13578,7 +14606,6 @@ static uint8_t smartFontClean(CtrRenderer* r, int32_t fontIndex, Font* font) {
 #if defined(ENABLE_WAD17) && !defined(CTRPORT_TARGET_O3DS)
             if (page != nullptr) page = repackSmartPage(&r->textures, page, tpag->sourceX, tpag->sourceY, tpag->sourceWidth, tpag->sourceHeight);
 #endif
-#line 11923
             for (uint32_t g = 0; font->glyphCount > g && one; g++) {
                 FontGlyph* glyph = &font->glyphs[g];
                 if (glyph->sourceWidth == 0 || glyph->sourceHeight == 0) continue;
@@ -13693,7 +14720,9 @@ static bool isDimText(int32_t c1, int32_t c2, int32_t c3, int32_t c4, float alph
 #if defined(ENABLE_WAD16) && !defined(CTRPORT_RENDER_TIMING)
 static void utxEmitPageRegion(CtrRenderer* r, CtrPage* page, float sx0, float sy0, float sx1, float sy1, const float* px, const float* py,
                               const CtrColor* c);
-#define emitPageRegion utxEmitPageRegion
+static void textCentreEmit(CtrRenderer* r, CtrPage* page, float sx0, float sy0, float sx1, float sy1, const float* px, const float* py,
+                           const CtrColor* c);
+#define emitPageRegion textCentreEmit
 #endif
 // creddodge tbox (UNDERTALE only): the string test's box comes from cdReachBox (this file's end), which fits it
 // to the alignment for fonts whose cursor never steps back. Declared without a body here: it is a thunk in assembly
@@ -13709,7 +14738,194 @@ const struct CtrFontReach* cdReachBox(CtrRenderer* r, int32_t fontIndex, Font* f
 #else
 #define cdReachBox fontReach
 #endif
-#line 12032
+#ifdef ENABLE_WAD16
+// fntmain (UNDERTALE): Smart averages a 1:1 line of fnt_main across pixel pairs where it starts on an odd PC pixel,
+// so a centred line of dialogue showed grey columns beside every stroke. Its Latin glyphs are 2x2 blocks that
+// step evenly, but its kana don't, so fontReach's evenSteps is false and the line isn't put on the even grid as a
+// font of doubled glyphs is. fntmainSnap does that in drawTextImpl, and the Smooth writer (ctr_smooth_writer.inc,
+// the writers' batched Smart runs) snaps each letter the same way, for averaged unturned 1:1 text from a font whose
+// glyphs below U+3000 all step evenly, in a string with no character at or above it. Point sampling (Smoothing off,
+// the PC-exact pick), sprite fonts and fonts with odd Latin steps are untouched.
+// fntmainEvenScan: 2 if every glyph below U+3000 has an even advance, offset and kerning, else 1.
+static inline __attribute__((always_inline)) uint8_t fntmainEvenScan(const Font* font) {
+    for (uint32_t i = 0; font->glyphCount > i; i++) {
+        const FontGlyph* g = &font->glyphs[i];
+        if (0x3000 <= g->character) continue;
+        if (((g->shift | g->offset) & 1) != 0) return 1;
+        for (uint32_t k = 0; g->kerningCount > k; k++)
+            if ((g->kerning[k].shiftModifier & 1) != 0) return 1;
+    }
+    return 2;
+}
+// fntmainEven: 0 not looked at, else the scan's verdict. Its own input section, as -fdata-sections would name it,
+// rather than .bss: a new .bss variable moves GCC's section anchors under emitQuad and other pinned bodies.
+static uint8_t fntmainEven[64] __attribute__((section(".bss.fntmainEven")));
+// sx, sy: the draw transform's m[0] and m[5]. They come as values, not &transform: a transform that escapes (noipa)
+// makes drawTextImpl read it from memory again after every call in its glyph loop.
+static bool __attribute__((noinline, noipa))
+fntmainSnap(CtrRenderer* r, int32_t fontIndex, Font* font, const char* text, float sx, float sy, float angleDeg) {
+    if (font->isSpriteFont || angleDeg != 0.0f || !gridActive(r) || (uint32_t) fontIndex >= 64 ||
+        fabsf(sx * r->projection.r[0].x * 0.5f * (float) r->viewport.w - 1.0f) >= 0.01f ||
+        fabsf(-sy * r->projection.r[1].y * 0.5f * (float) r->viewport.h - 1.0f) >= 0.01f)
+        return false;
+    if (fntmainEven[fontIndex] == 0) fntmainEven[fontIndex] = fntmainEvenScan(font);
+    if (fntmainEven[fontIndex] != 2) return false;
+    for (const unsigned char* c = (const unsigned char*) text; *c != 0; c++)
+        if (*c >= 0xE3) return false; // UTF-8 lead bytes of U+3000 and up
+    return true;
+}
+
+// drawTextImpl's 2x snap kind for UNDERTALE: only an exact scale puts each glyph pixel on whole
+// surface pixels. Mettaton EX's RATINGS header animates 2 - 0.05 sin/cos per axis; the old 0.01 admitted its frames
+// near x 2, and the snap then moved a line whose glyph pixels miss the pixel pairs and whose rows aren't whole (13-114
+// pixels off PC at seed 5). Unsnapped, the GPU draws such a line as the PC does. 1e-4 is far above float rounding.
+// Arm textCentreEmit only for an upright fractional-scale line on the native sample lattice, not text drawn in Full
+// resolution or redirected elsewhere.
+static bool textCentreOn __attribute__((section(".bss.late.utpolish")));
+UTLINE_LATE static int32_t textSnapKind(CtrRenderer* r, int32_t fontIndex, Font* font, float xscale, float yscale,
+                                        float angleDeg) {
+    textCentreOn = false;
+    if (angleDeg != 0.0f || !gridActive(r)) return 0;
+    const C3D_Mtx* m = &r->projection;
+    float glyphPx = fabsf(xscale * font->scaleX * m->r[0].x) * 0.5f * (float) r->viewport.w;
+    float glyphPy = fabsf(yscale * font->scaleY * m->r[1].y) * 0.5f * (float) r->viewport.h;
+    float pairs = roundf(glyphPx * 0.5f);
+    bool wholeX = glyphPx >= 0.5f && fabsf(glyphPx - roundf(glyphPx)) < 1e-4f;
+    bool wholeY = glyphPy >= 0.5f && fabsf(glyphPy - roundf(glyphPy)) < 1e-4f;
+    if (!(wholeX && wholeY) && r->gameProjection && r->boundSurface >= 0 && r->boundTarget != nullptr &&
+        !r->depth.active && !r->dlg.armed && r->shaderFx == SHADER_FX_NONE &&
+        m->r[0].y == 0.0f && m->r[1].x == 0.0f && m->r[3].x == 0.0f && m->r[3].y == 0.0f && m->r[3].w == 1.0f) {
+        const CtrSurface* s = &r->surfaces[r->boundSurface];
+        // applyEyeViewport rounds the viewport to native texels; nativeOffset uses the surface size. The 2i+0.5
+        // lattice below is exact for the full native viewport, including an integral camera viewport move.
+        textCentreOn = s->shift == 1 && !s->windowed && r->viewport.x == 0 && r->viewport.y == 0 &&
+                       r->viewport.w == s->width && r->viewport.h == s->height;
+    }
+    if (!wholeY) return 0;
+    if (pairs >= 1.0f && fabsf(glyphPx - 2.0f * pairs) < 1e-4f) return 1;
+    if (fabsf(glyphPx - 1.0f) >= 1e-4f || !fontReach(r, fontIndex, font)->evenSteps) return 0;
+    if (!font->isSpriteFont) return 1;
+    return r->display.smoothing == SMOOTHING_FULL ? 2 : 0;
+}
+
+#if !defined(CTRPORT_RENDER_TIMING)
+// floorf without the library call.
+static inline __attribute__((always_inline)) float textFloor(float v) {
+    float i = (float) (int32_t) v;
+    return i > v ? i - 1.0f : i;
+}
+
+// A point-sampled glyph at a fractional scale, kept from losing rows or columns. Its edges at
+// surface (PC-pixel) coordinates a and b carry texel coordinates t0 and t1; the native surface samples PC pixel 2i's
+// centre, 2i + 0.5. PC takes, at each sample, floor of the exact texel coordinate. The 3DS GPU interpolates with less
+// precision, so a sample a few ten-thousandths of a texel past a texel boundary came out on the texel before it (a glyph
+// row or column lost, so the text looked compressed). The shift returned moves the glyph's texel coordinates so
+// that its samples' fractional parts are centred in [0, 1): every sample keeps the texel the exact maths gives it, as
+// far from both boundaries as this glyph allows. Derived per glyph from its own samples; no fixed epsilon. Only samples
+// in [lim0, lim1), the viewport the scissor keeps, count: an off-surface sample is never seen, and the walk stays
+// within the viewport however far out or large the glyph is.
+// Do not reassociate the subtraction/division across the double tie check under the renderer's fast-math flags.
+#ifdef __3DS__
+__attribute__((optimize("no-fast-math", "fp-contract=off")))
+#endif
+UTLINE_LATE static float textCentreShift(float a, float b, float t0, float t1, float lim0, float lim1) {
+    if (!isfinite(a) || !isfinite(b) || a == b) return 0.0f;
+    float lo = a < b ? a : b, hi = a < b ? b : a;
+    lo = lo > lim0 ? lo : lim0;
+    hi = hi < lim1 ? hi : lim1;
+    if (!(hi > lo)) return 0.0f;
+    float span = t1 - t0, slope = span / (b - a);
+    float tie = fabsf(span) * 0x1p-20f;
+    float mn = 1.0f, mx = 0.0f;
+    for (float x = 2.0f * -textFloor(-(lo - 0.5f) * 0.5f) + 0.5f; hi > x; x += 2.0f) {
+        // Both source edges are integral (resolveGlyph). Keep the atlas origin out of the fraction calculation:
+        // adding a large t0 before taking floor loses the bits that distinguish samples on either side of a texel.
+        float t = (x - a) * slope;
+        float f = t - textFloor(t);
+        // If the relative interpolation itself rounds onto (or almost onto) a texel edge, resolve that floor
+        // in double. Doing this only at ties keeps the normal native glyph loop in single precision.
+        if (f <= tie || f >= 1.0f - tie) {
+            double exact = ((double) x - (double) a) * (double) span / ((double) b - (double) a);
+            int32_t n = (int32_t) exact;
+            if ((double) n > exact) n--;
+            f = (float) (exact - (double) n);
+        }
+        mn = f < mn ? f : mn;
+        mx = f > mx ? f : mx;
+    }
+    // If the centred interval is too narrow to survive rounding the shifted atlas endpoints, leave them alone.
+    if (mn > mx || 1.0f - mx + mn <= 0x1p-20f * (fabsf(t0) + fabsf(t1) + fabsf(span))) return 0.0f;
+    return 0.5f * (1.0f - mx - mn);
+}
+
+// Whether region [a0, a1) and its shifted copy [b0, b1) reach the same tiles, by emitPageTiles' own sums (a shifted
+// region must not reach another tile: that would add a sliver of it).
+static inline __attribute__((always_inline)) bool textSameTiles(float a0, float a1, float b0, float b1, float tile) {
+    float alo = a0 < a1 ? a0 : a1, ahi = a0 < a1 ? a1 : a0, blo = b0 < b1 ? b0 : b1, bhi = b0 < b1 ? b1 : b0;
+    return (int32_t) (alo / tile) == (int32_t) (blo / tile) && (int32_t) ((ahi - 0.001f) / tile) == (int32_t) ((bhi - 0.001f) / tile);
+}
+
+// drawTextImpl's glyph draw: the texel centring above for an armed line, point-sampled, where the shifted region keeps
+// its tiles; anything else draws exactly as before.
+UTLINE_LATE static void textCentreEmit(CtrRenderer* r, CtrPage* page, float sx0, float sy0, float sx1, float sy1, const float* px,
+                                       const float* py, const CtrColor* c) {
+    if (textCentreOn && !r->smart.emitting && !(r->filterOverride != 0 ? r->filterOverride == FILTER_LINEAR : r->base.texFilter)) {
+        const C3D_Mtx* m = &r->projection;
+        float hw = 0.5f * (float) r->viewport.w, hh = 0.5f * (float) r->viewport.h;
+        // Surface coordinates, as updateGridMap's: the raster's samples sit at fixed surface positions.
+        float vx = (float) r->viewport.x, vy = (float) r->viewport.y;
+        float kx = m->r[0].x * hw, ox = (m->r[0].w + 1.0f) * hw + vx;
+        float ky = -m->r[1].y * hh, oy = (1.0f - m->r[1].w) * hh + vy;
+        float du = textCentreShift(kx * px[0] + ox, kx * px[1] + ox, sx0, sx1, vx, vx + (float) r->viewport.w);
+        float dv = textCentreShift(ky * py[0] + oy, ky * py[3] + oy, sy0, sy1, vy, vy + (float) r->viewport.h);
+        if (textSameTiles(sx0, sx1, sx0 + du, sx1 + du, (float) page->tileW) &&
+            textSameTiles(sy0, sy1, sy0 + dv, sy1 + dv, (float) page->tileH)) {
+            sx0 += du;
+            sx1 += du;
+            sy0 += dv;
+            sy1 += dv;
+        }
+    }
+    utxEmitPageRegion(r, page, sx0, sy0, sx1, sy1, px, py, c);
+}
+#endif
+#endif
+#ifdef ENABLE_WAD16
+#include "ctr_savepage.inc"
+#undef emitPageRegion
+#define emitPageRegion saveTextEmit
+#endif
+// The view test for text, a whole string's or one line's: whether glyphs within [-halfX, halfX] x [top, bottom] (glyph
+// pixels) all land out of view, wherever the snap that comes after this test puts their line. The snap moves an upright
+// line by up to 1.5 of the grid's pixels, whose scale is the game's own under a carried move (gridDelta, gridDeltaOn), or
+// by half a surface pixel at one or more a glyph pixel (glyphTieDelta): so 2 of the grid's pixels and 2 glyph pixels
+// around the box, which also take in the sums' rounding. The box and each side of the view are convex, so a box past one
+// side (quadOutsideView) has each glyph past that side too.
+static __attribute__((noinline)) bool textBoxOutside(CtrRenderer* r, const Matrix4f* transform, float angleDeg, float halfX, float top, float bottom) {
+    float px[4], py[4];
+    halfX += 2.0f, top -= 2.0f, bottom += 2.0f;
+    transformPoint(transform, -halfX, top, &px[0], &py[0]);
+    transformPoint(transform, halfX, top, &px[1], &py[1]);
+    transformPoint(transform, halfX, bottom, &px[2], &py[2]);
+    transformPoint(transform, -halfX, bottom, &px[3], &py[3]);
+    if (angleDeg == 0.0f && gridActive(r)) {
+        float dx = 2.0f * r->gridMap.invKx, dy = 2.0f * r->gridMap.invKy;
+        if (px[0] > px[1]) dx = -dx; // (a mirrored scale)
+        if (py[0] > py[3]) dy = -dy;
+        px[0] -= dx, px[3] -= dx, px[1] += dx, px[2] += dx;
+        py[0] -= dy, py[1] -= dy, py[2] += dy, py[3] += dy;
+    }
+    return quadOutsideView(r, px, py);
+}
+// A line of a longer string that is wholly out of view draws nothing, so drawTextImpl doesn't lay it out (Omega Flowey's
+// laugh on the death screen grows to 190 lines and shows 11 of them). Nothing passes from one line to the next but the
+// cursor's height and the place in the text, which are kept for a skipped line too. The font's reach, or nullptr (every
+// line is laid out) unless emitPageRegion drops a glyph out of view and leaves nothing behind: a sprite font's glyphs
+// load their pages, a wave moves a glyph after the view test, and a recording keeps its quads whatever the view.
+static __attribute__((noinline)) const struct CtrFontReach* textLineReach(CtrRenderer* r, int32_t fontIndex, Font* font) {
+    if (font->isSpriteFont || !r->gameProjection || r->shaderFx != SHADER_FX_NONE || recordingSurface(r) != nullptr) return nullptr;
+    return fontReach(r, fontIndex, font);
+}
 // Port of the GL renderers' text layout: line breaks, alignment, kerning and
 // per-glyph horizontal gradients (c1..c4 are TL, TR, BR, BL).
 static void drawTextImpl(CtrRenderer* r, const char* text, float x, float y, float xscale, float yscale, float angleDeg, int32_t c1in, int32_t c2in,
@@ -13745,17 +14961,20 @@ static void drawTextImpl(CtrRenderer* r, const char* text, float x, float y, flo
     // Such text no longer pulls the magnifier towards it either.
     r->depth.flat = true;
     if (!font->isSpriteFont && r->gameProjection) {
+#if defined(ENABLE_WAD16) && !defined(CTRPORT_RENDER_TIMING) && defined(NDEBUG) && !defined(__OPTIMIZE_SIZE__)
+        // The retained cdReachBox thunk takes the length in r9. Keep that
+        // same value live for the post-link check's multiply after the call.
+        register int32_t reachLen __asm__("r9") = textLen;
+        __asm__ volatile("" : "+r"(reachLen));
+#else
+#define reachLen textLen
+#endif
         const struct CtrFontReach* reach = cdReachBox(r, fontIndex, font);
-        float reachX = (float) textLen * reach->advance * (r->base.drawHalign != 0 ? 2.0f : 1.0f) + reach->extent;
+        float reachX = (float) reachLen * reach->advance * (r->base.drawHalign != 0 ? 2.0f : 1.0f) + reach->extent;
+#undef reachLen
         float top = valignOffset - (float) font->ascenderOffset;
         float bottom = top + (float) (lineCount - 1) * lineStride;
-        float y0 = fminf(top, bottom), y1 = fmaxf(top, bottom) + reach->height;
-        float px[4], py[4];
-        transformPoint(&transform, -reachX, y0, &px[0], &py[0]);
-        transformPoint(&transform, reachX, y0, &px[1], &py[1]);
-        transformPoint(&transform, reachX, y1, &px[2], &py[2]);
-        transformPoint(&transform, -reachX, y1, &px[3], &py[3]);
-        if (quadOutsideView(r, px, py)) {
+        if (textBoxOutside(r, &transform, angleDeg, reachX, fminf(top, bottom), fmaxf(top, bottom) + reach->height)) {
             r->depth.flat = false;
             return;
         }
@@ -13781,7 +15000,10 @@ static void drawTextImpl(CtrRenderer* r, const char* text, float x, float y, flo
     // there it goes to the even pixel at or after where it would land
     // (gridDeltaOn), which shows it where the shrink without smoothing shows
     // it. Smart smoothing leaves doubled glyphs to that shrink.
-    int32_t snapText = 0; // 1: to the even pixel at or before; 2: at or after
+#ifdef ENABLE_WAD16
+    int32_t snapText = textSnapKind(r, fontIndex, font, xscale, yscale, angleDeg); // 1, 2 and 3 as below
+#else
+    int32_t snapText = 0; // 1: even at or before; 2: even at or after; 3: first covered PC pixel
     if (angleDeg == 0.0f && gridActive(r)) {
         float glyphPx = fabsf(xscale * font->scaleX * r->projection.r[0].x) * 0.5f * (float) r->viewport.w;
         float pairs = roundf(glyphPx * 0.5f);
@@ -13791,6 +15013,7 @@ static void drawTextImpl(CtrRenderer* r, const char* text, float x, float y, flo
             else if (r->display.smoothing == SMOOTHING_FULL) snapText = 2;
         }
     }
+#endif
 
     // Surface pixels per glyph pixel, vertically: the top screen halves the
     // surface, so glyphs drawn at 1:1 lose rows.
@@ -13813,7 +15036,17 @@ static void drawTextImpl(CtrRenderer* r, const char* text, float x, float y, flo
         smart = smartTextFine(r, fontIndex, font, ux - ox, uy - oy, vx - ox, vy - oy, alpha);
     }
     bool linear = smart;
+#ifdef ENABLE_WAD16
+    if (!snapText && linear && fntmainSnap(r, fontIndex, font, text, transform.m[0], transform.m[5], angleDeg)) snapText = 1;
+#endif
+    // The magnifier's box (track) takes in glyphs out of view.
+    const struct CtrFontReach* lineReach = lineCount > 1 && !track ? textLineReach(r, fontIndex, font) : nullptr;
+    float lineAdvance = lineReach != nullptr ? lineReach->advance * (r->base.drawHalign != 0 ? 2.0f : 1.0f) : 0.0f; // as reachX
     int8_t keepFilter = linear ? smartLinearBegin(r) : 0;
+#ifdef ENABLE_WAD16
+    if (!snapText && !linear && !gradient && angleDeg == 0.0f &&
+        glyphTieEligible(r, transform.m[0], transform.m[5])) snapText = 3;
+#endif
     bool box = track;
     float boxX0 = 1e9f, boxY0 = 1e9f, boxX1 = -1e9f, boxY1 = -1e9f;
 
@@ -13824,6 +15057,9 @@ static void drawTextImpl(CtrRenderer* r, const char* text, float x, float y, flo
         int32_t lineEnd = lineStart;
         while (textLen > lineEnd && !TextUtils_isNewlineChar(text[lineEnd])) lineEnd++;
         int32_t lineLen = lineEnd - lineStart;
+        if (lineReach != nullptr && textBoxOutside(r, &transform, angleDeg, (float) lineLen * lineAdvance + lineReach->extent, cursorY,
+                                                   cursorY + lineReach->height))
+            lineLen = 0; // nothing to lay out
 
         // Only alignment and gradients need the width.
         float lineWidth = r->base.drawHalign != 0 || gradient ? TextUtils_measureLineWidth(font, text + lineStart, lineLen) : 0.0f;
@@ -13867,7 +15103,21 @@ static void drawTextImpl(CtrRenderer* r, const char* text, float x, float y, flo
                         transformPoint(&transform, lx0, ly1, &px[3], &py[3]);
                         if (snapText) {
                             if (!lineSnapped) {
+#ifdef ENABLE_WAD16
+                                if (snapText == 3) glyphTieDelta(r, minF(px[0], px[1]), minF(py[0], py[2]), &snapX, &snapY);
+                                else
+#endif
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+                                if (snapText == 1) { // A0621: by the line's Draw (z_battlesplit.c CtrTextpc_lineDelta)
+                                    void CtrTextpc_lineDelta(Renderer*, bool, float, float, float, float, float, float, float,
+                                                             float, float*, float*);
+                                    CtrTextpc_lineDelta(&r->base, r->grid.pick && !r->smart.emitting, minF(px[0], px[1]),
+                                                        minF(py[0], py[2]), r->gridMap.kx, r->gridMap.ox, r->gridMap.invKx,
+                                                        r->gridMap.ky, r->gridMap.oy, r->gridMap.invKy, &snapX, &snapY);
+                                }
+#else
                                 if (snapText == 1) gridDelta(r, minF(px[0], px[1]), minF(py[0], py[2]), &snapX, &snapY);
+#endif
                                 else gridDeltaOn(r, minF(px[0], px[1]), minF(py[0], py[2]), &snapX, &snapY);
                                 lineSnapped = true;
                             }
@@ -13921,14 +15171,118 @@ static void drawTextImpl(CtrRenderer* r, const char* text, float x, float y, flo
     if (track && boxX1 >= boxX0) noteText(r, text, boxX0, boxY0, boxX1, boxY1, small);
     if (linear) smartLinearEnd(r, keepFilter);
 }
-#if defined(ENABLE_WAD16) && !defined(CTRPORT_RENDER_TIMING)
+#ifdef ENABLE_WAD16
 #undef emitPageRegion
 #endif
-#line 12243
+#ifdef ENABLE_WAD16
+// Either panel's native Draw issues a prefix of these six anchors. Preserve
+// the call order, mapping native issue slots 2/3 to row-major contacts 3/2.
+static const uint8_t liftLabelOrder[] = {0, 1, 3, 2, 4, 5};
+// Bind the real call, not a heart, extent, or page shared by other glyphs.
+static __attribute__((noinline, section(".text_popuphome"))) void liftNoteLabel(CtrRenderer* r, const char* text,
+        float x, float y, float angle, ptrdiff_t first, ptrdiff_t end) {
+    Runner* runner = r->base.runner;
+    if (liftInk.bad || liftInk.actor == nullptr || liftInk.renderer != r ||
+        runner->vmContext->currentInstance != liftInk.actor) return;
+    GMLCamera* view = Runner_getCameraForView(runner, 0);
+    if (!runner->viewsEnabled || !runner->views[0].enabled || view == nullptr ||
+        view->viewWidth != 320.0f || view->viewHeight != 240.0f || view->viewAngle != 0.0f ||
+        runner->views[0].portX != 0 || runner->views[0].portY != 0 ||
+        runner->views[0].portWidth != 640 || runner->views[0].portHeight != 480 || angle != 0.0f) goto bad;
+    x -= view->viewX;
+    y -= view->viewY;
+    int col = x == 50.0f ? 0 : x == 160.0f ? 1 : -1;
+    int row = y == 15.0f ? 0 : y == 35.0f ? 1 : y == 55.0f ? 2 : -1;
+    if (col < 0 || row < 0 || liftInk.labels >= sizeof(liftLabelOrder) ||
+        2 * row + col != liftLabelOrder[liftInk.labels] || first == end || end >= REC_MAX_OPS || text == nullptr || *text == '\0') goto bad;
+    int cell = 2 * row + col;
+    uint32_t bit = 1u << cell;
+    if (!(liftInk.wanted & bit) || (liftInk.written & bit)) goto bad;
+
+    // The stock regular EN/JP fonts draw at unit room scale, without alignment
+    // or an ascender offset. Check only the lift's issued label spans.
+    DataWin* dw = r->base.dataWin;
+    int32_t fontIndex = r->base.drawFont;
+    if ((fontIndex != 2 && fontIndex != 14) || (uint32_t) fontIndex >= dw->font.count ||
+        r->base.drawHalign != 0 || r->base.drawValign != 0) goto bad;
+    Font* font = &dw->font.fonts[fontIndex];
+    if (font->isSpriteFont || font->ascenderOffset != 0 || font->scaleX != 1.0f || font->scaleY != 1.0f ||
+        font->maxGlyphHeight != (fontIndex == 2 ? 16u : 18u) || (uint32_t) font->tpagIndex >= dw->tpag.count) goto bad;
+    const TexturePageItem* tpag = &dw->tpag.items[font->tpagIndex];
+    if (tpag->texturePageId < 0) goto bad;
+    int32_t len = (int32_t) strlen(text), pos = 0;
+    uint16_t ch = TextUtils_decodeUtf8(text, len, &pos);
+    ptrdiff_t opIndex = first;
+    float cursor = x;
+    for (;;) {
+        if (ch == '\n' || ch == '\r') goto bad;
+        FontGlyph* glyph = TextUtils_findGlyph(font, ch);
+        if (glyph == nullptr) goto bad;
+        if (ch != ' ') {
+            // Bind the full native glyph, in order, to its own recorded quad.
+            // Projection to the 2x app surface may round the integral origin.
+            if (opIndex == end || glyph->sourceWidth == 0 || glyph->sourceHeight == 0) goto bad;
+            const CtrRecOp* op = &r->dlg.rec.ops[opIndex++];
+            float sx = tpag->sourceX + glyph->sourceX, sy = tpag->sourceY + glyph->sourceY;
+            if (op->pageId != tpag->texturePageId || op->sx0 != sx || op->sy0 != sy ||
+                op->sx1 != sx + glyph->sourceWidth || op->sy1 != sy + glyph->sourceHeight ||
+                !(fabsf(op->x[0] - 2.0f * (cursor + glyph->offset)) < 0.01f &&
+                  fabsf(op->y[0] - 2.0f * y) < 0.01f)) goto bad;
+        }
+        if (pos == len) break;
+        ch = TextUtils_decodeUtf8(text, len, &pos);
+        cursor += glyph->shift + TextUtils_getKerningOffset(glyph, ch);
+    }
+    if (opIndex != end) goto bad;
+    unsigned label = liftInk.labels++;
+    liftInk.label[label].first = first;
+    liftInk.label[label].end = end;
+    liftInk.label[label].cell = cell;
+    liftInk.written |= bit;
+    return;
+bad:
+    liftInk.bad = true;
+}
+
+
+#endif
 
 static void ctrDrawText(Renderer* renderer, const char* text, float x, float y, float xscale, float yscale, float angleDeg, float lineSeparation) {
     int32_t c = (int32_t) renderer->drawColor;
+#ifdef ENABLE_WAD16
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    ptrdiff_t first = r->dlg.armed ? arrlen(r->dlg.rec.ops) : -1;
+    const VMContext* vm = renderer->runner->vmContext;
+    int saveSlot = vm != nullptr && vm->currentCodeIndex == SAVE_RESULT_DRAW ? CtrSaveresult_label(vm) : 0;
+    bool direct = saveSlot != 0 && (!r->dlg.armed || !dlgRedirecting(r));
+    uint32_t calls = 0, serial = 0;
+    if (direct) {
+        flushBatch(r); // do not charge a preceding draw to this label
+        calls = r->frameStats.drawCalls;
+        serial = r->contentSerial;
+        // A short submission must not be hidden by a later successful flush.
+        liftInk.starts = 0;
+        liftInk.dropped = false;
+        if (saveInk.labels && !saveInk.recorded && !saveAppUnchanged(r))
+            saveRefuse("UNEXPECTED a draw between the game's labels");
+    }
+    if (saveSlot != 0) {
+        saveInk.glyphs = 0;
+        saveInk.noting = !saveInk.bad;
+    }
+#endif
     drawTextImpl((CtrRenderer*) renderer, text, x, y, xscale, yscale, angleDeg, c, c, c, c, renderer->drawAlpha, lineSeparation);
+#ifdef ENABLE_WAD16
+    if (first >= 0 && liftInk.actor != nullptr) liftNoteLabel(r, text, x, y, angleDeg, first, arrlen(r->dlg.rec.ops));
+    if (saveSlot != 0) {
+        saveInk.noting = false;
+        saveInk.complete = saveLabelComplete(renderer, text);
+        if (direct) flushBatch(r);
+        saveNoteLabel(r, saveSlot, x, y, xscale, yscale, angleDeg, first,
+                      direct && !liftInk.dropped && r->contentSerial != serial && liftInk.starts &&
+                      r->frameStats.drawCalls - calls == liftInk.starts);
+    }
+#endif
 }
 
 static void ctrDrawTextColor(Renderer* renderer, const char* text, float x, float y, float xscale, float yscale, float angleDeg, int32_t c1,
@@ -14143,6 +15497,9 @@ static void freeTowerCaches(void) {
 
 // The pattern's page region's alpha; nullptr if its tiles can't be loaded now
 // or memory is short.
+#if defined(ENABLE_WAD16)
+NOINLINE // Keep cache population out of drawTowerStrips' 8,816-byte slot.
+#endif
 static const uint8_t* towerRegionAlpha(CtrRenderer* r, const CtrPattern* p) {
     TowerRegion* slot = &towerRegions[0];
     for (int32_t k = 0; TOWER_MAX_REGIONS > k; k++) {
@@ -14806,7 +16163,6 @@ static bool drawTowerStrips(CtrRenderer* r, int32_t surfaceId, CtrSurface* s, in
     FHW_PH(7);
     return true;
 }
-#line 12954
 
 // ===[ shd_crt ]===
 //
@@ -15166,7 +16522,6 @@ static bool textureForLiveDraw(CtrRenderer* r, int32_t id, int32_t shownId) {
 #ifdef ENABLE_WAD17
 #define emitQuad(r,tex,px,py,u0,v0,u1,v1,cs) pillarSurfaceQuad(r,s,tex,tw,th,sx0,sy0,sx1,sy1,px,py,cs)
 #endif
-#line 13310
 static void drawSurfaceQuad(CtrRenderer* r, int32_t surfaceId, CtrSurface* s, float sx0, float sy0, float sx1, float sy1, const float* px,
                             const float* py, const CtrColor* cs) {
     // A surface drawn on frame after frame and never cleared piles up quads,
@@ -15224,7 +16579,6 @@ static void drawSurfaceQuad(CtrRenderer* r, int32_t surfaceId, CtrSurface* s, fl
 #ifdef ENABLE_WAD17
 #undef emitQuad
 #endif
-#line 13364
 
 // ===[ Draws put off ]===
 //
@@ -15317,6 +16671,8 @@ static void flushLazy(CtrRenderer* r, int32_t faceId) {
         LOG_ONCE("Renderer: surface %d needed outside a frame, before its shd_tower draws\n", faceId);
         return;
     }
+    bool held = holdSurface(r, r->boundSurface, true);
+    bool faceHeld = holdSurface(r, faceId, true);
     CtrLazyDraw* list = face->lazy;
     face->lazy = nullptr;
     flushBatch(r);
@@ -15339,6 +16695,7 @@ static void flushLazy(CtrRenderer* r, int32_t faceId) {
     r->depth.flat = false;
 
     bindSurface(r, faceId);
+    holdSurface(r, faceId, faceHeld);
     for (ptrdiff_t i = 0; arrlen(list) > i; i++) {
         const CtrLazyDraw* d = &list[i];
         CtrSurface* layer = getSurface(r, d->layer);
@@ -15355,6 +16712,7 @@ static void flushLazy(CtrRenderer* r, int32_t faceId) {
 
     if (0 <= previous) bindSurface(r, previous);
     else bindTarget(r, previousTarget, -1);
+    holdSurface(r, previous, held);
     r->palNextB = palNextB;
     r->shrink.batchMode = shrinkMode;
     r->crtPass = crtPass;
@@ -15395,7 +16753,7 @@ static bool deferTowerDraw(CtrRenderer* r, int32_t layerId, CtrSurface* layer, i
     if (faceId == r->base.runner->applicationSurfaceId || face->recorded || face->windowed || 0 != face->lazyRefs || recentlySeen(r, face)) {
         return false;
     }
-    if (layer->recorded || layer->windowed || layer->lazy != nullptr) return false;
+    if (layer->recorded || layer->windowed || layer->lazy != nullptr || layer->needsClear || layer->parked != nullptr) return false;
     // Not mixed with recorded draws (frame skip).
     if (face->skipRec != nullptr || layer->skipRec != nullptr || layer->skipRealRefs != 0) return false;
     if (!r->gameProjection || r->palNextB != nullptr || r->shrink.batchMode != 0 || r->crtPass != 0 || r->layer.mode != 0 || r->plainTexEnv ||
@@ -15419,7 +16777,6 @@ static bool deferTowerDraw(CtrRenderer* r, int32_t layerId, CtrSurface* layer, i
     face->version = ++r->contentSerial;
     return true;
 }
-#line 13555
 
 // The surface behind a texture_set_stage sampler (stageTex), if it has a
 // texture of its whole self; else nullptr.
@@ -15463,7 +16820,6 @@ static void promoteSampleRegion(CtrRenderer* r, CtrSampleRegion* region, int32_t
     (void) id;
 #endif
 }
-#line 13598
 
 static CtrSampleRegion* surfaceSampleRegion(CtrRenderer* r, int32_t id, float x0, float y0, float x1, float y1) {
     CtrSurface* s = getSurface(r, id);
@@ -15541,6 +16897,7 @@ static CtrSampleRegion* surfaceSampleRegion(CtrRenderer* r, int32_t id, float x0
     memcpy(writes, r->colorWrite, sizeof(writes));
     uint8_t cut = r->opAlphaCut;
     uint8_t layer = r->layer.mode;
+    bool held = holdSurface(r, previous, true);
     bindTarget(r, region->target, -1);
     r->viewport = (CtrRect) { 0, 0, SAMPLE_REGION_WIDTH, SAMPLE_REGION_HEIGHT };
     r->scissorEnabled = false;
@@ -15606,6 +16963,7 @@ static CtrSampleRegion* surfaceSampleRegion(CtrRenderer* r, int32_t id, float x0
     memcpy(r->colorWrite, writes, sizeof(writes));
     if (0 <= previous) bindSurface(r, previous);
     else bindTarget(r, previousTarget, -1);
+    holdSurface(r, previous, held);
     restoreState(r, &state);
     applyAllState(r);
     region->version = s->version;
@@ -16018,7 +17376,6 @@ static bool surfaceFxDraw(const CtrRenderer* r) {
 #ifdef ENABLE_WAD17
 #define surfaceFxDraw pillarSurfaceFxDraw
 #endif
-#line 14149
 
 static void drawSurfaceImpl(CtrRenderer* r, int32_t surfaceId, int32_t srcLeft, int32_t srcTop, int32_t srcWidth, int32_t srcHeight, float x,
                             float y, float xscale, float yscale, float angleDeg, const CtrColor* cs) {
@@ -16098,7 +17455,6 @@ static void knsurfSurfaceImpl(CtrRenderer* r, int32_t surfaceId, int32_t srcLeft
 #else
 #define knsurfSurfaceImpl drawSurfaceImpl
 #endif
-#line 14222
 static void ctrDrawSurface(Renderer* renderer, int32_t surfaceId, int32_t srcLeft, int32_t srcTop, int32_t srcWidth, int32_t srcHeight, float x,
                            float y, float xscale, float yscale, float angleDeg, uint32_t color, float alpha) {
     CtrColor c = makeColor(color, alpha);
@@ -16151,9 +17507,8 @@ static void ctrDrawSurfaceTiled(Renderer* renderer, int32_t surfaceID, float x, 
 // surface_copy between recorded surfaces: the source's quads in the region,
 // moved. Copies between a recorded surface and one with pixels aren't done.
 #ifndef ENABLE_WAD17
-#line 15147
-static void copyRecorded(CtrRenderer* r, CtrSurface* dst, int32_t destX, int32_t destY, CtrSurface* src, int32_t srcX, int32_t srcY,
-                         int32_t srcW, int32_t srcH) {
+static NOINLINE void copyRecorded(CtrRenderer* r, CtrSurface* dst, int32_t destX, int32_t destY, CtrSurface* src, int32_t srcX, int32_t srcY,
+                                  int32_t srcW, int32_t srcH) {
     if (!dst->recorded || !src->recorded) {
         LOG_ONCE("Renderer: surface_copy between a surface larger than %d pixels and a smaller one is not supported\n", MAX_SURFACE_SIZE);
         return;
@@ -16177,9 +17532,7 @@ static void copyRecorded(CtrRenderer* r, CtrSurface* dst, int32_t destX, int32_t
     }
     dst->version = ++r->contentSerial;
 }
-#line 15170
 #endif
-#line 15170
 
 // surface_copy of the whole of a VRAM surface onto a surface of its size
 // that VRAM has no room for: recorded for want of it, or spilled with its
@@ -16197,7 +17550,8 @@ static bool copyIntoLinear(CtrRenderer* r, int32_t destSurfaceID, int32_t srcSur
     CtrSurface* dst = &r->surfaces[destSurfaceID];
     CtrSurface* src = &r->surfaces[srcSurfaceID];
     if (drawingBothEyes(r) || dst->windowed) return false;
-    bool recordedDst = dst->recorded && dst->noVram;
+    // A linear-only copy must not turn a binding we still owe into a targetless spill.
+    bool recordedDst = dst->recorded && dst->noVram && !targetInUse(r, destSurfaceID);
     bool spilledDst = !dst->recorded && dst->spilled && dst->target == nullptr && 0 == dst->shift;
     if (!recordedDst && !spilledDst) return false;
     if (src->recorded || src->spilled || src->windowed || 0 != src->shift || src->target == nullptr || src->parked != nullptr) return false;
@@ -16248,24 +17602,15 @@ static bool copyIntoLinear(CtrRenderer* r, int32_t destSurfaceID, int32_t srcSur
     dst->version = ++r->contentSerial;
     return true;
 }
-#line 15235
 
 // surface_copy: draws the source region into the destination without blending.
 #ifdef ENABLE_WAD17
 static void copyRecordedOpsEngfix(CtrRenderer* r, CtrSurface* dst, int32_t destX, int32_t destY, CtrSurface* src, int32_t srcX, int32_t srcY,
                                   int32_t srcW, int32_t srcH);
 static bool windowForCopyEngfix(CtrRenderer* r, int32_t destSurfaceID, int32_t srcSurfaceID);
-#define ENGFIX_COPY_ATTR __attribute__((optimize("no-reorder-blocks-and-partition")))
-#else
-#define ENGFIX_COPY_ATTR
 #endif
-#line 15237
-ENGFIX_COPY_ATTR static void ctrSurfaceCopy(Renderer* renderer, int32_t destSurfaceID, int32_t destX, int32_t destY, int32_t srcSurfaceID, int32_t srcX, int32_t srcY,
+static void ctrSurfaceCopy(Renderer* renderer, int32_t destSurfaceID, int32_t destX, int32_t destY, int32_t srcSurfaceID, int32_t srcX, int32_t srcY,
                            int32_t srcW, int32_t srcH, bool part) {
-#ifdef ENABLE_WAD17
-    __asm__ goto ("" : : : : engfixCopyTail);
-#endif
-#line 15239
     CtrRenderer* r = (CtrRenderer*) renderer;
     RENDER_TIMED(r, TIME_TARGETS);
     CtrSurface* dst = getSurface(r, destSurfaceID);
@@ -16279,10 +17624,9 @@ ENGFIX_COPY_ATTR static void ctrSurfaceCopy(Renderer* renderer, int32_t destSurf
     }
     bool whole = 0 == destX && 0 == destY && 0 == srcX && 0 == srcY && srcW == dst->width && srcH == dst->height;
     if (whole && copyIntoLinear(r, destSurfaceID, srcSurfaceID)) return;
-    // A parked or unmade surface gets its texture now, or is recorded from now
-    // on (touchSurface), before choosing how to copy.
-    if (!dst->recorded) touchSurface(r, dst);
-    if (!src->recorded) touchSurface(r, src);
+    // Blank surfaces may start recording. A packed surface that couldn't come back still owns its pixels.
+    if (!dst->recorded && !touchSurface(r, dst) && dst->parked != nullptr) return;
+    if (!src->recorded && !touchSurface(r, src) && src->parked != nullptr) return;
 #ifdef ENABLE_WAD17
     // copyRecorded, with its refusal kept here (its log string and log-once flag stay in this function, where
     // they were inlined) and its op copy in late text. A whole same-size copy from a windowed surface into a
@@ -16293,35 +17637,42 @@ ENGFIX_COPY_ATTR static void ctrSurfaceCopy(Renderer* renderer, int32_t destSurf
             return;
         }
         if (!whole || !windowForCopyEngfix(r, destSurfaceID, srcSurfaceID)) {
-            OOMPORT_LOG_ONCE(copy, "Renderer: surface_copy between a surface larger than %d pixels and a smaller one is not supported\n", MAX_SURFACE_SIZE);
+            LOG_ONCE("Renderer: surface_copy between a surface larger than %d pixels and a smaller one is not supported\n", MAX_SURFACE_SIZE);
             return;
         }
         dst = &r->surfaces[destSurfaceID];
         src = &r->surfaces[srcSurfaceID];
     }
 #else
-#line 15256
     if (dst->recorded || src->recorded) {
         copyRecorded(r, dst, destX, destY, src, srcX, srcY, srcW, srcH);
         return;
     }
 #endif
-#line 15260
     flushLazy(r, destSurfaceID);
-    C3D_Tex* tex = surfaceTexture(r, srcSurfaceID);
-    if (tex == nullptr) return;
-
+    if (surfaceTexture(r, srcSurfaceID) == nullptr) return;
     int32_t previousSurface = r->boundSurface;
     C3D_RenderTarget* previousTarget = r->boundTarget;
     CtrRect viewport = r->viewport;
     bool scissorEnabled = r->scissorEnabled;
     CtrRect scissor = r->scissor;
 
-    bindSurface(r, destSurfaceID);
+    if (!prepareSurface(r, destSurfaceID)) {
+        LOG_ONCE("Renderer: no scratch for a copy onto surface %d\n", destSurfaceID);
+        return;
+    }
+    bool held = holdSurface(r, previousSurface, true);
+    bindPrepared(r, destSurfaceID);
     // If the source's pixels were in the scratch the destination draws
     // through, binding it copied them out to the source's own texture.
-    C3D_Tex* now = surfaceTexture(r, srcSurfaceID);
-    if (now != nullptr) tex = now;
+    // Preparation may also have moved the scratch or surface arrays. Never use a pre-bind pointer.
+    C3D_Tex* tex = surfaceTexture(r, srcSurfaceID);
+    if (tex == nullptr) {
+        restoreHeldTarget(r, previousSurface, previousTarget, held);
+        return;
+    }
+    src = &r->surfaces[srcSurfaceID];
+    dst = &r->surfaces[destSurfaceID];
     flushBatch(r);
     // Before this sets its own state: loading the destination's pixels splits
     // the frame, which puts the game's back (applyAllState).
@@ -16370,32 +17721,12 @@ ENGFIX_COPY_ATTR static void ctrSurfaceCopy(Renderer* renderer, int32_t destSurf
 
     applyBlend(r);
     applyAlphaTest(r);
-    if (previousTarget != nullptr) bindTarget(r, previousTarget, previousSurface);
+    restoreHeldTarget(r, previousSurface, previousTarget, held);
     r->viewport = viewport;
     r->scissorEnabled = scissorEnabled;
     r->scissor = scissor;
     applyViewport(r);
     uploadProjection(r, &r->projection);
-#ifdef ENABLE_WAD17
-#define ENGFIX_W1 ".word 0\n\t"
-#define ENGFIX_W2 ENGFIX_W1 ENGFIX_W1
-#define ENGFIX_W4 ENGFIX_W2 ENGFIX_W2
-#define ENGFIX_W8 ENGFIX_W4 ENGFIX_W4
-#define ENGFIX_W16 ENGFIX_W8 ENGFIX_W8
-#define ENGFIX_W32 ENGFIX_W16 ENGFIX_W16
-#define ENGFIX_W64 ENGFIX_W32 ENGFIX_W32
-#define ENGFIX_W128 ENGFIX_W64 ENGFIX_W64
-#define ENGFIX_WORDS_148 ENGFIX_W4 ENGFIX_W16 ENGFIX_W128
-    return;
-    // The slot main's ctrSurfaceCopy filled: never reached (the asm goto above only names it), so the
-    // functions after this one keep their addresses (engfix item 6).
-engfixCopyTail:
-    __attribute__((cold));
-    // One .word per line, so that GCC counts the tail's size and keeps its literal pools in reach.
-    __asm__ volatile(ENGFIX_WORDS_148);
-    __builtin_unreachable();
-#endif
-#line 15329
 }
 
 // citro3d only starts its GX queue in C3D_FrameEnd, so for the GPU to finish
@@ -16420,7 +17751,15 @@ static void endFrameEarly(CtrRenderer* r, CtrSuspendedFrame* f) {
         f->used[i] = f->screens[i] != nullptr && f->screens[i]->used;
         if (f->screens[i] != nullptr) f->screens[i]->used = false;
     }
+#if defined(CTRPORT_DRAWPATH) && defined(ENABLE_WAD16)
+    // A split end, not the frame's: the held-pass guard stays for the real end, and the resume is no new frame.
+    extern void CtrGpu_splitFrame(bool on);
+    CtrGpu_splitFrame(true);
     C3D_FrameEnd(0);
+    CtrGpu_splitFrame(false);
+#else
+    C3D_FrameEnd(0);
+#endif
 }
 
 // After the frame is run so far, or goes on at the command buffer's start,
@@ -16436,7 +17775,14 @@ static void resumeState(CtrRenderer* r) {
 }
 
 static void resumeFrame(CtrRenderer* r, const CtrSuspendedFrame* f) {
+#if defined(CTRPORT_DRAWPATH) && defined(ENABLE_WAD16)
+    extern void CtrGpu_splitFrame(bool on);
+    CtrGpu_splitFrame(true);
     C3D_FrameBegin(0);
+    CtrGpu_splitFrame(false);
+#else
+    C3D_FrameBegin(0);
+#endif
     r->gxCommands = 0;
     r->frameStats.splits++;
     r->drawnSinceSplit = false;
@@ -16488,15 +17834,28 @@ static void makeCommandRoom(CtrRenderer* r) {
     runFrameSoFar(r);
 }
 
-// No room for count more vertices before vertexLimit. The pending batch is
-// drawn, then the frame goes on at the buffer's start: in the part the frame
-// before used, once the GPU is done with it, or, if the frame has been round
-// once already (or the part is too small), after the GPU has run this frame
-// so far, which frees it all. So a frame can draw more vertices than the
-// buffer holds, at the cost of waiting for the GPU each time round.
+// Crossing an older queue's range keeps the cursor where it is. A physical
+// wrap draws the pending batch before moving the cursor. Reusing this
+// recording's own range requires running the frame so far.
+#ifdef CTR_VERTEX_RING_LIMIT
+#include "ctr_vertex_ring.inc"
+#endif
 static void makeVertexRoom(CtrRenderer* r, uint32_t count) {
+#ifdef CTR_VERTEX_RING_LIMIT
+    if (r->inFrame && vertexRingExtend(r, count, CTR_VERTEX_BATCH)) return;
+#endif
     flushBatch(r);
     flushVertexCache(r);
+#ifdef CTR_VERTEX_RING_LIMIT
+    if (r->inFrame && vertexRingCanWrap(r, count)) {
+        vertexRingWrap(r, count, CTR_VERTEX_BATCH);
+    } else {
+        CtrGpu_vertexFallback(CTR_VERTEX_BATCH, r->inFrame);
+        if (r->inFrame) runFrameSoFar(r);
+        else CtrGpu_waitIdle();
+        vertexRingRestart(r);
+    }
+#else
     if (!r->inFrame) {
         // Nothing will draw these.
         CtrGpu_waitIdle();
@@ -16510,6 +17869,10 @@ static void makeVertexRoom(CtrRenderer* r, uint32_t count) {
         r->vertexLimit = VERTEX_CAPACITY;
         r->frameVertexStart = 0;
     }
+#endif
+#if FBR_VSH
+    fbrVshRange(r), fbrVshMark = 0;
+#endif
     r->vertexCount = 0;
     r->batchStart = 0;
     r->vertexFlushed = 0;
@@ -16522,8 +17885,15 @@ static void makeVertexRoom(CtrRenderer* r, uint32_t count) {
 // out. Before that happens the frame is ended and begun again, which runs and
 // empties the queue but waits for the GPU. The budget leaves room for the
 // screen clears at the start of a frame (up to 3) and C3D_FrameEnd's command
-// list and screen transfers (up to 4).
+// list and screen transfers (up to 4). A drawcheck build adds room for the
+// recorder's dumpbound copies (DC_DUMPBOUND_MAX a frame), which come after a
+// list is handed over and so are not counted as they are queued.
+#ifdef CTRPORT_DRAWCHECK
+#include "../diag/ctr_drawcheck_store.h"
+#define GX_QUEUE_RESERVE (8 + DC_DUMPBOUND_MAX)
+#else
 #define GX_QUEUE_RESERVE 8
+#endif
 
 // Whether count more GX commands this frame would cut into the reserve.
 static bool gxQueueNearlyFull(const CtrRenderer* r, uint32_t count) {
@@ -16558,7 +17928,8 @@ static CtrSurface* vramSurfaceOfSprite(CtrRenderer* r, const CtrSurfaceSprite* s
     CtrSurface* s = ss != nullptr ? getSurface(r, ss->surfaceId) : nullptr;
     // A window's origin and transposed layout belong to the surface, so it
     // must keep that metadata rather than become an ordinary sprite tile.
-    if (s == nullptr || s->recorded || s->windowed || s->spilled || s->needsClear) return nullptr;
+    if (s == nullptr || s->recorded || s->windowed || s->spilled || s->needsClear || s->skipRealRefs || s->lazyRefs ||
+        targetInUse(r, ss->surfaceId)) return nullptr;
     return s;
 }
 
@@ -16653,13 +18024,20 @@ static bool reclaimVram(CtrRenderer* r, size_t need) {
 static bool releaseIdleScratches(CtrRenderer* r, uint32_t idleFrames) {
     int32_t keep = 0 <= r->spillBound ? r->surfaces[r->spillBound].scratch : -1;
     int32_t keepRoot = 0 <= keep ? scratchRoot(r, keep) : -1;
-    bool any = false;
     for (ptrdiff_t k = 0; arrlen(r->scratches) > k; k++) {
         CtrScratch* sc = &r->scratches[k];
         // Binding through an alias counts as binding its base (bindTarget).
         sc->releasing = k != keep && k != keepRoot && sc->target != nullptr && r->frame - sc->lastBound >= idleFrames;
-        any = any || sc->releasing;
     }
+    // An outstanding write or rebind keeps both its leaf and the storage under it.
+    for (uint32_t i = 0; r->surfaceCount > i; i++) {
+        const CtrSurface* s = &r->surfaces[i];
+        if (!s->used || !s->spilled || s->target == nullptr || !targetInUse(r, (int32_t) i)) continue;
+        r->scratches[s->scratch].releasing = false;
+        r->scratches[scratchRoot(r, s->scratch)].releasing = false;
+    }
+    bool any = false;
+    for (ptrdiff_t k = 0; arrlen(r->scratches) > k && !any; k++) any = r->scratches[k].releasing;
     if (!any) return false;
     // Releasing a scratch releases those over its VRAM too.
     for (ptrdiff_t k = 0; arrlen(r->scratches) > k; k++) {
@@ -16712,7 +18090,7 @@ static bool releaseIdleScratches(CtrRenderer* r, uint32_t idleFrames) {
 static int32_t demotable(const CtrRenderer* r, int32_t i, int32_t forSurface, int32_t appId, bool busy) {
     const CtrSurface* s = &r->surfaces[i];
     if (!s->used || s->spilled || s->recorded || s->windowed || s->target == nullptr) return 0;
-    if (i == forSurface || i == appId || i == r->boundSurface) return 0;
+    if (i == forSurface || i == appId || targetInUse(r, i)) return 0;
     uint32_t roomStart = r->textures.roomStartFrame;
     bool unusedInRoom = r->frame > roomStart + ROOM_SETTLE_FRAMES && roomStart >= s->touchedFrame;
     if (s->boundFrame != r->frame && (2 > s->boundFrames || r->frame - s->boundFrame >= SCRATCH_IDLE_FRAMES || unusedInRoom)) return 1;
@@ -16839,7 +18217,6 @@ static bool demoteSurfaces(CtrRenderer* r, int32_t forSurface, size_t need, bool
     }
     return moved > 0 || released;
 }
-#line 15769
 
 // ===[ Moving surfaces in VRAM ]===
 //
@@ -16899,7 +18276,7 @@ static int32_t relocatableAt(const CtrRenderer* r, uintptr_t addr, uint32_t size
         const CtrSurface* s = &r->surfaces[i];
         if (!s->used || (uintptr_t) s->tex.data != addr) continue;
         if (s->spilled || s->recorded || s->windowed || s->target == nullptr || s->parked != nullptr) return -1;
-        if ((int32_t) i == forSurface || (int32_t) i == appId || (int32_t) i == r->boundSurface) return -1;
+        if ((int32_t) i == forSurface || (int32_t) i == appId || targetInUse(r, (int32_t) i)) return -1;
         for (ptrdiff_t k = 0; arrlen(r->surfaceSprites) > k; k++) {
             if (r->surfaceSprites[k] != nullptr && r->surfaceSprites[k]->surfaceId == (int32_t) i) return -1;
         }
@@ -17300,7 +18677,8 @@ static bool readSurface(CtrRenderer* r, int32_t surfaceId, CtrSurface* s) {
         // Never drawn to: transparent black, as surface_create leaves it here.
         memset(rgba, 0, bytes);
     } else if (!touchSurface(r, s)) {
-        // Parked and recorded from now on: blank, or what was on it is lost.
+        // A failed restore of nonblank pixels is not a successful read of transparent black.
+        if (!s->recorded) return false;
         memset(rgba, 0, bytes);
     } else {
         uint32_t* texels = linearAlloc(s->tex.size);
@@ -17433,14 +18811,24 @@ static bool ctrSurfaceSetPixels(Renderer* renderer, int32_t surfaceId, const uin
 // UNDERTALE uses this every frame for its screen effects (Hotland's heat
 // shimmer, the lab's monitor). removeback and smooth are ignored, as in the
 // GL renderer.
-#line 15498
+#if defined(CTRPORT_DRAWPATH) && defined(ENABLE_WAD16)
+typedef struct {
+    void* data;
+    int32_t x, y, destY;
+} DpCapturePart;
+
+static int32_t ctrCreateSpriteFromSurfaceParts(Renderer* renderer, int32_t surfaceID, int32_t x, int32_t y, int32_t w, int32_t h,
+                                               MAYBE_UNUSED bool removeback, MAYBE_UNUSED bool smooth, int32_t xorig, int32_t yorig,
+                                               const DpCapturePart* second) {
+#else
 static int32_t ctrCreateSpriteFromSurface(Renderer* renderer, int32_t surfaceID, int32_t x, int32_t y, int32_t w, int32_t h,
                                           MAYBE_UNUSED bool removeback, MAYBE_UNUSED bool smooth, int32_t xorig, int32_t yorig) {
+#endif
     CtrRenderer* r = (CtrRenderer*) renderer;
     DataWin* dw = renderer->dataWin;
     if (0 >= w || 0 >= h || getSurface(r, surfaceID) == nullptr) return -1;
     if (!r->inFrame) {
-        OOMPORT_LOG_ONCE(sprite, "Renderer: sprite_create_from_surface outside of a frame is not supported\n");
+        LOG_ONCE("Renderer: sprite_create_from_surface outside of a frame is not supported\n");
         return -1;
     }
 
@@ -17452,7 +18840,7 @@ static int32_t ctrCreateSpriteFromSurface(Renderer* renderer, int32_t surfaceID,
         logError(CtrReadback_slotLimitMessage);
         return -1;
     }
-    int32_t copyId = allocSurfaceSlot(r);
+    int32_t copyId = allocSurfaceSlot(r, false);
     // A copy at the application surface's size of a native-scale surface (see
     // "Native-scale surfaces"), or of the application surface at half
     // resolution, is native-scale too: it holds every pixel the source does. At
@@ -17480,7 +18868,15 @@ static int32_t ctrCreateSpriteFromSurface(Renderer* renderer, int32_t surfaceID,
         unparkSurface(r, &r->surfaces[copyId], 0);
     }
     r->surfaces[copyId].used = true;
+#if defined(CTRPORT_DRAWPATH) && defined(ENABLE_WAD16)
+    ctrSurfaceCopy(renderer, copyId, 0, 0, surfaceID, x, y, w, second == nullptr ? h : second->destY, true);
+    if (second != nullptr) {
+        r->surfaces[surfaceID].tex.data = second->data;
+        ctrSurfaceCopy(renderer, copyId, 0, second->destY, surfaceID, second->x, second->y, w, h - second->destY, true);
+    }
+#else
     ctrSurfaceCopy(renderer, copyId, 0, 0, surfaceID, x, y, w, h, true);
+#endif
 
     if (slot == arrlen(r->surfaceSprites) && !CTR_ARRAY_PUT(r->surfaceSprites, nullptr)) {
         ctrSurfaceFree(renderer, copyId);
@@ -17529,7 +18925,12 @@ static int32_t ctrCreateSpriteFromSurface(Renderer* renderer, int32_t surfaceID,
     ss->spriteIndex = (int32_t) spriteIndex;
     return (int32_t) spriteIndex;
 }
-#line 15590
+#if defined(CTRPORT_DRAWPATH) && defined(ENABLE_WAD16)
+static int32_t ctrCreateSpriteFromSurface(Renderer* renderer, int32_t surfaceID, int32_t x, int32_t y, int32_t w, int32_t h,
+                                          bool removeback, bool smooth, int32_t xorig, int32_t yorig) {
+    return ctrCreateSpriteFromSurfaceParts(renderer, surfaceID, x, y, w, h, removeback, smooth, xorig, yorig, nullptr);
+}
+#endif
 
 static void freeSurfaceSprite(CtrRenderer* r, int32_t slot) {
     CtrSurfaceSprite* ss = r->surfaceSprites[slot];
@@ -17554,7 +18955,6 @@ static void freeSurfaceSprite(CtrRenderer* r, int32_t slot) {
     free(ss);
     r->surfaceSprites[slot] = nullptr;
 }
-#line 15614
 
 // Only sprites made by sprite_create_from_surface can be deleted.
 static void ctrDeleteSprite(Renderer* renderer, int32_t spriteIndex) {
@@ -17959,7 +19359,6 @@ static void writeLe32(uint8_t* p, uint32_t v) {
 }
 
 // Allocates a 24-bit bottom-up BMP with its headers filled in.
-#line 16010
 static uint8_t* allocBmp(int32_t w, int32_t h, uint32_t* outRowBytes, uint32_t* outFileBytes) {
     uint32_t rowBytes = ((uint32_t) w * 3 + 3) & ~3u;
     uint32_t imageBytes = rowBytes * (uint32_t) h;
@@ -17979,52 +19378,86 @@ static uint8_t* allocBmp(int32_t w, int32_t h, uint32_t* outRowBytes, uint32_t* 
     return bmp;
 }
 
+#ifdef CTRPORT_PLAYER_SHOTS
+// With player=true, path is the game directory; the counter reserves the actual file before we write it.
+static bool writeFileMode(const char* path, const uint8_t* data, uint32_t size, bool player) {
+#else
 static bool writeFile(const char* path, const uint8_t* data, uint32_t size) {
+    const bool player = false;
+#endif
     uint64_t start = svcGetSystemTick();
+#ifdef CTRPORT_PLAYER_SHOTS
+    char snapPath[320];
+    FILE* f;
+    if (player) {
+        f = CtrScreenshot_openNext(path, snapPath, sizeof(snapPath));
+        if (f == nullptr) {
+            logWarn("Screenshot: failed to reserve a picture in %s\n", path);
+            return false;
+        }
+        path = snapPath;
+    } else f = fopen(path, "wb");
+#else
     FILE* f = fopen(path, "wb");
+#endif
     bool ok = false;
     if (f != nullptr) {
         ok = fwrite(data, 1, size, f) == size;
         if (fclose(f) != 0) ok = false;
     }
     double ms = (double) (svcGetSystemTick() - start) / (double) (SYSCLOCK_ARM11 / 1000);
-    if (ok) CtrLinkFiles_note(path); // goes to the PC at the end with --autoshot or --send-files
-    if (ok) logInfo("Screenshot: saved %s (%.0f ms)\n", path, ms);
-    else logWarn("Screenshot: failed to write %s (%.0f ms)\n", path, ms);
+    if (ok) {
+        CtrLinkFiles_note(path); // goes to the PC at the end with --autoshot or --send-files
+        // The other screen's console may still be waiting to be copied. Only show the player's final save.
+        if (player) logInfo("Screenshot: saved %s (%.0f ms)\n", path, ms);
+        else CtrLog_infoFile("Screenshot: saved %s (%.0f ms)\n", path, ms);
+    } else logWarn("Screenshot: failed to write %s (%.0f ms)\n", path, ms);
     return ok;
 }
+#ifdef CTRPORT_PLAYER_SHOTS
+static __attribute__((used)) bool writeFile(const char* path, const uint8_t* data, uint32_t size) {
+    return writeFileMode(path, data, size, false);
+}
+#endif
 
 // Saves a screen as last presented. Framebuffers are portrait: each
-// 240-pixel run is one screen column, bottom to top. The top screen is RGB8
-// (stored B, G, R), 400 or 800 columns; the bottom screen is RGB565. Call
-// with the GPU queue idle.
+// 240-pixel run is one screen column, bottom to top. Decode the LCD's active
+// format (B, G, R bytes or a packed RGB565 word). The bottom has 320 columns.
+// Call with the GPU queue idle.
 //
 // citro3d swaps a screen's buffers at a VBlank after its transfer lands, and
 // in Azahar the newest frame was still in the back buffer then: the buffer
 // on screen held the frame before the application surface's (a shot of
 // Lancer's battle matched the surface of one frame earlier, every frame of
 // 24). So a screen with a render target (target) is transferred from it
-// again, into memory of this call's own, as the frame's transfer did; the
-// bottom screen, which the log prints on, is read from the buffer on screen.
-static bool saveScreenScreenshot(CtrRenderer* r, gfxScreen_t screen, gfx3dSide_t side, C3D_RenderTarget* target, const char* name) {
+// again, into memory of this call's own, as the frame's transfer did. The
+// Bottom's target is passed only when it owns the frame's picture
+// (CtrRenderer_shotBottom). If a saved shot falls back to the software-selected
+// page despite asking for a target, or for the reason `why` gives, log that file.
+static bool saveScreenScreenshot(CtrRenderer* r, gfxScreen_t screen, gfx3dSide_t side, C3D_RenderTarget* target, const char* name,
+                                 const char* why) {
     u16 fbW, fbH;
     // gfxGetFramebuffer returns the back buffer, an older frame; the pacer
     // reads the one on screen without racing a flip on the GSP thread.
-    const uint8_t* fb = CtrPacer_shownFramebuffer(screen, side, &fbW, &fbH);
+    const uint8_t* fb = SCREENSHOT_SHOWN(screen, side, &fbW, &fbH);
     if (fb == nullptr || fbW != TOP_SCREEN_H) {
         logWarn("Screenshot: failed to read %s framebuffer\n", name);
         return false;
     }
     bool rgb565 = gfxGetScreenFormat(screen) == GSP_RGB565_OES;
     uint8_t* copy = nullptr;
-    if (target != nullptr && !rgb565 && target->frameBuf.width == fbW && target->frameBuf.height == fbH) {
+    bool fits = target != nullptr && target->frameBuf.width == fbW && target->frameBuf.height == fbH;
+    if (fits && !rgb565) {
         copy = linearAlloc((size_t) fbW * fbH * 3u);
         if (copy != nullptr) {
-            C3D_SyncDisplayTransfer((u32*) target->frameBuf.colorBuf, GX_BUFFER_DIM(fbW, fbH), (u32*) copy, GX_BUFFER_DIM(fbW, fbH),
+            // Clean first, so no dirty line of this reused memory is written back over the GPU's copy.
+            GSPGPU_FlushDataCache(copy, (u32) fbW * fbH * 3u);
+            SCREENSHOT_TRANSFER((u32*) target->frameBuf.colorBuf, GX_BUFFER_DIM(fbW, fbH), (u32*) copy, GX_BUFFER_DIM(fbW, fbH),
                                     DISPLAY_TRANSFER_FLAGS);
             fb = copy;
         }
     }
+    if (target != nullptr && copy == nullptr) why = !fits ? "size" : rgb565 ? "rgb565" : "linear-oom";
     int32_t w = fbH, h = fbW;
     // The bottom screen's consoles are printed on by the log's writer thread: let it print what is queued, then
     // hold it off while copying, so the shot doesn't catch it halfway through a line.
@@ -18054,44 +19487,67 @@ static bool saveScreenScreenshot(CtrRenderer* r, gfxScreen_t screen, gfx3dSide_t
     CtrShotName_format(path, sizeof(path), "%s/%s_%05d%s.bmp", r->screenshotDir, name, r->base.runner->frameCount, r->screenshotSuffix);
     bool ok = writeFile(path, bmp, fileBytes);
     free(bmp);
+    if (ok && why != nullptr) CtrLog_infoFile("Screenshot: %s is the software-selected page (%s)\n", path, why);
     return ok;
 }
 
-// screens-port: the body is screensSaveShots (late code, just below), which names each shot after its screen. A
-// branch over padding that never runs, then the tail call, keep main's start and size (the padding goes in the
-// compaction round).
+// screens-port: the body is screensSaveShots (late code, just below), which names each shot after its screen.
 static bool screensSaveShots(CtrRenderer* r);
 static bool __attribute__((noinline)) saveScreenScreenshots(CtrRenderer* r) {
-    __asm__ volatile("b 1f\n\t.space 140\n1:");
+#ifdef CTRPORT_SHOT_EPOCH
+    __asm__ volatile("b CtrShotepoch_screens"); // the lab's shots replace the call below
+#endif
     return screensSaveShots(r);
 }
 
+// The Bottom screen's picture for a screenshot, shared with z_shotepoch.c: its render
+// target (the game's, when the game is on the bottom) if that target owns the last frame's Bottom picture
+// (CtrGpu_shotBottomUnowned), else NULL and why, and the software-selected page is the picture. With the game on top,
+// an active game/dialogue panel takes precedence over the Other Screen setting; a blank Off or yielded panel does not.
+C3D_RenderTarget* CtrRenderer_shotBottom(void* renderer, const char** why);
+SCREENS_LATE C3D_RenderTarget* CtrRenderer_shotBottom(void* renderer, const char** why) {
+    CtrRenderer* r = renderer;
+    C3D_RenderTarget* t = CtrScreens_onBottom ? r->topTarget : r->bottomTarget;
+    *why = !CtrScreens_onBottom && r->bottomYielded ? "yielded" :
+           !CtrScreens_onBottom && CtrScreens_otherOff && !r->dlg.shown ? "off" : CtrGpu_shotBottomUnowned(t);
+    return *why == nullptr ? t : nullptr;
+}
 // saveScreenScreenshots (main's body, with the game on top): each screen's shot is named after the screen, so with the
 // game on the bottom "bottom" holds the game and "top" the consoles. noipa, as screensConfigure.
 SCREENS_LATE __attribute__((noipa)) static bool screensSaveShots(CtrRenderer* r) {
+    bool topOk = true;
     if (!CtrScreens_onBottom) {
-        bool ok = saveScreenScreenshot(r, GFX_TOP, GFX_LEFT, r->topTarget, "top");
-        if (r->stereoActive) ok = saveScreenScreenshot(r, GFX_TOP, GFX_RIGHT, r->topRightTarget, "right") && ok;
-        return saveScreenScreenshot(r, GFX_BOTTOM, GFX_LEFT, nullptr, "bottom") && ok;
+        topOk = saveScreenScreenshot(r, GFX_TOP, GFX_LEFT, r->topTarget, "top", nullptr);
+        if (r->stereoActive) topOk = saveScreenScreenshot(r, GFX_TOP, GFX_RIGHT, r->topRightTarget, "right", nullptr) && topOk;
     }
-    bool ok = saveScreenScreenshot(r, GFX_BOTTOM, GFX_LEFT, r->topTarget, "bottom");
+    const char* why;
+    C3D_RenderTarget* bottom = CtrRenderer_shotBottom(r, &why);
+    bool ok = saveScreenScreenshot(r, GFX_BOTTOM, GFX_LEFT, bottom, "bottom", why);
+    if (!CtrScreens_onBottom) return ok && topOk;
     // The consoles on the top screen are printed on by the log's writer thread (see saveScreenScreenshot), and stay
-    // single buffered (main.c), as the pacer's read turned it double.
+    // single buffered (main.c), including on builds using the legacy pacer read.
     CtrLog_beginConsole();
-    ok = saveScreenScreenshot(r, GFX_TOP, GFX_LEFT, nullptr, "top") && ok;
+    ok = saveScreenScreenshot(r, GFX_TOP, GFX_LEFT, nullptr, "top", nullptr) && ok;
     gfxSetDoubleBuffering(GFX_TOP, false);
     CtrLog_endConsole();
     return ok;
 }
-#line 16396
 
 // Rows of the application surface copied out at a time (a multiple of 8).
 #define SCREENSHOT_BAND_ROWS 64
 
 // Saves the screens (with withScreens), then untiles the application surface into a 24-bit BMP at path, or, when
 // path is empty, at shot_<frame><suffix>.bmp in the screenshot folder (automatic captures, which gate tools pair by
-// frame number) or the next free shot_<number>.bmp (the player's, so they never overwrite each other across boots).
+// frame number) or the next free snap_<number>.bmp (the player's, so they never overwrite each other across boots).
 static bool saveScreenshot(CtrRenderer* r, const char* path, bool withScreens, bool player) {
+#ifdef CTRPORT_SHOT_EPOCH
+    if (withScreens) {
+        void CtrShotepoch_record(void* renderer, bool playerNotice);
+        bool playerNotice = r->screenshotPlayerNotice;
+        r->screenshotPlayerNotice = false;
+        CtrShotepoch_record(r, playerNotice);
+    }
+#endif
     CtrSurface* s = getSurface(r, r->base.runner->applicationSurfaceId);
     if (s == nullptr) {
         return withScreens && saveScreenScreenshots(r);
@@ -18112,6 +19568,13 @@ static bool saveScreenshot(CtrRenderer* r, const char* path, bool withScreens, b
                 row[x * 3 + 2] = rgba[x * 4];
             }
         }
+#ifdef CTRPORT_PLAYER_SHOTS
+        if (player && (path == nullptr || path[0] == '\0')) {
+            bool ok = writeFileMode(r->screenshotDir, bmp, fileBytes, true);
+            free(bmp);
+            return ok && screensOk;
+        }
+#endif
         char defaultPath[320];
         if (path == nullptr || path[0] == '\0') {
             CtrShotName_format(defaultPath, sizeof(defaultPath), "%s/shot_%05d.bmp", r->screenshotDir, r->base.runner->frameCount);
@@ -18162,6 +19625,13 @@ static bool saveScreenshot(CtrRenderer* r, const char* path, bool withScreens, b
     }
     linearFree(texels);
 
+#ifdef CTRPORT_PLAYER_SHOTS
+    if (player && (path == nullptr || path[0] == '\0')) {
+        bool ok = writeFileMode(r->screenshotDir, bmp, fileBytes, true);
+        free(bmp);
+        return ok && screensOk;
+    }
+#endif
     char defaultPath[320];
     if (path == nullptr || path[0] == '\0') {
         if (!player) {
@@ -18415,7 +19885,7 @@ static void flickerProbeQueue(CtrRenderer* r) {
     if (frame < r->flicker.first || frame > r->flicker.last) return;
     CtrSurface* s = getSurface(r, r->base.runner->applicationSurfaceId);
     if (s == nullptr || s->width != 640 || s->height != 480 || s->tex.width != FLICKER_TEX_WIDTH || s->tex.data == nullptr) {
-        OOMPORT_LOG_ONCE(flicker, "Flicker probe: the application surface isn't 640x480 in a 1024 wide texture; nothing counted\n");
+        LOG_ONCE("Flicker probe: the application surface isn't 640x480 in a 1024 wide texture; nothing counted\n");
         return;
     }
     int32_t slot = frame & 1;
@@ -18806,6 +20276,7 @@ struct CtrSkipRec {
     int32_t width, height; // that surface's size
     uint32_t refs;         // the owner's, one per op that reads it, one per recording chained behind it
     bool whole;            // it (or prev) begins with a whole clear
+    bool snapshotSlot;     // shares one spare slot across all reads of this version
     uint32_t reads;        // its ops (and prev's) that read another recording (op->read), for the loop check
     CtrSkipRec* prev;      // drawn first: the frozen recording it carries on from
     CtrSkipOp* ops;        // stb_ds arrays
@@ -18918,7 +20389,6 @@ static void skipNoteReplay(CtrRenderer* r, const CtrSkipRec* rec, int32_t id, co
             skipObjectName(r, reader), (unsigned) r->frame);
 }
 
-#line 16946
 static CtrSkipRec* skipRecNew(CtrRenderer* r, int32_t owner, const CtrSurface* s) {
     if (!CTR_ARRAY_RESERVE(r->skip.recs, arrlenu(r->skip.recs) + 1)) return nullptr;
     CtrSkipRec* rec = calloc(1, sizeof(CtrSkipRec));
@@ -18932,7 +20402,6 @@ static CtrSkipRec* skipRecNew(CtrRenderer* r, int32_t owner, const CtrSurface* s
     skipRecAccount(r, rec, sizeof(CtrSkipRec));
     return rec;
 }
-#line 16957
 
 static void skipRecUnref(CtrRenderer* r, CtrSkipRec* rec);
 
@@ -18947,6 +20416,7 @@ static void skipReleaseRead(CtrRenderer* r, int32_t id, CtrSkipRec* read) {
 }
 
 static void skipRecFree(CtrRenderer* r, CtrSkipRec* rec) {
+    if (rec->snapshotSlot) r->skip.snapshotSlots--;
     r->skip.recBytes -= rec->bytes;
     arrfree(rec->ops);
     arrfree(rec->states);
@@ -19043,7 +20513,10 @@ static void skipReplayOps(CtrRenderer* r, CtrSkipRec* rec, int32_t target) {
                 skipSync(r, src);
                 last = -1;
             } else {
+                // Borrow its spare until the draw is done, including any nested snapshots.
+                r->skip.snapshotSlots--;
                 src = temp = skipMaterialize(r, op->read);
+                if (0 > temp) r->skip.snapshotSlots++;
                 last = -1;
             }
             if (r->boundSurface != target) {
@@ -19062,7 +20535,10 @@ static void skipReplayOps(CtrRenderer* r, CtrSkipRec* rec, int32_t target) {
         }
         skipDrawOp(r, rec, op, src, target);
         r->skip.towerUni = nullptr;
-        if (0 <= temp) ctrSurfaceFree(&r->base, temp);
+        if (0 <= temp) {
+            ctrSurfaceFree(&r->base, temp);
+            r->skip.snapshotSlots++;
+        }
         r->skip.replayOps++;
     }
 }
@@ -19071,6 +20547,7 @@ static void skipReplayOps(CtrRenderer* r, CtrSkipRec* rec, int32_t target) {
 static void skipReplayInto(CtrRenderer* r, CtrSkipRec* rec, int32_t target) {
     flushBatch(r);
     int32_t previous = r->boundSurface;
+    bool held = holdSurface(r, previous, true);
     C3D_RenderTarget* previousTarget = r->boundTarget;
     CtrSkipState saved;
     skipStateCapture(r, &saved);
@@ -19107,6 +20584,7 @@ static void skipReplayInto(CtrRenderer* r, CtrSkipRec* rec, int32_t target) {
     if (0 <= previous && getSurface(r, previous) != nullptr) bindSurface(r, previous);
     else bindTarget(r, previousTarget, -1);
     r->skip.restoring = restoring;
+    holdSurface(r, previous, held);
     r->palNextB = palNextB;
     r->shrink.batchMode = shrinkMode;
     r->crtPass = crtPass;
@@ -19151,16 +20629,22 @@ static void skipResolveRealRefs(CtrRenderer* r, int32_t id);
 static void skipSync(CtrRenderer* r, int32_t id) {
     CtrSurface* s = getSurface(r, id);
     if (s == nullptr || s->skipRec == nullptr) return;
+    // The recording pins its target. Carry that protection across detachment until replay returns.
+    bool held = holdSurface(r, id, true);
     // It is about to change: recordings that read what it holds go first.
     if (s->skipRealRefs != 0) {
         skipResolveRealRefs(r, id);
         s = getSurface(r, id);
-        if (s == nullptr || s->skipRec == nullptr) return;
+        if (s == nullptr || s->skipRec == nullptr) {
+            holdSurface(r, id, held);
+            return;
+        }
     }
     CtrSkipRec* rec = s->skipRec;
     s->skipRec = nullptr;
     rec->owner = -1;
     if (!r->inFrame) {
+        holdSurface(r, id, held);
         LOG_ONCE("Renderer: draws recorded on surface %d needed outside a frame, dropped\n", id);
         r->skip.lost++;
         skipRecUnref(r, rec);
@@ -19169,6 +20653,7 @@ static void skipSync(CtrRenderer* r, int32_t id) {
     r->skip.replays++;
     skipNoteReplay(r, rec, id, "replay on");
     skipReplayInto(r, rec, id);
+    holdSurface(r, id, held);
     // What read the recording now reads what the surface holds.
     s = getSurface(r, id);
     for (ptrdiff_t q = 0; arrlen(r->skip.recs) > q; q++) {
@@ -19279,7 +20764,6 @@ static int32_t skipRecData(CtrRenderer* r, CtrSkipRec* rec, const void* bytes, s
     if (at >= 0) skipRecAccount(r, rec, arrlenu(rec->data) - before);
     return at;
 }
-#line 17306
 
 // A new op on surface id's recording, with the state there is now; nullptr if the recording is full, after which the
 // surface's muted draws go straight on.
@@ -19343,7 +20827,6 @@ allocationFailed:
     skipGoLive(r, id);
     return nullptr;
 }
-#line 17359
 
 // How a recorded draw onto surface dest reads surface id: 1 recorded in *read, 0 nothing to draw (no such surface,
 // or dest itself), -1 it can't be recorded.
@@ -19351,7 +20834,8 @@ static int32_t skipRecordRead(CtrRenderer* r, int32_t dest, int32_t id, CtrSkipR
     *read = nullptr;
     CtrSurface* s = getSurface(r, id);
     if (s == nullptr || id == dest) return 0;
-    if (id == r->base.runner->applicationSurfaceId || s->recorded || s->windowed || s->lazy != nullptr) return -1;
+    if (id == r->base.runner->applicationSurfaceId || s->recorded || s->windowed || s->lazy != nullptr ||
+        s->needsClear || s->parked != nullptr) return -1;
     CtrSkipRec* rec = s->skipRec;
     if (rec != nullptr) {
         CtrSurface* d = getSurface(r, dest);
@@ -19373,11 +20857,20 @@ static int32_t skipRecordRead(CtrRenderer* r, int32_t dest, int32_t id, CtrSkipR
             }
         }
         if (rec->whole && !loops) {
-            rec->refs++;
-            *read = rec;
-            return 1;
+            // Only the recording wrappers get here, before borrowing any surface for the draw.
+            // Reserve once, before the owner can change or discard the version being read.
+            if (!rec->snapshotSlot && allocSurfaceSlot(r, true) >= 0) {
+                r->skip.snapshotSlots++;
+                rec->snapshotSlot = true;
+            }
+            if (rec->snapshotSlot) {
+                rec->refs++;
+                *read = rec;
+                return 1;
+            }
+            LOG_ONCE("Renderer: no slot for a frame-skip snapshot, drawing its source now\n");
         }
-        // Not whole: what it adds to goes with the surface, so the surface is drawn now.
+        // Read the real pixels instead: a partial recording also needs what its surface held.
         skipSync(r, id);
         s = getSurface(r, id);
         if (s == nullptr) return 0;
@@ -19853,10 +21346,15 @@ static void skipSurfaceCopy(Renderer* renderer, int32_t destSurfaceID, int32_t d
         if (muted && destSurfaceID != renderer->runner->applicationSurfaceId) {
             if (!d->skipLive) {
                 CtrSkipRec* read = nullptr;
-                int32_t how = d->recorded || d->windowed || d->lazy != nullptr ? -1 : skipRecordRead(r, destSurfaceID, srcSurfaceID, &read);
+                // Unlike ordinary draws a copy need not have bound its destination. Only promise
+                // later replay if it already has storage, and keep it through source catch-up.
+                bool held = holdSurface(r, destSurfaceID, true);
+                int32_t how = d->recorded || d->windowed || d->lazy != nullptr || d->target == nullptr || d->parked != nullptr
+                                  ? -1 : skipRecordRead(r, destSurfaceID, srcSurfaceID, &read);
+                CtrSkipOp* op = how > 0 ? skipRecOp(r, destSurfaceID, SR_COPY, nullptr, 0, nullptr, 0) : nullptr;
+                holdSurface(r, destSurfaceID, held);
                 if (how == 0) return;
                 if (0 < how) {
-                    CtrSkipOp* op = skipRecOp(r, destSurfaceID, SR_COPY, nullptr, 0, nullptr, 0);
                     if (op != nullptr) {
                         op->i[0] = srcSurfaceID;
                         op->i[1] = destX;
@@ -19970,19 +21468,32 @@ static bool waitWithScreenshotNotice(CtrRenderer* r) {
     CtrLog_beginConsole();
     const char message[] = "Screenshot saved";
     enum { width = 320, height = 8 };
+#ifdef ENABLE_WAD16
+    typedef struct { u8 b, g, r; } NoticePixel;
+    u8* red = CtrRgb8_noticeRed();
+#else
+    typedef u16 NoticePixel;
+#endif
     u16 saved[2][width * height];
-    u16* buffers[2] = {nullptr, nullptr};
+    NoticePixel* buffers[2] = {nullptr, nullptr};
     const ConsoleFont* font = &consoleGetDefault()->font;
     // The pacer can flip the buffers during its wait. Paint both, with no GPU
     // work in flight, and restore both before starting any new GPU work. The
     // pacer reads them: a held flip can be let go on the GSP thread meanwhile.
     for (int buffer = 0; buffer < 2; buffer++) {
         u16 w = 240, h = 320;
-        u16* fb = (u16*) (buffer == 0 ? CtrPacer_shownFramebuffer(GFX_BOTTOM, GFX_LEFT, &w, &h)
-                                      : CtrPacer_backFramebuffer(GFX_BOTTOM, GFX_LEFT));
+        NoticePixel* fb = (NoticePixel*) (buffer == 0 ? SCREENSHOT_SHOWN(GFX_BOTTOM, GFX_LEFT, &w, &h)
+                                                     : CtrPacer_backFramebuffer(GFX_BOTTOM, GFX_LEFT));
+#ifdef ENABLE_WAD16
+        if (fb == nullptr || w != 240 || h != 320 || CtrRgb8_consoleBpp(GFX_BOTTOM) != 3 || fb == buffers[0]) continue;
+#else
         if (fb == nullptr || w != 240 || h != 320 || gfxGetScreenFormat(GFX_BOTTOM) != GSP_RGB565_OES) continue;
+#endif
         buffers[buffer] = fb;
-        GSPGPU_InvalidateDataCache(fb, 320 * 240 * 2);
+        GSPGPU_InvalidateDataCache(fb, 320 * 240 * sizeof(*fb));
+#ifdef ENABLE_WAD16
+        CtrRgb8_noticeStrip((u8*)fb, saved[buffer], red + buffer * width * height, font, message);
+#else
         for (int x = 0; x < width; x++) {
             for (int y = 0; y < height; y++) {
                 int i = x * 240 + 239 - (y + 8);
@@ -19992,21 +21503,29 @@ static bool waitWithScreenshotNotice(CtrRenderer* r) {
                     unsigned char c = (unsigned char) message[(x - 8) / 8];
                     bits = font->gfx[(c - font->asciiOffset) * 8 + y];
                 }
-                fb[i] = (bits & (0x80u >> (x % 8))) ? 0xffff : 0;
+                memset(fb + i, (bits & (0x80u >> (x % 8))) ? 255 : 0, sizeof(*fb));
             }
         }
-        GSPGPU_FlushDataCache(fb, 320 * 240 * 2);
+#endif
+        GSPGPU_FlushDataCache(fb, 320 * 240 * sizeof(*fb));
     }
     // Give even a late/slow frame a refresh with the notice visible.
     gspWaitForEvent(GSPGPU_EVENT_VBlank1, true);
     bool ready = r->skip.levels != 0 ? CtrPacer_levelWait(levelMaySkip(r)) : CtrPacer_waitForSlot(false, 0);
     for (int buffer = 1; buffer >= 0; buffer--) {
-        u16* fb = buffers[buffer];
+        NoticePixel* fb = buffers[buffer];
         if (fb == nullptr) continue;
+#ifdef ENABLE_WAD16
+        CtrRgb8_noticeStrip((u8*)fb, saved[buffer], red + buffer * width * height, NULL, NULL);
+#else
         for (int x = 0; x < width; x++) {
-            for (int y = 0; y < height; y++) fb[x * 240 + 239 - (y + 8)] = saved[buffer][x * height + y];
+            for (int y = 0; y < height; y++) {
+                u16 v = saved[buffer][x * height + y];
+                fb[x * 240 + 239 - (y + 8)] = v;
+            }
         }
-        GSPGPU_FlushDataCache(fb, 320 * 240 * 2);
+#endif
+        GSPGPU_FlushDataCache(fb, 320 * 240 * sizeof(*fb));
     }
     CtrLog_endConsole();
     return ready;
@@ -20026,7 +21545,7 @@ static bool remakeSurface(CtrRenderer* r, int32_t id, bool native) {
     if (r->surfaces[id].lazyRefs != 0) flushLazyUsing(r, id);
     if (!touchSurface(r, &r->surfaces[id]) || r->surfaces[id].recorded) return false;
     int32_t width = r->surfaces[id].width, height = r->surfaces[id].height;
-    int32_t spare = allocSurfaceSlot(r);
+    int32_t spare = allocSurfaceSlot(r, false);
     CtrSurface* made = &r->surfaces[spare];
     // A full one isn't halved for want of memory either (mayHalve).
     bool ok = initSurfaceTexture(r, made, width, height, true, native);
@@ -20161,7 +21680,6 @@ static void remakeNativeSurfaces(CtrRenderer* r, bool full, bool hold, const cha
             (double) vramBytes / 1024.0, (double) linearBytes / 1024.0, (double) freedBytes / 1024.0, kept, full ? "half" : "full",
             (double) vramSpaceFree() / 1024.0, (double) linearSpaceFree() / (1024.0 * 1024.0));
 }
-#line 18175
 
 // Once the display settings stop drawing natively, every native-scale
 // surface is made full, for good, at the start of the next frame drawn: the
@@ -20290,8 +21808,12 @@ void CtrRenderer_beginFrame(Renderer* renderer) {
     palReclaim(r); FW_ACC(12, fwB3);
 
     // This frame's vertices follow the last frame's (see makeVertexRoom).
+#ifdef CTR_VERTEX_RING_LIMIT
+    vertexRingBegin(r);
+#else
     r->frameVertexStart = r->vertexCount;
     r->vertexLimit = VERTEX_CAPACITY;
+#endif
     r->vertexUsed = 0;
     r->batchStart = r->vertexCount;
     r->vertexFlushed = r->vertexCount;
@@ -20328,7 +21850,11 @@ void CtrRenderer_beginFrame(Renderer* renderer) {
         // The screens keep the last frame, and the 3D slider waits for the next.
         r->skip.skipped++;
     } else {
+#ifdef CTRPORT_REND2_LAB
+        rend2TopClear(r);
+#else
         C3D_RenderTargetClear(r->topTarget, C3D_CLEAR_ALL, 0x000000FF, 0);
+#endif
         float slider = sliderState(r);
         r->stereoActive = r->topRightTarget != nullptr && slider > 0.0f;
         if (r->stereoActive) C3D_RenderTargetClear(r->topRightTarget, C3D_CLEAR_ALL, 0x000000FF, 0);
@@ -20377,15 +21903,37 @@ static void copyState(CtrRenderer* r) {
     C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
 }
 
+// quickcentre: the screen rows [presentBand[0], presentBand[1]) of a top target present's pass may draw (0, 0: all; see
+// presentBandPass).
+static int16_t presentBand[2] __attribute__((section(".bss_bsentry_late,\"aw\",%nobits @")));
 // Screen pixels on the bound screen target. Screen targets are portrait
-// buffers, so the projection is tilted.
+// buffers, so the projection is tilted. A present pass's band (quickband14) is the scissor after the viewport: citro3d's
+// C3D_SetViewport turns the scissor off, so one set before it (copyState) never reached a draw. The tilted viewport
+// maps screen row y to framebuffer column 240 - y - 1; only the Top's targets take it, never the shrink's strip.
 static void screenProjection(CtrRenderer* r) {
     int32_t screenW = r->boundTarget->frameBuf.height;
     ownViewport(r, 0, 0, TOP_SCREEN_H, (u32) screenW);
+    if (presentBand[1] != 0 && (r->boundTarget == r->topTarget || r->boundTarget == r->topRightTarget))
+        C3D_SetScissor(GPU_SCISSOR_NORMAL, (u32) (TOP_SCREEN_H - presentBand[1]), 0, (u32) (TOP_SCREEN_H - presentBand[0]),
+                       (u32) screenW);
     C3D_Mtx m;
     Mtx_OrthoTilt(&m, 0.0f, (float) screenW, (float) TOP_SCREEN_H, 0.0f, 1.0f, -1.0f, true);
     uploadProjection(r, &m);
 }
+
+#ifdef ENABLE_WAD16
+static bool saveCopyFits(const CtrRenderer* r, const C3D_Tex* tex, const float dst[4]) {
+    return saveInk.sample == tex && saveInk.renderer == r && CtrScreens_onBottom &&
+           presentBand[1] == 0 && dst[0] == 0.0f && dst[1] == 0.0f && dst[2] == BOTTOM_SCREEN_W && dst[3] == TOP_SCREEN_H;
+}
+
+static void saveCopyFinished(CtrRenderer* r, C3D_RenderTarget* target, const void* color) {
+    if (!liftInk.dropped && r->boundTarget == target && r->topTarget == target && target->frameBuf.colorBuf == color) {
+        saveInk.copyTarget = target;
+        saveInk.copyColor = color;
+    }
+}
+#endif
 
 // Draws the application surface (srcX..srcX+srcW texels, shifted by offX/offY
 // texels) into dst on the bound screen target.
@@ -20398,7 +21946,6 @@ static void blitApp(void* renderer, C3D_Tex* tex, float srcX, float srcY, float 
 static void blitApp(CtrRenderer* r, C3D_Tex* tex, float srcX, float srcY, float srcW, float srcH, float offX, float offY, const float* dst,
                     bool linear) {
 #endif
-#line 18404
     copyState(r);
     screenProjection(r);
     float px[4] = { dst[0], dst[0] + dst[2], dst[0] + dst[2], dst[0] };
@@ -20406,9 +21953,27 @@ static void blitApp(CtrRenderer* r, C3D_Tex* tex, float srcX, float srcY, float 
     CtrColor white = { 255, 255, 255, 255 };
     CtrColor cs[4] = { white, white, white, white };
     float tw = (float) tex->width, th = (float) tex->height;
+#ifdef ENABLE_WAD16
+    C3D_RenderTarget* target = r->boundTarget;
+    bool save = saveCopyFits(r, tex, dst) && target == r->topTarget && srcX == 0.0f && srcY == 0.0f &&
+                srcW == (640 >> saveInk.appShift) && srcH == (480 >> saveInk.appShift) &&
+                offX == offY && (offX == 0.0f || (offX == -0.5f && !saveInk.appShift)); // first texel of each 2x2 block
+    const void* color = nullptr;
+    uint32_t calls = 0, used = 0;
+    if (save) {
+        flushBatch(r);
+        calls = r->frameStats.drawCalls;
+        used = r->vertexUsed;
+        color = target->frameBuf.colorBuf;
+        liftInk.dropped = false;
+    }
+#endif
     r->filterOverride = linear ? FILTER_LINEAR : FILTER_NEAREST;
     emitQuad(r, tex, px, py, (srcX + offX) / tw, (srcY + offY) / th, (srcX + srcW + offX) / tw, (srcY + srcH + offY) / th, cs);
     flushBatch(r);
+#ifdef ENABLE_WAD16
+    if (save && r->vertexUsed != used && r->frameStats.drawCalls == calls + 1u) saveCopyFinished(r, target, color);
+#endif
     r->filterOverride = 0;
 }
 
@@ -20614,6 +22179,12 @@ static void shrinkBoth(CtrRenderer* r, C3D_Tex* app, float appW, float appH, con
     float n = appW * 0.5f;             // columns out
     float ue = (2.0f * n - 2.5f) / aw; // the last column's a
     float none[4] = { 1.0f, 1.0f, 0.0f, 0.0f };
+#ifdef ENABLE_WAD16
+    C3D_RenderTarget* target = r->topTarget;
+    bool save = saveCopyFits(r, app, dst) && !saveInk.appShift && appW == 640 && appH == 480;
+    const void* color = save ? target->frameBuf.colorBuf : nullptr;
+    if (save) liftInk.dropped = false;
+#endif
     for (int32_t k = 0; (float) (k * SHRINK_STRIP_ROWS) < appH; k++) {
         float y0 = (float) (k * SHRINK_STRIP_ROWS), y1 = fminf(appH, y0 + (float) SHRINK_STRIP_ROWS);
         float rows = y1 - y0;
@@ -20630,6 +22201,9 @@ static void shrinkBoth(CtrRenderer* r, C3D_Tex* app, float appW, float appH, con
         uploadProjection(r, &m);
         float next = y1 < appH ? y1 : appH - 1.0f;
         float yb = top + 2.0f + rows; // the strip row after
+#ifdef ENABLE_WAD16
+        uint32_t calls = save ? r->frameStats.drawCalls : 0;
+#endif
         for (int32_t edge = 0; 2 > edge; edge++) {
             float x0 = edge ? n - 1.0f : 0.0f, x1 = edge ? n : n - 1.0f;
             float u0 = edge ? ue : -0.5f / aw, u1 = edge ? ue + 2.0f / aw : ue;
@@ -20645,11 +22219,17 @@ static void shrinkBoth(CtrRenderer* r, C3D_Tex* app, float appW, float appH, con
         emitShrinkQuad(r, app, 0.0f, top, n, yb, -0.5f / aw, (y0 - 2.0f) / ah, ue + 2.0f / aw, y1 / ah);
         emitShrinkQuad(r, app, 0.0f, yb, n, yb + 1.0f, -0.5f / aw, next / ah, ue + 2.0f / aw, (next + 1.0f) / ah);
         endShrinkBatch(r);
+#ifdef ENABLE_WAD16
+        if (save && (r->boundTarget != r->shrink.stripTarget || r->frameStats.drawCalls != calls + 3u)) save = false;
+#endif
         splitFrame(r);
         // Strip rows 2j to 2j + 2 (and the two before) onto screen row j.
         bindTarget(r, r->topTarget, -1);
         copyState(r);
         screenProjection(r);
+#ifdef ENABLE_WAD16
+        if (save) calls = r->frameStats.drawCalls;
+#endif
         float sx0 = dst[0], sx1 = dst[0] + dst[2], sy0 = dst[1] + y0 * 0.5f, sy1 = dst[1] + y1 * 0.5f;
         float sv0 = (top + 1.5f) / sh, sv1 = (yb - 0.5f) / sh;
         float tc1[4] = { 1.0f, 1.0f, 0.0f, 1.0f / sh };
@@ -20661,7 +22241,13 @@ static void shrinkBoth(CtrRenderer* r, C3D_Tex* app, float appW, float appH, con
         beginShrinkBatch(r, SHRINK_KEEP, smTc, none);
         emitShrinkQuad(r, strip, sx0, sy0, sx1, sy1, 0.0f, sv0, n / sw, sv1);
         endShrinkBatch(r);
+#ifdef ENABLE_WAD16
+        if (save && (r->boundTarget != target || r->frameStats.drawCalls != calls + 2u)) save = false;
+#endif
     }
+#ifdef ENABLE_WAD16
+    if (save) saveCopyFinished(r, target, color);
+#endif
 }
 
 // Stereo HD and the wide modes: rows 2j - 2 to 2j + 2 of the application
@@ -20810,17 +22396,50 @@ static void updateMagnifier(CtrRenderer* r, int32_t appW, int32_t appH) {
 #define DLG_HOLD_FRAMES 18
 #define DLG_SCALE 0.5f
 
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+#define DLG_NEWS_ROOM 166 // ctr_dlghome.inc's News Report: the one room whose answer is more than the policy's table
+
+// CtrDlghome_redirects(r0, r1, r2) with every register but r0 to r2 kept. dlgRedirecting stands on the draw path, and
+// a plain call there has GCC save float registers around it in each of its callers, though it is made once per
+// drawing instance in one room.
+__attribute__((naked, used, section(".text_dlghome"))) static void dlghomeAnswer(void) {
+    __asm__ volatile(
+        "push {r3, r4, ip, lr}\n\t"
+        "mov r4, sp\n\t"
+        "bic sp, sp, #7\n\t"
+        "vpush {d0-d7}\n\t"
+        "bl CtrDlghome_redirects\n\t"
+        "vpop {d0-d7}\n\t"
+        "mov sp, r4\n\t"
+        "pop {r3, r4, ip, pc}");
+}
+#endif
+
 // Whether the draw being made is dialogue to record. Asked per draw, on
 // frames dlgDrawsBegin left armed; the answer is kept per instance, so it
 // costs a comparison or two.
 static bool dlgRedirecting(CtrRenderer* r) {
     Runner* runner = r->base.runner;
+#ifdef CTRPORT_TEXTFIT_LOG
+    { void CtrTextfit_draw(CtrRenderer*); CtrTextfit_draw(r); }
+#endif
     if (r->boundSurface != runner->applicationSurfaceId || r->blendMode != bm_normal || !r->blendEnable || r->base.currentShader >= 0) return false;
     Instance* inst = runner->vmContext->currentInstance;
     if (inst != r->dlg.lastInst) {
         r->dlg.lastInst = inst;
         r->dlg.lastAnswer = inst != nullptr && runner->vmContext->currentEventType == EVENT_DRAW &&
                             CtrDialogue_redirects(&r->dlg.policy, inst->objectIndex);
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+        if (r->dlg.lastAnswer && runner->currentRoomIndex == DLG_NEWS_ROOM) {
+            register uintptr_t answer __asm__("r0") = (uintptr_t) &r->dlg.policy;
+            register Runner* room __asm__("r1") = runner;
+            register const Instance* draw __asm__("r2") = inst;
+            // No memory clobber, on purpose: the answer reads the game's instances and writes its own gates, and
+            // nothing here keeps either in a register. With one, every caller reloads the renderer after this.
+            __asm__ volatile("bl dlghomeAnswer" : "+r"(answer), "+r"(room), "+r"(draw) : : "lr", "cc");
+            r->dlg.lastAnswer = (uint8_t) answer != 0;
+        }
+#endif
     }
     return r->dlg.lastAnswer;
 }
@@ -20833,14 +22452,27 @@ static void dlgDrawsBegin(CtrRenderer* r) {
 }
 
 static void dlgBeginFrame(CtrRenderer* r) {
+#ifdef ENABLE_WAD16
+    liftInk.actor = nullptr;
+    liftInk.bad = liftInk.replayed = false;
+    liftInk.labels = 0;
+    liftInk.wanted = liftInk.written = 0;
+    saveInk.actor = nullptr;
+    saveInk.labels = saveInk.slots = 0;
+    saveInk.bad = saveInk.closed = saveInk.recorded = saveInk.replayed = false;
+    saveInk.copyTarget = nullptr;
+    saveInk.why = nullptr;
+#endif
     CtrArray_clear(r->dlg.rec.ops, &r->dlg.rec.recDropped);
     r->dlg.lastInst = nullptr;
     r->dlg.lastAnswer = false;
     r->dlg.armed = r->display.dialogueBottom && r->bottomTarget != nullptr && !r->bottomYielded &&
                    r->dlg.policy.redirectCount > 0;
 }
-#line 18844
 
+#ifdef ENABLE_WAD16
+__attribute__((noinline, noclone, optimize("no-optimize-sibling-calls"), section(".text_popuphome")))
+#endif
 static void dlgSetShown(CtrRenderer* r, bool shown) {
     r->dlg.shown = shown;
     // While dialogue shows, the magnifier rests, and the target is cleared
@@ -20855,7 +22487,7 @@ static void dlgSetShown(CtrRenderer* r, bool shown) {
         C3D_RenderTargetClear(r->bottomTarget, C3D_CLEAR_ALL, 0x000000FF, 0);
         if (__builtin_expect(r->display.bottomMode == BOTTOM_MODE_OFF || r->display.bottomMode == BOTTOM_MODE_CONSOLE, 1)) bindTarget(r, r->bottomTarget, -1);
     }
-    applyBottomBacklight(r);
+    applyBottomBacklight(r); // utwindow routes this call to the display owner.
 }
 
 // Draws this frame's dialogue on the bottom screen, or keeps the last on it
@@ -20867,8 +22499,53 @@ bool CtrDlglinger_noHold(const CtrDialoguePolicy* policy, Runner* runner);
 #else
 #define DIALOGUE_FRAME_HOLD CtrDialogue_holdAllowed
 #endif
-#line 18865
+#ifdef ENABLE_WAD16
+#ifdef CTRPORT_DRAWPATH
+static bool liftNoPlacement(void);
+#endif
+// In this replay the only producer is the ordinary screen batch. Neither stereo
+// nor held, placed or spilled work may add independent draws to its receipts.
+static __attribute__((noinline, section(".text_popuphome"))) bool liftOrdinary(const CtrRenderer* r) {
+#ifdef CTRPORT_DRAWPATH
+    if (!liftNoPlacement() || CTR_TILE_CULL(r) || CTR_TILE_INSIDE) return false;
+#endif
+    return r->boundSurface == -1 && r->vertexCount == r->batchStart && r->addHold.mode == ADD_HOLD_OFF &&
+           r->spillBound < 0 && !r->spillLoadPending && !r->gameProjection && !r->shrink.batchMode && !r->layer.mode &&
+           !r->shoujoBands && !r->colorMask && !r->palSurfPass && !r->crtPass && r->shaderFx == SHADER_FX_NONE &&
+           r->palKind == PAL_NONE && r->palNextB == nullptr;
+}
+
+static void liftLose(void) {
+    if (!liftInk.staged) return;
+    liftInk.staged = false;
+    CtrLift_forget();
+}
+
+
+// After emitPageTiles: all tiles used by this glyph had to be resident and
+// eligible for replay. A partially resident multi-tile glyph is not ink.
+static __attribute__((noinline, section(".text_popuphome"))) bool liftGlyphComplete(const CtrPage* page,
+        const CtrRecOp* op, const float qx[4], const float qy[4], int cell, float ox, float oy) {
+    // The touch column bounds still apply. Vertically, verify the native
+    // line's anchor and full glyph height: JP ink reaches past the touch row.
+    float left = (cell & 1 ? 130.0f : 20.0f) + ox;
+    float right = (cell & 1 ? 301.0f : 130.0f) + ox;
+    float top = 15.0f + (cell / 2) * 20.0f + oy;
+    if (!recOpUpright(op) || op->pageId < 0 || !(op->c[0].a && (op->c[0].r | op->c[0].g | op->c[0].b)) ||
+        !(qx[0] >= 0 && qx[0] >= left && qx[0] < qx[2] && qx[2] <= right && qx[2] <= BOTTOM_SCREEN_W &&
+          qy[0] >= 0 && qy[0] == top && qy[0] < qy[2] && qy[2] <= TOP_SCREEN_H &&
+          qx[2] == qx[0] + (op->sx1 - op->sx0) && qy[2] == qy[0] + (op->sy1 - op->sy0))) return false;
+    // Screen projection disables emitPageTiles' game-view tile cull.
+    return glyphResident(page, op->sx0, op->sy0, op->sx1, op->sy1);
+}
+#endif
+#ifdef ENABLE_WAD16
+__attribute__((noinline, noclone, section(".text_popuphome")))
+#endif
 static bool presentDialogue(CtrRenderer* r, int32_t appW, int32_t appH) {
+#ifdef CTRPORT_TEXTFIT_LOG
+    { void CtrTextfit_present(CtrRenderer*, int32_t, int32_t, int32_t, int32_t); CtrTextfit_present(r, BOTTOM_SCREEN_W, BOTTOM_SCREEN_H, appW, appH); }
+#endif
     CtrSurface* rec = &r->dlg.rec;
     ptrdiff_t n = r->dlg.armed ? arrlen(rec->ops) : 0;
     r->dlg.armed = false; // what is drawn from here on is the screens'
@@ -20886,6 +22563,9 @@ static bool presentDialogue(CtrRenderer* r, int32_t appW, int32_t appH) {
     x1 = minF(x1, (float) appW);
     y1 = minF(y1, (float) appH);
     if (n == 0 || x0 >= x1 || y0 >= y1) {
+#ifdef ENABLE_WAD16
+        liftLose();
+#endif
         if (DLG_GAP_NONE > r->dlg.gapFrames) r->dlg.gapFrames++;
         if (!r->dlg.shown) return false;
         if (r->display.dialogueBottom && DIALOGUE_FRAME_HOLD(&r->dlg.policy, r->base.runner) && --r->dlg.holdFrames > 0) {
@@ -20932,8 +22612,35 @@ static bool presentDialogue(CtrRenderer* r, int32_t appW, int32_t appH) {
     r->palKind = PAL_NONE;
     r->palNextB = nullptr;
     r->filterOverride = FILTER_NEAREST;
+#ifdef ENABLE_WAD16
+    C3D_RenderTarget* target = r->bottomTarget;
+    const void* color = target->frameBuf.colorBuf;
+    // The whole recording at half scale, on whole pixels, onto the Bottom's own target by the ordinary screen batch.
+    bool place = !rec->recDropped && n < REC_MAX_OPS && s == 0.5f && appW == 640 && appH == 480 &&
+                 isfinite(ox) && ox == floorf(ox) && isfinite(oy) && oy == floorf(oy) &&
+                 !CtrScreens_onBottom && r->display.dialogueBottom && !r->bottomYielded && r->inFrame &&
+                 !r->skipPresent && !r->skip.active && r->boundTarget == target && target != r->topTarget &&
+                 target->linked && color != nullptr && target->frameBuf.height == BOTTOM_SCREEN_W &&
+                 target->frameBuf.width == TOP_SCREEN_H && liftOrdinary(r);
+    bool lift = liftInk.renderer == r && liftInk.actor != nullptr && !liftInk.bad && liftInk.written == liftInk.wanted && place;
+    // The SAVE labels' ops are followed through the replay; the page is judged after it (no call may run here).
+    bool save = saveInk.renderer == r && saveInk.recorded && !saveInk.bad, inked = true;
+    bool kept = false, fresh = false; // all label ops must come from the same backing
+    uint32_t calls = r->frameStats.drawCalls;
+    unsigned label = 0, saveLabel = 0;
+    if (lift || save) {
+        liftInk.dropped = false;
+        liftInk.starts = 0;
+    }
+#endif
     for (ptrdiff_t i = 0; n > i; i++) {
         const CtrRecOp* op = &rec->ops[i];
+#ifdef ENABLE_WAD16
+        if (lift && label < liftInk.labels && i == liftInk.label[label].end) label++;
+        int cell = lift && label < liftInk.labels && i >= liftInk.label[label].first ? liftInk.label[label].cell : -1;
+        if (save && saveLabel < saveInk.labels && i == saveInk.label[saveLabel].end) saveLabel++;
+        bool saveOp = save && saveLabel < saveInk.labels && i >= saveInk.label[saveLabel].first;
+#endif
         float qx[4], qy[4];
         for (int32_t k = 0; 4 > k; k++) {
             qx[k] = op->x[k] * s + ox;
@@ -20951,15 +22658,31 @@ static bool presentDialogue(CtrRenderer* r, int32_t appW, int32_t appH) {
             qy[2] = qy[3] = t + hh;
         }
         if (op->pageId == REC_COLOR_PAGE) {
+#ifdef ENABLE_WAD16
+            if (cell >= 0 || (lift && label && (op->c[0].a | op->c[1].a | op->c[2].a | op->c[3].a))) lift = false;
+            if (saveOp) inked = false;
+#endif
             emitColoredQuad(r, qx, qy, op->c);
             continue;
         }
         if (isRecSurfacePage(op->pageId)) {
-            OOMPORT_LOG_ONCE(dialogue, "Renderer: dialogue drew a surface, left off the bottom screen\n");
+#ifdef ENABLE_WAD16
+            lift = false;
+            inked = false;
+#endif
+            LOG_ONCE("Renderer: dialogue drew a surface, left off the bottom screen\n");
             continue;
         }
         CtrPage* page = 0 <= op->pageId ? CtrTextures_acquire(&r->textures, (uint32_t) op->pageId) : surfaceSpritePage(r, (int16_t) op->pageId);
-        if (page == nullptr) continue;
+        if (page == nullptr) {
+#ifdef ENABLE_WAD16
+            lift = false;
+            // -1 is only ever z_boxcache.c's hidden op (surface sprite pages are -2 and below), drawn last frame.
+            if (saveOp && op->pageId == -1) kept = true;
+            else if (saveOp) inked = false;
+#endif
+            continue;
+        }
         // Sampled 1:1 nearest, as nearly all of it is; finer art (a
         // shrunk sprite) is averaged when smoothing is on.
         float ratio = fabsf((op->sx1 - op->sx0) / (qx[1] - qx[0] != 0.0f ? qx[1] - qx[0] : 1.0f));
@@ -20968,24 +22691,74 @@ static bool presentDialogue(CtrRenderer* r, int32_t appW, int32_t appH) {
             flushBatch(r);
             r->filterOverride = filter;
         }
+#ifdef ENABLE_WAD16
+        uint32_t used = r->vertexUsed;
+#endif
         emitPageTiles(r, page, op->sx0, op->sy0, op->sx1, op->sy1, qx, qy, op->c);
+#ifdef ENABLE_WAD16
+        if (cell >= 0 && (r->vertexUsed == used || !liftGlyphComplete(page, op, qx, qy, cell, ox, oy))) lift = false;
+        if (saveOp) {
+            fresh = true;
+            if (r->vertexUsed == used || !saveGlyphComplete(page, op, qx, qy, ox, oy)) inked = false;
+        }
+#endif
     }
     flushBatch(r);
+#ifdef ENABLE_WAD16
+    // A dropped nonempty flush retires its vertices without incrementing drawCalls.
+    // Checking only the final flush would miss an earlier loss followed by good ink.
+    bool whole = !liftInk.dropped && r->frameStats.drawCalls - calls == liftInk.starts && liftOrdinary(r);
+    lift = lift && liftInk.starts && whole;
+    if (save && saveWhole()) {
+        if (!(place && target->screen == GFX_BOTTOM && target->side == GFX_LEFT &&
+              ox >= -512.0f && ox < 512.0f && oy >= -512.0f && oy < 512.0f))
+            saveRefuse("EXPECTED the popup not replayed 1:1 on the Bottom");
+        else if (!inked || !whole || fresh == kept) saveRefuse("UNEXPECTED a label not replayed");
+    }
+    save = save && !saveInk.bad;
+#endif
     r->filterOverride = 0;
     r->shaderFx = savedFx;
     r->palKind = savedPal;
+#ifdef ENABLE_WAD16
+    if (lift && r->bottomTarget == target && r->boundTarget == target && target->frameBuf.colorBuf == color) {
+        CtrLift_stage(target, color, liftInk.object, liftInk.owner, liftInk.written, ox, oy);
+        liftInk.staged = liftInk.replayed = true;
+    } else liftLose();
+    if (save) {
+        int px = (int) ox, py = (int) oy;
+        uint32_t key = saveKey(true, px, py);
+        float roomX0 = saveInk.viewX - ox, roomY0 = saveInk.viewY - oy;
+        // A kept label is last frame's draw: only last frame's own staged page, unchanged, can lend it.
+        if (kept && !(saveBaseFits(r, target, r->dlg.shownFrames - 1u) && saveInk.base.key == key &&
+                      saveInk.base.roomX0 == roomX0 && saveInk.base.roomY0 == roomY0)) {
+            saveRefuse("EXPECTED a kept label without its staged page");
+        } else if (!(r->bottomTarget == target && r->boundTarget == target && target->frameBuf.colorBuf == color)) {
+            saveRefuse("UNEXPECTED the popup's target replaced");
+        } else {
+            CtrLift_stage(target, color, saveInk.object, saveInk.owner, key, roomX0, roomY0);
+            saveInk.staged = saveInk.replayed = true;
+            saveInk.base.key = key;
+            saveInk.base.runner = r->base.runner;
+            saveInk.base.actor = saveInk.actor;
+            saveInk.base.owner = saveInk.owner;
+            saveInk.base.target = target;
+            saveInk.base.color = color;
+            saveInk.base.format = target->frameBuf.colorFmt;
+            saveInk.base.roomX0 = roomX0;
+            saveInk.base.roomY0 = roomY0;
+            saveInk.base.shownFrames = r->dlg.shownFrames;
+            memcpy(saveInk.base.label, saveInk.label, sizeof(saveInk.label));
+        }
+    }
+    if (!saveInk.replayed) saveInk.base.key = 0;
+#endif
     return true;
 }
-
-// The magnifier on the bottom screen. Once yielded, the target lives until the
-// next frame begins; transferring it now would cover what the menu just drew
-// on the screen.
-static void presentBottom(CtrRenderer* r, const CtrSurface* app, C3D_Tex* tex) {
-    if (r->bottomTarget == nullptr || r->bottomYielded) return;
-    // Dialogue takes the bottom screen while it shows (presentDialogue); the
-    // target also exists for dialogue in the other bottom modes, where the
-    // magnifier stays off.
-    if (presentDialogue(r, app->width, app->height) || r->display.bottomMode != BOTTOM_MODE_MAGNIFIER) return;
+#ifdef ENABLE_WAD16
+__attribute__((noinline, noclone, section(".text_popuphome")))
+#endif
+static void presentMagnifier(CtrRenderer* r, const CtrSurface* app, C3D_Tex* tex) {
     bool wasActive = r->magnifier.active;
     updateMagnifier(r, app->width, app->height);
     if (!r->magnifier.active) {
@@ -21018,15 +22791,54 @@ static void presentBottom(CtrRenderer* r, const CtrSurface* app, C3D_Tex* tex) {
             s < 1.0f);
 }
 
+// Once yielded, the target lives until the next frame. Dialogue takes priority
+// over the magnifier; keep the dispatcher independent of both passes' literals.
+#ifdef ENABLE_WAD16
+__attribute__((noinline, noclone))
+#endif
+static void presentBottom(CtrRenderer* r, const CtrSurface* app, C3D_Tex* tex) {
+    if (r->bottomTarget == nullptr || r->bottomYielded) return;
+    if (presentDialogue(r, app->width, app->height) || r->display.bottomMode != BOTTOM_MODE_MAGNIFIER) return;
+    presentMagnifier(r, app, tex);
+}
+
 // Shows the application surface on the screens: scaled to fit the top screen
 // (with each eye sampling alternate columns in stereo HD, and the right eye
 // showing its own half-width copy in depth mode), and the area around
 // small text 1:1 on the bottom screen in magnifier mode.
-#line 19019
+#ifdef ENABLE_WAD16
+// z_battlesplit.c: the quick fights' box centred on its screen in 3DS mode (adds to the game rectangle's place; a shown
+// frame also tells the game over screen the move), and the HUD band's first row on the unmoved rectangle (cut).
+void CtrBattlesplit_quickShift(const Runner* runner, float dst[4], Renderer* shown, float* cut);
+#endif
+// quickcentre (the HUD lies where it normally sits): present's passes. With a quick fight's
+// box moved (cut >= 0), pass 0 draws the moved picture above the HUD band's moved first row and pass 1 the unmoved one
+// from that row down, each through a scissor on its rows (copyState): the same image, the same sampling, each moved by
+// whole pixels, so no draw is cut or sampled differently, and the rows between show the target's clear. Otherwise pass
+// 0 alone, the whole target. The rectangle the pass draws into, or nullptr for no pass k.
+static const float* presentBandPass(int32_t k, float cut, const float* moved, const float* hud) {
+    // The band's scissor ends with its pass (each pass's draws are flushed before the next call): nothing after present
+    // draws under it, whatever viewport it keeps.
+    if (presentBand[1] != 0) C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+    presentBand[0] = presentBand[1] = 0;
+    if (cut < 0.0f) return k == 0 ? moved : nullptr;
+    float a = k == 0 ? 0.0f : cut, b = k == 0 ? cut + moved[1] - hud[1] : (float) TOP_SCREEN_H;
+    a = a > 0.0f ? a : 0.0f;
+    b = b < (float) TOP_SCREEN_H ? b : (float) TOP_SCREEN_H;
+    if (k > 1 || b <= a) return nullptr;
+    presentBand[0] = (int16_t) a;
+    presentBand[1] = (int16_t) b;
+    return k == 0 ? moved : hud;
+}
 static void present(CtrRenderer* r) {
     CtrSurface* app = getSurface(r, r->base.runner->applicationSurfaceId);
     if (app == nullptr) return;
     C3D_Tex* tex = surfaceTexture(r, r->base.runner->applicationSurfaceId);
+#ifdef ENABLE_WAD16
+    if (tex != nullptr && saveInk.renderer == r && saveInk.labels && !saveInk.recorded && !saveInk.bad &&
+        CtrScreens_onBottom && !r->stereoActive && app->width == 640 && app->height == 480 && app->shift <= 1 &&
+        tex == &app->tex && saveAppUnchanged(r)) saveInk.sample = tex;
+#endif
 
     float appW = (float) app->width, appH = (float) app->height;
     if (app->shift > 0) {
@@ -21034,14 +22846,26 @@ static void present(CtrRenderer* r) {
         releaseShrink(r);
         float w = appW * 0.5f, h = appH * 0.5f;
         float dst[4] = { floorf(((float) r->topW - w) * 0.5f), floorf(((float) TOP_SCREEN_H - h) * 0.5f), w, h };
+        float hud[4] = { dst[0], dst[1], dst[2], dst[3] }, cut = -1.0f;
+#ifdef ENABLE_WAD16
+        CtrBattlesplit_quickShift(r->base.runner, dst, &r->base, &cut);
+#endif
         r->presentScale = 0.5f;
-        bindTarget(r, r->topTarget, -1);
-        blitApp(r, tex, 0.0f, 0.0f, w, h, 0.0f, 0.0f, dst, false);
-        if (r->stereoActive) {
-            // The slider moved after the frame began; full resolution from the next.
-            bindTarget(r, r->topRightTarget, -1);
-            blitApp(r, tex, 0.0f, 0.0f, w, h, 0.0f, 0.0f, dst, false);
+        for (int32_t k = 0; 2 > k; k++) {
+            const float* d = presentBandPass(k, cut, dst, hud);
+            if (d == nullptr) continue;
+            bindTarget(r, r->topTarget, -1);
+            blitApp(r, tex, 0.0f, 0.0f, w, h, 0.0f, 0.0f, d, false);
+            if (r->stereoActive) {
+                // The slider moved after the frame began; full resolution from the next.
+                bindTarget(r, r->topRightTarget, -1);
+                blitApp(r, tex, 0.0f, 0.0f, w, h, 0.0f, 0.0f, d, false);
+            }
         }
+        presentBandPass(2, -1.0f, dst, hud);
+#ifdef ENABLE_WAD16
+        saveInk.sample = nullptr;
+#endif
         r->nativeFrames++;
         if (r->smart.active && 0 < r->smart.pixels) {
             r->smart.totalBoxes += (uint32_t) r->smart.count;
@@ -21064,6 +22888,10 @@ static void present(CtrRenderer* r) {
     r->presentScale = scale;
     float w = appW * scaleX, h = appH * scale;
     float dst[4] = { floorf(((float) r->topW - w) * 0.5f), floorf(((float) TOP_SCREEN_H - h) * 0.5f), w, h };
+    float hud[4] = { dst[0], dst[1], dst[2], dst[3] }, cut = -1.0f;
+#ifdef ENABLE_WAD16
+    CtrBattlesplit_quickShift(r->base.runner, dst, &r->base, &cut);
+#endif
 
     // Smoothing shrinks a 640x480 surface by exactly half, sampling between
     // texels so linear filtering averages each 2x2 block and keeps thin text
@@ -21089,36 +22917,44 @@ static void present(CtrRenderer* r) {
                   iw % 2 == 0 && ih % 2 == 0 && SHRINK_STRIP_W * 2 >= iw && r->pairProgram != nullptr && 0 <= r->pairTc2Loc;
     if (!(shrink && both)) releaseShrink(r);
     if (shrink && both) shrink = ensureShrinkStrip(r);
-    if (shrink) {
-        // The first texels: of each 2x2 block, or of each pair of rows (offX
-        // 0) where every column is shown.
-        float firstX = both ? firstTexelOffset(scaleX) : offX, firstY = firstTexelOffset(scale);
-        if (both) {
-            shrinkBoth(r, tex, appW, appH, dst);
-            if (r->smart.active) smartShowBoxes(r, app, tex, dst, scaleX, scale, firstX, firstY);
+    for (int32_t k = 0; 2 > k; k++) {
+        const float* d = presentBandPass(k, cut, dst, hud);
+        if (d == nullptr) continue;
+        if (shrink) {
+            // The first texels: of each 2x2 block, or of each pair of rows (offX
+            // 0) where every column is shown.
+            float firstX = both ? firstTexelOffset(scaleX) : offX, firstY = firstTexelOffset(scale);
+            if (both) {
+                shrinkBoth(r, tex, appW, appH, d);
+                if (r->smart.active) smartShowBoxes(r, app, tex, d, scaleX, scale, firstX, firstY);
+            } else {
+                bindTarget(r, r->topTarget, -1);
+                shrinkRows(r, tex, appW, appH, offX, d);
+                if (r->smart.active) smartShowBoxes(r, app, tex, d, scaleX, scale, firstX, firstY);
+                if (stereo) {
+                    bindTarget(r, r->topRightTarget, -1);
+                    shrinkRows(r, tex, appW, appH, -offX, d); // right eye: odd columns
+                    if (r->smart.active) smartShowBoxes(r, app, tex, d, scaleX, scale, -firstX, firstY);
+                }
+            }
         } else {
             bindTarget(r, r->topTarget, -1);
-            shrinkRows(r, tex, appW, appH, offX, dst);
-            if (r->smart.active) smartShowBoxes(r, app, tex, dst, scaleX, scale, firstX, firstY);
+            blitApp(r, tex, 0.0f, 0.0f, appW, appH, offX, offY, d, linear);
             if (stereo) {
                 bindTarget(r, r->topRightTarget, -1);
-                shrinkRows(r, tex, appW, appH, -offX, dst); // right eye: odd columns
-                if (r->smart.active) smartShowBoxes(r, app, tex, dst, scaleX, scale, -firstX, firstY);
-            }
-        }
-    } else {
-        bindTarget(r, r->topTarget, -1);
-        blitApp(r, tex, 0.0f, 0.0f, appW, appH, offX, offY, dst, linear);
-        if (stereo) {
-            bindTarget(r, r->topRightTarget, -1);
-            if (r->depth.active) {
-                // Its own odd columns, drawn at the screen's width.
-                blitApp(r, tex, (float) r->depth.eyeX, 0.0f, (float) r->depth.eyeW, appH, 0.0f, offY, dst, linear);
-            } else {
-                blitApp(r, tex, 0.0f, 0.0f, appW, appH, -offX, offY, dst, linear); // right eye: odd columns
+                if (r->depth.active) {
+                    // Its own odd columns, drawn at the screen's width.
+                    blitApp(r, tex, (float) r->depth.eyeX, 0.0f, (float) r->depth.eyeW, appH, 0.0f, offY, d, linear);
+                } else {
+                    blitApp(r, tex, 0.0f, 0.0f, appW, appH, -offX, offY, d, linear); // right eye: odd columns
+                }
             }
         }
     }
+    presentBandPass(2, -1.0f, dst, hud);
+#ifdef ENABLE_WAD16
+    saveInk.sample = nullptr;
+#endif
     if (0 < r->smart.pixels) {
         r->smart.totalBoxes += (uint32_t) r->smart.count;
         r->smart.totalPixels += r->smart.pixels;
@@ -21136,7 +22972,6 @@ static void present(CtrRenderer* r) {
     presentBottom(r, app, tex);
 }
 
-#line 19132
 // What the magnifier did with the bottom screen since the last call.
 static void logMagnifierStats(CtrRenderer* r) {
     uint32_t frames = r->magnifier.shownFrames + r->magnifier.blankFrames + r->magnifier.keptFrames;
@@ -21149,6 +22984,9 @@ static void logMagnifierStats(CtrRenderer* r) {
 
 void CtrRenderer_endFrame(Renderer* renderer) {
     CtrRenderer* r = (CtrRenderer*) renderer; FW_T(fwE0);
+#ifdef ENABLE_WAD16
+    if (!r->inFrame) liftLose();
+#endif
     if (!r->inFrame) return;
     {
         RENDER_TIMED(r, TIME_FRAME);
@@ -21164,14 +23002,26 @@ void CtrRenderer_endFrame(Renderer* renderer) {
         present(r); FW_ACC(9, fwE0);
         presented = true;
     }
+#ifdef ENABLE_WAD16
+    // Stock fade paints after dialogue replay, before the Bottom submission.
+    if (!presented || !liftInk.replayed || (r->stockFadeEnabled && r->stockFadeAlpha)) liftLose();
+    if (presented) saveStageDirect(r);
+    saveEnd(r, presented);
+#endif
+#if defined(ENABLE_WAD16) && defined(CTRPORT_DRAWPATH) && defined(CTRPORT_M0B)
+    finishDrawpathLight(r, presented);
+#endif
     {
         RENDER_TIMED(r, TIME_FRAME);
         flushVertexCache(r);
     }
     if (presented && r->flicker.counts != nullptr) flickerProbeQueue(r);
     r->frameStats.vertices = r->vertexUsed;
+#if FBR_VSH
+    fbrVshFrame(r);
+#endif
     if (r->vertexUsed > VERTEX_CAPACITY) {
-        OOMPORT_LOG_ONCE(endFrame, "Renderer: a frame drew %u vertices, more than the vertex buffer's %u: the GPU ran it in parts\n", (unsigned) r->vertexUsed,
+        LOG_ONCE("Renderer: a frame drew %u vertices, more than the vertex buffer's %u: the GPU ran it in parts\n", (unsigned) r->vertexUsed,
                  VERTEX_CAPACITY);
     }
     bool behind = false;
@@ -21192,7 +23042,8 @@ void CtrRenderer_endFrame(Renderer* renderer) {
     CtrPacer_stressStep(!r->skip.active); FW_T(fwE1);
     // Done with the frame before, the GPU can start this one (C3D_FrameEnd),
     // and the frame before's flip has been asked for.
-    if (!behind) CtrGpu_waitIdle(); FW_ACC(10, fwE1);
+    if (!behind) CtrGpu_waitIdle();
+    FW_ACC(10, fwE1);
     if (r->flicker.counts != nullptr && !behind) flickerProbeRead(r, false);
     CtrPacer_frameBegun();
     if (r->flicker.flags & FLICKER_FLUSH) flickerProbeFlush(r);
@@ -21213,6 +23064,9 @@ void CtrRenderer_endFrame(Renderer* renderer) {
     }
     CtrPacer_frameEnding(); FW_T(fwE2);
     C3D_FrameEnd(0); FW_ACC(11, fwE2);
+#if defined(ENABLE_WAD16) && defined(CTRPORT_DRAWPATH) && defined(CTRPORT_M0B)
+    publishDrawpathLight(r);
+#endif
     r->inFrame = false;
     r->frameStats.gpuMs = C3D_GetDrawingTime();
     CtrPacer_frameEnded(r->frameStats.gpuMs);
@@ -21230,6 +23084,9 @@ void CtrRenderer_endFrame(Renderer* renderer) {
 void CtrRenderer_setDisplay(Renderer* renderer, const CtrDisplaySettings* settings) {
     CtrRenderer* r = (CtrRenderer*) renderer;
     if (memcmp(&r->display, settings, sizeof(*settings)) == 0) return;
+#ifdef ENABLE_WAD16
+    CtrLift_forget();
+#endif
     r->display = *settings;
     if (!r->displayCaps.wide && r->display.topMode == TOP_MODE_WIDE) r->display.topMode = TOP_MODE_STANDARD;
     if (!r->displayCaps.stereo) r->display.stereoMode = STEREO_NORMAL;
@@ -21239,6 +23096,9 @@ void CtrRenderer_setDisplay(Renderer* renderer, const CtrDisplaySettings* settin
 void CtrRenderer_yieldBottomScreen(Renderer* renderer, bool yield) {
     CtrRenderer* r = (CtrRenderer*) renderer;
     if (r->bottomYielded == yield) return;
+#ifdef ENABLE_WAD16
+    CtrLift_forget();
+#endif
     r->bottomYielded = yield;
     r->displayDirty = true;
 }
@@ -21407,6 +23267,9 @@ void CtrRenderer_requestScreenshot(Renderer* renderer) {
 
 void CtrRenderer_requestPlayerScreenshot(Renderer* renderer) {
     CtrRenderer* r = (CtrRenderer*) renderer;
+#ifdef CTRPORT_SHOT_EPOCH
+    r->screenshotPlayerNotice = true;
+#endif
     if (!r->screenshotRequested) r->screenshotPlayer = true;
     r->screenshotRequested = true;
 }
@@ -21594,7 +23457,7 @@ int32_t CtrRenderer_createVideoSurface(Renderer* renderer, int32_t width, int32_
     if (shift == 0) return createSurface(r, width, height, false);
     // As a surface kept at reduced resolution (CtrSurface.shift): drawn at
     // its full size, holding every (1 << shift)th pixel of every such row.
-    int32_t id = allocSurfaceSlot(r);
+    int32_t id = allocSurfaceSlot(r, false);
     CtrSurface* s = &r->surfaces[id];
     int32_t texW = nextPow2(width) >> shift, texH = nextPow2(height) >> shift;
     int32_t rows = surfaceRows((height + (1 << shift) - 1) >> shift, texH);
@@ -21693,9 +23556,11 @@ static void drawVideoTexture(CtrRenderer* r, int32_t surfaceId, int32_t w, int32
     bool scissorEnabled = r->scissorEnabled;
     CtrRect scissor = r->scissor;
 
-    // The quad covers all of it, so there is nothing to clear first.
+    // The upload prepared this surface before queuing the transfers.
+    bool held = holdSurface(r, previousSurface, true);
     dst->needsClear = false;
-    bindSurface(r, surfaceId);
+    bindPrepared(r, surfaceId);
+    dst = &r->surfaces[surfaceId];
     flushBatch(r);
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
     C3D_AlphaTest(false, GPU_ALWAYS, 0);
@@ -21723,7 +23588,7 @@ static void drawVideoTexture(CtrRenderer* r, int32_t surfaceId, int32_t w, int32
 
     applyBlend(r);
     applyAlphaTest(r);
-    if (previousTarget != nullptr) bindTarget(r, previousTarget, previousSurface);
+    restoreHeldTarget(r, previousSurface, previousTarget, held);
     r->viewport = viewport;
     r->scissorEnabled = scissorEnabled;
     r->scissor = scissor;
@@ -21748,6 +23613,10 @@ bool CtrRenderer_uploadVideoFrame(Renderer* renderer, int32_t surfaceId, const v
     void* half = halve ? videoStage(r, VIDEO_STAGE_HALF, stageSize) : nullptr;
     if (stage == nullptr || (halve && (full == nullptr || half == nullptr)) || !videoTexture(r, outW, outH)) {
         LOG_ONCE("Renderer: no linear memory for a %dx%d video frame\n", outW, outH);
+        return false;
+    }
+    if (!prepareSurface(r, surfaceId) || !touchSurface(r, &r->surfaces[surfaceId])) {
+        LOG_ONCE("Renderer: no drawable storage for video surface %d\n", surfaceId);
         return false;
     }
     // Every transfer keeps RGB565: the transfer engine doesn't widen pixels
@@ -21824,6 +23693,10 @@ void CtrRenderer_releaseVideo(Renderer* renderer) {
 void CtrRenderer_prefetchRoom(Renderer* renderer) {
     CtrRenderer* r = (CtrRenderer*) renderer;
     CtrSlotDiag_room();
+#if defined(CTRPORT_TWOCAM) && defined(CTRPORT_M0B)
+    void CtrNeonX_vineDrop(void);
+    CtrNeonX_vineDrop(); // Omega's strike texture (ctr_neonx_render.inc) goes with its room, before the new one's tiles
+#endif
     SEAM_PREFETCH_ROOM(&r->textures, r->base.runner);
 }
 
@@ -21834,845 +23707,15 @@ void CtrRenderer_stopBackgroundWork(Renderer* renderer) {
 
 void CtrRenderer_leaveForExit(Renderer* renderer) {
     CtrRenderer* r = (CtrRenderer*) renderer;
+#ifdef CTRPORT_QUICK_REPEAT
+    if (quickRenderer == renderer) quickRenderer = nullptr;
+#endif
     aptUnhook(&r->aptCookie);
     if (gfxIsWide()) leaveWideMode();
 }
 
-// ===[ Self-test: render targets in linear memory ]===
-//
-// --selftest fcram_target (ctr_launch_args.h). Every render target here has
-// been in VRAM, as citro3d refuses any other (C3D_RenderTargetCreateFromTex),
-// and a surface VRAM has no room for is spilled through a VRAM scratch or
-// recorded and replayed. Whether the PICA200 can draw into linear memory
-// (FCRAM) at all, and at what cost, had not been tried on a console. This
-// draws the same things through the renderer's vtable into surfaces whose
-// textures are in VRAM and surfaces whose textures are in linear memory
-// (CtrGpu_renderTargetAnywhere), reads both back two ways (the GX texture
-// copy surface_getpixel uses, and a display transfer) and compares the bytes;
-// then it times passes into each kind. Each step is logged, and the log
-// written out, before the GPU runs it: a GPU that doesn't finish within
-// PROBE_WAIT_NS is reported and the program stopped (svcBreak, which lab mode
-// reports). Azahar doesn't model where memory is, so only a console's answer
-// counts.
+#include "ctr_renderer_selftest.inc"
 
-#define PROBE_TAG "selftest fcram_target"
-#define PROBE_WAIT_NS 3000000000LL
-#define PROBE_REPEATS 5
-#define PROBE_FILL_QUADS 16
-#define PROBE_SAMPLE_QUADS 8
-#define PROBE_CLEARS 8
-#define PROBE_W 200 // the correctness tests' surfaces: not a power of two, so the textures store fewer rows
-#define PROBE_H 120
-#define PROBE_SRC 64
-#define PROBE_BIG 512
-#define PROBE_TRANSFER_FLAGS                                                                                                             \
-    (GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) | GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | \
-     GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO))
-
-enum { PROBE_VRAM, PROBE_FCRAM, PROBE_KINDS };
-static const char* const probeKindName[PROBE_KINDS] = { "VRAM", "FCRAM" };
-
-typedef struct {
-    CtrRenderer* r;
-    RendererVtable* vt;
-    int32_t passed, failed, skipped;
-} CtrProbe;
-
-// Runs what has been recorded so far on the GPU and waits for it, at most
-// PROBE_WAIT_NS. Returns the GPU's time for it (ms, from the queue's start
-// to its finish callback; the GPU was idle before).
-static float probeRun(CtrProbe* p, const char* what) {
-    CtrRenderer* r = p->r;
-    flushBatch(r);
-    CtrSuspendedFrame f;
-    endFrameEarly(r, &f);
-    if (!gxCmdQueueWait(nullptr, PROBE_WAIT_NS)) {
-        logError(PROBE_TAG ": HANG: the GPU did not finish %s within %d ms; stopping\n", what, (int) (PROBE_WAIT_NS / 1000000));
-        CtrLog_flush();
-        svcBreak(USERBREAK_PANIC);
-    }
-    CtrGpu_waitIdle();
-    float ms = C3D_GetDrawingTime();
-    resumeFrame(r, &f);
-    return ms;
-}
-
-// Logs a step, and writes the log out, before the GPU runs it.
-#define probeStep(...)                       \
-    do {                                     \
-        logInfo(PROBE_TAG ": " __VA_ARGS__); \
-        CtrLog_flush();                      \
-    } while (0)
-
-// A w x h surface in VRAM or linear memory, made as initSurfaceTexture makes
-// one that fits in VRAM (initVramTarget), or -1 without room.
-static int32_t probeSurface(CtrProbe* p, int32_t w, int32_t h, int kind) {
-    CtrRenderer* r = p->r;
-    int32_t id = allocSurfaceSlot(r);
-    CtrSurface* s = &r->surfaces[id];
-    memset(s, 0, sizeof(*s));
-    int32_t texW = nextPow2(w), texH = nextPow2(h), rows = surfaceRows(h, texH);
-    if (kind == PROBE_VRAM) {
-        if (!initVramTarget(r, &s->tex, &s->target, texW, texH, rows)) return -1;
-    } else {
-        if (!initSurfaceTex(&s->tex, texW, texH, rows, false)) return -1;
-        s->target = CtrGpu_renderTargetAnywhere(&s->tex);
-        if (s->target == nullptr) {
-            C3D_TexDelete(&s->tex);
-            return -1;
-        }
-        s->target->frameBuf.height = (u16) rows;
-    }
-    s->used = true;
-    s->width = w;
-    s->height = h;
-    s->needsClear = true;
-    s->boundFrame = r->frame;
-    s->version = ++r->contentSerial;
-    s->touchedFrame = r->frame;
-    return id;
-}
-
-// Gives back the surfaces' memory now (surfaceFree defers it to the next frame).
-static void probeFree(CtrProbe* p, int32_t* ids, int32_t count) {
-    CtrRenderer* r = p->r;
-    for (int32_t i = 0; count > i; i++) {
-        if (0 <= ids[i]) p->vt->surfaceFree(&r->base, ids[i]);
-        ids[i] = -1;
-    }
-    flushBatch(r);
-    CtrSuspendedFrame f;
-    endFrameEarly(r, &f);
-    CtrGpu_waitIdle();
-    processDeferredFrees(r);
-    resumeFrame(r, &f);
-}
-
-static uint32_t probeHash(const void* data, size_t bytes) {
-    const uint8_t* b = data;
-    uint32_t h = 2166136261u;
-    for (size_t i = 0; bytes > i; i++) h = (h ^ b[i]) * 16777619u;
-    return h;
-}
-
-// A surface read back: `copy` as surfaceGetPixels gives it (a GX texture
-// copy; RGBA rows, bottom row first), `transfer` its whole stored texture
-// through a display transfer (tiled to linear; texels R << 24 | G << 16 |
-// B << 8 | A).
-typedef struct {
-    uint8_t* copy;
-    uint32_t* transfer;
-    size_t copyBytes, transferBytes;
-    int32_t w, h, texW;
-} CtrProbeRead;
-
-static void probeReadFree(CtrProbeRead* rd) {
-    free(rd->copy);
-    if (rd->transfer != nullptr) linearFree(rd->transfer);
-    memset(rd, 0, sizeof(*rd));
-}
-
-static bool probeRead(CtrProbe* p, int32_t id, CtrProbeRead* rd) {
-    CtrRenderer* r = p->r;
-    CtrSurface* s = getSurface(r, id);
-    memset(rd, 0, sizeof(*rd));
-    rd->w = s->width;
-    rd->h = s->height;
-    rd->texW = s->tex.width;
-    rd->copyBytes = (size_t) s->width * (size_t) s->height * 4;
-    rd->transferBytes = s->tex.size;
-    rd->copy = malloc(rd->copyBytes);
-    rd->transfer = linearAlloc(rd->transferBytes);
-    if (rd->copy == nullptr || rd->transfer == nullptr || !p->vt->surfaceGetPixels(&r->base, id, rd->copy)) {
-        probeReadFree(rd);
-        return false;
-    }
-    // What the transfer leaves alone shows as 0xA5.
-    memset(rd->transfer, 0xA5, rd->transferBytes);
-    flushDataCache(r, rd->transfer, (uint32_t) rd->transferBytes);
-    flushBatch(r);
-    CtrSuspendedFrame f;
-    endFrameEarly(r, &f);
-    CtrGpu_waitIdle();
-    u32 dim = GX_BUFFER_DIM((u32) s->tex.width, (u32) textureRows(&s->tex));
-    C3D_SyncDisplayTransfer((u32*) s->tex.data, dim, rd->transfer, dim, PROBE_TRANSFER_FLAGS);
-    resumeFrame(r, &f);
-    GSPGPU_InvalidateDataCache(rd->transfer, rd->transferBytes);
-    return true;
-}
-
-// Bytes that differ, and the first (or -1).
-static size_t probeDiff(const void* a, const void* b, size_t bytes, ptrdiff_t* first) {
-    const uint8_t *x = a, *y = b;
-    size_t n = 0;
-    *first = -1;
-    for (size_t i = 0; bytes > i; i++) {
-        if (x[i] == y[i]) continue;
-        if (n++ == 0) *first = (ptrdiff_t) i;
-    }
-    return n;
-}
-
-// How the transfer's rows relate to the copy's: 1 if transfer row y is copy
-// row h - 1 - y (both top-down in memory), 2 if it is copy row y, 0 neither.
-static int probeRowOrder(const CtrProbeRead* rd) {
-    for (int order = 1; 2 >= order; order++) {
-        bool same = true;
-        for (int32_t y = 0; rd->h > y && same; y++) {
-            int32_t row = order == 1 ? rd->h - 1 - y : y;
-            for (int32_t x = 0; rd->w > x && same; x++) {
-                uint32_t v = __builtin_bswap32(rd->transfer[(size_t) y * (size_t) rd->texW + (size_t) x]);
-                same = memcmp(&v, rd->copy + ((size_t) row * (size_t) rd->w + (size_t) x) * 4, 4) == 0;
-            }
-        }
-        if (same) return order;
-    }
-    return 0;
-}
-
-// Compares the VRAM surface's read-backs with the FCRAM one's, logs it, and
-// counts it passed or failed. expect, when not nullptr, is the RGBA every
-// pixel must hold.
-static void probeCompare(CtrProbe* p, const char* test, int32_t vramId, int32_t fcramId, const uint8_t* expect) {
-    CtrProbeRead rd[PROBE_KINDS];
-    if (!probeRead(p, vramId, &rd[PROBE_VRAM])) {
-        logWarn(PROBE_TAG ": SKIP %s: could not read the VRAM surface back\n", test);
-        p->skipped++;
-        return;
-    }
-    if (!probeRead(p, fcramId, &rd[PROBE_FCRAM])) {
-        probeReadFree(&rd[PROBE_VRAM]);
-        logWarn(PROBE_TAG ": SKIP %s: could not read the FCRAM surface back\n", test);
-        p->skipped++;
-        return;
-    }
-    ptrdiff_t firstCopy, firstTransfer;
-    size_t copyDiff = probeDiff(rd[0].copy, rd[1].copy, rd[0].copyBytes, &firstCopy);
-    size_t transferDiff = probeDiff(rd[0].transfer, rd[1].transfer, rd[0].transferBytes, &firstTransfer);
-    size_t wrong[PROBE_KINDS] = { 0, 0 };
-    for (int k = 0; PROBE_KINDS > k && expect != nullptr; k++) {
-        for (size_t i = 0; rd[k].copyBytes > i; i += 4) wrong[k] += memcmp(rd[k].copy + i, expect, 4) != 0;
-    }
-    int order = probeRowOrder(&rd[PROBE_VRAM]);
-    bool ok = copyDiff == 0 && transferDiff == 0 && wrong[0] == 0 && wrong[1] == 0 && order != 0;
-    const uint8_t* c0 = rd[0].copy;
-    const uint8_t* c1 = rd[1].copy;
-    char expected[64] = "";
-    if (expect != nullptr) {
-        snprintf(expected, sizeof(expected), "; pixels not %02x%02x%02x%02x: VRAM %u, FCRAM %u", expect[0], expect[1], expect[2], expect[3],
-                 (unsigned) wrong[0], (unsigned) wrong[1]);
-    }
-    logInfo(PROBE_TAG ": %s %s: copy %u of %u bytes differ (first %d), transfer %u of %u differ (first %d); hashes copy %08lx/%08lx "
-                      "transfer %08lx/%08lx; VRAM transfer rows %s; pixel 0 %02x%02x%02x%02x/%02x%02x%02x%02x%s\n",
-            ok ? "PASS" : "FAIL", test, (unsigned) copyDiff, (unsigned) rd[0].copyBytes, (int) firstCopy, (unsigned) transferDiff,
-            (unsigned) rd[0].transferBytes, (int) firstTransfer, (unsigned long) probeHash(rd[0].copy, rd[0].copyBytes),
-            (unsigned long) probeHash(rd[1].copy, rd[1].copyBytes), (unsigned long) probeHash(rd[0].transfer, rd[0].transferBytes),
-            (unsigned long) probeHash(rd[1].transfer, rd[1].transferBytes), order == 1 ? "flipped" : order == 2 ? "as the copy" : "MATCH NEITHER",
-            c0[0], c0[1], c0[2], c0[3], c1[0], c1[1], c1[2], c1[3], expected);
-    if (copyDiff > 0) {
-        size_t px = (size_t) firstCopy / 4;
-        const uint8_t* a = rd[0].copy + px * 4;
-        const uint8_t* b = rd[1].copy + px * 4;
-        logInfo(PROBE_TAG ": %s first differing pixel x %d, y %d (from the top): VRAM %02x%02x%02x%02x, FCRAM %02x%02x%02x%02x\n", test,
-                (int) (px % (size_t) rd[0].w), (int) (rd[0].h - 1 - (int32_t) (px / (size_t) rd[0].w)), a[0], a[1], a[2], a[3], b[0], b[1], b[2],
-                b[3]);
-    }
-    if (ok) p->passed++;
-    else p->failed++;
-    probeReadFree(&rd[0]);
-    probeReadFree(&rd[1]);
-}
-
-// RGBA rows, bottom row first (surfaceSetPixels), of a pattern with every
-// channel changing.
-// Fills an FCRAM surface's texture with 0x5C bytes from the CPU, so that what
-// a test leaves undrawn there shows, rather than reading as the zeroes of
-// fresh memory or as what the last test left.
-static void probeGarbage(CtrProbe* p, int32_t id) {
-    CtrSurface* s = getSurface(p->r, id);
-    if (s == nullptr || s->tex.data == nullptr) return;
-    memset(s->tex.data, 0x5C, s->tex.size);
-    flushDataCache(p->r, s->tex.data, s->tex.size);
-}
-
-static uint8_t* probePattern(int32_t w, int32_t h, uint32_t seed) {
-    uint8_t* rgba = malloc((size_t) w * (size_t) h * 4);
-    if (rgba == nullptr) return nullptr;
-    uint32_t x = seed;
-    for (int32_t y = 0; h > y; y++) {
-        for (int32_t i = 0; w > i; i++) {
-            uint8_t* px = rgba + ((size_t) y * (size_t) w + (size_t) i) * 4;
-            x = x * 1664525u + 1013904223u;
-            px[0] = (uint8_t) (i * 4);
-            px[1] = (uint8_t) (y * 4);
-            px[2] = (uint8_t) (x >> 24);
-            px[3] = (uint8_t) (96 + ((i ^ y) & 127));
-        }
-    }
-    return rgba;
-}
-
-enum { PROBE_CLEAR, PROBE_NORMAL, PROBE_ADD, PROBE_SUBTRACT, PROBE_SAMPLE_VRAM, PROBE_SAMPLE_FCRAM, PROBE_SAMPLE_DRAWN, PROBE_TESTS };
-static const char* const probeTestName[PROBE_TESTS] = {
-    "clear to 12345678 (a quad)",
-    "normal blend (gradient quads, alpha 0.5 and 0.75)",
-    "additive blend",
-    "subtract blend",
-    "textured quads sampling a VRAM surface (filtered, scaled, rotated; and 1:1)",
-    "textured quads sampling an FCRAM surface (same draws)",
-    "textured quads sampling the subtract test's surface of the same kind",
-};
-
-// Draws test t onto `target`, a surface of kind k; src are the uploaded
-// sources (VRAM, FCRAM), drawn the subtract test's surfaces of kind k.
-static void probeDraw(CtrProbe* p, int t, int32_t target, const int32_t* src, int32_t drawn) {
-    Renderer* rb = &p->r->base;
-    RendererVtable* vt = p->vt;
-    vt->setRenderTarget(rb, target, false);
-    vt->gpuSetBlendMode(rb, bm_normal);
-    switch (t) {
-        case PROBE_CLEAR:
-            vt->clearScreen(rb, 0x563412, 120.0f / 255.0f);
-            break;
-        case PROBE_NORMAL:
-        case PROBE_ADD:
-        case PROBE_SUBTRACT: {
-            static const uint32_t clears[3] = { 0x403020, 0x404040, 0xC0C0C0 };
-            static const float clearAlpha[3] = { 1.0f, 1.0f, 0.9f };
-            static const int32_t modes[3] = { bm_normal, bm_add, bm_subtract };
-            int i = t - PROBE_NORMAL;
-            vt->clearScreen(rb, clears[i], clearAlpha[i]);
-            vt->gpuSetBlendMode(rb, modes[i]);
-            vt->drawRectangleColor(rb, 10, 10, 150, 100, 0x0000FF, 0x00FF00, 0xFF0000, 0xFFFFFF, 0.5f, false);
-            vt->drawRectangle(rb, 60, 40, 190, 115, 0x80FF40, 0.75f, false);
-            vt->drawRectangleColor(rb, 0, 70, 199, 119, 0x102030, 0x605040, 0x0080FF, 0xFF8000, 1.0f, false);
-            vt->gpuSetBlendMode(rb, bm_normal);
-            break;
-        }
-        default: {
-            int32_t from = t == PROBE_SAMPLE_VRAM ? src[PROBE_VRAM] : t == PROBE_SAMPLE_FCRAM ? src[PROBE_FCRAM] : drawn;
-            int32_t w = t == PROBE_SAMPLE_DRAWN ? PROBE_W : PROBE_SRC, h = t == PROBE_SAMPLE_DRAWN ? PROBE_H : PROBE_SRC;
-            vt->clearScreen(rb, 0x000000, 0.0f);
-            vt->gpuSetTexFilter(rb, true);
-            vt->drawSurface(rb, from, 0, 0, w, h, 20.0f, 10.0f, 1.5f, 1.5f, 15.0f, 0xFFFFFF, 0.8f);
-            vt->gpuSetTexFilter(rb, false);
-            vt->drawSurface(rb, from, 0, 0, w, h, 120.0f, 40.0f, 1.0f, 1.0f, 0.0f, 0xFFC080, 1.0f);
-            break;
-        }
-    }
-}
-
-static void probeCorrectness(CtrProbe* p) {
-    Renderer* rb = &p->r->base;
-    int32_t ids[6] = { -1, -1, -1, -1, -1, -1 };
-    int32_t* targets = &ids[0];   // the tests' targets, by kind
-    int32_t* samplers = &ids[2];  // the sampling tests' targets, by kind
-    int32_t* sources = &ids[4];   // uploaded sources, by kind
-    for (int k = 0; PROBE_KINDS > k; k++) {
-        targets[k] = probeSurface(p, PROBE_W, PROBE_H, k);
-        samplers[k] = probeSurface(p, PROBE_W, PROBE_H, k);
-        sources[k] = probeSurface(p, PROBE_SRC, PROBE_SRC, k);
-    }
-    for (int i = 0; 6 > i; i++) {
-        if (0 > ids[i]) {
-            logWarn(PROBE_TAG ": SKIP the correctness tests: no memory for their surfaces (%.0f KB VRAM free)\n", (double) vramSpaceFree() / 1024.0);
-            p->skipped += PROBE_TESTS;
-            probeFree(p, ids, 6);
-            return;
-        }
-    }
-    uint8_t* pattern = probePattern(PROBE_SRC, PROBE_SRC, 12345u);
-    bool uploaded = pattern != nullptr;
-    for (int k = 0; PROBE_KINDS > k && uploaded; k++) uploaded = p->vt->surfaceSetPixels(rb, sources[k], pattern);
-    free(pattern);
-    probeStep("upload the sampled surfaces (GX texture copy into VRAM and FCRAM)\n");
-    probeRun(p, "the upload");
-    if (uploaded) probeCompare(p, "upload (surface_set_pixels, then read back)", sources[PROBE_VRAM], sources[PROBE_FCRAM], nullptr);
-    for (int t = 0; PROBE_TESTS > t; t++) {
-        bool sampling = t >= PROBE_SAMPLE_VRAM;
-        if (sampling && !uploaded && t != PROBE_SAMPLE_DRAWN) {
-            logWarn(PROBE_TAG ": SKIP %s: the sources weren't uploaded\n", probeTestName[t]);
-            p->skipped++;
-            continue;
-        }
-        const int32_t* onto = sampling ? samplers : targets;
-        for (int k = 0; PROBE_KINDS > k; k++) {
-            probeStep("draw %s into %s\n", probeTestName[t], probeKindName[k]);
-            if (k == PROBE_FCRAM) probeGarbage(p, onto[k]);
-            probeDraw(p, t, onto[k], sources, targets[k]);
-            char what[96];
-            snprintf(what, sizeof(what), "test %d into %s", t, probeKindName[k]);
-            probeRun(p, what);
-        }
-        static const uint8_t cleared[4] = { 0x12, 0x34, 0x56, 0x78 };
-        probeCompare(p, probeTestName[t], onto[PROBE_VRAM], onto[PROBE_FCRAM], t == PROBE_CLEAR ? cleared : nullptr);
-    }
-    // Sampled, not drawn to: still as uploaded (the upload's hashes).
-    if (uploaded) probeCompare(p, "the uploaded surfaces after the sampling tests", sources[PROBE_VRAM], sources[PROBE_FCRAM], nullptr);
-    probeFree(p, ids, 6);
-}
-
-// The renderer's own whole-target clear, C3D_RenderTargetClear, which the GPU
-// runs as a memory fill: into a VRAM target and into an FCRAM one filled with
-// 0x5C bytes first. All of VRAM is hashed before and after the FCRAM fill, to
-// see whether it lands somewhere else in VRAM. Last, in case reading VRAM from
-// the CPU faults.
-static void probeMemoryFill(CtrProbe* p) {
-    CtrRenderer* r = p->r;
-    Renderer* rb = &r->base;
-    int32_t ids[PROBE_KINDS];
-    for (int k = 0; PROBE_KINDS > k; k++) ids[k] = probeSurface(p, PROBE_W, PROBE_H, k);
-    if (0 > ids[0] || 0 > ids[1]) {
-        logWarn(PROBE_TAG ": SKIP the memory fill test: no memory for its surfaces\n");
-        p->skipped++;
-        probeFree(p, ids, PROBE_KINDS);
-        return;
-    }
-    r->quadClears = false;
-    probeGarbage(p, ids[PROBE_FCRAM]);
-    probeStep("memory fill into FCRAM; hashing VRAM around it\n");
-    probeRun(p, "the work before the fill");
-    uint32_t before = probeHash((const void*) OS_VRAM_VADDR, OS_VRAM_SIZE);
-    p->vt->setRenderTarget(rb, ids[PROBE_FCRAM], false);
-    p->vt->clearScreen(rb, 0x563412, 120.0f / 255.0f);
-    float fcramMs = probeRun(p, "the memory fill into FCRAM");
-    uint32_t after = probeHash((const void*) OS_VRAM_VADDR, OS_VRAM_SIZE);
-    probeStep("memory fill into VRAM\n");
-    p->vt->setRenderTarget(rb, ids[PROBE_VRAM], false);
-    p->vt->clearScreen(rb, 0x563412, 120.0f / 255.0f);
-    float vramMs = probeRun(p, "the memory fill into VRAM");
-    logInfo(PROBE_TAG ": memory fill into FCRAM: VRAM hash %08lx before, %08lx after (%s); GPU %.2f ms, into VRAM %.2f ms\n", (unsigned long) before,
-            (unsigned long) after, before == after ? "unchanged" : "CHANGED", (double) fcramMs, (double) vramMs);
-    static const uint8_t cleared[4] = { 0x12, 0x34, 0x56, 0x78 };
-    probeCompare(p, "clear to 12345678 (memory fill, C3D_RenderTargetClear)", ids[PROBE_VRAM], ids[PROBE_FCRAM], cleared);
-    probeFree(p, ids, PROBE_KINDS);
-}
-
-static int probeCompareFloats(const void* a, const void* b) {
-    float x = *(const float*) a, y = *(const float*) b;
-    return x < y ? -1 : x > y ? 1 : 0;
-}
-
-// Min and median (ms) of PROBE_REPEATS times.
-static void probeStats(float* ms, float* min, float* median) {
-    qsort(ms, PROBE_REPEATS, sizeof(float), probeCompareFloats);
-    *min = ms[0];
-    *median = ms[PROBE_REPEATS / 2];
-}
-
-static void probeLogTimes(const char* label, float (*ms)[PROBE_REPEATS], double megapixels) {
-    float min[PROBE_KINDS], median[PROBE_KINDS];
-    for (int k = 0; PROBE_KINDS > k; k++) probeStats(ms[k], &min[k], &median[k]);
-    logInfo(PROBE_TAG ": time %s: VRAM %.2f ms (median %.2f), FCRAM %.2f ms (median %.2f); FCRAM/VRAM %.2fx; %.1f / %.1f Mpixel/s (min of %d)\n",
-            label, (double) min[0], (double) median[0], (double) min[1], (double) median[1], min[0] > 0.0f ? (double) (min[1] / min[0]) : 0.0,
-            min[0] > 0.0f ? megapixels / (double) min[0] * 1000.0 : 0.0, min[1] > 0.0f ? megapixels / (double) min[1] * 1000.0 : 0.0,
-            PROBE_REPEATS);
-}
-
-static void probeTimings(CtrProbe* p) {
-    Renderer* rb = &p->r->base;
-    RendererVtable* vt = p->vt;
-    double fillMpx = (double) PROBE_FILL_QUADS * PROBE_BIG * PROBE_BIG / 1e6;
-    double sampleMpx = (double) PROBE_SAMPLE_QUADS * PROBE_BIG * PROBE_BIG / 1e6;
-
-    // Fill: full-target quads, blended (read, blend, write) and opaque.
-    int32_t ids[4] = { -1, -1, -1, -1 };
-    int32_t* targets = &ids[0];
-    int32_t* sources = &ids[2];
-    for (int k = 0; PROBE_KINDS > k; k++) targets[k] = probeSurface(p, PROBE_BIG, PROBE_BIG, k);
-    if (0 > targets[0] || 0 > targets[1]) {
-        logWarn(PROBE_TAG ": SKIP the fill and sampling times: no memory for two 512x512 targets (%.0f KB VRAM free)\n",
-                (double) vramSpaceFree() / 1024.0);
-        p->skipped += 3;
-        probeFree(p, ids, 4);
-    } else {
-        for (int k = 0; PROBE_KINDS > k; k++) {
-            probeStep("time: clear the 512x512 %s target\n", probeKindName[k]);
-            vt->setRenderTarget(rb, targets[k], false);
-            vt->clearScreen(rb, 0x000000, 1.0f);
-            probeRun(p, "a 512x512 clear");
-        }
-        for (int blended = 1; blended >= 0; blended--) {
-            float ms[PROBE_KINDS][PROBE_REPEATS];
-            probeStep("time: %d %s full-target quads into 512x512 targets\n", PROBE_FILL_QUADS, blended ? "blended" : "opaque");
-            for (int rep = 0; PROBE_REPEATS > rep; rep++) {
-                for (int k = 0; PROBE_KINDS > k; k++) {
-                    vt->setRenderTarget(rb, targets[k], false);
-                    vt->gpuSetBlendEnable(rb, blended != 0);
-                    for (int q = 0; PROBE_FILL_QUADS > q; q++) {
-                        vt->drawRectangle(rb, 0, 0, PROBE_BIG - 1, PROBE_BIG - 1, 0x102030u * (uint32_t) (q + 1), 0.5f, false);
-                    }
-                    vt->gpuSetBlendEnable(rb, true);
-                    ms[k][rep] = probeRun(p, "the fill pass");
-                }
-            }
-            char label[96];
-            snprintf(label, sizeof(label), "fill, %d %s 512x512 quads", PROBE_FILL_QUADS, blended ? "blended (alpha 0.5)" : "opaque, blending off");
-            probeLogTimes(label, ms, fillMpx);
-        }
-
-        // Sampling: a 512x512 texture from VRAM or FCRAM, 1:1, blending off,
-        // into each kind of target.
-        uint8_t* pattern = probePattern(PROBE_BIG, PROBE_BIG, 777u);
-        bool uploaded = pattern != nullptr;
-        for (int k = 0; PROBE_KINDS > k && uploaded; k++) {
-            sources[k] = probeSurface(p, PROBE_BIG, PROBE_BIG, k);
-            uploaded = 0 <= sources[k] && vt->surfaceSetPixels(rb, sources[k], pattern);
-        }
-        free(pattern);
-        if (!uploaded) {
-            logWarn(PROBE_TAG ": SKIP the sampling times: no memory for 512x512 sources (%.0f KB VRAM free)\n", (double) vramSpaceFree() / 1024.0);
-            p->skipped++;
-        } else {
-            for (int k = 0; PROBE_KINDS > k; k++) {
-                float ms[PROBE_KINDS][PROBE_REPEATS];
-                probeStep("time: sample 512x512 sources into the %s target\n", probeKindName[k]);
-                for (int rep = 0; PROBE_REPEATS > rep; rep++) {
-                    for (int j = 0; PROBE_KINDS > j; j++) {
-                        vt->setRenderTarget(rb, targets[k], false);
-                        vt->gpuSetBlendEnable(rb, false);
-                        for (int q = 0; PROBE_SAMPLE_QUADS > q; q++) {
-                            vt->drawSurface(rb, sources[j], 0, 0, PROBE_BIG, PROBE_BIG, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0xFFFFFF, 1.0f);
-                        }
-                        vt->gpuSetBlendEnable(rb, true);
-                        ms[j][rep] = probeRun(p, "the sampling pass");
-                    }
-                }
-                char label[96];
-                snprintf(label, sizeof(label), "sampling, %d 512x512 quads 1:1 from a VRAM / FCRAM texture into a %s target", PROBE_SAMPLE_QUADS,
-                         probeKindName[k]);
-                probeLogTimes(label, ms, sampleMpx);
-            }
-        }
-        probeFree(p, ids, 4);
-    }
-
-}
-
-// Opaque quads 0..quadW wide, all rows high, drawn PROBE_CLEARS times in a
-// viewport viewW wide onto surface id, as the quad clear (clearBoundTarget)
-// and materializeRecorded draw: both set a viewport as wide as the texture.
-static void probeWideQuads(CtrProbe* p, int32_t id, int32_t viewW, int32_t quadW, CtrColor color) {
-    CtrRenderer* r = p->r;
-    p->vt->setRenderTarget(&r->base, id, false);
-    if (r->boundTarget == nullptr) return;
-    float rows = (float) r->boundTarget->frameBuf.height;
-    flushBatch(r);
-    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
-    C3D_AlphaTest(false, GPU_ALWAYS, 0);
-    ownViewport(r, 0, 0, (u32) viewW, (u32) rows);
-    C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
-    C3D_Mtx m;
-    pixelProjection(&m, (float) viewW, rows);
-    uploadProjection(r, &m);
-    bool plain = beginPlainTexEnv(r);
-    r->blendOverridden = true;
-    for (int c = 0; PROBE_CLEARS > c; c++) emitRect(r, 0.0f, 0.0f, (float) quadW, rows, color);
-    flushBatch(r);
-    r->blendOverridden = false;
-    endPlainTexEnv(r, plain);
-    applyBlend(r);
-    applyAlphaTest(r);
-    applyViewport(r);
-    uploadProjection(r, &r->projection);
-}
-
-// The a55cb80 probe on the o3DS and o2DS: a quad with an edge at x 1024 is
-// dropped whole, one to 1016 is drawn. Which quads near the 1024th column or
-// row are: on a 1024x256 and a 256x1024 VRAM surface, an opaque quad over
-// [x0, x1) x [y0, y1) in target pixels (in a viewport the texture's size),
-// or the game's draw_rectangle (inclusive corners, so to x2 + 1). How many of
-// the pixels it covers it reached.
-static void probeEdges(CtrProbe* p) {
-    CtrRenderer* r = p->r;
-    Renderer* rb = &r->base;
-    int32_t ids[2] = { probeSurface(p, 1024, 256, PROBE_VRAM), probeSurface(p, 256, 1024, PROBE_VRAM) };
-    if (0 > ids[0] || 0 > ids[1]) {
-        logWarn(PROBE_TAG ": SKIP the edge tests: no VRAM for a 1024x256 and a 256x1024 surface\n");
-        p->skipped++;
-        probeFree(p, ids, 2);
-        return;
-    }
-    // how: 0 a quad with the viewport over the whole texture; 1 the game's
-    // draw_rectangle(x0, y0, x1 - 1, y1 - 1), whose viewport applyEyeViewport
-    // ends at window x 1023 (gpuEdgeViewport); 2 a quad with that viewport
-    // and the projection scaled to match (edgeRemap). With 1 and 2, column
-    // 1023 of the 1024x256 surface isn't drawn, and isn't counted as covered.
-    // No case may start a quad inside row 0 of the 256x1024 surface: y
-    // 0.0625..1024 hung the Old 3DS and Old 2DS (fcram6). A risky case
-    // needs a launch of its own, so a hang loses only it.
-    static const struct {
-        int target; // 0: 1024x256, 1: 256x1024
-        int how;
-        float x0, y0, x1, y1;
-        const char* what;
-    } cases[] = {
-        { 0, 0, 0, 0, 1024, 256, "x 0..1024" },
-        { 0, 0, 0, 0, 1023, 256, "x 0..1023" },
-        { 0, 0, 0, 0, 1016, 256, "x 0..1016" },
-        { 0, 0, 512, 0, 1024, 256, "x 512..1024" },
-        { 0, 0, 1023, 0, 1024, 256, "x 1023..1024 (one column)" },
-        { 0, 0, 0, 0, 1023.9375f, 256, "x 0..1023.9375 (1/16 short of 1024)" },
-        { 0, 0, 0, 0, 1023.5f, 256, "x 0..1023.5 (half a column short)" },
-        { 0, 0, 1016, 0, 1023.9375f, 256, "x 1016..1023.9375" },
-        { 0, 0, 0, 0, 1100, 256, "x 0..1100 (clipped by the GPU at 1024)" },
-        { 0, 0, 1000, 0, 1100, 256, "x 1000..1100 (clipped at 1024)" },
-        { 0, 0, 0, 0, 1024, 100, "x 0..1024, y 0..100" },
-        { 0, 2, 0, 0, 1100, 256, "x 0..1100, viewport ended at 1023" },
-        { 0, 2, 1000, 0, 1100, 256, "x 1000..1100, viewport ended at 1023" },
-        { 0, 1, 0, 0, 1024, 256, "game draw_rectangle(0, 0, 1023, 255), viewport ended at 1023" },
-        { 0, 1, 900, 0, 1100, 256, "game draw_rectangle(900, 0, 1099, 255) (across the edge), viewport ended at 1023" },
-        { 1, 0, 0, 0, 256, 1024, "y 0..1024" },
-        { 1, 0, 0, 0, 256, 1016, "y 0..1016" },
-        { 1, 0, 0, 0, 256, 1023.9375f, "y 0..1023.9375" },
-        { 1, 0, 0, 0, 256, 1100, "y 0..1100 (clipped by the GPU at 1024)" },
-        { 1, 1, 0, 0, 256, 1024, "game draw_rectangle(0, 0, 255, 1023)" },
-    };
-    const CtrColor color = { 0x12, 0x34, 0x56, 0xFF };
-    const uint8_t expect[4] = { 0x12, 0x34, 0x56, 0xFF };
-    uint8_t* px = malloc(1024u * 256u * 4u);
-    for (size_t c = 0; px != nullptr && sizeof(cases) / sizeof(cases[0]) > c; c++) {
-        int32_t id = ids[cases[c].target];
-        CtrSurface* s = getSurface(r, id);
-        int32_t w = s->width, h = s->height;
-        // From a memory fill of 0x5C bytes.
-        r->quadClears = false;
-        p->vt->setRenderTarget(rb, id, false);
-        p->vt->clearScreen(rb, 0x5C5C5C, (float) 0x5C / 255.0f);
-        r->quadClears = true;
-        probeRun(p, "the 0x5C fill");
-        probeStep("edge: %s\n", cases[c].what);
-        if (cases[c].how == 1) {
-            p->vt->setRenderTarget(rb, id, false);
-            p->vt->gpuSetBlendEnable(rb, false);
-            p->vt->drawRectangle(rb, cases[c].x0, cases[c].y0, cases[c].x1 - 1.0f, cases[c].y1 - 1.0f, 0x563412, 1.0f, false);
-            p->vt->gpuSetBlendEnable(rb, true);
-        } else {
-            p->vt->setRenderTarget(rb, id, false);
-            float rows = (float) r->boundTarget->frameBuf.height;
-            flushBatch(r);
-            C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
-            C3D_AlphaTest(false, GPU_ALWAYS, 0);
-            CtrRect v = { 0, 0, s->tex.width, (int32_t) rows };
-            float ax = 1.0f, ay = 1.0f;
-            if (cases[c].how == 2) gpuEdgeViewport(&v, &ax, &ay);
-            ownViewport(r, (u32) v.x, (u32) v.y, (u32) v.w, (u32) v.h);
-            C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
-            C3D_Mtx m;
-            pixelProjection(&m, (float) s->tex.width, rows);
-            if (ax != 1.0f || ay != 1.0f) edgeRemap(&m, ax, ay);
-            uploadProjection(r, &m);
-            bool plain = beginPlainTexEnv(r);
-            r->blendOverridden = true;
-            emitRect(r, cases[c].x0, cases[c].y0, cases[c].x1, cases[c].y1, color);
-            flushBatch(r);
-            r->blendOverridden = false;
-            endPlainTexEnv(r, plain);
-            applyBlend(r);
-            applyAlphaTest(r);
-            applyViewport(r);
-            uploadProjection(r, &r->projection);
-        }
-        float ms = probeRun(p, cases[c].what);
-        uint32_t reached = 0;
-        if (p->vt->surfaceGetPixels(rb, id, px)) {
-            for (size_t i = 0; (size_t) w * (size_t) h * 4u > i; i += 4) reached += memcmp(px + i, expect, 4) == 0;
-        }
-        float cx0 = maxF(cases[c].x0, 0.0f), cx1 = minF(cases[c].x1, (float) w);
-        float cy0 = maxF(cases[c].y0, 0.0f), cy1 = minF(cases[c].y1, (float) h);
-        if (cases[c].how != 0 && cases[c].target == 0) cx1 = minF(cx1, 1023.0f);
-        // Pixels whose centres are inside (one on the right or bottom edge counts here).
-        float cols = floorf(cx1 - 0.5f) - ceilf(cx0 - 0.5f) + 1.0f, lines = floorf(cy1 - 0.5f) - ceilf(cy0 - 0.5f) + 1.0f;
-        uint32_t covered = (uint32_t) (cols * lines);
-        logInfo(PROBE_TAG ": edge %s on %dx%d: reached %u of %u pixels; GPU %.2f ms\n", cases[c].what, (int) w, (int) h, (unsigned) reached,
-                (unsigned) covered, (double) ms);
-    }
-    free(px);
-    probeFree(p, ids, 2);
-}
-
-// 640x480 surfaces (1024x488 stored texels): the 75f2d29 probe's quad clears
-// of them drew nothing on the o2DS, in VRAM or FCRAM, where 512x512 ones
-// drew. Each way of drawing over the 640 columns, onto targets filled with
-// 0x5C bytes first (VRAM by a memory fill, FCRAM by the CPU): how many of
-// the 307,200 pixels it reached, and its GPU time.
-static void probeWide(CtrProbe* p) {
-    CtrRenderer* r = p->r;
-    Renderer* rb = &r->base;
-    int32_t ids[PROBE_KINDS];
-    for (int k = 0; PROBE_KINDS > k; k++) ids[k] = probeSurface(p, 640, 480, k);
-    if (0 > ids[0] || 0 > ids[1]) {
-        logWarn(PROBE_TAG ": SKIP the 640x480 tests: no memory for two 640x480 targets (%.0f KB VRAM free)\n", (double) vramSpaceFree() / 1024.0);
-        p->skipped++;
-        probeFree(p, ids, PROBE_KINDS);
-        return;
-    }
-    static const struct {
-        int32_t viewW, quadW;
-        const char* what;
-    } ways[] = {
-        { 1024, 1024, "viewport 1024 wide, quad to x 1024 (the quad clear)" },
-        { 1024, 1016, "viewport 1024 wide, quad to x 1016" },
-        { 1024, 640, "viewport 1024 wide, quad to x 640 (as materializeRecorded)" },
-        { 1016, 1016, "viewport 1016 wide, quad to x 1016" },
-        { 640, 640, "viewport 640 wide, quad to x 640" },
-        { 512, 512, "viewport 512 wide, quad to x 512 (reaches 512 columns)" },
-    };
-    const CtrColor color = { 0x12, 0x34, 0x56, 0xFF };
-    const uint8_t expect[4] = { 0x12, 0x34, 0x56, 0xFF };
-    for (size_t w = 0; sizeof(ways) / sizeof(ways[0]) > w; w++) {
-        uint32_t reached[PROBE_KINDS] = { 0, 0 };
-        float ms[PROBE_KINDS] = { 0.0f, 0.0f };
-        for (int k = 0; PROBE_KINDS > k; k++) {
-            if (k == PROBE_FCRAM) {
-                probeGarbage(p, ids[k]);
-            } else {
-                r->quadClears = false;
-                p->vt->setRenderTarget(rb, ids[k], false);
-                p->vt->clearScreen(rb, 0x5C5C5C, (float) 0x5C / 255.0f);
-                r->quadClears = true;
-            }
-            probeRun(p, "the 0x5C fill");
-            probeStep("640x480 %s: %s\n", probeKindName[k], ways[w].what);
-            probeWideQuads(p, ids[k], ways[w].viewW, ways[w].quadW, color);
-            ms[k] = probeRun(p, ways[w].what);
-            uint8_t* px = malloc(640u * 480u * 4u);
-            if (px != nullptr && p->vt->surfaceGetPixels(rb, ids[k], px)) {
-                for (size_t i = 0; 640u * 480u * 4u > i; i += 4) reached[k] += memcmp(px + i, expect, 4) == 0;
-            }
-            free(px);
-        }
-        logInfo(PROBE_TAG ": 640x480, %s, %d quads: reached VRAM %u, FCRAM %u of 307200 pixels; GPU VRAM %.2f ms, FCRAM %.2f ms\n", ways[w].what,
-                PROBE_CLEARS, (unsigned) reached[PROBE_VRAM], (unsigned) reached[PROBE_FCRAM], (double) ms[PROBE_VRAM], (double) ms[PROBE_FCRAM]);
-    }
-    probeFree(p, ids, PROBE_KINDS);
-}
-
-// --selftest mirror_cancel: a tile's copy in VRAM given up before the GPU
-// was handed its fill leaves no live copy into the freed VRAM (dropMirror),
-// and nothing lands there once the frame has run. A tile drawn in the frame
-// keeps its fill, which does land: the control that the check can see one.
-#define MIRROR_TEST_TAG "selftest mirror_cancel"
-#define MIRROR_TEST_SIDE 64
-#define MIRROR_TEST_PATTERN 0xA5u
-
-static uint32_t mirrorTestCount(const void* vram, uint32_t size, uint8_t value) {
-    uint8_t* back = linearAlloc(size);
-    if (back == nullptr) return UINT32_MAX;
-    C3D_SyncTextureCopy((u32*) vram, 0, (u32*) back, 0, size, GX_TRANSFER_RAW_COPY(1));
-    GSPGPU_InvalidateDataCache(back, size);
-    uint32_t n = 0;
-    for (uint32_t i = 0; size > i; i++) n += back[i] == value;
-    linearFree(back);
-    return n;
-}
-
-static void selfTestMirrorCancel(CtrRenderer* r) {
-    CtrTextureCache* cache = &r->textures;
-    int passed = 0, failed = 0;
-#define MIRROR_CHECK(cond, ...)                                     \
-    do {                                                            \
-        bool ok_ = (cond);                                          \
-        char msg_[160];                                             \
-        snprintf(msg_, sizeof(msg_), __VA_ARGS__);                  \
-        if (ok_) passed++;                                          \
-        else failed++;                                              \
-        logInfo(MIRROR_TEST_TAG ": %s: %s", ok_ ? "pass" : "FAIL", msg_); \
-    } while (0)
-    CtrTile tiles[2];
-    void* vram[2] = { nullptr, nullptr };
-    memset(tiles, 0, sizeof(tiles));
-    bool ready = true;
-    for (int i = 0; 2 > i && ready; i++) {
-        ready = C3D_TexInit(&tiles[i].tex, MIRROR_TEST_SIDE, MIRROR_TEST_SIDE, GPU_RGBA8);
-        if (!ready) break;
-        memset(tiles[i].tex.data, MIRROR_TEST_PATTERN, tiles[i].tex.size);
-        GSPGPU_FlushDataCache(tiles[i].tex.data, tiles[i].tex.size);
-        tiles[i].valid = true;
-    }
-    CtrRenderer_beginFrame(&r->base);
-    // Tile 0 was drawn in the last frame only; tile 1 in this one too.
-    tiles[0].lastUsedFrame = cache->frame - 1;
-    tiles[1].lastUsedFrame = cache->frame;
-    uint32_t size = tiles[0].tex.size;
-    for (int i = 0; 2 > i && ready; i++) {
-        vram[i] = CtrMemory_vramAllocNow(size);
-        ready = vram[i] != nullptr && CtrTextures_addMirror(cache, &tiles[i], vram[i]);
-        if (!ready) break;
-        // Zero first, then the fill a mirror gets in mirrorHotTiles.
-        reserveGxCommands(r, 2);
-        GX_MemoryFill((u32*) vram[i], 0, (u32*) ((uint8_t*) vram[i] + size), GX_FILL_32BIT_DEPTH | GX_FILL_TRIGGER, nullptr, 0, nullptr, 0);
-        GX_TextureCopy((u32*) tiles[i].tex.data, 0, (u32*) vram[i], 0, size, GX_TRANSFER_RAW_COPY(1));
-        CtrTextures_noteMirrorCopy(&tiles[i], CtrGpu_lastQueued());
-    }
-    if (!ready) {
-        logWarn(MIRROR_TEST_TAG ": skipped, no memory or mirror slot for the test tiles\n");
-    } else {
-        MIRROR_CHECK(CtrGpu_queuedCopyInto(vram[0], size) && CtrGpu_queuedCopyInto(vram[1], size), "both fills are queued before the drop\n");
-        uint32_t freed = CtrTextures_releaseMirrors(cache, false);
-        MIRROR_CHECK(tiles[0].mirror == nullptr && tiles[1].mirror != nullptr, "the undrawn tile's copy is given up, the drawn one's kept (%u bytes freed)\n",
-                     (unsigned) freed);
-        MIRROR_CHECK(!CtrGpu_queuedCopyInto(vram[0], size), "no live queued copy into the freed copy's VRAM\n");
-        MIRROR_CHECK(CtrGpu_queuedCopyInto(vram[1], size), "the kept copy's fill is still queued\n");
-        // Tile 1's copy goes once the frame has been handed to the GPU, as
-        // releaseMirrors with inUse does it.
-    }
-    flushBatch(r);
-    CtrSuspendedFrame f;
-    endFrameEarly(r, &f);
-    CtrGpu_waitIdle();
-    r->inFrame = false;
-    if (ready) {
-        // Nothing has allocated VRAM since: what is there is what the frame left.
-        uint32_t zero0 = mirrorTestCount(vram[0], size, 0), pattern1 = mirrorTestCount(vram[1], size, MIRROR_TEST_PATTERN);
-        MIRROR_CHECK(zero0 == size, "the freed copy's VRAM kept its fill of 0: %u of %u bytes\n", (unsigned) zero0, (unsigned) size);
-        MIRROR_CHECK(pattern1 == size, "control: the kept copy's fill landed: %u of %u bytes\n", (unsigned) pattern1, (unsigned) size);
-        CtrTextures_releaseMirrors(cache, true);
-    }
-    for (int i = 0; 2 > i; i++) {
-        if (tiles[i].tex.data != nullptr) C3D_TexDelete(&tiles[i].tex);
-    }
-    logInfo(MIRROR_TEST_TAG ": done: %d passed, %d failed\n", passed, failed);
-#undef MIRROR_CHECK
-}
-
-static bool selfTestFcram(Renderer* renderer, const char* name) {
-    if (strcmp(name, "fcram_target") != 0) {
-        logWarn("Renderer: no self-test '%s'\n", name);
-        return false;
-    }
-    CtrRenderer* r = (CtrRenderer*) renderer;
-    CtrProbe p = { .r = r, .vt = renderer->vtable };
-    bool filter = renderer->texFilter;
-    logInfo(PROBE_TAG ": start, %.0f KB VRAM free, %.1f MB linear free\n", (double) vramSpaceFree() / 1024.0,
-            (double) linearSpaceFree() / (1024.0 * 1024.0));
-    uint64_t start = svcGetSystemTick();
-    CtrRenderer_beginFrame(renderer);
-    // The 75f2d29 probe on hardware: memory fills never reach FCRAM. Both
-    // kinds of target are cleared with a quad, but in probeMemoryFill.
-    r->quadClears = true;
-    probeCorrectness(&p);
-    probeTimings(&p);
-    probeWide(&p);
-    probeEdges(&p);
-    probeMemoryFill(&p);
-    r->quadClears = false;
-    renderer->vtable->gpuSetBlendMode(renderer, bm_normal);
-    renderer->vtable->gpuSetBlendEnable(renderer, true);
-    renderer->vtable->gpuSetTexFilter(renderer, filter);
-    // The frame ends unshown: nothing was drawn for the screens.
-    flushBatch(r);
-    CtrSuspendedFrame f;
-    endFrameEarly(r, &f);
-    CtrGpu_waitIdle();
-    r->inFrame = false;
-    logInfo(PROBE_TAG ": done in %.0f ms: %d passed, %d failed, %d skipped\n",
-            (double) (svcGetSystemTick() - start) / (double) (SYSCLOCK_ARM11 / 1000), (int) p.passed, (int) p.failed, (int) p.skipped);
-    CtrLog_flush();
-    return true;
-}
-
-#line 20727
 #ifdef ENABLE_WAD17
 #define ctrGpuSetShader pillarGpuSetShader
 #define ctrShaderGetUniform pillarShaderGetUniform
@@ -22681,7 +23724,6 @@ static bool selfTestFcram(Renderer* renderer, const char* name) {
 #define ctrShaderSetUniformI pillarShaderSetUniformI
 #define ctrDestroy pillarDestroy
 #endif
-#line 20727
 Renderer* CtrRenderer_create(FileSystem* fileSystem, int32_t appW, int32_t appH, const char* screenshotDir) {
     CtrRenderer* r = safeCalloc(1, sizeof(CtrRenderer));
     r->fileSystem = fileSystem;
@@ -22816,6 +23858,7 @@ Renderer* CtrRenderer_create(FileSystem* fileSystem, int32_t appW, int32_t appH,
     ctrVtable.shaderIsCompiled = ctrShaderIsCompiled;
     ctrVtable.shadersSupported = ctrShadersSupported;
     ctrVtable.setMatrix = KGL_CHK(ctrSetMatrix);
+    ctrVtable.cameraDestroyed = ctrCameraDestroyed;
 
     return base;
 }
@@ -23044,6 +24087,21 @@ static bool E5X_LATE e5xNoop(const Renderer* renderer) {
 static void E5X_LATE e5xDrawSprite(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale,
                                    float angleDeg, uint32_t color, float alpha) {
     if (makeColor(0, alpha).a == 0 && e5xNoop(renderer)) return;
+#ifdef ENABLE_WAD16
+    // trackpadpensoul: while the trackpad field is up the draw (every path below) runs inside the pen SOUL's record of
+    // it, which keeps the steered SOUL's draw once it emitted vertices. By assembler names: no call edge or reference to
+    // this file's own definitions, so GCC's output order of old code stays.
+    extern bool e5xPenArmed __asm__("CtrRenderer_penArmed");
+    void e5xPenDraw(Renderer* renderer, int32_t tpag, float x, float y, float originX, float originY, float xscale,
+                    float yscale, float angle, uint32_t colour, float alpha,
+                    void (*draw)(Renderer*, int32_t, float, float, float, float, float, float, float, uint32_t, float))
+        __asm__("CtrRenderer_penSoulDraw");
+    if (e5xPenArmed) {
+        e5xPenDraw(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha,
+                   E5X_OPAQUE(ABQ(UTK_DRAW_SPRITE)));
+        return;
+    }
+#endif
     E5X_OPAQUE(ABQ(UTK_DRAW_SPRITE))(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
 }
 
@@ -23121,7 +24179,6 @@ kgDrawSpriteTiled(Renderer* renderer, int32_t tpagIndex, float originX, float or
 #else
 #define KG_TILED_DRAW ctrDrawSpriteTiled
 #endif
-#line 21157
 static void E5X_LATE e5xDrawSpriteTiled(Renderer* renderer, int32_t tpagIndex, float originX, float originY, float x, float y, float xscale,
                                         float yscale, bool tileX, bool tileY, float roomW, float roomH, uint32_t color, float alpha) {
     if (makeColor(0, alpha).a == 0 && e5xNoop(renderer)) return;
@@ -23148,13 +24205,15 @@ SCREENS_LATE static void screensAptEvent(APT_HookType hook, void* param) {
 }
 
 // ctrDestroy, with the game moved back to the top screen first: the next chapter's renderer starts as at boot.
-#line 21177
 SCREENS_LATE CTR_COLD_OS static void screensDestroy(Renderer* renderer) {
     extern __typeof__(ctrDestroy) screensCtrDestroy __asm__("ctrDestroy");
 #ifdef ENABLE_WAD17
 #define screensCtrDestroy pillarDestroy
 #endif
-#line 21179
+#ifdef CTRPORT_PLAYER_SHOTS
+    // Shots builds: an L+SELECT capture still held back for this renderer goes with it, first (ctr_screens.c).
+    { void CtrScreens_playerShotRetire(Renderer*); CtrScreens_playerShotRetire(renderer); }
+#endif
     CtrRenderer* r = (CtrRenderer*) renderer;
     if (CtrScreens_onBottom) screensMoveGame(r, false);
     screensTopBacklight(r, false);
@@ -23170,6 +24229,9 @@ SCREENS_LATE CTR_COLD_OS Renderer* __wrap_CtrRenderer_create(FileSystem* fileSys
     static bool queried __attribute__((section(".bss.late.screens")));
     Renderer* renderer = __real_CtrRenderer_create(fileSystem, appW, appH, screenshotDir);
     if (renderer == nullptr) return nullptr;
+#ifdef CTRPORT_REND2_LAB
+    rend2ReadLaunch(renderer);
+#endif
     // Asked once a run, as o2black did (each chapter makes a renderer).
     if (!queried) {
         queried = true;
@@ -23215,9 +24277,15 @@ SCREENS_LATE void __wrap_CtrRenderer_setDisplay(Renderer* renderer, const CtrDis
 // written back for the LCD here too (main.c's flushBottomScreen writes back the bottom screen's).
 SCREENS_LATE __attribute__((optimize("Os"))) void __wrap_CtrRenderer_yieldBottomScreen(Renderer* renderer, bool yield) {
     CtrRenderer* r = (CtrRenderer*) renderer;
-    uint32_t onTop; __asm__ volatile("ldr %0, 2f\n\tb 1f\n2:\t.word CtrOptmenu_onTop\n\t.space 4\n1:\tldrb %0, [%0]" : "=r"(onTop)); if (onTop) CtrScreens_otherOff = yield = false; void gsfixYield(Renderer*, bool) __asm__("CtrScreens_yieldHook"); gsfixYield(renderer, yield); // gsfix, layout (file end): __real_ first; optmenu: the menu on the top screen, the game kept on the bottom one, Off held off (restored before the next setDisplay)
-    bool below = CtrScreens_game == 1 && CtrScreens_gameBelow();
-    if (!r->inFrame && (below && !r->bottomYielded) != CtrScreens_onBottom) screensConfigureKeepBottom(r);
+    uint32_t onTop; __asm__ volatile("ldr %0, 2f\n\tb 1f\n2:\t.word CtrOptmenu_onTop\n1:\tldrb %0, [%0]" : "=r"(onTop)); if (onTop) CtrScreens_otherOff = yield = false; void gsfixYield(Renderer*, bool) __asm__("CtrScreens_yieldHook"); gsfixYield(renderer, yield); // gsfix, layout (file end): __real_ first; optmenu: the menu on the top screen, the game kept on the bottom one, Off held off (restored before the next setDisplay)
+    bool below = CtrShopmove_effective == 1 && CtrScreens_gameBelow();
+    if (!r->inFrame && (below && !r->bottomYielded) != CtrScreens_onBottom) {
+#ifdef ENABLE_WAD16
+        screensConfigureKeepBottom(r, nullptr);
+#else
+        screensConfigureKeepBottom(r);
+#endif
+    }
     if (CtrScreens_noticeShown) CtrScreens_screenshotNotice(true);
     if (screensBlankDue) {
         screensBlankDue = false;
@@ -23227,6 +24295,12 @@ SCREENS_LATE __attribute__((optimize("Os"))) void __wrap_CtrRenderer_yieldBottom
 }
 
 SCREENS_LATE void __wrap_CtrRenderer_leaveForExit(Renderer* renderer) {
+#ifdef ENABLE_WAD16
+    CtrLift_forget();
+#endif
+#ifdef CTRPORT_REND2_LAB
+    rend2BindReport((CtrRenderer*) renderer);
+#endif
     screensTopBacklight((CtrRenderer*) renderer, false);
     aptUnhook(&CtrScreens_aptCookie);
     __real_CtrRenderer_leaveForExit(renderer);
@@ -23485,7 +24559,7 @@ UTQA_LATE static void z_utqa_rectOutline(CtrRenderer* r, float x1, float y1, flo
     };
     int32_t id = r->boundSurface;
     const CtrSurface* s = r->boundTarget != nullptr && id >= 0 && (uint32_t) id < r->surfaceCount ? &r->surfaces[id] : nullptr;
-    const C3D_Mtx* m = &r->projection;
+    const C3D_Mtx* m = CTR_GAME_VIEW(r); // drawpath: the game's under a carried move
     if (s != nullptr && s->used && s->shift > 0 && r->gameProjection && r->base.runner != nullptr && m->r[0].y == 0.0f && m->r[1].x == 0.0f &&
         m->r[3].x == 0.0f && m->r[3].y == 0.0f && m->r[3].w == 1.0f) {
         // As updateGridMap: surface pixel = k * unit + o; the top of the image is NDC +1.
@@ -23505,16 +24579,6 @@ UTQA_LATE static void z_utqa_rectOutline(CtrRenderer* r, float x1, float y1, flo
     }
     for (int32_t i = 0; 4 > i; i++) utqaEmitRect(r, e[i][0], e[i][1], e[i][2], e[i][3], c);
 }
-
-// ctrDrawRectangle handing its outline here made it 164 bytes shorter. It
-// keeps its slot, so that nothing after it moves: the padding is a later
-// subsection of its own section, after its code and literal pool, outside its
-// symbol size.
-#if defined(__3DS__) && defined(NDEBUG) && !defined(CTRPORT_RENDER_TIMING)
-static void __attribute__((used, noinline, section(".text.late.utqa"))) utqaRectSlot(void) {
-    __asm__(".pushsection .text.ctrDrawRectangle, 1\n.space 164\n.popsection");
-}
-#endif
 
 // chapterleak: the textures the renderer makes when an effect first needs them, which ctrDestroy (warm, before
 // this) leaves behind: shd_crt's vignette, shd_chromatic_reflection's hues and pattern, scroll_tex's region. Each
@@ -23575,7 +24639,6 @@ static void oomVineDropOps(CtrSurface* s) {
     s->recDropped = false;
 }
 #endif
-#line 21581
 #ifdef CTRPORT_VINE_DIAGNOSTIC_HELPER
 #include "vine_old_observer.inc"
 #endif
@@ -23584,7 +24647,64 @@ static void oomVineDropOps(CtrSurface* s) {
 // A late copy of screensConfigure (main's body stays in place, unused) with one change: while the menu or a test
 // borrows the bottom screen, the bottom target is kept, unlinked, instead of deleted. configureScreens and
 // __wrap_CtrRenderer_yieldBottomScreen call this copy.
-__attribute__((noipa, noinline, section(".text.late.engfix"))) static void screensConfigureKeepBottom(CtrRenderer* r) {
+#if defined(ENABLE_WAD16)
+bool CtrLayout_originalBottom(const Renderer* renderer);
+static bool originalPadDisplayChanged(CtrRenderer* r);
+static void originalPadAdoptBottom(CtrRenderer* r, bool dedicated);
+void CtrDimlight_topBacklight(void* renderer, bool off);
+extern uint8_t CtrOptmenu_onTop;
+
+// The game is already linked to Bottom. Clear its spare LCD before presenting the same encounter frame.
+__attribute__((noinline, optimize("Os"), section(".text_touchorig")))
+void CtrRenderer_originalTopDark(Renderer* renderer, bool dark) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    bool notice = r->screenshotNoticeUntil != 0;
+    if (dark) {
+        CtrGpu_waitIdle();
+        CtrLog_setConsoleEnabled(false);
+        if (notice) CtrScreens_screenshotNotice(false);
+        CtrLog_beginConsole();
+        screensClearBuffers(GFX_TOP); // 2DS keeps its shared light on
+        CtrLog_endConsole();
+        if (notice) CtrScreens_screenshotNotice(true);
+    }
+    CtrDimlight_topBacklight(r, (dark || CtrScreens_otherOff) && !notice);
+}
+#endif
+
+#ifdef ENABLE_WAD16
+// Set up the spare after the game's targets. Finish any change to the loan
+// before beginFrame chooses the application view that shares its texture.
+// UNDERTALE only: DELTARUNE links .text.late.engfix in frozen text, so its
+// screensConfigureKeepBottom keeps the original body below, byte for byte.
+__attribute__((noipa, optimize("Os"), section(".text_touchorig")))
+static void configureSpareScreen(CtrRenderer* r, bool magnify, bool bottomWanted, bool originalTarget) {
+    bool bottom = !r->bottomYielded && bottomWanted;
+    // Park the target while the menu or a test borrows the LCD. Reallocating
+    // it after the borrow can fail when the game's surfaces fill VRAM.
+    if (bottom && r->bottomTarget == nullptr) {
+        r->bottomTarget = createScreenTarget(BOTTOM_SCREEN_W, GFX_BOTTOM, GFX_LEFT, BOTTOM_TRANSFER_FLAGS);
+    } else if (!bottomWanted) {
+        deleteTarget(&r->bottomTarget);
+    } else {
+        C3D_RenderTargetSetOutput(bottom ? r->bottomTarget : nullptr, GFX_BOTTOM, GFX_LEFT, BOTTOM_TRANSFER_FLAGS);
+    }
+#ifdef ENABLE_WAD16
+    if (originalTarget) originalPadAdoptBottom(r, !magnify && !r->display.dialogueBottom);
+#else
+    (void) originalTarget;
+#endif
+    r->magnifier.active = false;
+    r->magnifier.blankSent = 0;
+    r->trackText = bottom && r->bottomTarget != nullptr && magnify;
+    r->dlg.shown = false;
+    r->dlg.holdFrames = 0;
+    r->dlg.gapFrames = DLG_GAP_NONE;
+}
+static void screensClearOff(CtrRenderer* r, gfxScreen_t spare, const CtrTopOffProof* prepared);
+#endif
+
+__attribute__((noipa, noinline, section(".text.late.engfix"))) static void screensConfigureKeepBottom(CtrRenderer* r CTR_KEEP_TOP_PROOF) {
     // Keeps main's screensConfigure emitted where it was (an address reference, no code).
     WAD17_ONLY(__asm__ volatile("" :: "X"(screensConfigure));)
     CtrDisplaySettings* d = &r->display;
@@ -23593,7 +24713,12 @@ __attribute__((noipa, noinline, section(".text.late.engfix"))) static void scree
     bool stereo = !wide && d->stereoMode != STEREO_NORMAL && r->displayCaps.stereo;
     bool magnify = d->bottomMode == BOTTOM_MODE_MAGNIFIER;
     bool bottomWanted = !onBottom && (magnify || d->dialogueBottom);
+#ifdef ENABLE_WAD16
+    bool originalTarget = originalPadDisplayChanged(r);
+    bottomWanted |= !onBottom && originalTarget;
+#else
     bool bottom = !r->bottomYielded && bottomWanted;
+#endif
     int32_t topW = onBottom ? BOTTOM_SCREEN_W : wide ? TOP_SCREEN_WIDE_W : TOP_SCREEN_W;
     // The screens' VRAM comes before tiles' copies (see "Tiles in VRAM"),
     // which are made again as they are drawn.
@@ -23631,6 +24756,9 @@ __attribute__((noipa, noinline, section(".text.late.engfix"))) static void scree
     r->stereoRetryFrame = 0;
     if (!stereo) deleteTarget(&r->topRightTarget);
 
+#ifdef ENABLE_WAD16
+    configureSpareScreen(r, magnify, bottomWanted, originalTarget);
+#else
     // The console keeps the bottom screen RGB565.
     // While the menu or a test borrows the bottom screen (bottomYielded), the target is kept but not linked, so
     // nothing is transferred over the consoles. Deleting it gave its VRAM to the game's surfaces, and in a full room
@@ -23651,15 +24779,17 @@ __attribute__((noipa, noinline, section(".text.late.engfix"))) static void scree
     r->dlg.shown = false;
     r->dlg.holdFrames = 0;
     r->dlg.gapFrames = DLG_GAP_NONE;
-    // Off on the original 2DS, or Off on the top screen with the game on the bottom one: the screen without the game
-    // blank, on each settings, HOME or sleep change, with no target or per-frame transfer for it. The original 2DS
-    // keeps its backlight on (CtrRenderer_setDisplay); the top screen's goes off, but a screenshot's notice lights it.
-    if (CtrScreens_otherOff && !r->bottomYielded && (CtrScreens_sharedBacklight || onBottom)) {
-        gfxScreen_t other = onBottom ? GFX_TOP : GFX_BOTTOM;
-        CtrGpu_waitIdle();
+#endif
+    if (CTR_GO_OFF_CLEAR(r, onBottom)) {
+        gfxScreen_t spare = onBottom ? GFX_TOP : GFX_BOTTOM;
+        CtrGpu_waitIdle(); CTR_PP_RECONFIGURE();
         CtrLog_beginConsole();
-        screensClearBuffers(other);
-        gfxSetDoubleBuffering(other, false); // the consoles' single buffer (main.c)
+#ifdef ENABLE_WAD16
+        screensClearOff(r, spare, preparedTop);
+#else
+        screensClearBuffers(spare);
+#endif
+        gfxSetDoubleBuffering(spare, false);
         CtrLog_endConsole();
     }
     // A screenshot's notice, with the game on the bottom screen: on the top screen, lit for it, as main shows it on
@@ -23667,50 +24797,123 @@ __attribute__((noipa, noinline, section(".text.late.engfix"))) static void scree
     // ends; CtrRenderer_yieldBottomScreen paints it again each frame over the consoles' printing.
     bool notice = onBottom && r->screenshotNoticeUntil != 0;
     if (notice || CtrScreens_noticeShown) CtrScreens_screenshotNotice(notice);
-    bool topOff = onBottom && CtrScreens_otherOff && !notice;
+    bool topOff = CTR_GO_TOP_OFF(r, onBottom, notice);
     if (!topOff) screensTopBacklight(r, false);
-    applyBottomBacklight(r);
+    CTR_GO_BOTTOM_BACKLIGHT(r); // deathheart: game over's hand-back owns the Bottom (ctr_display.h)
     if (topOff) screensTopBacklight(r, true);
     r->nativeCheck = true;
     r->displayDirty = false;
 }
 
 #if defined(ENABLE_WAD16)
-// ===[ battletouch's tap hold (change battletouch, maintainer 11-15, GO #51) ]===
+// ===[ battletouch's tap hold ]===
 //
 // A stylus switch between battle menu pages (z_battletouch.c's btTapTake) keeps the bottom screen's picture for the
 // frames between the two pages. Each take calls this with this frame's answer. On: at this frame's end (C3D_FrameEnd's
 // hook, called before its transfers; otherwise unused) the bottom screen's target is marked undrawn, so this frame
 // neither transfers to nor flips the bottom screen, and it keeps the picture last flipped there (the buffer on screen
 // is not written: no transfer). The next frame's transfer goes to the same back buffer and flips as usual. The top
-// screen is untouched, and so is every other frame: the hook removes itself, and a take that holds nothing removes a
-// hook a skipped frame end left (CtrGpu_frameEndBehind calls it too, on a frame with no transfers: no effect).
-// Only while the game's frames flip the top screen (CtrScreens_pacerGame GFX_TOP): the bottom's flips are then in no
-// pacing count, so no held-frame gate counts these frames or loses a real hold in them; with the game on the bottom
-// screen nothing is held. Dev builds (CTRPORT_BTH_LOG) log each held frame ("pace: tap hold bottom", its game
-// frame). Code and constants: the AAC slot's btswitch input (aacout.cmake), with z_battletouch.c's.
+// screen is untouched, and so is every other frame: the hook removes itself at the frame's end, and once a take has
+// set it, every frame's take (z_inputlate.c's, once a frame, after the frame begins) sets or removes it again.
+// The hold is for the end that would transfer the bottom screen:
+// the hook acts at the first C3D_FrameEnd that finds the bottom drawn. The frame's runs so far (endFrameEarly: the
+// command or vertex buffer full, a readback, a VRAM move) call it too, with every screen marked undrawn, and leave it
+// for the frame's end; so does an end that draws no bottom (a skipped frame, CtrGpu_frameEndBehind's included, a room
+// change, an unchanged bottom). At an end in a later frame, an old hold expires even without a take. Only while the
+// game's frames flip the top screen (CtrScreens_pacerGame GFX_TOP): the bottom's flips are then in no pacing count, so
+// no held-frame gate counts these frames or loses a real hold in them; with the game on the bottom screen nothing is
+// held (the hook still removes itself). Dev builds (CTRPORT_BTH_LOG) log each held frame ("pace: tap hold bottom",
+// its game frame).
 #ifdef CTRPORT_BTH_LOG
 static const char bthLog[] __attribute__((section(".aacout.rodata.btswitch"))) = "pace: tap hold bottom f=%ld\n";
 #endif
 // The hook is set through ctr_gpu_queue.c's CtrGpu_frameEndHookBts (AAC slot), not C3D_FrameEndHook.
+#include "ctr_battletouch.h"
 void CtrGpu_frameEndHookBts(void (*hook)(void*), void* param);
-static __attribute__((noinline, noipa, section(".aacout.text.btswitch"))) void bthEnd(void* p) {
+void CtrGpu_tapResetBottom(void);
+void CtrGpu_tapExpectBottom(const C3D_RenderTarget* target);
+void CtrGpu_tapGuardBottom(const C3D_RenderTarget* target, void (*held)(void*), void* param);
+// The Bottom target a hold acts on (instmenu168): the game's Bottom target, or while Original's twin is up only the
+// target the twin's present returned this frame for a drawn twin, dedicated or lent (CtrTwintap_tapBottom, below).
+C3D_RenderTarget* CtrTwintap_tapBottom(CtrRenderer* r);
+bool CtrLayout_originalTwin(const struct Renderer* renderer);
+// The watched lift's Bottom and layout (a keep holds only that same target in that same layout) and the one
+// bthMarkHeld marks undrawn: the target this frame's end checked (bthEnd), or guarded and the queue found linked,
+// drawn and its lift flipped.
+static const C3D_RenderTarget* bthLift __attribute__((section(".bss.taphold")));
+static bool bthLiftTwin __attribute__((section(".bss.taphold")));
+static C3D_RenderTarget* bthHeld __attribute__((section(".bss.taphold")));
+static __attribute__((noinline, noipa, section(".text_taphold"))) bool bthAuxBottom(const C3D_RenderTarget* b) {
     extern uint8_t CtrScreens_pacerGame;
+    return b->linked && b->screen == GFX_BOTTOM && CtrScreens_pacerGame == GFX_TOP;
+}
+static __attribute__((noinline, noipa, section(".text_taphold"))) void bthWatchEnd(void* p) {
+    CtrRenderer* r = p;
+    if (r->tapHoldFrame == (uint16_t) r->frame) {
+        const C3D_RenderTarget* b = CtrTwintap_tapBottom(r);
+        if (b == nullptr || !b->used) return; // early frame end, not a Bottom submission
+        if (bthAuxBottom(b)) {
+            bthLift = b;
+            bthLiftTwin = CtrLayout_originalTwin(&r->base);
+            CtrGpu_tapExpectBottom(b);
+        }
+    }
     CtrGpu_frameEndHookBts(nullptr, nullptr);
-    CtrRenderer* r = (CtrRenderer*) p;
-    C3D_RenderTarget* b = r->bottomTarget;
-    if (b == nullptr || !b->used || !b->linked || b->screen != GFX_BOTTOM || CtrScreens_pacerGame != GFX_TOP) return;
-    b->used = false;
+}
+__attribute__((noinline, noipa, section(".text_taphold"))) void CtrRenderer_tapWatchBottom(Renderer* renderer) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    CtrGpu_tapResetBottom();
+    r->tapHoldFrame = (uint16_t) r->frame;
+    CtrGpu_frameEndHookBts(bthWatchEnd, renderer);
+}
+static __attribute__((noinline, noipa, section(".text_taphold"))) void bthMarkHeld(void* p) {
+    CtrRenderer* r __attribute__((unused)) = p;
+    bthHeld->used = false;
+#ifdef CTRPORT_PANEL_TRACE
+    extern bool CtrPanel_tapHeld;
+    CtrPanel_tapHeld = true;
+#endif
 #ifdef CTRPORT_BTH_LOG
     logInfo(bthLog, (long) (r->base.runner != nullptr ? r->base.runner->frameCount : -1));
 #endif
 }
-void CtrRenderer_tapHold(Renderer* renderer, bool on);
-__attribute__((noinline, noipa, used, section(".aacout.text.btswitch"))) void CtrRenderer_tapHold(Renderer* renderer,
-                                                                                                 bool on) {
-    if (on) CtrGpu_frameEndHookBts(bthEnd, renderer);
+
+static __attribute__((noinline, noipa, section(".text_taphold"))) void bthKeepEnd(void* p) {
+    CtrRenderer* r = p;
+    if (r->tapHoldFrame == (uint16_t) r->frame) {
+        C3D_RenderTarget* b = CtrTwintap_tapBottom(r);
+        if (b == nullptr || !b->used) return;
+        if (b == bthLift && bthLiftTwin == CtrLayout_originalTwin(&r->base) && bthAuxBottom(b)) {
+            bthHeld = b;
+            CtrGpu_tapGuardBottom(b, bthMarkHeld, r);
+        }
+    }
+    CtrGpu_frameEndHookBts(nullptr, nullptr);
+}
+
+static __attribute__((noipa, section(".text_taphold"))) void bthEnd(void* p) {
+    CtrRenderer* r = (CtrRenderer*) p;
+    C3D_RenderTarget* b = CtrTwintap_tapBottom(r);
+    if (r->tapHoldFrame == (uint16_t) r->frame) {
+        if (b == nullptr || !b->used) return; // no bottom transfer yet in the arming frame
+        if (bthAuxBottom(b)) {
+            bthHeld = b;
+            bthMarkHeld(r);
+        }
+    }
+    CtrGpu_frameEndHookBts(nullptr, nullptr);
+}
+static __attribute__((noipa, section(".text_taphold"))) void bthArm(Renderer* renderer, uint32_t mode) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    // The next frame's end expires this stamp even if no bottom was drawn, long before 16 bits can wrap.
+    r->tapHoldFrame = (uint16_t) r->frame;
+    CtrGpu_frameEndHookBts(mode == BT_TAP_KEEP_LIFT ? bthKeepEnd : bthEnd, renderer);
+}
+__attribute__((noipa, section(".text_taphold"))) void CtrRenderer_tapHold(Renderer* renderer, uint32_t mode) {
+    if (mode != BT_TAP_SHOW) bthArm(renderer, mode);
     else CtrGpu_frameEndHookBts(nullptr, nullptr);
 }
+// ===[ end battletouch's tap hold ]===
 #endif
 
 #ifdef ENABLE_WAD17
@@ -23746,16 +24949,6 @@ __attribute__((noinline, no_reorder, section(".text.late.engfix6"))) static void
     }
     dst->version = ++r->contentSerial;
 }
-#if defined(__3DS__) && defined(NDEBUG) && !defined(__OPTIMIZE_SIZE__) && !defined(CTRPORT_RENDER_TIMING) && !defined(CTRPORT_DEBUG_RECORD_FAIL_AFTER)
-// This section contains two functions. Keep the first function's original
-// extent before emitting the second, after its final return and literal pool.
-// no_reorder keeps these definitions on either side of this assembly fence.
-__asm__(".pushsection .text.late.engfix6,\"ax\",%progbits\n"
-        "oomport_tail_copyRecordedOpsEngfix:\n"
-        ".org copyRecordedOpsEngfix+776\n"
-        ".size copyRecordedOpsEngfix,776\n.popsection\n");
-#endif
-#line 21711
 
 // For a whole copy of the same size from a windowed surface into a recorded one: windows the destination at the
 // source's window, keeping the bound target, viewport and scissor. True if the destination now has pixels.
@@ -23771,6 +24964,7 @@ __attribute__((noinline, no_reorder, section(".text.late.engfix6"))) static bool
     CtrRect viewport = r->viewport;
     bool scissorEnabled = r->scissorEnabled;
     CtrRect scissor = r->scissor;
+    bool held = holdSurface(r, previousSurface, true);
     bindSurface(r, destSurfaceID);
     // Its result is read from the surface: the other callers ignore it, and GCC drops it from them (.isra).
     windowRecordedSurface(r);
@@ -23783,7 +24977,7 @@ __attribute__((noinline, no_reorder, section(".text.late.engfix6"))) static bool
         dst->winY = src->winY;
         dst->recenter = false;
     }
-    bindTarget(r, previousTarget, previousSurface);
+    restoreHeldTarget(r, previousSurface, previousTarget, held);
     r->viewport = viewport;
     r->scissorEnabled = scissorEnabled;
     r->scissor = scissor;
@@ -23799,10 +24993,8 @@ __attribute__((noinline, no_reorder, section(".text.late.engfix6"))) static bool
 #if defined(CTRPORT_GOG_COMPAT)
 // the Old 3DS about 65 ms on the first battle frame. romfs:/fonts/<data.win folder>.dtfv: "DTFV", version 1 (GOG 2), the
 #else
-#line 21751
 // the Old 3DS about 65 ms on the first battle frame. romfs:/fonts/<data.win folder>.dtfv: "DTFV", version 1, the
 #endif
-#line 21752
 // CtrPackKey, the font count, then 4 bytes per font (smart, clean with rounded colours; smart, clean with exact ones;
 // 0 = not known, looked at here as before). Read once per renderer, at its first room change, into the fontReach
 // records, whose other fields fontReach() fills as before. A missing or stale file changes nothing. A room whose
@@ -23828,17 +25020,8 @@ static void gogutLoadItems(CtrRenderer* r, FILE* f) GOGUT_SMART_LATE;
 // This pack belongs to the digest-verified game; a bench-only data root is not a new game or chapter.
 static const char gogutFontFolder[] __attribute__((section(".rodata.gogut_in_text"))) = "undertale";
 #endif
-#if defined(ENABLE_WAD16) && defined(__3DS__) && defined(NDEBUG)
-// The GOG version selector grows this cold loader. Keep main's measured 640-B roomload slot below;
-// the replacement is appended in our own late section, so every later change retains its address.
-static void gogutLoadFontVerdicts(Renderer* renderer) GOGUT_SMART_LATE __attribute__((used));
-#define RL_FONT_IMPL gogutLoadFontVerdicts
-#else
-#define RL_FONT_IMPL CtrRenderer_loadFontVerdicts
 void CtrRenderer_loadFontVerdicts(Renderer* renderer) RL_FONT_LATE;
-#endif
-#line 21769
-void RL_FONT_IMPL(Renderer* renderer) {
+void CtrRenderer_loadFontVerdicts(Renderer* renderer) {
     CtrRenderer* r = (CtrRenderer*) renderer;
     if (r == nullptr || r->fontReach != nullptr || r->base.dataWin == nullptr) return;
     DataWin* dw = r->base.dataWin;
@@ -23856,7 +25039,6 @@ void RL_FONT_IMPL(Renderer* renderer) {
 
 
     snprintf(file, sizeof(file), rlFontPath, ctrGogutSmartDecoded ? gogutFontFolder : folder);
-#line 21787
     if (R_FAILED(CtrRomfs_init(rlFontMount))) return;
     FILE* f = fopen(file, rlFontMode);
     if (f == nullptr) return;
@@ -23884,7 +25066,6 @@ void RL_FONT_IMPL(Renderer* renderer) {
 #ifdef ENABLE_WAD16
     if (ok && ctrGogutSmartDecoded && CtrPack_lossy()) gogutLoadItems(r, f);
 #endif
-#line 21810
     fclose(f);
     if (!ok) {
         free(table);
@@ -23913,7 +25094,6 @@ void RL_FONT_IMPL(Renderer* renderer) {
     logInfo(rlFontLog, (unsigned) known, (unsigned) count, file, exact ? rlFontExact : rlFontRounded);
 }
 #else
-#line 21768
 void CtrRenderer_loadFontVerdicts(Renderer* renderer) RL_FONT_LATE;
 void CtrRenderer_loadFontVerdicts(Renderer* renderer) {
     CtrRenderer* r = (CtrRenderer*) renderer;
@@ -23980,12 +25160,6 @@ void CtrRenderer_loadFontVerdicts(Renderer* renderer) {
     logInfo(rlFontLog, (unsigned) known, (unsigned) count, file, exact ? rlFontExact : rlFontRounded);
 }
 #endif
-#line 21837
-#if defined(CTRPORT_GOG_COMPAT)
-#undef RL_FONT_IMPL
-#line 21837
-#endif
-#line 21837
 
 // ===[ Battle command labels at native (cmdlabel; DELTARUNE only) ]===
 // Where source/ctr_cmdlabel.c finds the renderer's own vtable and the bound surface's shift. Data only, as
@@ -23998,18 +25172,6 @@ const uint32_t Cmdlabel_layout[4] __attribute__((aligned(4), section(".rodata.cm
 };
 #endif
 
-// emitPageRegionVisible's slot (heartrot). Its Smart fallback no longer asks
-// whether the surface is at full resolution (it moves the draw half a surface
-// pixel back in native drawing too), which left its Release body 32 bytes
-// shorter on all four targets. The rest of the slot is padding after the body,
-// in a later subsection of the function's own section, which the assembler
-// places after its code and literal pool, outside its symbol size: nothing
-// branches there and nothing after the function moves (as smartEmitSlot pads
-// smartEmitAveraged). A top-level asm, so the function's own code is the same
-// as without it.
-#if defined(__3DS__) && defined(NDEBUG) && !defined(CTRPORT_RENDER_TIMING)
-__asm__(".pushsection .text.emitPageRegionVisible, 1\n.space 32\n.popsection");
-#endif
 #ifdef ENABLE_WAD17
 #undef emitPageRegion
 #undef emitPageRegionDirect
@@ -24026,7 +25188,6 @@ __asm__(".pushsection .text.emitPageRegionVisible, 1\n.space 32\n.popsection");
 #if defined(ENABLE_WAD17) && !defined(CTRPORT_TARGET_O3DS)
 #include "ctr_repack.inc"
 #endif
-#line 21874
 
 // ===[ Smart smoothing: items over tiles of two formats (cmdlabel; DELTARUNE only) ]===
 // A page's tiles each have their own format (ctr_texture_pack.c): RGBA5551 where at most 2% of the tile's visible
@@ -24447,6 +25608,9 @@ static void __attribute__((noinline, section(".text.late.asgdraw"))) asgForceVer
         asgForce.nth = 0;
     }
     if (++asgForce.nth != ASG_FORCE_NTH || !r->inFrame || !r->smart.emitting || r->smart.straight) return;
+#ifdef CTR_VERTEX_RING_LIMIT
+    r->ring.limited = false;
+#endif
     r->vertexLimit = r->vertexCount;
     r->frameVertexStart = 0;
     asgForceNote(r);
@@ -24529,20 +25693,31 @@ _Static_assert(SMART_ITEM_MAX <= CTR_TILE_MAX, "a fine item must meet at most 2 
 #define ASG_ROOM_WORDS (ASG_ROOM_TILES * 512)
 #if defined(ENABLE_WAD16)
 static void asrCommandRoom(CtrRenderer* r);
+#elif defined(CTR_VERTEX_RING_LIMIT)
+// DELTARUNE Old keeps its original command-buffer recovery here. The shared
+// vertex checks and that recovery together exceed the original 628 B slot.
+static CTR_VERTEX_RING_CODE
+void drAsgCommandRoom(CtrRenderer* r);
 #endif
-#line 22374
 static void __attribute__((noinline, section(".text.late.asgroom"))) asgRoomSlow(CtrRenderer* r) {
+#ifdef CTR_VERTEX_RING_LIMIT
+    if (r->vertexCount + ASG_ROOM_VERTICES > r->vertexLimit && vertexRingExtend(r, ASG_ROOM_VERTICES, CTR_VERTEX_ASG_ROOM) &&
+        (gpuCmdBuf == nullptr || gpuCmdBufOffset + CMDBUF_RESERVE_WORDS + ASG_ROOM_WORDS <= gpuCmdBufSize)) return;
+#endif
     // What is held or pending is drawn first, under its own state.
     flushBatch(r);
-#if defined(ENABLE_WAD16) && defined(__3DS__) && defined(NDEBUG) && !defined(__OPTIMIZE_SIZE__) && !defined(CTRPORT_RENDER_TIMING) && !defined(CTRPORT_DEBUG_RECORD_FAIL_AFTER)
-    // Retain the 628 B slot without no_reorder (which reorders pooled strings).
-    // One branch skips the old command-path space, on this slow path only.
-    __asm__ volatile("b 1f\n.space 264\n1:");
-#endif
-#line 22377
     if (r->vertexCount + ASG_ROOM_VERTICES > r->vertexLimit) {
         // makeVertexRoom's steps, in a frame.
         flushVertexCache(r);
+#ifdef CTR_VERTEX_RING_LIMIT
+        if (vertexRingCanWrap(r, ASG_ROOM_VERTICES)) {
+            vertexRingWrap(r, ASG_ROOM_VERTICES, CTR_VERTEX_ASG_ROOM);
+        } else {
+            CtrGpu_vertexFallback(CTR_VERTEX_ASG_ROOM, true);
+            runFrameSoFar(r);
+            vertexRingRestart(r);
+        }
+#else
         if (r->vertexLimit == VERTEX_CAPACITY && ASG_ROOM_VERTICES <= r->frameVertexStart) {
             CtrGpu_waitIdle();
             r->vertexLimit = r->frameVertexStart;
@@ -24553,6 +25728,10 @@ static void __attribute__((noinline, section(".text.late.asgroom"))) asgRoomSlow
             r->vertexLimit = VERTEX_CAPACITY;
             r->frameVertexStart = 0;
         }
+#endif
+#if FBR_VSH
+    fbrVshRange(r), fbrVshMark = 0;
+#endif
         r->vertexCount = 0;
         r->batchStart = 0;
         r->vertexFlushed = 0;
@@ -24560,6 +25739,12 @@ static void __attribute__((noinline, section(".text.late.asgroom"))) asgRoomSlow
 #if defined(ENABLE_WAD16)
     asrCommandRoom(r);
 #else
+#ifdef CTR_VERTEX_RING_LIMIT
+    drAsgCommandRoom(r);
+}
+
+static CTR_VERTEX_RING_CODE void drAsgCommandRoom(CtrRenderer* r) {
+#endif
     if (gpuCmdBuf == nullptr || gpuCmdBufOffset + CMDBUF_RESERVE_WORDS + ASG_ROOM_WORDS <= gpuCmdBufSize) return;
     // makeCommandRoom's steps: go on at the ring's start when the frame before
     // is done with it and the GX queue has room (gxQueueNearlyFull, then
@@ -24588,7 +25773,6 @@ static void __attribute__((noinline, section(".text.late.asgroom"))) asgRoomSlow
     resumeFrame(r, &suspended);
 #endif
 }
-#line 22421
 static inline __attribute__((always_inline)) void asgRoom(CtrRenderer* r) {
     if (r->inFrame && (r->vertexCount + ASG_ROOM_VERTICES > r->vertexLimit ||
                        (gpuCmdBuf != nullptr && gpuCmdBufOffset + CMDBUF_RESERVE_WORDS + ASG_ROOM_WORDS > gpuCmdBufSize)))
@@ -24652,6 +25836,49 @@ static int8_t asgBegin(CtrRenderer* r) {
     return keep;
 }
 
+#if defined(CTRPORT_TWOCAM) && !defined(CTRPORT_M0B_T1) && !defined(ENABLE_WAD17) && !defined(CTRPORT_RENDER_TIMING) && ASG_FORCE_SPLIT == 0
+// Levers of the two-camera Split, each off until its lab bit asks (twocam.h's
+// TwoCam_labOn bits and TwoCam_labCount, checked in ctr_drawpath_twocam.inc). Every line of them here is in an ASG_H9
+// block: lab and test twocam builds only. The release form (CTRPORT_M0B_T1) reads no lab key, so its
+// TwoCam_labOn stays 0. The lab body lives in .text_twocam so it does not fill asgEnd's 736 B retained slot.
+// - ASG_H9_GATE40: asgEnd's held path asks dpTwocamGate40, which opens the fine sprites' gate (utaTakes) in a
+//   camera frame after a frame of 40 held calls where the gate's own test asks for UTA_GATE_CALLS.
+// - ASG_H9_ASGKEEP: a change of the cameras' set a run's batch asks, under a held run, draws the run's batches
+//   under the outgoing set (flushBatch), then leaves the run open with one batch of no vertices (dpTwocamKeepOpen). Such a
+//   batch is steady as one with vertices is (asgHeldEmpty: utaHeldSteady, fbrSteady); asgBegin takes it back as any
+//   other; a sprite that then emits nothing has it held again (asgEnd); a sprite of another texture goes the full
+//   way, which drops it (aslSwitch refuses; reserveBatch's addHoldClose holds no batch without vertices); and
+//   anything else draws it as any held batch (asgHoldDraw: no vertices, then the game's blend back).
+#define ASG_H9 1
+#define ASG_H9_GATE40 2048u
+#define ASG_H9_ASGKEEP 8388608u
+#define ASG_H9_COUNT_REHELD 3
+extern uint32_t TwoCam_labOn, TwoCam_labCount[4];
+#if defined(CTRPORT_TARGET_O3DS) && !defined(CTRPORT_ASG_PROBE)
+#define ASG_H9_GATE 1
+static __attribute__((noinline, section(".text_twocam"))) void dpTwocamGate40(uint32_t frame);
+#endif
+// The levers this build has code for (twocam.h's TwoCam_labBuilt; twocam.c's weak 0 stands where this block is
+// compiled out): the adapter names a bit asked for without its code, so no row reads "on" for a lever that never ran.
+#ifdef ASG_H9_GATE
+const uint32_t TwoCam_labBuilt = ASG_H9_GATE40 | ASG_H9_ASGKEEP;
+#else
+const uint32_t TwoCam_labBuilt = ASG_H9_ASGKEEP;
+#endif
+// utaHeldSteady's last test for a held batch with no vertices: the batch dpTwocamKeepOpen or asgEnd left, one of
+// quads starting at the pending vertices, and the pending batch's fields as asgEnd sets them from it.
+static inline __attribute__((always_inline)) bool asgHeldEmpty(const CtrRenderer* r, const CtrHeldBatch* b) {
+    return b->start == r->vertexCount && b->quads && !b->plainOnly && b->texCount == 1 && r->batchTex == b->texes[0] &&
+           r->batchTexes[0] == b->texes[0] && r->batchTexes[1] == b->texes[1] && r->batchTexes[2] == b->texes[2] && r->batchTexB == nullptr &&
+           r->batchTexCount == 1 && r->batchMultiOk && !r->batchPlainOnly && !r->batchQuads && !r->batchQuadsAuto;
+}
+#endif
+// Keep one body and the same hold/gate order. Only non-release camera builds put the body in the camera area;
+// their retained entry below branches there. Every other build still defines asgEnd directly in its own slot.
+#ifdef ASG_H9
+static __attribute__((noipa, section(".text_twocam"))) void asgEndTwocamLab(CtrRenderer* r, int8_t keep);
+#define asgEnd asgEndTwocamLab
+#endif
 static void asgEnd(CtrRenderer* r, int8_t keep) {
     CtrAddHold* h = &r->addHold;
     bool cont = asgRun.cont;
@@ -24659,6 +25886,21 @@ static void asgEnd(CtrRenderer* r, int8_t keep) {
     uint32_t pending = r->vertexCount - r->batchStart;
     bool ours = cont ? h->mode == ADD_HOLD_EMITTING && r->smart.emitting
                      : asgRun.adjacent && h->mode == ADD_HOLD_OFF && h->count == 0 && r->smart.emitting;
+#ifdef ASG_H9
+    // The run's batch of no vertices, which asgBegin took back, and a sprite that emitted nothing (out of view):
+    // the batch is held again as it was, so the draw leaves the run as it found it, as from a batch with vertices.
+    if (cont && pending == 0 && h->count == 0 && ours && (TwoCam_labOn & ASG_H9_ASGKEEP) != 0u && r->batchTex != nullptr &&
+        r->batchTexCount == 1 && r->batchTexB == nullptr && r->batchQuads && r->batchQuadsAuto && !r->batchPlainOnly) {
+        CtrHeldBatch* b = &h->batches[h->count++];
+        b->start = r->batchStart;
+        b->count = 0;
+        memcpy(b->texes, r->batchTexes, sizeof(b->texes));
+        b->texCount = 1;
+        b->quads = true;
+        b->plainOnly = false;
+        TwoCam_labCount[ASG_H9_COUNT_REHELD]++;
+    }
+#endif
     bool batch = pending == 0 ? h->count != 0
                               : r->batchTex != nullptr && r->batchTexCount == 1 && r->batchTexB == nullptr && ADD_HOLD_BATCHES > h->count;
     asgRun.adjacent = false;
@@ -24702,6 +25944,9 @@ static void asgEnd(CtrRenderer* r, int8_t keep) {
     asgRun.frame = asgRun.endFrame = r->frame;
     asgRun.endVertex = r->vertexCount;
     asgRun.target = r->boundTarget;
+#ifdef ASG_H9_GATE
+    if ((TwoCam_labOn & ASG_H9_GATE40) != 0u) dpTwocamGate40(r->frame);
+#endif
     // The premultiplied blend stays set for the held batches (asgHoldDraw).
     r->filterOverride = keep;
     r->smart.copy = nullptr;
@@ -24715,6 +25960,12 @@ static void asgEnd(CtrRenderer* r, int8_t keep) {
     k->endTicks += ticks > tickReadCost ? ticks - tickReadCost : 0;
 #endif
 }
+#ifdef ASG_H9
+#undef asgEnd
+static void asgEnd(CtrRenderer* r, int8_t keep) {
+    asgEndTwocamLab(r, keep);
+}
+#endif
 
 // addHoldDraw's loop. A held run is drawn as its sprites were, filtered
 // linearly under the premultiplied blend (asgPremult before each batch, as
@@ -24763,14 +26014,6 @@ static void asgHoldDraw(CtrRenderer* r, uint32_t from, uint32_t to) {
         asgPremult(r, asgRun.word);
     }
 }
-
-// addHoldDraw's slot in Release: main's 0xc8 bytes, the branch to
-// asgHoldDraw and padding after it that nothing reaches (smartEmitSlot's way).
-#if defined(__3DS__) && defined(NDEBUG) && !defined(CTRPORT_RENDER_TIMING)
-static void __attribute__((used, noinline, section(".text.late.asgdraw"))) asgHoldSlot(void) {
-    __asm__(".pushsection .text.addHoldDraw, 1\n.space 196\n.popsection");
-}
-#endif
 
 // BEGIN crispart: appended accessors keep all existing renderer bodies and data in place.
 #ifdef ENABLE_WAD17
@@ -24892,8 +26135,6 @@ static void oomRecOpBounds(const float* x, const float* y, float* x0, float* y0,
 }
 #endif
 
-#include "ctr_renderer_oomport_slots.inc"
-
 // An omitted vertex shifts triangle/line grouping if a later append recovers.
 // Invalidate this primitive once; Begin restores its type for the next one.
 // Keep the marker in existing state, with no new field or static allocation.
@@ -24916,6 +26157,9 @@ static void oomPrimitiveVertex(CtrRenderer* r, const CtrVertex* vertex) {
 // count inside the chain, so both keep ctrDrawSprite there. It calls none of the functions GCC inlines into
 // ctrDrawSprite (drawSymmetric, smartSpriteFine's tests), so their code stays where it is: it reads what they test.
 #if !defined(ENABLE_WAD17) && !defined(CTRPORT_RENDER_TIMING)
+#ifdef CTRPORT_TWOCAM
+#include "../diag/ctr_omega_basis.h"
+#endif
 // emitPageTiles' tile part for the region [sx0, sx1) x [sy0, sy1) of page at its tiling. whole: a one-tile page.
 // Otherwise tile -1 draws nothing (no tile range: nothing is loaded either), -2 needs emitPageTiles' loop (several
 // tiles), and part false draws nothing after the residency update.
@@ -24992,7 +26236,7 @@ static inline __attribute__((always_inline)) bool utkTileDone(const CtrRenderer*
 // two y decide it. Anything else, and any corner that isn't finite, goes to quadOutsideView.
 static inline __attribute__((always_inline)) bool utkOutside(CtrRenderer* r, const float* px, const float* py) {
     if (!r->gameProjection) return false;
-    const C3D_Mtx* m = &r->projection;
+    const C3D_Mtx* m = CTR_CULL_VIEW(r);
     if ((floatBits(m->r[0].y) | floatBits(m->r[1].x) | floatBits(m->r[3].x) | floatBits(m->r[3].y)) << 1 != 0 ||
         floatBits(px[0]) != floatBits(px[3]) || floatBits(px[1]) != floatBits(px[2]) || floatBits(py[0]) != floatBits(py[1]) ||
         floatBits(py[2]) != floatBits(py[3]) || !(px[0] - px[0] == 0.0f) || !(px[1] - px[1] == 0.0f) || !(py[0] - py[0] == 0.0f) ||
@@ -25020,7 +26264,7 @@ typedef struct {
     float xscale, yscale, angleDeg;
     float lx0, ly0, lx1, ly1;
     CtrColor c;
-} UtkPlain; static __attribute__((noinline, section(".text.late.utflpk"))) bool utflOffView(CtrRenderer* r, const UtkPlain* d, float x, float y);
+} UtkPlain; static __attribute__((noinline, section(".text.late.utflpk"))) bool utflOffView(CtrRenderer* r, const UtkPlain* d, float x, float y); UTFL_IN_VIEW_DECLARE
 
 // utkDrawSprite's draw after its checks, from the corners on: false when it is done, true when the draw needs the full
 // way (ctrDrawSprite) instead. Before that answer it has only stamped what ctrDrawSprite stamps the same way.
@@ -25028,6 +26272,13 @@ static __attribute__((noinline, section(".text.late.utkill"))) bool utkEmit(CtrR
                                                                            float y) {
     TexturePageItem* tpag = d->tpag; if (d->angleDeg != 0.0f && utflOffView(r, d, x, y)) return false;
     Matrix4f transform;
+#ifdef CTRPORT_TWOCAM
+    const CtrOmegaBasis* b = d->angleDeg != 0.0f ? omegaRotate(d->angleDeg, d->xscale, d->yscale) : NULL;
+    if (b != NULL) {
+        transform.m[0] = b->m0; transform.m[1] = b->m1; transform.m[4] = b->m4; transform.m[5] = b->m5;
+        transform.m[12] = x; transform.m[13] = y;
+    } else
+#endif
     setDrawTransform(&transform, x, y, d->xscale, d->yscale, d->angleDeg);
     float px[4], py[4];
     transformPoint(&transform, d->lx0, d->ly0, &px[0], &py[0]);
@@ -25121,7 +26372,7 @@ static struct {
     float ox0, ox1, oy0, oy1;
     // utkEmitSteady's: on once utkEmitRun has drawn one of the run, with what it found.
     bool steady, pickOff;
-    float sw, sh;
+    float sx0, sy0, sw, sh; // the item's source rectangle (gridSnapQuad's)
     CtrSurface* bound;
     // vertexUsed after the kept draw (utkill8): CtrUtk_plainReady sees whether anything drew after it.
     uint32_t used;
@@ -25179,16 +26430,20 @@ static __attribute__((noinline, section(".text.late.utkill"))) void utkDrawSprit
     if (utkRun.state != 0) utkRun.used = r->vertexUsed;
     if (full) ctrDrawSprite(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
 } static __attribute__((noinline, used, section(".text.utasgore_unused"))) void utaFineSprite(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale, float angleDeg, uint32_t color, float alpha); static __attribute__((noinline, section(".text_asgorelong"))) void aslFineSprite(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale, float angleDeg, uint32_t color, float alpha);
-// (change utasgore) Whether a fine sprite goes to utaFineSprite rather than straight to ctrDrawSprite: a held run of fine
+// Whether a fine sprite goes to utaFineSprite rather than straight to ctrDrawSprite: a held run of fine
 // draws open in this frame (utaHeldSteady's first tests; nothing utaFineDraw does before them changes anything), in a
 // frame after one with at least UTA_GATE_CALLS such calls. On Old a call into utaFineSprite's late page costs about
-// 1.3 us even when it only jumps on (o3ds utasgore9h: +0.16 ms in Asgore), and where few of a frame's fine draws can
+// 1.3 us even when it only jumps on (Old 3DS: +0.16 ms in Asgore), and where few of a frame's fine draws can
 // take the path (Asgore's attacks outside the helix: about 90-105 held calls a frame) the trips cost more than the path
-// saves; in the helix (220-340 a frame) it saves 3.7 ms, in helix 1b (110-157; asgore30, o2ds) 1.3-2.1 ms: 110, as no
+// saves; in the helix (220-340 a frame) it saves 3.7 ms, in helix 1b (110-157; Old 2DS) 1.3-2.1 ms: 110, as no
 // attack without helix flames passes 106. The count is the same whatever the gate says, and any draw may go the full
 // way, so the gate never changes a pixel. Here, in utkDrawSprite, so every other fine sprite keeps its tail call.
 #if !defined(ENABLE_WAD17) && !defined(CTRPORT_RENDER_TIMING) && ASG_FORCE_SPLIT == 0
+#if defined(CTRPORT_TARGET_O3DS)
+#define UTA_GATE_CALLS 80
+#else
 #define UTA_GATE_CALLS 110
+#endif
 static uint32_t utaGateFrame __attribute__((section(".bss.late.utasgore")));
 static uint32_t utaGateCalls __attribute__((section(".bss.late.utasgore")));
 static uint8_t utaGateOn __attribute__((section(".bss.late.utasgore")));
@@ -25322,7 +26577,7 @@ static __attribute__((noinline, section(".text.late.utkill"))) int utkEmitRun(Ct
     float gx[4], gy[4];
     const float* qx = px;
     const float* qy = py;
-    if (gridSnapQuad(r, px, py, sx1 - sx0, sy1 - sy0, gx, gy)) {
+    if (gridSnapQuad(r, px, py, sx0, sy0, sx1, sy1, gx, gy)) {
         qx = gx;
         qy = gy;
     }
@@ -25375,7 +26630,7 @@ static __attribute__((noinline, section(".text.late.utkill"))) int utkEmitRun(Ct
     utkRun.steady = palOff && !drawingBothEyes(r);
     utkRun.pickOff = !(r->grid.pick && r->gridHold == 0 && !linear && r->gridMap.on && r->gridMap.x) ||
                      (r->symState != nullptr && r->symState[d->tpagIndex] == SYM_STATE_PLAIN);
-    utkRun.sw = sx1 - sx0, utkRun.sh = sy1 - sy0;
+    utkRun.sx0 = sx0, utkRun.sy0 = sy0, utkRun.sw = sx1 - sx0, utkRun.sh = sy1 - sy0;
     utkRun.bound = bound;
     return UTK_RUN_DONE;
 }
@@ -25404,7 +26659,7 @@ static __attribute__((noinline, section(".text.late.utkill"))) int utkEmitSteady
     float gx[4], gy[4];
     const float* qx = px;
     const float* qy = py;
-    if (gridSnapQuad(r, px, py, utkRun.sw, utkRun.sh, gx, gy)) {
+    if (gridSnapQuad(r, px, py, utkRun.sx0, utkRun.sy0, utkRun.sx0 + utkRun.sw, utkRun.sy0 + utkRun.sh, gx, gy)) {
         qx = gx;
         qy = gy;
     }
@@ -25445,7 +26700,7 @@ __attribute__((noinline, section(".text.late.utkill"))) void CtrUtk_armPlain(Ren
 // only acts above 2.5x, and pixgrid and e5x go by the item, the alpha and the renderer's state, so then every draw of
 // the run passes the same way. Never while the state transcript (state_hash.c) wraps the table; the hash takes a
 // run's later draws from the runner (StateHash_runDraw). A wrapper that passes the draw on unchanged and then draws more
-// (pixgrid's frame 1 strips) would lose that for the later draws (utkill8, argkeep2rev F4): never when anything drew
+// (pixgrid's frame 1 strips) would lose that for the later draws: never when anything drew
 // after the kept draw (vertexUsed moved), nor for an item pixgrid takes (whose strips can all be out of view on
 // one draw and not the next). Disarms.
 bool Pixgrid_takes(int32_t tpagIndex);
@@ -25467,7 +26722,7 @@ __attribute__((noinline, section(".text.late.utkill"))) bool CtrUtk_plainReady(R
 // a draw could have changed their answer. False: nothing done yet, the draw goes the full way.
 __attribute__((noinline, section(".text.late.utkill"))) bool CtrUtk_plainAt(Renderer* renderer, float x, float y) {
     CtrRenderer* r = (CtrRenderer*) renderer;
-    if (utkRun.steady) {
+    if (CTR_UTK_STEADY(r, utkRun.steady)) {
         int how = utkEmitSteady(r, x, y);
         if (how != UTK_RUN_SLOW) return how == UTK_RUN_DONE;
         utkRun.steady = false;
@@ -25487,6 +26742,96 @@ __attribute__((noinline, section(".text.late.utkill"))) bool CtrUtk_plainAt(Rend
     return !utkEmit(r, &utkRun.d, page, x, y);
 }
 
+// CtrUtk_plainBatch's run: everything its loop reads that has one value for the whole run.
+typedef struct {
+    float ox0, ox1, oy0, oy1, m0x, m0w, m1y, m1w, w, reach;
+    bool test, grid, pcPlace, gridX, gridY;
+    float kx, gox, invKx, ky, goy, invKy, sw, sh;
+    GridPcRun pcX, pcY;
+    float s0, s1, s2, s3, u0, v0, u1, v1, z;
+    CtrColor c;
+    uint32_t limit;
+    CtrVertex* vertices;
+} UtkBatchRun;
+
+// Which body of CtrUtk_plainBatch's loop places the run's draws. Each gives every draw the general body's placement
+// (UTK_PLACE_ANY: the run's flags tested per draw), with what is constant for the run taken out of the loop.
+// UTK_PLACE_PC_ODD: at the PC's place, both axes gridded and the run's k odd on both (p 1, which gridPcRunSet gives only
+// for a whole source: pcX/pcY.whole), so gridPcRunCentre runs on both axes with its precondition known and the phase
+// takes literal ones (knownOdd). The same quad either way, bit for bit (test_origphase_host.py, case pcrun). A whole
+// run of even k has no body of its own (no replayed frame reached one): the general body
+// places it.
+typedef enum { UTK_PLACE_ANY, UTK_PLACE_PC_ODD } UtkPlace;
+static inline __attribute__((always_inline)) UtkPlace utkPlaceOf(const UtkBatchRun* b) {
+    return b->pcPlace && b->gridX && b->gridY && b->pcX.p == 1.0f && b->pcY.p == 1.0f ? UTK_PLACE_PC_ODD : UTK_PLACE_ANY;
+}
+
+// gridSnapQuad for one draw of the run, its corners px0, px1 (x) and py0, py2 (y), into q (qx0, qx1, qy0, qy2): the quad
+// is upright, and without snapItem it moves by gridDelta unless that is +-0 or the size isn't one the grid keeps, or at
+// the PC's place (pcPlace) by gridPcMove unless that is +-0 (its gridPcCentre per gridded axis as gridPcRunCentre, bit
+// for bit). Moved, its corners are each corner plus the move (qx2 = qx1, qy1 = qy0). place: a constant in each body.
+static inline __attribute__((always_inline)) void utkBatchPlace(const UtkBatchRun* b, UtkPlace place, float px0, float px1, float py0,
+                                                                float py2, float* q) {
+    q[0] = px0, q[1] = px1, q[2] = py0, q[3] = py2;
+    if (place == UTK_PLACE_PC_ODD) {
+        float dx = gridPcRunCentre(&b->pcX, b->kx * px0 + b->gox, b->kx * px1 + b->gox, true) * b->invKx;
+        float dy = gridPcRunCentre(&b->pcY, b->ky * py0 + b->goy, b->ky * py2 + b->goy, true) * b->invKy;
+        if ((floatBits(dx) | floatBits(dy)) << 1 != 0) q[0] = px0 + dx, q[1] = px1 + dx, q[2] = py0 + dy, q[3] = py2 + dy;
+    } else if (b->grid) {
+        float dx = -gridExcess(b->kx * px0 + b->gox) * b->invKx;
+        float dy = -gridExcess(b->ky * py0 + b->goy) * b->invKy;
+        if (!((floatBits(dx) | floatBits(dy)) << 1 == 0 || (b->gridX && !gridDoubled((px1 - px0) * b->kx, b->sw)) ||
+              (b->gridY && !gridDoubled((py2 - py0) * b->ky, b->sh)))) {
+            q[0] = px0 + dx, q[1] = px1 + dx, q[2] = py0 + dy, q[3] = py2 + dy;
+        }
+    } else if (b->pcPlace) {
+        float dx = b->gridX ? gridPcRunCentre(&b->pcX, b->kx * px0 + b->gox, b->kx * px1 + b->gox, false) * b->invKx : 0.0f;
+        float dy = b->gridY ? gridPcRunCentre(&b->pcY, b->ky * py0 + b->goy, b->ky * py2 + b->goy, false) * b->invKy : 0.0f;
+        if ((floatBits(dx) | floatBits(dy)) << 1 != 0) q[0] = px0 + dx, q[1] = px1 + dx, q[2] = py0 + dy, q[3] = py2 + dy;
+    }
+}
+
+// CtrUtk_plainBatch's loop from draw k, one body per place (a constant at each call): how far it got. count (in and
+// out) and drawn as there.
+static inline __attribute__((always_inline)) int32_t utkBatchLoop(const UtkBatchRun* b, UtkPlace place, const float* xy, int32_t n,
+                                                                  int32_t k, uint32_t* countIo, uint32_t* drawnOut) {
+    uint32_t count = *countIo, drawn = 0;
+    const uint32_t inf = 0x7f800000u;
+    for (; n > k; k++) {
+        float x = xy[2 * k], y = xy[2 * k + 1];
+        if ((floatBits(x) & inf) == inf || (floatBits(y) & inf) == inf) break;
+        float px0 = x + b->ox0, px1 = x + b->ox1, py0 = y + b->oy0, py2 = y + b->oy1;
+        uint32_t a0 = floatBits(px0), a1 = floatBits(px1), b0 = floatBits(py0), b2 = floatBits(py2);
+        if ((a0 << 1) == 0 || (a1 << 1) == 0 || (b0 << 1) == 0 || (b2 << 1) == 0 || (a0 & inf) == inf || (a1 & inf) == inf ||
+            (b0 & inf) == inf || (b2 & inf) == inf) {
+            break;
+        }
+        if (b->test) {
+            const float w = b->w, reach = b->reach;
+            float x0 = b->m0x * px0 + b->m0w, x1 = b->m0x * px1 + b->m0w;
+            float y0 = b->m1y * py0 + b->m1w, y1 = b->m1y * py2 + b->m1w;
+            if ((-reach > x0 && -reach > x1) || (x0 > reach && x1 > reach) || (-w > y0 && -w > y1) || (y0 > w && y1 > w)) continue;
+        }
+        float q[4];
+        utkBatchPlace(b, place, px0, px1, py0, py2, q);
+        const float qx0 = q[0], qx1 = q[1], qy0 = q[2], qy2 = q[3];
+        if (count + 6 > b->limit) break;
+        const float s0 = b->s0, s1 = b->s1, s2 = b->s2, s3 = b->s3, z = b->z;
+        float tx0 = qx0 + (qx1 - qx0) * s0, ty0 = qy0 + (qy0 - qy0) * s0, by0 = qy2 + (qy2 - qy2) * s0;
+        float tx2 = qx0 + (qx1 - qx0) * s2, ty2 = qy0 + (qy0 - qy0) * s2, by2 = qy2 + (qy2 - qy2) * s2;
+        CtrVertex* v = &b->vertices[count];
+        count += 4;
+        drawn++;
+        setVertex(&v[0], tx0 + (tx0 - tx0) * s1, ty0 + (by0 - ty0) * s1, z, b->u0, b->v0, b->c);
+        setVertex(&v[1], tx2 + (tx2 - tx2) * s1, ty2 + (by2 - ty2) * s1, z, b->u1, b->v0, b->c);
+        setVertex(&v[2], tx2 + (tx2 - tx2) * s3, ty2 + (by2 - ty2) * s3, z, b->u1, b->v1, b->c);
+        setVertex(&v[3], tx0 + (tx0 - tx0) * s3, ty0 + (by0 - ty0) * s3, z, b->u0, b->v1, b->c);
+    }
+    *countIo = count;
+    *drawnOut = drawn;
+    return k;
+}
+
 // The run's next n draws, at (xy[2k], xy[2k + 1]), while each goes utkEmitSteady's way: how many did (drawn or out of
 // view), in order. They are what CtrUtk_plainAt would do for them one by one, as its steady draws read nothing but
 // the renderer, utkRun and utkTile. The caller draws the next one (k < n) the one-by-one way, which gives the same
@@ -25497,70 +26842,53 @@ __attribute__((noinline, section(".text.late.utkill"))) bool CtrUtk_plainAt(Rend
 // projection is the game's with no rotation, one eye is drawn (no margin), the grid map is this target's (no
 // updateGridMap) and no item gives the grid a parity (snapItem, which utkEmitRun found clear). The rest is per draw,
 // the same arithmetic in the same order: the view test, gridSnapQuad's move (gridDelta and gridDoubled) when the grid
-// places, the room left and the vertices; the content serial, the bound surface's version and the vertex counts are
-// written once at the end (nothing reads them in between). A draw that would go any other way (a position or corner
-// not finite or zero, no room left) ends that loop, and utkEmitSteady decides it and the rest.
+// places, or gridPcMove's for a draw at the PC's place (one answer for the run, as nothing between its draws changes
+// grid.pick or smart.emitting), its run's part worked out once and only then (gridPcRunSet), the room left and the
+// vertices; the content serial, the bound surface's version and the vertex counts are written once at the end
+// (nothing reads them in between). The loop has one body per placement the run takes (utkPlaceOf), so the run's flags
+// are tested once, not per draw. A draw that would go any other way (a position or corner not finite or zero, no room
+// left) ends that loop, and utkEmitSteady decides it and the rest.
 __attribute__((noinline, section(".text.late.utkill"))) int32_t CtrUtk_plainBatch(Renderer* renderer, const float* xy, int32_t n) {
     CtrRenderer* r = (CtrRenderer*) renderer;
-    if (!utkRun.steady) return 0;
+    if (!CTR_UTK_STEADY(r, utkRun.steady)) return 0;
     int32_t k = 0;
-    const C3D_Mtx* m = &r->projection;
+    const C3D_Mtx* m = CTR_CULL_VIEW(r);
     if (utkRun.pickOff && r->gameProjection && !drawingBothEyes(r) &&
         (floatBits(m->r[0].y) | floatBits(m->r[1].x) | floatBits(m->r[3].x) | floatBits(m->r[3].y)) << 1 == 0 &&
         r->gridMap.surface == r->boundSurface && 0 > r->snapItem.tpag) {
-        const float ox0 = utkRun.ox0, ox1 = utkRun.ox1, oy0 = utkRun.oy0, oy1 = utkRun.oy1;
-        const float m0x = m->r[0].x, m0w = m->r[0].w, m1y = m->r[1].y, m1w = m->r[1].w, w = m->r[3].w;
-        const float reach = w * (1.0f + 0.0f);
-        const bool test = !(0.0f >= w);
-        const bool grid = r->gridHold == 0 && r->gridMap.on, gridX = r->gridMap.x, gridY = r->gridMap.y;
-        const float kx = r->gridMap.kx, gox = r->gridMap.ox, invKx = r->gridMap.invKx;
-        const float ky = r->gridMap.ky, goy = r->gridMap.oy, invKy = r->gridMap.invKy;
-        const float sw = utkRun.sw, sh = utkRun.sh;
-        const float s0 = utkTile.s[0], s1 = utkTile.s[1], s2 = utkTile.s[2], s3 = utkTile.s[3];
-        const float u0 = utkTile.uv[0], v0 = utkTile.uv[1], u1 = utkTile.uv[2], v1 = utkTile.uv[3];
-        const float z = r->vertexZ;
-        const CtrColor c = utkRun.d.c;
-        const uint32_t limit = r->vertexLimit;
-        uint32_t count = r->vertexCount, drawn = 0;
-        CtrVertex* vertices = r->vertices;
-        const uint32_t inf = 0x7f800000u;
-        for (; n > k; k++) {
-            float x = xy[2 * k], y = xy[2 * k + 1];
-            if ((floatBits(x) & inf) == inf || (floatBits(y) & inf) == inf) break;
-            float px0 = x + ox0, px1 = x + ox1, py0 = y + oy0, py2 = y + oy1;
-            uint32_t a0 = floatBits(px0), a1 = floatBits(px1), b0 = floatBits(py0), b2 = floatBits(py2);
-            if ((a0 << 1) == 0 || (a1 << 1) == 0 || (b0 << 1) == 0 || (b2 << 1) == 0 || (a0 & inf) == inf || (a1 & inf) == inf ||
-                (b0 & inf) == inf || (b2 & inf) == inf) {
-                break;
-            }
-            if (test) {
-                float x0 = m0x * px0 + m0w, x1 = m0x * px1 + m0w;
-                float y0 = m1y * py0 + m1w, y1 = m1y * py2 + m1w;
-                if ((-reach > x0 && -reach > x1) || (x0 > reach && x1 > reach) || (-w > y0 && -w > y1) || (y0 > w && y1 > w)) continue;
-            }
-            // gridSnapQuad: the quad is upright, and without snapItem it moves by gridDelta unless that is +-0 or the
-            // size isn't one the grid keeps. Moved, its corners are each corner plus the move (qx2 = qx1, qy1 = qy0).
-            float qx0 = px0, qx1 = px1, qy0 = py0, qy2 = py2;
-            if (grid) {
-                float dx = -gridExcess(kx * px0 + gox) * invKx;
-                float dy = -gridExcess(ky * py0 + goy) * invKy;
-                if (!((floatBits(dx) | floatBits(dy)) << 1 == 0 || (gridX && !gridDoubled((px1 - px0) * kx, sw)) ||
-                      (gridY && !gridDoubled((py2 - py0) * ky, sh)))) {
-                    qx0 = px0 + dx, qx1 = px1 + dx;
-                    qy0 = py0 + dy, qy2 = py2 + dy;
-                }
-            }
-            if (count + 6 > limit) break;
-            float tx0 = qx0 + (qx1 - qx0) * s0, ty0 = qy0 + (qy0 - qy0) * s0, by0 = qy2 + (qy2 - qy2) * s0;
-            float tx2 = qx0 + (qx1 - qx0) * s2, ty2 = qy0 + (qy0 - qy0) * s2, by2 = qy2 + (qy2 - qy2) * s2;
-            CtrVertex* v = &vertices[count];
-            count += 4;
-            drawn++;
-            setVertex(&v[0], tx0 + (tx0 - tx0) * s1, ty0 + (by0 - ty0) * s1, z, u0, v0, c);
-            setVertex(&v[1], tx2 + (tx2 - tx2) * s1, ty2 + (by2 - ty2) * s1, z, u1, v0, c);
-            setVertex(&v[2], tx2 + (tx2 - tx2) * s3, ty2 + (by2 - ty2) * s3, z, u1, v1, c);
-            setVertex(&v[3], tx0 + (tx0 - tx0) * s3, ty0 + (by0 - ty0) * s3, z, u0, v1, c);
+        UtkBatchRun b;
+        b.ox0 = utkRun.ox0, b.ox1 = utkRun.ox1, b.oy0 = utkRun.oy0, b.oy1 = utkRun.oy1;
+        b.m0x = m->r[0].x, b.m0w = m->r[0].w, b.m1y = m->r[1].y, b.m1w = m->r[1].w, b.w = m->r[3].w;
+        b.reach = b.w * (1.0f + 0.0f);
+        b.test = !(0.0f >= b.w);
+        b.pcPlace = r->gridHold == 0 && r->gridMap.on && gridPcPlace(r), b.grid = r->gridHold == 0 && r->gridMap.on && !b.pcPlace;
+        b.gridX = r->gridMap.x, b.gridY = r->gridMap.y;
+        b.kx = r->gridMap.kx, b.gox = r->gridMap.ox, b.invKx = r->gridMap.invKx;
+        b.ky = r->gridMap.ky, b.goy = r->gridMap.oy, b.invKy = r->gridMap.invKy;
+        const float sx0 = utkRun.sx0, sy0 = utkRun.sy0;
+        b.sw = utkRun.sw, b.sh = utkRun.sh;
+        if (b.pcPlace) {
+            gridPcRunSet(&b.pcX, fabsf(b.kx * (b.ox1 - b.ox0)), sx0, sx0 + b.sw);
+            gridPcRunSet(&b.pcY, fabsf(b.ky * (b.oy1 - b.oy0)), sy0, sy0 + b.sh);
+        } else {
+            b.pcX = (GridPcRun) { 0 };
+            b.pcY = b.pcX;
         }
+        b.s0 = utkTile.s[0], b.s1 = utkTile.s[1], b.s2 = utkTile.s[2], b.s3 = utkTile.s[3];
+        b.u0 = utkTile.uv[0], b.v0 = utkTile.uv[1], b.u1 = utkTile.uv[2], b.v1 = utkTile.uv[3];
+        b.z = r->vertexZ;
+        b.c = utkRun.d.c;
+        b.limit = r->vertexLimit;
+        b.vertices = r->vertices;
+        uint32_t count = r->vertexCount, drawn = 0;
+        // One body per place: the case label and the body's constant are the same token.
+#define UTK_BATCH_AS(P) \
+    case P: k = utkBatchLoop(&b, P, xy, n, k, &count, &drawn); break
+        switch (utkPlaceOf(&b)) {
+            UTK_BATCH_AS(UTK_PLACE_PC_ODD);
+            UTK_BATCH_AS(UTK_PLACE_ANY);
+        }
+#undef UTK_BATCH_AS
         r->vertexCount = count;
         r->vertexUsed += 4 * drawn;
         if (drawn != 0 && utkRun.bound != nullptr) {
@@ -25592,26 +26920,45 @@ static inline __attribute__((always_inline, unused)) void utkDrawSpriteBody(Rend
 // ===[ Crisp parts' own textures (UNDERTALE only) ]===
 // z_smalltext.c's atlases are textures of its own (never game sprites or surfaces, whose indices the game sees). A sw x
 // sh texel part of tex at (sx, sy) is drawn at (x, y), two drawing units a texel, as ctrDrawSpritePart draws a surface
-// sprite's part there: the pixel grid's move (gridSnapQuad, no item: snapItem is unset outside drawSprite), the frame
-// skip's drop of a hidden frame's draw on the application surface, then the batch. Only on the application surface (the
-// caller checks the 640x480 views), which is never recorded.
+// sprite's part there: the pixel grid's even move (gridSnapKept, no item: snapItem is unset outside drawSprite; the
+// remake's glyph places are worked out for that move, z_smalltext.c), the frame
+// skip's drop of a hidden frame's draw on the application surface, then the batch or the active Smalltext sink.
 #ifdef ENABLE_WAD16
+#if defined(__3DS__) && defined(CTRPORT_TWOCAM) && defined(CTRPORT_M0B)
+// While Neon-X lays out Smalltext at its Draw, record the atlas glyphs that pass the frame-skip test. The helper
+// compiles the replay separately; noipa keeps the emitter body one function of the same name in both compiles.
+#define CTR_NX_GLYPHS 1
+struct NxGlyphSink;
+extern struct NxGlyphSink* CtrNeonX_glyphSink;
+void CtrNeonX_glyphTex(C3D_Tex* tex, float sx, float sy, float sw, float sh, float x, float y, uint32_t color, float alpha);
+#endif
 void Smalltext_drawTexture(Renderer* renderer, C3D_Tex* tex, float sx, float sy, float sw, float sh, float x, float y, uint32_t color, float alpha);
-__attribute__((noinline, optimize("Os"), section(".text.late.krsharp")))
-void Smalltext_drawTexture(Renderer* renderer, C3D_Tex* tex, float sx, float sy, float sw, float sh, float x, float y, uint32_t color, float alpha) {
-    CtrRenderer* r = (CtrRenderer*) renderer;
-    if (!r->inFrame || r->boundSurface != renderer->runner->applicationSurfaceId || (r->skip.active && skipAction(r) != SKIP_DRAW)) return;
+// The texture glyph's body: what the emitter draws once its test passed.
+__attribute__((noinline, noipa, optimize("Os"), section(".text.late.krsharp")))
+static void smalltextGlyph(CtrRenderer* r, C3D_Tex* tex, float sx, float sy, float sw, float sh, float x, float y, uint32_t color, float alpha) {
     RENDER_TIMED(r, TIME_DRAW);
     float px[4] = { x, x + 2.0f * sw, x + 2.0f * sw, x };
     float py[4] = { y, y, y + 2.0f * sh, y + 2.0f * sh };
     float gx[4], gy[4];
-    if (gridSnapQuad(r, px, py, sw, sh, gx, gy)) {
+    if (gridSnapKept(r, px, py, sw, sh, gx, gy)) {
         memcpy(px, gx, sizeof(px));
         memcpy(py, gy, sizeof(py));
     }
     CtrColor c = makeColor(color, alpha), cs[4] = { c, c, c, c };
     float tw = (float) tex->width, th = (float) tex->height;
     emitQuad(r, tex, px, py, sx / tw, sy / th, (sx + sw) / tw, (sy + sh) / th, cs);
+}
+__attribute__((noinline, optimize("Os"), section(".text.late.krsharp")))
+void Smalltext_drawTexture(Renderer* renderer, C3D_Tex* tex, float sx, float sy, float sw, float sh, float x, float y, uint32_t color, float alpha) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    if (!r->inFrame || r->boundSurface != renderer->runner->applicationSurfaceId || (r->skip.active && skipAction(r) != SKIP_DRAW)) return;
+#ifdef CTR_NX_GLYPHS
+    if (__builtin_expect(CtrNeonX_glyphSink != nullptr, 0)) {
+        CtrNeonX_glyphTex(tex, sx, sy, sw, sh, x, y, color, alpha);
+        return;
+    }
+#endif
+    smalltextGlyph(r, tex, sx, sy, sw, sh, x, y, color, alpha);
 }
 
 // The renderer's two text draws in both forms (shown frame, frame skip), for z_smalltext.c: a table whose text entry is
@@ -25651,7 +26998,7 @@ const uint32_t Symverdict_layout[3] __attribute__((aligned(4), section(".rodata.
 };
 #endif
 #ifdef ENABLE_WAD16
-// ===[ Smart smoothing's tile quads, straight into the batch (change smartcut) ]===
+// ===[ Smart smoothing's tile quads, straight into the batch ]===
 
 // smartEmitAveraged's quads on one tile, as its quad loop and smartTileEnd
 // made them, without the SmartQuad copies in between: the same quads, in the
@@ -25805,7 +27152,7 @@ static void __attribute__((noinline, section(".text.late.smartdirect"))) smartDi
 #endif // SMART_DIRECT
 #endif // ENABLE_WAD16
 
-// ===[ Smart smoothing's item verdicts from the build (change smartcut) ]===
+// ===[ Smart smoothing's item verdicts from the build ]===
 //
 // source/z_itemverdict.c fills smart.itemState and smart.itemInk from the
 // build's table at the first room change (see there); itemVerdict then finds
@@ -25820,7 +27167,7 @@ const uint32_t Smartiv_layout[10] __attribute__((aligned(4), section(".rodata.it
     __builtin_offsetof(CtrRenderer, display.smoothing), SMOOTHING_SMART,
 };
 
-// ===[ Fine sprites outside the view and in steady runs (change utasgore) ]===
+// ===[ Fine sprites outside the view and in steady runs ]===
 //
 // A fine sprite (smartSpriteFine) that follows another, with nothing drawn between them, continues the held run of
 // fine draws (asgBegin, asgEnd). When it is wholly outside the view, emitPageRegionDirect drops its quad, so its whole
@@ -25855,6 +27202,9 @@ uint32_t utaGateProbe __attribute__((section(".bss.late.utasgore"))); // asgsmar
 #define UTA_STAMP(n) ((void) 0)
 #define UTA_TALLY() ((void) 0)
 #define UTA_NO(n) false
+#if defined(UTA_SHADOW) && UTA_SHADOW
+static uint32_t utaShadowCount[4] __attribute__((section(".bss.late.utasgore")));
+#endif
 #endif
 
 // Whether the held run of fine draws is as asgEnd's held path left it after the last fine sprite, with nothing drawn
@@ -25875,6 +27225,9 @@ static inline __attribute__((always_inline)) bool utaHeldSteady(const CtrRendere
         return false;
     }
     const CtrHeldBatch* b = &h->batches[h->count - 1];
+#ifdef ASG_H9
+    if (b->count == 0) return (TwoCam_labOn & ASG_H9_ASGKEEP) != 0u && asgHeldEmpty(r, b); // (without the bit, false as below)
+#endif
     return b->start + b->count == r->vertexCount && b->count != 0 && b->texCount == 1 && r->batchTex == b->texes[0] &&
            r->batchTexes[0] == b->texes[0] && r->batchTexes[1] == b->texes[1] && r->batchTexes[2] == b->texes[2] && r->batchTexB == nullptr &&
            r->batchTexCount == 1 && r->batchMultiOk && !r->batchPlainOnly && !r->batchQuads && !r->batchQuadsAuto;
@@ -26383,6 +27736,16 @@ static __attribute__((noinline, section(".text.utasgore_unused"))) bool utaLinea
 static CtrRenderer utaShadowR __attribute__((section(".bss.late.utasgore")));
 static CtrSurface utaShadowS __attribute__((section(".bss.late.utasgore")));
 static CtrVertex utaShadowV[54] __attribute__((section(".bss.late.utasgore")));
+
+static const char utaShadowFormat[] __attribute__((section(".rodata_utashadow"))) =
+    "[utashadow] checked %lu vertices %lu state %lu other %lu\n";
+
+static __attribute__((noinline, noclone, section(".text_utashadow"))) void utaShadowChecked(void) {
+    if ((++utaShadowCount[0] & 255u) == 0u) {
+        logInfo(utaShadowFormat, (unsigned long) utaShadowCount[0], (unsigned long) utaShadowCount[1],
+                (unsigned long) utaShadowCount[2], (unsigned long) utaShadowCount[3]);
+    }
+}
 #endif
 
 // ctrDrawSprite's draw of a sprite smart smoothing knows is fine, when it is nothing (out of view) or continues the held
@@ -26458,7 +27821,6 @@ static __attribute__((noinline, section(".text.utasgore_unused"))) bool utaFineD
     asgRun.endVertex = endVertex;
     utaShadowR.surfaces = surfaces;
     ctrDrawSprite(&r->base, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
-    utaShadowCount[0]++;
     if (asgRun.endVertex != endPlanned && utaShadowCount[3]++ < 8) logInfo("[utashadow] run end differs: item %d\n", (int) tpagIndex);
     if (memcmp(utaShadowV, &r->vertices[from], plan.count * sizeof(CtrVertex)) != 0 && utaShadowCount[1]++ < 8) {
         logInfo("[utashadow] vertices differ: item %d at %d\n", (int) tpagIndex, (int) from);
@@ -26474,6 +27836,7 @@ static __attribute__((noinline, section(".text.utasgore_unused"))) bool utaFineD
     if (memcmp(&utaShadowS, &r->surfaces[r->boundSurface], sizeof(utaShadowS)) != 0 && utaShadowCount[3]++ < 8) {
         logInfo("[utashadow] surface differs: item %d\n", (int) tpagIndex);
     }
+    utaShadowChecked();
     return true;
 #else
     utaCommit(r, &plan, &r->vertices[r->vertexCount]);
@@ -26498,7 +27861,7 @@ static __attribute__((noinline, section(".text.utasgore_unused"))) void utaFineS
 }
 #endif
 
-// UNDERTALE's waving sprite rows in one call (change utkill): late code only.
+// UNDERTALE's waving sprite rows in one call: late code only.
 #if defined(ENABLE_WAD16)
 #include "ctr_utkill_waver.inc"
 #endif
@@ -26569,7 +27932,7 @@ GOGUT_SMART_LATE static bool gogutSmartTexel(CtrPage* page, int32_t x, int32_t y
     return true;
 }
 
-GOGUT_SMART_LATE static bool gogutSmartOneColour(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h, uint32_t* colour) {
+GOGUT_SMART_LATE static bool smartRegionOneColour(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h, uint32_t* colour) {
     if (x0 + w > page->width || y0 + h > page->height) return false;
     uint32_t c = *colour;
     bool one = true;
@@ -26615,7 +27978,7 @@ GOGUT_SMART_LATE static bool gogutSmartOneColour(CtrPage* page, int32_t x0, int3
     return one;
 }
 
-GOGUT_SMART_LATE static bool gogutSmartTally(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h, SmartTally* t) {
+GOGUT_SMART_LATE static bool smartTally(CtrPage* page, int32_t x0, int32_t y0, int32_t w, int32_t h, SmartTally* t) {
     memset(t, 0, sizeof(*t));
     if (2 > w || 2 > h || x0 + w > page->width || y0 + h > page->height) return true;
     int32_t bw = (w + 1) / 2, bh = (h + 1) / 2;
@@ -26645,17 +28008,6 @@ GOGUT_SMART_LATE static bool gogutSmartTally(CtrPage* page, int32_t x0, int32_t 
 }
 
 #endif // ENABLE_WAD16: GOG decoders are absent from DELTARUNE.
-
-// Release UT font-loader slot: unchanged address/extent, an unconditional tail branch followed by
-// unreachable zero padding. check_gogut_layout.py proves the slot and its late replacement in each ELF.
-// Font-table loading runs at renderer/room initialization, not on the per-frame or per-draw paths.
-#if defined(ENABLE_WAD16) && defined(__3DS__) && defined(NDEBUG)
-__asm__(".pushsection .text.late.roomload,\"ax\",%progbits\n"
-        ".balign 4\n.global CtrRenderer_loadFontVerdicts\n"
-        ".type CtrRenderer_loadFontVerdicts,%function\n"
-        "CtrRenderer_loadFontVerdicts:\nb gogutLoadFontVerdicts\n.space 636\n"
-        ".size CtrRenderer_loadFontVerdicts,.-CtrRenderer_loadFontVerdicts\n.popsection");
-#endif
 
 // GOG-only cold initialization; no per-frame/per-draw caller. The build tool validates decoded content plus
 // sprite/frame identity before writing this optional trailer. Its exact CRC binds this qualified 49-entry
@@ -26720,10 +28072,10 @@ static void gogutLoadItems(CtrRenderer* r, FILE* f) {
 }
 #endif
 #endif
-// ===[ Crisp small text on DELTARUNE New 3DS (sansfont round 3) ]===
+// ===[ Crisp small text on DELTARUNE New 3DS (sansfont) ]===
 // The three tables UNDERTALE's z_smalltext.c reads (Smalltext_refs, Smalltext_layout, Smalltext_textDraws, above), for
 // z_smalltext_dr.c, in its own section after that file's code at the end of the late code area (late_reserve.ld).
-// Data only, placed before the #line below so that nothing after it changes line.
+// Data only.
 #if defined(ENABLE_WAD17) && defined(CTRPORT_TARGET_N3DS)
 const void* const Smalltext_refs[1] __attribute__((aligned(4), section(".rodata.smalltext_dr_in_text"))) = { &ctrVtable };
 const uint32_t Smalltext_layout[3] __attribute__((aligned(4), section(".rodata.smalltext_dr_in_text"))) = {
@@ -26735,8 +28087,7 @@ const void* const Smalltext_textDraws[4] __attribute__((aligned(4), section(".ro
     (const void*) e5xDrawText, (const void*) skipDrawText, (const void*) e5xDrawTextColor, (const void*) skipDrawTextColor,
 };
 #endif
-#line 23365
-// ===[ Turned sprites far outside the view (change utflowey) ]===
+// ===[ Turned sprites far outside the view ]===
 // Mettaton's opera (room_fire_operatest) makes an obj_cherrypetal every frame: no Draw event, a random image_angle
 // that turns every step, gravity toward the bottom right, and no Outside Room event or anything else that destroys it,
 // so the petals that have fallen out of the view stay until the room ends (Azahar census: 286 instances in the first
@@ -26782,7 +28133,7 @@ bool utflOffView(CtrRenderer* r, const UtkPlain* d, float x, float y) {
     if (recordingSurface(r) != nullptr) return false;
     float x0 = x - reach, x1 = x + reach, y0 = y - reach, y1 = y + reach;
     if (!(x0 - x0 == 0.0f) || !(x1 - x1 == 0.0f) || !(y0 - y0 == 0.0f) || !(y1 - y1 == 0.0f)) return false;
-    const C3D_Mtx* p = &r->projection;
+    const C3D_Mtx* p = CTR_CULL_VIEW(r);
     if ((floatBits(p->r[0].y) | floatBits(p->r[1].x) | floatBits(p->r[3].x) | floatBits(p->r[3].y)) << 1 != 0) {
         float px[4] = { x0, x1, x1, x0 };
         float py[4] = { y0, y0, y1, y1 };
@@ -26806,15 +28157,54 @@ bool utflOffView(CtrRenderer* r, const UtkPlain* d, float x, float y) {
 }
 #endif
 
-// ===[ Turned runs' later draws (change utflowey) ]===
+// ===[ Turned runs' later draws ]===
 // runner.c's turned runs (utflTurnBatch): CtrUtk_plainAt's way but never steady or fast (a turned run's armed draw has
 // an angle, so utkRun.fast is off), with the instance's own angle in the run's UtkPlain. False: nothing done yet, the
 // draw goes the full way.
 #if !defined(ENABLE_WAD17) && !defined(CTRPORT_RENDER_TIMING)
+// lever1 (a CTRPORT_LEVER1 measurement build only; diag/ctr_lever1.inc at this file's end): the hooks
+// below expand to nothing, or to their old text, in every other build.
+#if defined(CTRPORT_LEVER1)
+#if !defined(UTK_PLAIN_RUNS) || !defined(ENABLE_WAD16) || !defined(CTRPORT_TARGET_O3DS) || !defined(__3DS__) || ASG_FORCE_SPLIT != 0
+#error "CTRPORT_LEVER1 needs the fine runs (UNDERTALE Old, UTK_PLAIN_RUNS, no forced split)"
+#endif
+static bool lever1Guard(const CtrRenderer* r);
+static bool lever1Turns(const CtrRenderer* r);
+static bool lever1Run(void);
+static void lever1Proved(const CtrRenderer* r, float angleDeg);
+static bool lever1BatchNone(const CtrRenderer* r);
+static bool lever1HeldThrough(Renderer* renderer, float x, float y);
+#define LEVER1_TURNED_GUARD || lever1Guard(r)
+#define LEVER1_ANGLE_REFUSED(r, a) ((fbrBits(a) << 1) != 0 && !lever1Turns(r))
+#define LEVER1_PROVED(r, a) lever1Proved((r), (a));
+#if !defined(CTRPORT_M0B_T1)
+// lever1 stars (diag/ctr_lever1_stars.inc): with fastrow bit 2097152 the batch C gives back is drawn
+// there, each position as the sprite entry draws it; else 0, C's hand-back as before. Not in the release form
+// (CTRPORT_M0B_T1), where C's hand-back is 0: the stars' proofs are for test builds.
+static int32_t lever1Stars(CtrRenderer* r, const float* xy, int32_t n);
+#define LEVER1_BATCH(r) if (lever1BatchNone(r)) return lever1Stars((r), xy, n);
+#else
+#define LEVER1_BATCH(r) if (lever1BatchNone(r)) return 0;
+#endif
+#define LEVER1_SHAPED (!lever1Run() || (fbrBits(fbr.angleDeg) << 1) == 0)
+// A run the lever acts on (the composer answers its batches) is proved and drawn whatever the calls
+// gate says; the gate still counts and decides each draw's way (fbrTakes), so the pictures are the gate's. The held
+// draw's way is a tail call, so the draws the gate takes keep CtrFbr_plainAt's code as it was.
+#define LEVER1_GATE_THROUGH(r) && !lever1Turns(r)
+#define LEVER1_HELD_REFUSAL(renderer, x, y) return lever1HeldThrough((renderer), (x), (y));
+#else
+#define LEVER1_TURNED_GUARD
+#define LEVER1_ANGLE_REFUSED(r, a) (fbrBits(a) << 1) != 0
+#define LEVER1_PROVED(r, a)
+#define LEVER1_BATCH(r)
+#define LEVER1_SHAPED true
+#define LEVER1_GATE_THROUGH(r)
+#define LEVER1_HELD_REFUSAL(renderer, x, y) return false;
+#endif
 bool CtrUtk_turnedAt(Renderer* renderer, float x, float y, float angleDeg);
 __attribute__((noinline, section(".text.late.utflpk"))) bool CtrUtk_turnedAt(Renderer* renderer, float x, float y, float angleDeg) {
     CtrRenderer* r = (CtrRenderer*) renderer;
-    if (!utkPlainState(r)) return false;
+    if (!utkPlainState(r) LEVER1_TURNED_GUARD) return false;
     TexturePageItem* tpag = utkRun.d.tpag;
     // utkPage for a page whose layout is known: the same page, its use stamped.
     if (0 > tpag->texturePageId || r->textures.pageCount <= (uint32_t) tpag->texturePageId) return false;
@@ -26828,7 +28218,7 @@ __attribute__((noinline, section(".text.late.utflpk"))) bool CtrUtk_turnedAt(Ren
 }
 #endif
 
-// ===[ Turned runs' pre-culled draws kept (change utflowey, the opera's draw tail) ]===
+// ===[ Turned runs' pre-culled draws kept (utflowey, the opera's draw tail) ]===
 // In Mettaton's opera most of the turned run's 800 petals are outside the view, and each took CtrUtk_turnedAt's
 // checks, utkEmit's entry and the whole of utflOffView. utflOffView's answer depends on the petal's position and
 // angle and on what stays the same between two draws of one batch (utflTurnBatch) when neither drew anything: the
@@ -26873,7 +28263,7 @@ static inline __attribute__((always_inline)) bool utflCullOff(float x, float y, 
 // not have taken its axis-aligned test with no margin, or the reach is beyond what the half unit covers.
 static inline __attribute__((always_inline)) bool utflCullKeep(CtrRenderer* r) {
     const UtkPlain* d = &utkRun.d;
-    const C3D_Mtx* p = &r->projection;
+    const C3D_Mtx* p = CTR_CULL_VIEW(r);
     if (!r->gameProjection || r->dlg.armed || drawingBothEyes(r) ||
         (floatBits(p->r[0].y) | floatBits(p->r[1].x) | floatBits(p->r[3].x) | floatBits(p->r[3].y)) << 1 != 0 || !(p->r[3].w > 0.0f) ||
         !(1e30f > p->r[3].w)) {
@@ -26948,10 +28338,22 @@ void Utold_continueBlack(Renderer* renderer) {
     gfxScreen_t screen = CtrScreens_onBottom ? GFX_BOTTOM : GFX_TOP;
     GSPGPU_Event vblank = screen == GFX_TOP ? GSPGPU_EVENT_VBlank0 : GSPGPU_EVENT_VBlank1;
     while (!CtrPacer_screenReady(screen)) gspWaitForEvent(vblank, true);
-    // Clears the shown buffer in place, so the refresh it lands in can show menu above and black below (a tear
-    // fixed by clearing the back buffer and flipping costs about 100 B more). 1.0 forces 3D off, so the right eye
-    // mirrors this buffer; stereo gets its own unit when it returns.
-    screensClearBuffers(screen);
+    // Blacks the shown buffer in place, so the refresh it lands in can show menu above and black below (a tear
+    // fixed by flipping costs about 100 B more). 1.0 forces 3D off, so the right eye mirrors this buffer; stereo
+    // gets its own unit when it returns.
+    // The counter never disappears while the game is open: the black is composed on the
+    // back buffer first, with the selected counter's digits as a gameplay page carries them (scanoutMove's paint),
+    // then copied over the shown one. Every byte written to the shown buffer is its final value, so the counter's
+    // pixels already there stay lit through the copy and its flush. Off, the other screen or the test: plain black.
+    u16 w = 0, h = 0;
+    u8* shown = CtrPacer_shownFramebuffer(screen, GFX_LEFT, &w, &h);
+    u8* back = CtrPacer_backFramebuffer(screen, GFX_LEFT);
+    u32 bytes = (u32) w * h * 3u;
+    memset(back, 0, bytes);
+    CtrArgui_paintCarried(back, screen);
+    GSPGPU_FlushDataCache(back, bytes);
+    CtrFpscarry_mirror(shown, back, bytes);
+    GSPGPU_FlushDataCache(shown, bytes);
     // A fresh boundary, then a full black scan before the blocking load.
     gspWaitForEvent(vblank, true);
     gspWaitForEvent(vblank, true);
@@ -26965,7 +28367,7 @@ void Utold_continueBlack(Renderer* renderer) {
 // drawing"): its first half-view size of bytes. The rest of the texture (1456 KB of 1952 for 640x480) waits for the
 // frames drawn in full, and meanwhile nothing uses it. DELTARUNE Chapter 3's Roaring Knight keeps up to eleven 640x480
 // afterimages, each a native 512x256 texture redrawn every frame; VRAM holds one, so the rest
-// spill and pay a GPU copy in and one out per frame each (0.42-0.78 ms each on the New 3DS, change knightgpu).
+// spill and pay a GPU copy in and one out per frame each (0.42-0.78 ms each on the New 3DS).
 //
 // While the surface draws native, that memory is lent in slots of the half view's size: a spilled surface drawn on in
 // the frames before moves into a slot and keeps its own target there, as if VRAM had had room for it. Its pixels are
@@ -27031,13 +28433,12 @@ void __real_C3D_TexDelete(C3D_Tex* tex);
 #if defined(CTRPORT_KGFC_ON)
 // knightgpu FC (this file's end): the real beginFrame, then copies placed to leave the room's wanted VRAM in one piece.
 // Called by a name only the assembler binds to kgfcBeginFrame (".set" there): to GCC it is an outside function, as
-// __real_CtrRenderer_beginFrame is, so the late functions here keep their order and addresses with FC on (c26rev KG2).
+// __real_CtrRenderer_beginFrame is, so the late functions here keep their order and addresses with FC on.
 void kgfcBeginCall(Renderer* renderer);
 #define KGFC_BEGIN kgfcBeginCall
 #else
 #define KGFC_BEGIN __real_CtrRenderer_beginFrame
 #endif
-#line 23657
 
 static bool KG_LATE kgIn(const void* p, const uint8_t* at, uint32_t size) {
     const uint8_t* q = (const uint8_t*) p;
@@ -27065,14 +28466,14 @@ static bool KG_LATE kgBoundInSlot(CtrRenderer* r) {
 // Everything in a slot back to linear memory; nothing is lent after. It runs in a frame (KnightGpu_beginFrame after the
 // real one, and __wrap_C3D_FrameBufClear inside bindSurface's clear of the application surface), or outside one
 // (__wrap_C3D_TexDelete while no frame is begun: a Step's reclaimVram, the deferred frees that begin a frame, ctrDestroy;
-// or in a frame ended early, suspendFrame's, which __wrap_C3D_TexDelete runs as outside one: change knightldrev's F2). Its
+// or in a frame ended early, suspendFrame's, which __wrap_C3D_TexDelete runs as outside one). Its
 // copies and releaseIdleScratches then go without a frame. Every scratch is released, those over a slot too, so none is
 // left over the lender's memory once it goes. One bound is stored and unbound first, as a surface in a slot that is bound
-// (knightldrev's F1). Only in a frame ended early can either be bound here: beginFrame resets spillBound, binding the
+// would be. Only in a frame ended early can either be bound here: beginFrame resets spillBound, binding the
 // application surface (the clear) stored it (bindTarget's storeSpill), and present() stored it before any point outside
 // a frame. Unbound, the rest of that target's draws are dropped until the game binds a target again; without lending
 // the frame would have drawn them. That needs the application surface resized in a frame, while a surface is the
-// target and VRAM is full, which no DELTARUNE scene does (no "resized surface 0" in DR44).
+// target and VRAM is full, which no DELTARUNE scene does.
 static void KG_LATE kgSplit(CtrRenderer* r);
 static void KG_LATE kgGiveBack(CtrRenderer* r) {
     uint8_t* slots = kg.base + kg.slotSize;
@@ -27107,7 +28508,7 @@ static void KG_LATE kgGiveBack(CtrRenderer* r) {
         CtrSurface* s = &r->surfaces[i];
         // A parked one keeps only a stale pointer (its pixels are in the heap). One without a target is being freed
         // (deferSurfaceFree, which leaves it used): ctrDestroy's, at a chapter's end, or a resize's. Moved out, its new
-        // linear texture would be lost (change arglcreview's review: up to 496 KB a slot at every chapter change).
+        // linear texture would be lost (up to 496 KB a slot at every chapter change).
         if (!s->used || s->spilled || s->recorded || s->parked != nullptr || s->target == nullptr ||
             !kgIn(s->tex.data, slots, kg.slots * kg.slotSize)) continue;
         if (r->boundTarget == s->target) {
@@ -27115,7 +28516,7 @@ static void KG_LATE kgGiveBack(CtrRenderer* r) {
             r->boundSurface = -1;
         }
         // Back to its own linear texture, kept since it moved in (kgPromote): nothing to allocate, so it cannot fail
-        // and its pixels come with it (knightldrev's F3). Its scratch number is still the one it had before it moved
+        // and its pixels come with it. Its scratch number is still the one it had before it moved
         // in, a placeholder in range (kgSwap's).
         uint32_t j = (uint32_t) (((const uint8_t*) s->tex.data - slots) / kg.slotSize);
         if (kg.keep[j].data != nullptr && kg.keepId[j] == (int32_t) i) {
@@ -27185,9 +28586,9 @@ static bool KG_LATE kgSlotFree(CtrRenderer* r, const uint8_t* at) {
 // A spilled surface drawn on in the frame before (and the one before that), to move into VRAM, while another in use
 // (touched within SCRATCH_IDLE_FRAMES) stays spilled. In the Knight's scenes those are all afterimages of one size: the
 // one left keeps the scratch they share in use, so a new one spills into it. With none left the scratch is released,
-// and the next one scratchFor makes moves a surface out of a slot (change knightgpu's Azahar run of ch3_roar: every third
+// and the next one scratchFor makes moves a surface out of a slot (in ch3_roar on Azahar every third
 // afterimage made did, a copy out and one back in each time; counting only those drawn in the last two frames left
-// nine). An idle one (L-B's) keeps no scratch in use.
+// nine). An idle one keeps no scratch in use.
 static int32_t KG_LATE kgCandidate(CtrRenderer* r) {
     int32_t found = -1;
     uint32_t inUse = 0;
@@ -27322,7 +28723,7 @@ static void KG_LATE kgSurfaceFree(Renderer* renderer, int32_t id) {
 // L-D: the VRAM of a surface of a slot's size freed this frame (kgSurfaceFree) goes to the next surface made of its
 // texture's size, which VRAM had no room for: spilled, its linear texture not made yet (spillSurfaceLater), and to be
 // cleared before anything reads it. As reclaimVram would have given it the VRAM, but without stopping the frame to wait
-// for the GPU (about 15 ms on the New 3DS, KGTIME in rows knightgpu-lbprof-coverage-r1). The GPU runs what sampled the
+// for the GPU (about 15 ms on the New 3DS, measured with KGTIME). The GPU runs what sampled the
 // freed surface before what draws on the new one: it is all one queue, split here. Its target is reused (L-B reuses
 // one the same way). A spare nothing takes is deleted at the next beginFrame, before the real one, outside the frame.
 // In DELTARUNE Chapter 3's Roaring Knight fight that is the afterimage in VRAM of its own: the game frees the oldest
@@ -27349,10 +28750,10 @@ static int32_t KG_LATE kgCreateSurface(Renderer* renderer, int32_t width, int32_
 // The clear of the application surface's whole full-resolution texture, the slots too: its first bind once it draws at
 // full resolution again (bindSurface, needsClear from updateAppResolution: the 3D slider up, Smoothing Full, Drawing
 // Full, wide, the magnifier). What is still in the slots goes back to linear memory first, the copies queued ahead of
-// the clear (demoteSurface in the frame). Giving them back after the real beginFrame copied the clear (change
-// arglcreview's review). Not sooner, at the frame begin: beginFrame's remakeNativeSurfaces moves the native-scale ones
-// out of the slots itself, made full, and giving them back first cost it the memory to (change knightgpu's Azahar run of
-// ch3_roar with Drawing Full at frame 599: a draw dropped and the application surface shown lost). Those left are
+// the clear (demoteSurface in the frame). Giving them back after the real beginFrame would copy the clear.
+// Not sooner, at the frame begin: beginFrame's remakeNativeSurfaces moves the native-scale ones
+// out of the slots itself, made full, and giving them back first cost it the memory to (on Azahar, in
+// ch3_roar with Drawing Full: a draw dropped and the application surface shown lost). Those left are
 // full-scale ones, or ones it had no memory to make full.
 void __real_C3D_FrameBufClear(C3D_FrameBuf* fb, C3D_ClearBits clearBits, u32 clearColor, u32 clearDepth);
 void __wrap_C3D_FrameBufClear(C3D_FrameBuf* fb, C3D_ClearBits clearBits, u32 clearColor, u32 clearDepth) KG_LATE;
@@ -27387,7 +28788,7 @@ void KnightGpu_beginFrame(Renderer* renderer) {
     // number starts over): its tables are all copied anew from ctrVtable, which CtrRenderer_create fills afresh, so none
     // holds the wrappers. The tables they went into may be out of its chain for good while still holding them
     // (smalltext's st.outer with Crisp text off in the next chapter; the state hash's after it ends), which would keep
-    // them out of every later chapter (change arglcreview's review).
+    // them out of every later chapter.
     if (kg.r != r || kg.frame >= r->frame) {
         kg.table = nullptr;
         kg.ctable = nullptr;
@@ -27473,10 +28874,10 @@ void KnightGpu_beginFrame(Renderer* renderer) {
     if (0 <= id) kgSwap(r, id);
 }
 
-// A (change knightgpu, DELTARUNE New only): bank compaction. In the Knight's scenes bank A keeps 585 KB free in two
+// Bank compaction (DELTARUNE New only). In the Knight's scenes bank A keeps 585 KB free in two
 // pieces, 176 KB below surface s1 (128 KB) and 409 KB above s3 (496 KB), too small apiece for a 640x480 afterimage
 // (496 KB), so all but the ones in the lent slots stay in linear memory and pay a load and a store copy (about 1.2 ms of
-// GPU) every frame (change knightgpu's GPU census, 10-31). When a hot spilled surface (kgCandidate's) finds no free gap of
+// GPU) every frame. When a hot spilled surface (kgCandidate's) finds no free gap of
 // its size, the surfaces of one stretch of a bank (between blocks that stay) slide down to its bottom, which leaves the
 // stretch's free bytes in one gap at its top, and the spilled surface moves into that gap (kgMoveIn). Each moved texture
 // is copied by the GPU queue, after everything queued before (what reads or writes its old place) and before anything
@@ -27484,349 +28885,10 @@ void KnightGpu_beginFrame(Renderer* renderer) {
 // not yet copied (memmove order). Its render target keeps its place in memory and only its buffer address changes;
 // nothing else points into a surface that moves (kgcMovable). The same bytes, so nothing drawn changes. VRAM is given
 // back and taken again at once (CtrMemory_vramMoveTo, ctr_memory.c's end), never waiting for the GPU. A try that finds
-// nothing to do waits KGC_PAUSE_FRAMES. In its own late section after T1's, so no code before it moves; the frame's
-// begin reaches it through GPU-1's wrapper (z_knightnew_history.c). Its log lines are in profile builds only.
+// nothing to do waits KGC_PAUSE_FRAMES. In its own late section, so no code before it moves; the frame's
+// begin reaches it through the wrapper in z_knightnew_history.c. Its log lines are in profile builds only.
 #ifdef CTRPORT_KNIGHTGPU_COMPACT_ON
-#define KGC_LATE __attribute__((noinline, optimize("Os"), section(".text.knightgpu_compact_late")))
-#define KGC_BLOCKS 160
-#define KGC_MOVES 16
-#define KGC_PAUSE_FRAMES 30u
-#define KGC_CHUNKS_MAX 48u // GX copies one compaction may queue
-#ifdef CTRPORT_RENDER_TIMING
-static const char kgcCompactText[] __attribute__((section(".rodata.knightgpu_compact_late"))) =
-    "Renderer: VRAM compacted in bank %c: %d surfaces (%u KB) moved, %u GX copies, a %u KB gap for spilled surface %d\n";
-static const char kgcPromoteText[] __attribute__((section(".rodata.knightgpu_compact_late"))) =
-    "Renderer: spilled surface %d moved into free VRAM at bank %c +%u KB\n";
-#define KGC_LOG(...)                                \
-    do {                                            \
-        if (64u > kgc.logged) {                     \
-            kgc.logged++;                           \
-            logInfo(__VA_ARGS__);                   \
-        }                                           \
-    } while (0)
-#else
-#define KGC_LOG(...) ((void) 0)
-#endif
-int32_t CtrMemory_vramTaken(CtrVramBlock* out, int32_t max);
-void* CtrMemory_vramMoveTo(void* old, uintptr_t to);
-void* CtrMemory_vramAllocNow(size_t size);
-// ctr_vram_touch.c's vramTouch: Azahar only, one word per 4 KB rewritten so the emulator drops dead surfaces there.
-void* CtrVramTouch_touch(void* mem, size_t bytes);
-typedef struct {
-    int32_t id;
-    uintptr_t to;
-} KgcMove;
-static struct {
-    uint32_t tryFrame;      // kg.r's frame of the last try that moved nothing
-    const CtrRenderer* r;   // the renderer tryFrame counts in
-    uint32_t logged;
-    uint32_t chunks;        // GX copies of the plan
-    int32_t count;          // its moves
-    uint32_t bytes;         // their bytes
-    CtrVramBlock blocks[KGC_BLOCKS];
-    KgcMove moves[KGC_MOVES];
-#ifdef CTRPORT_KNIGHTGPU_COMPACT_FORCE_ON
-    uint32_t forced;
-#endif
-} kgc __attribute__((section(".bss.knightgpu_compact_late")));
-
-// The surface whose texture is VRAM block [addr, addr + size), if it may move; -1 if it may not or none is (screens,
-// scratches, the shrink's strip, tiles' copies, the lender, a spare). As relocatableAt, and also: nothing else's texture
-// lies in the block (a scratch over its VRAM, a second surface), and no draw is held that samples it (lazy draws, frame
-// skip's recordings).
-static int32_t KGC_LATE kgcMovable(const CtrRenderer* r, uintptr_t addr, uint32_t size) {
-    int32_t appId = r->base.runner != nullptr ? r->base.runner->applicationSurfaceId : -1;
-    int32_t found = -1;
-    for (uint32_t i = 0; r->surfaceCount > i; i++) {
-        const CtrSurface* s = &r->surfaces[i];
-        uintptr_t d = (uintptr_t) s->tex.data;
-        if (!s->used || addr > d || d >= addr + size) continue;
-        if (0 <= found || d != addr || s->spilled || s->recorded || s->windowed || s->target == nullptr || s->parked != nullptr ||
-            s->lazy != nullptr || s->lazyRefs != 0 || s->skipRec != nullptr || s->skipRealRefs != 0 || (int32_t) i == appId ||
-            (int32_t) i == r->boundSurface || s->tex.size > size || (uintptr_t) s->target->frameBuf.colorBuf != addr) {
-            return -1;
-        }
-        found = (int32_t) i;
-    }
-    if (0 > found) return -1;
-    for (ptrdiff_t k = 0; arrlen(r->scratches) > k; k++) {
-        uintptr_t d = (uintptr_t) r->scratches[k].tex.data;
-        if (r->scratches[k].target != nullptr && d >= addr && addr + size > d) return -1;
-    }
-    for (ptrdiff_t k = 0; arrlen(r->surfaceSprites) > k; k++) {
-        if (r->surfaceSprites[k] != nullptr && r->surfaceSprites[k]->surfaceId == found) return -1;
-    }
-    return found;
-}
-
-// GX copies to move `size` bytes by `delta`: one if the two places don't overlap.
-static uint32_t KGC_LATE kgcChunks(uint32_t size, uint32_t delta) {
-    return delta >= size ? 1u : (size + delta - 1u) / delta;
-}
-
-// The largest free gap in VRAM (blocks sorted, those held back for the GPU among them).
-static uint32_t KGC_LATE kgcLargestGap(int32_t n) {
-    uint32_t best = 0;
-    for (int32_t bank = 0; 2 > bank; bank++) {
-        uintptr_t lo = vramBankStart(bank), hi = lo + VRAM_BANK_BYTES, at = lo;
-        for (int32_t i = 0; n >= i && hi > at; i++) {
-            uintptr_t a = n > i ? kgc.blocks[i].addr : hi, e = n > i ? a + kgc.blocks[i].size : hi;
-            if (a > hi) a = hi;
-            uintptr_t start = vramAlignUp(at);
-            if (a > start && a - start > best) best = (uint32_t) (a - start);
-            if (e > at) at = e;
-        }
-    }
-    return best;
-}
-
-// Into kgc.moves: the slide of the stretch whose free bytes, gathered at its top, hold `need`, and whose moves copy
-// least; with `need` 0 (the forced control), every stretch's slide. kgc.count moves (0: none).
-static void KGC_LATE kgcPlan(const CtrRenderer* r, int32_t n, uint32_t need) {
-    KgcMove moves[KGC_MOVES];
-    uint32_t best = UINT32_MAX;
-    kgc.count = 0;
-    kgc.chunks = 0;
-    kgc.bytes = 0;
-    for (int32_t bank = 0; 2 > bank; bank++) {
-        uintptr_t lo = vramBankStart(bank), hi = lo + VRAM_BANK_BYTES, pos = lo;
-        int32_t count = 0;
-        uint32_t bytes = 0, chunks = 0;
-        bool ok = true;
-        for (int32_t i = 0; n >= i; i++) {
-            bool end = n == i || kgc.blocks[i].addr >= hi;
-            if (!end && lo > kgc.blocks[i].addr) {
-                // From the bank below; one reaching into this bank stays.
-                if (kgc.blocks[i].addr + kgc.blocks[i].size > pos) pos = kgc.blocks[i].addr + kgc.blocks[i].size;
-                continue;
-            }
-            int32_t id = end ? -1 : kgcMovable(r, kgc.blocks[i].addr, kgc.blocks[i].size);
-            if (0 > id) {
-                // A block that stays (or the bank's end) ends the stretch.
-                uintptr_t top = end ? hi : kgc.blocks[i].addr, start = vramAlignUp(pos);
-                if (0 == need && ok && 0 < count && KGC_MOVES >= kgc.count + count && KGC_CHUNKS_MAX >= kgc.chunks + chunks) {
-                    memcpy(&kgc.moves[kgc.count], moves, sizeof(moves[0]) * (size_t) count);
-                    kgc.count += count;
-                    kgc.chunks += chunks;
-                    kgc.bytes += bytes;
-                } else if (0 != need && ok && 0 < count && top > start && top - start >= need && best > bytes) {
-                    memcpy(kgc.moves, moves, sizeof(moves[0]) * (size_t) count);
-                    best = bytes;
-                    kgc.count = count;
-                    kgc.chunks = chunks;
-                    kgc.bytes = bytes;
-                }
-                if (end) break;
-                pos = kgc.blocks[i].addr + kgc.blocks[i].size;
-                count = 0;
-                bytes = 0;
-                chunks = 0;
-                ok = true;
-                continue;
-            }
-            uintptr_t to = vramAlignUp(pos);
-            if (to != kgc.blocks[i].addr) {
-                uint32_t size = r->surfaces[id].tex.size;
-                chunks += r->surfaces[id].needsClear ? 0u : kgcChunks(size, (uint32_t) (kgc.blocks[i].addr - to));
-                ok = ok && KGC_MOVES > count && KGC_CHUNKS_MAX >= chunks;
-                if (KGC_MOVES > count) moves[count++] = (KgcMove) { id, to };
-                bytes += size;
-            }
-            pos = to + kgc.blocks[i].size;
-        }
-    }
-}
-
-// `size` bytes from `from` to `to` by the GPU queue, in memmove order: pieces no bigger than the distance, from the
-// end it moves toward.
-static void KGC_LATE kgcCopy(CtrRenderer* r, uint8_t* from, uint8_t* to, uint32_t size) {
-    bool down = from > to;
-    uint32_t delta = (uint32_t) (down ? from - to : to - from), chunk = delta >= size ? size : delta;
-    for (uint32_t done = 0; size > done;) {
-        uint32_t c = size - done < chunk ? size - done : chunk;
-        uint32_t at = down ? done : size - done - c;
-        reserveGxCommands(r, 1);
-        GX_TextureCopy((u32*) (from + at), 0, (u32*) (to + at), 0, c, GX_TRANSFER_RAW_COPY(1));
-        done += c;
-    }
-}
-
-// The moves planned, in order (each one's place is free once those before it are made). The caller has split the
-// frame. False at the first that can't be made (it and those after stay where they are).
-static bool KGC_LATE kgcRun(CtrRenderer* r) {
-    for (int32_t m = 0; kgc.count > m; m++) {
-        CtrSurface* s = &r->surfaces[kgc.moves[m].id];
-        uint8_t* old = (uint8_t*) s->tex.data;
-        uint8_t* p = (uint8_t*) CtrMemory_vramMoveTo(old, kgc.moves[m].to);
-        if (p == nullptr) return false;
-        if (p == old) continue;
-        // As every new VRAM block is (docs/3ds-hardware.md, "In Azahar, a GX copy out of reused VRAM can return a freed
-        // surface's pixels"). Old's own bytes there read back as they are.
-        CtrVramTouch_touch(p, s->tex.size);
-        // Undefined until its first bind clears it: nothing to copy.
-        if (!s->needsClear) kgcCopy(r, old, p, s->tex.size);
-        s->tex.data = p;
-        s->target->frameBuf.colorBuf = p;
-    }
-    return true;
-}
-
-// Spilled surface id into free VRAM of its texture's size, if there is a gap that holds it.
-static bool KGC_LATE kgcPromote(CtrRenderer* r, int32_t id) {
-    C3D_Tex tex = r->surfaces[id].tex;
-    tex.data = CtrVramTouch_touch(CtrMemory_vramAllocNow(tex.size), tex.size);
-    if (tex.data == nullptr) return false;
-    C3D_RenderTarget* target = C3D_RenderTargetCreateFromTex(&tex, GPU_TEXFACE_2D, 0, -1);
-    if (target == nullptr) {
-        vramFree(tex.data);
-        return false;
-    }
-    target->frameBuf.height = (u16) (tex.size / ((uint32_t) tex.width * 4u));
-    kgSplit(r);
-    kgMoveIn(r, id, &tex, target, nullptr);
-    KGC_LOG(kgcPromoteText, (int) id, 'A' + (int) (((uintptr_t) tex.data - (uintptr_t) OS_VRAM_VADDR) / VRAM_BANK_BYTES),
-            (unsigned) ((((uintptr_t) tex.data - (uintptr_t) OS_VRAM_VADDR) % VRAM_BANK_BYTES) / 1024u));
-    return true;
-}
-
-static void KGC_LATE kgCompact(CtrRenderer* r) {
-    if (kgc.r == r && KGC_PAUSE_FRAMES > r->frame - kgc.tryFrame) return;
-    int32_t id = kgCandidate(r);
-    if (0 > id) return;
-    uint32_t need = (uint32_t) vramAlignUp(r->surfaces[id].tex.size);
-    int32_t n = CtrMemory_vramTaken(kgc.blocks, KGC_BLOCKS);
-    bool fits = 0 <= n && kgcLargestGap(n) >= need;
-    if (0 <= n && !fits) {
-        kgcPlan(r, n, need);
-        if (0 < kgc.count) {
-            kgSplit(r);
-            fits = kgcRun(r);
-            KGC_LOG(kgcCompactText, 'A' + (int) ((kgc.moves[0].to - (uintptr_t) OS_VRAM_VADDR) / VRAM_BANK_BYTES),
-                    (int) kgc.count, (unsigned) (kgc.bytes / 1024u), (unsigned) kgc.chunks, (unsigned) (need / 1024u), (int) id);
-        }
-    }
-    if (fits && kgcPromote(r, id)) return; // another may follow next frame
-    kgc.r = r;
-    kgc.tryFrame = r->frame;
-}
-
-#ifdef CTRPORT_KNIGHTGPU_COMPACT_FORCE_ON
-// The forced control (build.sh knightgpu-compact=force; tests only): every KGC_FORCE_FRAMES frames, in turn, one
-// movable surface moves up to the top of the highest gap that holds it (its own bytes counted free, so the two places
-// may overlap: copies from the top down), or every stretch of both banks slides down (copies from the bottom up). Any
-// byte a move got wrong shows in the pictures.
-#define KGC_FORCE_FRAMES 4u
-#ifdef CTRPORT_RENDER_TIMING
-// The forced control's byte check (profile builds only): before the moves, with the GPU idle, a CPU copy of each moved
-// surface; at the next frame's start, with the GPU idle again, its new place compared with it, unless the surface was
-// drawn or cleared since (its version moved on). Every BYTES DIFFER is logged, with a running count.
-typedef struct {
-    int32_t id;
-    uint32_t version, size;
-    void* copy;
-} KgcCheck;
-static struct {
-    KgcCheck checks[KGC_MOVES];
-    int32_t count;
-    uint32_t same, differ, drawn, logged;
-} kgcCheck __attribute__((section(".bss.knightgpu_compact_late")));
-
-static void KGC_LATE kgcCheckSave(CtrRenderer* r) {
-    CtrGpu_waitIdle();
-    kgcCheck.count = 0;
-    for (int32_t m = 0; kgc.count > m; m++) {
-        CtrSurface* s = &r->surfaces[kgc.moves[m].id];
-        if (s->needsClear) continue;
-        void* copy = malloc(s->tex.size);
-        if (copy == nullptr) continue;
-        GSPGPU_InvalidateDataCache(s->tex.data, s->tex.size);
-        memcpy(copy, s->tex.data, s->tex.size);
-        kgcCheck.checks[kgcCheck.count++] = (KgcCheck) { kgc.moves[m].id, s->version, s->tex.size, copy };
-    }
-}
-
-static void KGC_LATE kgcCheckMoves(CtrRenderer* r) {
-    if (0 == kgcCheck.count) return;
-    CtrGpu_waitIdle();
-    for (int32_t k = 0; kgcCheck.count > k; k++) {
-        KgcCheck* c = &kgcCheck.checks[k];
-        CtrSurface* s = &r->surfaces[c->id];
-        if (!s->used || s->spilled || s->recorded || s->version != c->version || s->tex.size != c->size) {
-            kgcCheck.drawn++;
-        } else {
-            GSPGPU_InvalidateDataCache(s->tex.data, c->size);
-            bool same = memcmp(s->tex.data, c->copy, c->size) == 0;
-            if (same) kgcCheck.same++;
-            else kgcCheck.differ++;
-            if (!same || 32u > kgcCheck.logged) {
-                kgcCheck.logged++;
-                logInfo("Renderer: forced move of surface %d (%u KB) frame %u: %s (checked %u the same, %u BYTES DIFFER, %u drawn since)\n",
-                        (int) c->id, (unsigned) (c->size / 1024u), (unsigned) r->frame, same ? "the same bytes" : "BYTES DIFFER",
-                        (unsigned) kgcCheck.same, (unsigned) kgcCheck.differ, (unsigned) kgcCheck.drawn);
-            }
-        }
-        free(c->copy);
-    }
-    kgcCheck.count = 0;
-}
-#endif
-static void KGC_LATE kgcForce(CtrRenderer* r) {
-#ifdef CTRPORT_RENDER_TIMING
-    kgcCheckMoves(r);
-#endif
-    if (0 != r->frame % KGC_FORCE_FRAMES) return;
-    int32_t n = CtrMemory_vramTaken(kgc.blocks, KGC_BLOCKS);
-    if (0 > n) return;
-    kgc.forced++;
-    kgc.count = 0;
-    if (kgc.forced & 1u) {
-        for (int32_t i = 0; n > i && 0 == kgc.count; i++) {
-            int32_t id = kgcMovable(r, kgc.blocks[i].addr, kgc.blocks[i].size);
-            if (0 > id) continue;
-            uint32_t size = kgc.blocks[i].size;
-            uintptr_t to = 0;
-            for (int32_t bank = 0; 2 > bank; bank++) {
-                uintptr_t lo = vramBankStart(bank), hi = lo + VRAM_BANK_BYTES, at = lo;
-                for (int32_t j = 0; n >= j && hi > at; j++) {
-                    if (j == i) continue;
-                    uintptr_t a = n > j ? kgc.blocks[j].addr : hi, e = n > j ? a + kgc.blocks[j].size : hi;
-                    if (a > hi) a = hi;
-                    if (a >= vramAlignUp(at) + size && ((a - size) & ~(VRAM_ALIGN - 1)) > to) to = (a - size) & ~(VRAM_ALIGN - 1);
-                    if (e > at) at = e;
-                }
-            }
-            uint32_t delta = (uint32_t) (to > kgc.blocks[i].addr ? to - kgc.blocks[i].addr : kgc.blocks[i].addr - to);
-            if (0 == to || 0 == delta || KGC_CHUNKS_MAX < kgcChunks(r->surfaces[id].tex.size, delta)) continue;
-            kgc.moves[0] = (KgcMove) { id, to };
-            kgc.count = 1;
-            kgc.bytes = r->surfaces[id].tex.size;
-            kgc.chunks = r->surfaces[id].needsClear ? 0u : kgcChunks(r->surfaces[id].tex.size, delta);
-        }
-    } else {
-        kgcPlan(r, n, 0);
-    }
-    if (0 == kgc.count) return;
-#ifdef CTRPORT_RENDER_TIMING
-    kgcCheckSave(r);
-#endif
-    kgSplit(r);
-    kgcRun(r);
-    KGC_LOG(kgcCompactText, 'F', (int) kgc.count, (unsigned) (kgc.bytes / 1024u), (unsigned) kgc.chunks, 0u, -1);
-}
-#endif
-
-// GPU-1's beginFrame wrapper (z_knightnew_history.c) calls this in place of KnightGpu_beginFrame: the same, then the
-// compaction, while something is lent (kgCandidate's sizes are the slots').
-void KnightGpu_compactBeginFrame(Renderer* renderer) KGC_LATE;
-void KnightGpu_compactBeginFrame(Renderer* renderer) {
-    KnightGpu_beginFrame(renderer);
-    CtrRenderer* r = (CtrRenderer*) renderer;
-    if (!r->inFrame || gpuCmdBuf == nullptr) return;
-#ifdef CTRPORT_KNIGHTGPU_COMPACT_FORCE_ON
-    kgcForce(r);
-#endif
-    if (kg.base != nullptr && kg.r == r) kgCompact(r);
-}
+#include "ctr_knightgpu_compact.inc"
 #endif
 
 void __wrap_C3D_TexDelete(C3D_Tex* tex) KG_LATE;
@@ -27836,9 +28898,9 @@ void __wrap_C3D_TexDelete(C3D_Tex* tex) {
         // In a frame ended early (reclaimVram, remakeNativeSurfaces or a probe: the application surface resized while
         // VRAM is full, the deferred frees run) the GPU has run everything so far (C3D_RenderTargetDelete waited for
         // it), so the slots go back as outside a frame: copies run at once, and releaseIdleScratches stores without
-        // stopping a frame that is stopped already (change knightldrev's F2). The lender's VRAM is then free for what
+        // stopping a frame that is stopped already. The lender's VRAM is then free for what
         // the reclaim is for, as without lending: kept, the application surface found no room for its new texture and
-        // was made anew, which game state saw (change knightgpu's Azahar test, kg_rsz_a-c). In a frame going on (no such
+        // was made anew, which game state saw. In a frame going on (no such
         // delete is known) the lender is kept, its memory and the slots in it as they are, until the next
         // KnightGpu_beginFrame gives them back (it no longer lends what the application surface draws in) and frees it
         // at the begin after.
@@ -27884,7 +28946,7 @@ void __wrap_C3D_TexDelete(C3D_Tex* tex) {
 #if defined(UTX_SHADOW)
 static uint32_t utxsFast, utxsOut, utxsFull, utxsBad __attribute__((section(".bss.utext_late")));
 #endif
-// utxEmitPageRegion's per-glyph view test goes to cdGlyphOutside (change creddodge, at the end of the file); only its
+// utxEmitPageRegion's per-glyph view test goes to cdGlyphOutside (at the end of the file); only its
 // call target changes.
 static __attribute__((pure)) bool cdGlyphOutside(CtrRenderer* r, const float* px, const float* py);
 static inline __attribute__((always_inline)) bool cdQuadOutsideView(CtrRenderer* r, const float* px, const float* py) {
@@ -27892,7 +28954,6 @@ static inline __attribute__((always_inline)) bool cdQuadOutsideView(CtrRenderer*
     return cdGlyphOutside(r, px, py);
 }
 #define quadOutsideView cdQuadOutsideView
-#line 24095
 // quadPosition, inlined here (a call would give quadPosition an out-of-line copy in the early text).
 static inline __attribute__((always_inline)) void utxQuadPosition(const float* px, const float* py, float s, float t, float* outX, float* outY) {
     float topX = px[0] + (px[1] - px[0]) * s;
@@ -27917,8 +28978,7 @@ static inline __attribute__((always_inline)) float utxKeep(float v) {
     __asm__("" : "+t"(v));
     return v;
 }
-// D2' (change creddodge, 11-01): Smart's premultiplied colour (a text that isn't one colour) is worked out in cdPremul, at
-// the end of the late text, so that utxEmitPageRegion keeps its 2504 B slot with D2 in it (the pad after it).
+// Smart's premultiplied colour (a text that isn't one colour) is worked out in cdPremul.
 static CtrColor cdPremul(CtrColor cc);
 static __attribute__((noinline, noclone, section(".text.utext_late"))) void utxEmitPageRegion(CtrRenderer* r, CtrPage* page, float sx0,
                                                                                              float sy0, float sx1, float sy1,
@@ -28059,6 +29119,9 @@ static __attribute__((noinline, noclone, section(".text.utext_late"))) void utxE
         }
 #endif
         if (!multiSafe) r->batchMultiOk = false;
+#ifdef CTRPORT_SHOPCENTRE_TRACE
+        if (shopTracing()) shopBoundsQuad(r, qx, qy);
+#endif
         CtrVertex* v = &r->vertices[r->vertexCount];
         r->vertexCount += 4;
         r->vertexUsed += 4;
@@ -28085,18 +29148,9 @@ full:
 #endif
     emitPageRegion(r, page, sx0, sy0, sx1, sy1, ax, ay, c);
 }
-// D2' and d keep utxEmitPageRegion's section at its former 2504 bytes, so that no late function after it moves (subsection
-// 1 follows the body and its literal pool; the assembler stops if they ever pass that).
-#if defined(NDEBUG) && !defined(__OPTIMIZE_SIZE__)
-__asm__(".pushsection .text.utext_late, 1\n"
-        "utxEmitPageRegion_pad:\n"
-        ".org 2504\n"
-        ".popsection\n");
-#endif
-#line 24293
 #undef quadOutsideView
 #if defined(ENABLE_WAD16) && !defined(CTRPORT_RENDER_TIMING)
-// ===[ Glyph view test with integer compares (change creddodge) ]===
+// ===[ Glyph view test with integer compares ]===
 // The credits dodger (room 284) draws up to 80 names a frame, each glyph through utxEmitPageRegion's
 // quadOutsideView. That makes 4 float compares a corner, and on the VFP11 every one stalls the core on the move of
 // the flags (vmrs). The usual game projection is affine with w = 1 (row 3 = 0, 0, 0, 1), so reach is exactly 1:
@@ -28110,7 +29164,6 @@ __attribute__((pure)) bool cdOutsideFull(CtrRenderer* r, const float* px, const 
 #else
 #define cdOutsideFull quadOutsideView
 #endif
-#line 24305
 static inline __attribute__((always_inline)) uint32_t cdBits(float f) {
     uint32_t u;
     memcpy(&u, &f, sizeof u);
@@ -28118,10 +29171,10 @@ static inline __attribute__((always_inline)) uint32_t cdBits(float f) {
 }
 static __attribute__((noinline, noclone, section(".text.creddodge_late"))) bool cdGlyphOutside(CtrRenderer* r, const float* px,
                                                                                                const float* py) {
-    const C3D_Mtx* m = &r->projection;
+    const C3D_Mtx* m = CTR_CULL_VIEW(r);
     if (!r->depth.active && cdBits(m->r[3].x) == 0 && cdBits(m->r[3].y) == 0 && cdBits(m->r[3].w) == 0x3f800000u) {
-        // The edges every corner so far is past: bit 0 left, 1 right, 2 top, 3 bottom. D1 (change creddodge, 11-01):
-        // the answer is known false once no edge has every corner so far past it, so the loop stops there (a glyph
+        // The edges every corner so far is past: bit 0 left, 1 right, 2 top, 3 bottom.
+        // The answer is known false once no edge has every corner so far past it, so the loop stops there (a glyph
         // in view, at its first corner). That is quadOutsideView's answer too when a later corner isn't finite: the
         // corners so far have w exactly 1 there and the same x and y (the same two products, added in the other
         // order), so no edge can count all four.
@@ -28139,15 +29192,6 @@ static __attribute__((noinline, noclone, section(".text.creddodge_late"))) bool 
     }
     return cdOutsideFull(r, px, py);
 }
-// D1 keeps this section at its former 320 bytes, so that no late function after it moves (subsection 1 follows the
-// body and its literal pool; the assembler stops if they ever pass that).
-#if defined(NDEBUG) && !defined(__OPTIMIZE_SIZE__)
-__asm__(".pushsection .text.creddodge_late, 1\n"
-        "cdGlyphOutside_pad:\n"
-        ".org 320\n"
-        ".popsection\n");
-#endif
-#line 24339
 // Smart's premultiplied colour for utxEmitPageRegion (D2', above), the sums it made in place before.
 static __attribute__((noinline, noclone, section(".text.cdtail_late"))) CtrColor cdPremul(CtrColor cc) {
     // (v * a + 127) / 255 for bytes v and a: t / 255 is (t + 1 + (t >> 8)) >> 8 for t up to 65534 (here t <= 65152).
@@ -28155,7 +29199,7 @@ static __attribute__((noinline, noclone, section(".text.cdtail_late"))) CtrColor
     return (CtrColor) { (uint8_t) ((tr + 1u + (tr >> 8)) >> 8), (uint8_t) ((tg + 1u + (tg >> 8)) >> 8),
                         (uint8_t) ((tb + 1u + (tb >> 8)) >> 8), cc.a };
 }
-// ===[ String box fitted to the alignment (change creddodge, tbox) ]===
+// ===[ String box fitted to the alignment ]===
 // drawTextImpl drops a string whose box is wholly out of view. The box is +-reachX across, reachX = textLen x advance
 // x (2 when aligned) + extent: room for the alignment to move the start by a whole line's width either way and for
 // the cursor to move a whole advance either way per character. In the credits dodger that box is about four times as
@@ -28173,7 +29217,7 @@ static __attribute__((noinline, noclone, section(".text.cdtail_late"))) CtrColor
 // alignment). halign 0 already gets La + extent, and any other value keeps the font's own reach.
 //
 // All of that is exact in float only while the sums stay integers below 2^24: TextUtils_measureLineWidth adds in
-// single precision (c26rev r17: shift 32,767 x 1,000 characters gives W = 32,767,488 > La = 32,767,000). So the box
+// single precision (shift 32,767 x 1,000 characters gives W = 32,767,488 > La = 32,767,000). So the box
 // is fitted only while La = (float) textLen x advance <= 2^23 glyph pixels; any longer string keeps the font's own
 // reach. Below that every step, partial sum, W and W / 2 is an integer or half-integer under 2^23, all exact, and
 // so are the fitted box's La / 2 and La.
@@ -28238,7 +29282,6 @@ __asm__(".pushsection .text.tbox_late, \"ax\", %progbits\n"
         "\t.size cdReachBox, . - cdReachBox\n"
         "\t.popsection\n");
 #endif
-#line 24427
 #endif
 
 #endif
@@ -28249,7 +29292,7 @@ const CtrUtWindowBlit CtrUtWindow_originalBlit __attribute__((section(".rodata.u
 #endif
 
 #ifdef CTRPORT_ASG_PROBE
-// asgprobe (test build only, change asgore30): the frame's draw calls so far, vertices, and the open batch's texture,
+// asgprobe (test build only): the frame's draw calls so far, vertices, and the open batch's texture,
 // for its draw-sequence dump (ctr_asgprobe.c).
 __attribute__((noinline, section(".text.late.utasgore.probe"))) uint32_t CtrRenderer_probeCalls(Renderer* renderer, uint32_t* vertices,
                                                                                                const void** tex) {
@@ -28489,7 +29532,7 @@ static void kgDrawSpriteTiled(Renderer* renderer, int32_t tpagIndex, float origi
             // emitPageRegionDirect, then emitPageRegionVisible without Smart smoothing or a pattern (kgtPlain).
             if (quadOutsideView(r, px, py)) continue;
             float gx[4], gy[4];
-            if (gridSnapQuad(r, px, py, srcX1 - srcX0, srcY1 - srcY0, gx, gy)) kgtTiles(r, page, hold, srcX0, srcY0, srcX1, srcY1, gx, gy, c);
+            if (gridSnapQuad(r, px, py, srcX0, srcY0, srcX1, srcY1, gx, gy)) kgtTiles(r, page, hold, srcX0, srcY0, srcX1, srcY1, gx, gy, c);
             else kgtTiles(r, page, hold, srcX0, srcY0, srcX1, srcY1, px, py, c);
         }
     }
@@ -28504,7 +29547,7 @@ static void kgDrawSpriteTiled(Renderer* renderer, int32_t tpagIndex, float origi
 // DELTARUNE Chapter 3's Roaring Knight wave (ch3_kspit) toggles blending and fog some 300 times a frame, most often
 // around draws that draw nothing (roaring2's outlines: alpha 0, e5x drops them) or around nothing at all. Each eager
 // toggle draws the open batch and applies the state, so a frame is cut into some 330 batches where the same draws in
-// the same order with the same state per draw make some 255 (change knightgpu's census, o9/sim.py).
+// the same order with the same state per draw make some 255.
 //
 // Here the four setters (kglL_, KGL_SET) still make their own early return and set the renderer's fields as the eager
 // setter does, but while a batch is open in a Draw event (kglHold's test) they hold the call instead of drawing the
@@ -28519,7 +29562,7 @@ static void kgDrawSpriteTiled(Renderer* renderer, int32_t tpagIndex, float origi
 // event, and every one is closed by a checked endView, endGUI or endFrame entry), and the texture and shader lookups
 // (spriteGetTexture, surfaceGetTexture, shaderGetUniform, shaderGetSamplerIndex, shaderIsCompiled), which neither
 // draw nor read the blend or fog state.
-// The list of every reader of the held state, and why each stays exact: knightgpu's O9 audit.
+// So every reader of the held state stays exact: it enters through a check stub, which settles the held calls first.
 #ifdef CTRPORT_KNIGHTGPU_LAZY_ON
 // Which builds get this is CMake's one condition (CTRPORT_KNIGHTGPU_LAZY). What only DELTARUNE has is guarded here:
 // d2's tiled draw (KGL_TILED_X) and Crispart's export (KGL_CRISPART_W). The pads at the end fit both games.
@@ -28597,6 +29640,7 @@ static void KTE_TAIL kteSet(Renderer* renderer, const int32_t* c) {
     }
     flushBatch(r);
     uint32_t flags = CITRO_FLAGS;
+    // The six combiner packets need 36 words; the blend branch needs at most four.
     if (!r->citroCleanValid || flags != r->citroCleanFlags || (flags & (KTE_EFFECT_FLAG | KTE_STAGE_FLAGS)) != 0 ||
         gpuCmdBuf == nullptr || gpuCmdBufSize < gpuCmdBufOffset + 6 * 6) {
         set(renderer, c[0], c[1], c[2], c[4]);
@@ -28608,12 +29652,12 @@ static void KTE_TAIL kteSet(Renderer* renderer, const int32_t* c) {
         set(renderer, c[0], c[1], c[2], c[4]);
         uint32_t now = CITRO_FLAGS;
         if ((now & ~KTE_EFFECT_FLAG) != flags) return;
-        uint32_t word = CITRO_WORD(at);
+        uint32_t word = CITRO_WORD(at), held = fx[(at - KTE_FX_FIRST) / 4];
         fx[(at - KTE_FX_FIRST) / 4] = word;
         if (memcmp(fx, __C3D_Context + KTE_FX_FIRST, sizeof(fx)) != 0) return; // more than the blend word
         if (now != flags) {
-            gpuCmdBuf[gpuCmdBufOffset++] = word;
-            gpuCmdBuf[gpuCmdBufOffset++] = GPUREG_BLEND_FUNC | 0xF0000u;
+            // Different game settings can pack the same blend word.
+            if (held != word) putDrBlendWord(held, word);
             CITRO_FLAGS = flags;
         }
         return;
@@ -28644,6 +29688,7 @@ static void KTE_TAIL kteSet(Renderer* renderer, const int32_t* c) {
     gpuCmdBufOffset = (uint32_t) (w - gpuCmdBuf);
     CITRO_FLAGS = flags;
 }
+
 // kglEager's calls, by kind: back to kglSet's layout for kteSet.
 #define KTE_ENTRY(name, kind)                                                                                              static void KTE_TAIL name(Renderer* renderer, int32_t a, int32_t b, int32_t c, int32_t d) {                                int32_t k[5] = { a, b, c, kind, d };                                                                                   kteSet(renderer, k);                                                                                               }
 KTE_ENTRY(kteMode, KGL_MODE)
@@ -28834,14 +29879,6 @@ __asm__("\t.pushsection .text.knightgpu_lazy_late,\"ax\",%progbits\n"
         "\t.ltorg\n"
         "\t.syntax divided\n"
         "\t.popsection\n");
-// CtrRenderer_selfTest and probeRead call vtable entries. With ctrVtable's entries plain functions, GCC also calls the
-// one it expects directly, after comparing; with the stubs there it can't expect one, so both come out shorter. Their
-// sections are padded back to their size after their code (subsection 1), so no code after them moves; the C half
-// above (KGL_LATE) fills most of selfTest's. check_layout --allow names both. Measured the same (nm -S against each
-// base) on DELTARUNE New and on UNDERTALE New and Old with the CMake condition widened (TEST ONLY 524f7a42c):
-// selfTest 9,072 -> 7,996 B, probeRead 596 -> 572 B. A changed selfTest/probeRead or compiler re-measures.
-__asm__("\t.pushsection .text.CtrRenderer_selfTest,\"ax\",%progbits\n\t.subsection 1\n\t.space 120\n\t.popsection\n"
-        "\t.pushsection .text.probeRead,\"ax\",%progbits\n\t.subsection 1\n\t.space 24\n\t.popsection\n");
 #endif
 
 // Append only: retain every earlier __LINE__ and compiler layout slot.
@@ -28856,12 +29893,24 @@ __asm__("\t.pushsection .text.CtrRenderer_selfTest,\"ax\",%progbits\n\t.subsecti
 __attribute__((noinline, noipa, optimize("Os"), section(".text.fpsbox75zm_late")))
 static void fps75Configure(CtrRenderer* r) {
     bool CtrArgui_keepLit(u32 screen);
+#ifdef ENABLE_WAD16
+    void CtrGpu_tapForgetBottom(void); // instmenu168: no twin menu stays shown through a reconfiguration
+    CtrGpu_tapForgetBottom();
+    CtrTopOffProof prepared = {0};
+    CtrLayout_preConfigure(r, &prepared);
+    screensConfigureKeepBottom(r, &prepared);
+#else
     screensConfigureKeepBottom(r);
-    if (CtrScreens_otherOff && !r->bottomYielded && !CtrScreens_onBottom &&
+#endif
+    if (CtrScreens_otherOff && !r->bottomYielded && !CtrScreens_onBottom && !CTR_GO_HOLDS_BOTTOM() &&
         CtrArgui_keepLit(GSPLCD_SCREEN_BOTTOM)) {
-        CtrGpu_waitIdle();
+        CtrGpu_waitIdle(); CTR_PP_RECONFIGURE(); // presentpub: the spare given back, its last flip shown (ctr_gpu_queue.h)
         CtrLog_beginConsole();
+#ifdef ENABLE_WAD16
+        (void) CtrArgui_clearPrepared(GFX_BOTTOM, 3u); // fpsmenu439: screensClearBuffers' pages, the counter kept lit
+#else
         screensClearBuffers(GFX_BOTTOM);
+#endif
         gfxSetDoubleBuffering(GFX_BOTTOM, false);
         CtrScreens_flushConsoles(); // repaint the hint/counter before waiting for another game frame
         CtrLog_endConsole();
@@ -28980,11 +30029,11 @@ static const char kgfcText[] __attribute__((section(".rodata.knightgpu_fc_late")
 #if defined(CTRPORT_KGFC2_ON)
 // Rev 2's own code, constants and statics go in sections of their own: its code after kgfcBeginFrame (FC's
 // section keeps only that), its constants and statics after flowerhw tshare's (late_reserve.ld), so the late
-// objects that were there before rev 2 keep their addresses (c26rev r103 F1/F2).
+// objects that were there before rev 2 keep their addresses.
 #define KGFC2_LATE __attribute__((noinline, optimize("Os"), section(".text.knightgpu_fc_late_fc2")))
 // FC rev 2: the copies FC places are invisible to everything else in VRAM. With rev 1 on the New 3DS, the Knight's
 // roar and finale ran 0.2-0.6 ms more GPU a frame (roar's HEADROOM PASS -> FAIL) and the flower's phase 4 evicted
-// 10.5 MB instead of 5.8 (flowerhw's dr75c bisect, 11-02). Nothing was drawn from the copies then: they sat in gaps
+// 10.5 MB instead of 5.8. Nothing was drawn from the copies then: they sat in gaps
 // when the rooms set their surfaces up, so the Knight's surface 2 found no gap, all 3,200 KB of copies went at once
 // (1,792 KB without FC, for surface 5), and surfaces 2-5 landed in other banks for good (Azahar VRAM census); the
 // flower's surface 1 likewise. Now every VRAM request but FC's own sees and gets VRAM as without these copies:
@@ -29029,13 +30078,13 @@ int32_t __real_CtrMemory_vramTaken(CtrVramBlock* out, int32_t max);
 uint32_t __real_CtrMemory_vramFreeNow(void);
 void* __real_CtrMemory_vramMoveTo(void* old, uintptr_t to);
 // This file's statics, called through their assembler names: no new call-graph edge, so GCC orders the functions
-// before as without these calls (RULES, cbcut 11-02).
+// before as without these calls.
 void kgflFlushBatch(CtrRenderer* r) __asm__("flushBatch");
 void kgflEndFrameEarly(CtrRenderer* r, CtrSuspendedFrame* f) __asm__("endFrameEarly");
 void kgflResumeFrame(CtrRenderer* r, const CtrSuspendedFrame* f) __asm__("resumeFrame");
 
-// Inline (rev 2c): the tile lookups' wraps below test this on every draw. As a call it cost the n3DS 0.07-0.23 ms of
-// draw a frame in every scene (knightgpu-fc2-r1 rows, 11-02), and kfinal 2 frames in its window.
+// Inline: the tile lookups' wraps below test this on every draw. As a call it cost the n3DS 0.07-0.23 ms of
+// draw a frame in every scene, and kfinal 2 frames in its window.
 static inline __attribute__((always_inline)) bool kgflOn(void) {
     return kgfl.count != 0 && !kgfl.busy;
 }
@@ -29369,8 +30418,8 @@ void kgfcBeginFrame(Renderer* renderer) {
     uint32_t count = cache->hotCount < CTR_HOT_MAX ? cache->hotCount : CTR_HOT_MAX;
     uint32_t made = r->mirror.made;
     // A renderer made since the last frame (each DELTARUNE chapter makes its own; the address may repeat, the frame
-    // number starts over) starts as a new room does: two caches' first rooms can have the same start frame (c26rev
-    // r89 F1), and a stop carried over would keep this one from making copies.
+    // number starts over) starts as a new room does: two caches' first rooms can have the same start frame,
+    // and a stop carried over would keep this one from making copies.
     bool fresh = kgfc.r != (const void*) r || kgfc.frame >= r->frame;
     kgfc.r = r;
     kgfc.frame = r->frame;
@@ -29460,14 +30509,13 @@ void kgfcBeginFrame(Renderer* renderer) {
 #endif
 
 #if defined(CTR_GPU_KICK) && defined(CTR_KICK_REV5)
-// KM rev 5 (change pacer, 75zq append-only port): the kick launcher's second helper pass only.
+// KM: the kick launcher's second helper pass only.
 #include "ctr_gpu_kick5_renderer.inc"
 #elif defined(CTR_GPU_KICK)
 #include "ctr_gpu_kick_renderer.inc"
 #endif
-#line 29053
 
-// ===[ gsfix: moving the game between the screens never aborts for want of VRAM (knightgpu, 11-02) ]===
+// ===[ gsfix: moving the game between the screens never aborts for want of VRAM ]===
 //
 // screensConfigureKeepBottom deletes the game's screen target and makes the one for its new screen, and aborted when
 // VRAM had no block for it. Free VRAM in all is no guide: a block lies in one 3 MB bank, in one piece. In DELTARUNE
@@ -29497,14 +30545,14 @@ void kgfcBeginFrame(Renderer* renderer) {
 // configureScreens) there is nothing to keep: a target that finds no block even after the steps aborts, as before.
 // During play the yield comes inside a frame, and the move (and this check) at the next frame's configureScreens.
 //
-// No function GCC already emitted gains a C caller: configureScreens calls CtrGsfix_preConfigure from its padding's asm
+// No function GCC already emitted gains a C caller: configureScreens calls CtrGsfix_preConfigure from its asm
 // and the yield wrapper calls CtrGsfix_yield by an asm alias, and these call the renderer's static functions through
 // addresses read in asm. GCC orders a file's functions by its call graph (docs/3ds-hardware.md, "Appending functions
 // to a source file reorders the ones GCC already emitted there").
 //
-// UNDERTALE builds keep only the two entry points, doing what was done before gsfix (review decision 11-03): its screen
-// moves have not been seen short of a block, and the guard costs about 1.6 KB of late text and 2 KB of bss (the
-// UT census of the largest block at a move, by knightgpu, says how near they come).
+// UNDERTALE builds keep only the two entry points, without the guard: in a census of the largest block at a move,
+// UNDERTALE's screen moves have not been seen short of a block, and the guard costs about 1.6 KB of late text and
+// 2 KB of bss.
 #define GSF_ENTRY __attribute__((noinline, noipa, used, section(".text.gsfix_late")))
 void __real_CtrRenderer_yieldBottomScreen(Renderer* renderer, bool yield);
 void CtrGsfix_preConfigure(CtrRenderer* r);
@@ -29592,7 +30640,7 @@ GSF_CODE static bool gsfRoom(CtrRenderer* r, bool onBottom) {
     double before = (double) vramSpaceFree() / 1024.0;
     int32_t steps = 1;
     bool fits = false;
-    // Not the shrink's strip (c26rev R130 F2): reclaimVram tries it only while the shrink is ready.
+    // Not the shrink's strip: reclaimVram tries it only while the shrink is ready.
     bool ready = r->shrink.ready;
     r->shrink.ready = false;
     if (reclaim(r, need)) fits = gsfFits(r, need, onBottom);
@@ -29640,7 +30688,7 @@ GSF_CODE static void gsfHold(CtrRenderer* r) {
     }
 }
 
-// The state is per renderer lifetime (c26rev R133 F2): a renderer without the game's screen target hasn't had its first
+// The state is per renderer lifetime: a renderer without the game's screen target hasn't had its first
 // configureScreens, so it is a new one (each chapter makes one, and may be given a freed one's address), with no borrow
 // held and the consoles placed by its own first move. Once made, the target is only ever made again, never left out.
 GSF_CODE static void gsfOwn(const CtrRenderer* r) {
@@ -29656,10 +30704,10 @@ GSF_CODE static bool gsfOptions(void) {
     return 0u != argui[3];
 }
 
-// A refused borrow (c26rev R130 F1): what main prints for it goes to the top screen's shown buffer, once, and the top
+// A refused borrow: what main prints for it goes to the top screen's shown buffer, once, and the top
 // screen is lit, at every held yield, as the configureScreens that refused it, or a display change's, puts it out under
 // Other screen Off.
-// The options menu open meanwhile (c26rev R133 F1) owns the top screen and the menu console: the menu's page (or the
+// The options menu open meanwhile owns the top screen and the menu console: the menu's page (or the
 // Controls or legal page it prints) is what shows there, and the console is placed for the borrow once the menu has
 // closed (the menu gives back the console it took at its open: the shown buffer's, if the borrow had it then). Other
 // screen Off is held off for the next configureScreens (a HOME or sleep return, a display change, the refusal's own),
@@ -29696,7 +30744,7 @@ GSF_CODE static void gsfShow(void) {
     }
 }
 
-// configureScreens, first (from its padding's asm; r0 = the renderer). During play the yield comes inside a frame, so a
+// configureScreens, first (from its asm; r0 = the renderer). During play the yield comes inside a frame, so a
 // borrow's move is made here, at the next frame's start.
 GSF_ENTRY void CtrGsfix_preConfigure(CtrRenderer* r) {
     const bool* onb;
@@ -29747,7 +30795,7 @@ GSF_ENTRY void CtrGsfix_yield(Renderer* renderer, bool yield) {
         }
     } else {
         // The borrow has ended: the menu console goes back to the spare buffer, and configureScreens applies Other
-        // screen Off's backlight again. Not while the options menu is open (c26rev R133 F1): it has the console, and
+        // screen Off's backlight again. Not while the options menu is open: it has the console, and
         // its page is on the shown buffer; the console it gives back at its close is then given back here.
         *held = 0u;
         if (0u != *showing) {
@@ -29796,7 +30844,7 @@ GSF_ENTRY void CtrGsfix_yield(Renderer* renderer, bool yield) {
 // The yield wrapper's name for CtrGsfix_yield (an extern to GCC there).
 __asm__("\t.globl CtrGsfix_yieldAlias\n\t.type CtrGsfix_yieldAlias, %function\n\t.set CtrGsfix_yieldAlias, CtrGsfix_yield\n");
 
-// Append only (sharebuf, change titancpu): compiled in the vine helper pass only, so this file's own code is compiled
+// Append only (sharebuf): compiled in the vine helper pass only, so this file's own code is compiled
 // exactly as without it; tools/analysis/vine_old_observer_compile.py routes the existing calls to it, and its sections
 // are linked last (late_reserve.ld).
 #if defined(CTRPORT_VINE_DIAGNOSTIC_HELPER) && defined(CTRPORT_SHAREBUF)
@@ -29828,12 +30876,20 @@ _Static_assert(offsetof(struct SmartCopy, tex) == 16, "thinart texture offset");
 // edges exposes a red row inside the white bar. Other outline users keep
 // utqa's thin-edge preservation, including the bomb-defuse box.
 #ifndef ENABLE_WAD17
-static __attribute__((noipa, section(".text.thinart_outline_late")))
-void z_thinart_rectOutline(CtrRenderer* r, float x1, float y1, float x2, float y2, CtrColor c) {
-    const Runner* runner = r->base.runner;
+// Ask while the originating instance is still in Draw. Deferred Neon-X replay clears currentInstance and uses
+// the command's recorded answer for this call: 1 keeps PC's samples, -1 rescues thin edges, and 0 asks the instance.
+static int8_t thinartReplay __attribute__((section(".bss.late.thinart")));
+// Only Neon-X's m0b replay (diag/ctr_neonx_m0b.inc, in z_battlesplit.c) calls this from outside. Given external linkage
+// in a build without it, GCC lays out the rest of this file differently (drawTowerStrips grew
+// 14 instructions past its 8,816 B slot on Old dev, and REND2's clearBoundTarget fingerprint moved on Old release).
+#ifndef CTRPORT_M0B
+static
+#endif
+__attribute__((noipa, section(".text.thinart_outline_late"))) bool CtrThinart_keepsSamples(const Renderer* renderer) {
+    const Runner* runner = renderer->runner;
     const VMContext* ctx = runner != nullptr ? runner->vmContext : nullptr;
     const Instance* inst = ctx != nullptr ? ctx->currentInstance : nullptr;
-    const DataWin* dw = r->base.dataWin;
+    const DataWin* dw = renderer->dataWin;
     const char* name = inst != nullptr && inst->objectIndex >= 0 && dw != nullptr &&
         (uint32_t) inst->objectIndex < dw->objt.count ? dw->objt.objects[inst->objectIndex].name : nullptr;
     uint32_t hash = 2166136261u, length = 0;
@@ -29843,7 +30899,64 @@ void z_thinart_rectOutline(CtrRenderer* r, float x1, float y1, float x2, float y
             ++length;
         }
     }
-    if (length == 17 && hash == 0xb39f5c7du) {
+    return length == 17 && hash == 0xb39f5c7du;
+}
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+void CtrRectpc_setOutlineCorners(Renderer* renderer, const CtrRectpcOutline* outline) {
+    ((CtrRenderer*) renderer)->pcOutline = outline;
+}
+bool CtrBattlesplit_originalPageDraw(const struct Renderer* renderer);
+// GM 1.4 draws a closed line strip at p + 0.5 in D3D9 screen space, then four corner points.
+// The strip and points together cover the inclusive perimeter; at an exact half-pixel the
+// corner lies in the lower PC pixel. Quantize like D3D9 before testing the outline's size.
+static inline int32_t rectPcOpaqueEdge(float p) {
+    float q = gridPcSubpixel(p);
+    int32_t n = (int32_t) q;
+    return n + ((float) n < q);
+}
+
+static __attribute__((noipa)) bool CtrRectpc_drawOutline(CtrRenderer* r, const CtrRectpcOutline* pc, CtrColor c, float alpha) {
+    const float* corners = pc->authored;
+    if (alpha != 1.0f && (!(alpha > 0.0f && alpha < 1.0f) || corners[2] < corners[0] || corners[3] < corners[1])) return false;
+    if (!r->blendEnable || r->blendOverridden || r->blendMode != bm_normal ||
+        !r->inFrame || r->boundSurface != r->base.runner->applicationSurfaceId || r->gridHold != 0 ||
+        !gridPcPlace(r) || !gridActive(r) || r->gridMap.kx != 1.0f || r->gridMap.ky != 1.0f || !gridPcLattice(r) ||
+        r->viewport.w != r->base.CPortW || r->viewport.h != r->base.CPortH ||
+        !CtrBattlesplit_originalPageDraw(&r->base) || CtrThinart_keepsSamples(&r->base)) return false;
+    // Classify on the PC lattice of the true camera, not the odd camera rounded by view_snap.
+    float l = corners[0] - pc->viewOrigin[0], rr = corners[2] - pc->viewOrigin[0];
+    float t = corners[1] - pc->viewOrigin[1], b = corners[3] - pc->viewOrigin[1];
+    // GM orders both axes before emitting its strip and points, including reversed authored rectangles.
+    if (rr < l) { float tmp = l; l = rr; rr = tmp; }
+    if (b < t) { float tmp = t; t = b; b = tmp; }
+    if (!(l > -8192.0f && rr < 8192.0f && t > -8192.0f && b < 8192.0f && l <= rr && t <= b)) return false;
+    int32_t left = rectPcOpaqueEdge(l), right = rectPcOpaqueEdge(rr);
+    int32_t top = rectPcOpaqueEdge(t), bottom = rectPcOpaqueEdge(b);
+    // Edges less than two PC pixels apart keep the old path. Use the same footprint across
+    // a fade; the disjoint bands blend once per native texel per box, without corner overdraw.
+    if (right - left < 2 || bottom - top < 2) return false;
+    extern __typeof__(emitRect) rectPcEmitRect __asm__("emitRect");
+    // Emit the chosen native texels under the projection that the GPU actually uses.
+    float ox = r->gridMap.ox, oy = r->gridMap.oy;
+    left = (left + r->viewport.x) & ~1;
+    right = (right + r->viewport.x) & ~1;
+    top = (top + r->viewport.y) & ~1;
+    bottom = (bottom + r->viewport.y) & ~1;
+    float xl = (float) left - ox, xr = (float) (right + 2) - ox;
+    float yt = (float) top - oy, yb = (float) (bottom + 2) - oy;
+    float insideTop = (float) (top + 2) - oy, insideBottom = (float) bottom - oy;
+    rectPcEmitRect(r, xl, yt, xr, insideTop, c);
+    rectPcEmitRect(r, xl, insideBottom, xr, yb, c);
+    if (bottom - top > 2) {
+        rectPcEmitRect(r, xl, insideTop, (float) (left + 2) - ox, insideBottom, c);
+        rectPcEmitRect(r, (float) right - ox, insideTop, xr, insideBottom, c);
+    }
+    return true;
+}
+#endif
+static __attribute__((noipa, section(".text.thinart_outline_late")))
+void z_thinart_rectOutline(CtrRenderer* r, float x1, float y1, float x2, float y2, CtrColor c) {
+    if (thinartReplay != 0 ? thinartReplay > 0 : CtrThinart_keepsSamples(&r->base)) {
         extern __typeof__(emitRect) thinartEmitRect __asm__("emitRect");
         thinartEmitRect(r, x1, y1, x2 + 1, y1 + 1, c);
         thinartEmitRect(r, x1, y2, x2 + 1, y2 + 1, c);
@@ -29855,7 +30968,7 @@ void z_thinart_rectOutline(CtrRenderer* r, float x1, float y1, float x2, float y
 }
 #endif
 
-// draw_circle's fan as quads (poffroom, 11-06; UNDERTALE Old, ctr_fanquads.inc declares it): a fan's triangles (h, a, b),
+// draw_circle's fan as quads (UNDERTALE Old, ctr_fanquads.inc declares it): a fan's triangles (h, a, b),
 // (h, b, c) are one quad's (h, a, b, c) through quadIndices (0 1 2 0 2 3), so the GPU gets the same triangles in the same
 // order with a third fewer vertices to write, and the fan joins a batch of quads instead of ending it. In a batch that
 // isn't one of quads, it writes each quad's six vertices, those same triangles. Anything ctrDrawTriangleFan doesn't draw
@@ -29912,7 +31025,7 @@ static void fanQuads(Renderer* renderer, float cx, float cy, const float* xs, co
 _Static_assert(__builtin_offsetof(CtrRenderer, displayDirty) == CTRPORT_KEEPLIT_DIRTY_AT, "z_keeplit.c's offset");
 _Static_assert(__builtin_offsetof(CtrRenderer, bottomBacklightOff) == CTRPORT_KEEPLIT_BACKLIGHT_AT, "z_keeplit.c's offset");
 #endif
-// ===[ Seam copies (change drawbatch; UNDERTALE only) ]===
+// ===[ Seam copies (UNDERTALE only) ]===
 //
 // Append only. A page draw whose texels cross a cache tile's edge (26.7% of UNDERTALE's texture page items cross one
 // of the 256-texel seams) finds no single tile, so it is drawn through emitPageTiles, which splits it at the seam and
@@ -30018,10 +31131,90 @@ static void SEAM_TEXT seamColoursAxes(CtrRenderer* r, const CtrColor* c, SmartAx
     smartColoursAxes(r, c, xa, nx, ya, ny, tile, cc);
 }
 
+#if defined(CTRPORT_LEVER1) && !defined(CTRPORT_SEAM_CHECK) && !defined(CTRPORT_M0B_T1) // not in the release form
+// lever1 stars' steady parts. Each draw of a stars
+// batch (lever1Stars) or a copies bucket (CtrLever1_starCopies) draws one item's region of one page, so seamEmitRegion
+// makes the same parts from the same copy for each of them. Only the corners (px, py), the cull and the colour differ.
+// - The batch's first draw is drawn the usual way. Its first seamEmitRegion notes the region (l1sSteadyArm), and the
+//   seamTiles under it notes each part it makes (L1S_NOTE): the part's place in the quad, its texture coordinates, its
+//   texture and multiSafe, culled parts included. A tile in the range that isn't valid, a part not from the copy, or
+//   more than four parts leave no note (bad).
+// - A later draw of the same page and region (their bits) takes its parts from the note (l1sSteadyDraw: seamTiles'
+//   positions, cull test, reserve and vertices) when nothing seamEmitRegion asks has changed since the note:
+//   - the colour is uniform and not clear, and the renderer's state lets seamLookup look;
+//   - the region's place in CtrSeam_drawn.seen still holds it (CtrSeam_worthAsking's "drawn before in this frame"),
+//     and it isn't known to fit no copy;
+//   - the copy is not stale and is still current (z_seamcopy.c's seamCurrent);
+//   - the region's tiles are as seamTiles' CtrTextures_ensureTilesBut left them (stamped this frame, valid, recorded).
+//   The draw then leaves CtrSeam_drawn and the copy's hits as seamEmitRegion's lookup leaves them. Any other draw
+//   takes the usual path; a later draw not drawn from the note is counted (STARS_STEADY_AWAY, ctr_lever1_stars.inc).
+// - Any seam lookup in between ends the note (L1S_LOOKUP): a lookup is what makes, frees or retires a copy, and a copy
+//   made before the noted one would be the one found. Slots before the noted one that cover the region were stale at
+//   the first draw's lookup (else it would have found them), and only a lookup or a frame's start changes that.
+// Armed by fastrow bit 8388608 with the stars (ctr_lever1_stars.inc, CtrLever1_steadyOff). Off, no draw takes a note.
+#define L1S_STEADY 1
+typedef struct {
+    float s0, s1, s2, s3, u0, v0, u1, v1;
+    C3D_Tex* tex;
+    bool multiSafe;
+} L1sPart;
+static struct {
+    uint8_t first;  // the batch's first draw is being drawn
+    uint8_t arm;    // its first seamEmitRegion notes the region
+    uint8_t noting; // the seamTiles under that seamEmitRegion notes its parts
+    uint8_t on;     // the note answers the batch's later draws
+    uint8_t ended;  // a seam lookup ended it
+    uint8_t n;      // parts noted
+    uint8_t bad;    // the note cannot stand for a later draw
+    CtrPage* page;
+    SeamCopy* k;
+    uint32_t sx0, sy0, sx1, sy1;  // the region's bits
+    int32_t tx0, ty0, tx1, ty1;   // the tiles seamTiles ensured
+    uint32_t key, hash, fit;      // seamEmitRegion's key, CtrSeam_worthAsking's hash, CtrSeam_knownNoFit's place
+    uint32_t* seen;               // the region's place in CtrSeam_drawn.seen
+    L1sPart part[4];
+    uint32_t plans, steady;       // notes that answered a batch's later draws, and draws from them (the report's counts)
+    uint32_t inside;              // draws from them whose parts skipped the cull test (l1sInside; the report's count)
+} l1sPlan __attribute__((section(".bss_lever1,\"aw\",%nobits @")));
+#define L1S_LOOKUP() (l1sPlan.on != 0 ? (void) (l1sPlan.on = 0, l1sPlan.ended = 1) : (void) 0)
+#define L1S_NOTE_BEGIN()                                                    \
+    bool l1sNoting = l1sPlan.noting != 0, l1sCulled = false;               \
+    if (l1sNoting) l1sPlan.noting = 0, l1sPlan.n = 0, l1sPlan.bad = 0, l1sPlan.k = (SeamCopy*) k
+#define L1S_NOTE_RANGE() \
+    if (l1sNoting) l1sPlan.tx0 = tx0, l1sPlan.ty0 = ty0, l1sPlan.tx1 = tx1, l1sPlan.ty1 = ty1
+#define L1S_NOTE_BAD() (l1sNoting ? (void) (l1sPlan.bad = 1) : (void) 0)
+#define L1S_CULLED                \
+    {                             \
+        if (!l1sNoting) continue; \
+        l1sCulled = true;         \
+    }
+// After the part's texture and multiSafe (seamTiles' loop): a part noted, and one the first draw's cull took not drawn.
+#define L1S_NOTE()                                                                                                     \
+    if (l1sNoting) {                                                                                                   \
+        if (!copied || l1sPlan.n >= 4u) {                                                                              \
+            l1sPlan.bad = 1;                                                                                           \
+        } else {                                                                                                       \
+            l1sPlan.part[l1sPlan.n++] = (L1sPart) {s0, s1, s2, s3, du0, dv0, du1, dv1, tex, multiSafe};                \
+        }                                                                                                              \
+        if (l1sCulled) {                                                                                               \
+            l1sCulled = false;                                                                                         \
+            continue;                                                                                                  \
+        }                                                                                                              \
+    }
+#define L1S_REGION_FN static inline __attribute__((always_inline)) void seamEmitRegionBody
+#else
+#define L1S_LOOKUP() ((void) 0)
+#define L1S_NOTE_BEGIN() ((void) 0)
+#define L1S_NOTE_RANGE() ((void) 0)
+#define L1S_NOTE_BAD() ((void) 0)
+#define L1S_CULLED continue
+#define L1S_NOTE() ((void) 0)
+#define L1S_REGION_FN static void SEAM_TEXT seamEmitRegion
+#endif
 // The copy a draw of page texels [x0, x1) x [y0, y1) (rounded out) takes its texels from, or nullptr.
 static SeamCopy* SEAM_TEXT seamLookup(CtrRenderer* r, CtrPage* page, float x0, float y0, float x1, float y1) {
     // Copies are GX copies queued in a frame, and 3D wants VRAM ("Tiles' copies in VRAM on the Old models").
-    if (!r->inFrame || r->topRightTarget != nullptr) return nullptr;
+    L1S_LOOKUP(); if (!r->inFrame || r->topRightTarget != nullptr) return nullptr;
     // What smartTileBegin and emitQuad take another way, and what makes palTileTex give another texture.
     if (r->palKind != PAL_NONE || r->smart.copy != nullptr || r->shaderFx != SHADER_FX_NONE || r->palNextB != nullptr || recordingSurface(r) != nullptr)
         return nullptr;
@@ -30049,117 +31242,87 @@ static inline __attribute__((always_inline)) void seamPosition(const float* px, 
 }
 
 // One fine quad's parts, as emitPageTiles' loop over tiles draws them for a uniform colour c, but those on tiles k
-// copied from k. Test builds note them in rec instead (emitPageTiles then draws them).
-static void SEAM_TEXT seamTiles(CtrRenderer* r, const SeamCopy* k, CtrPage* page, float sx0, float sy0, float sx1, float sy1, const float* px,
-                                const float* py, CtrColor c
+// copied from k. Test builds note them in rec instead (emitPageTiles then draws them). The text is ctr_seamtiles.inc's,
+// in two forms: SEAM_CAMERA 0, seamTiles, is the camera-off build's in every build, so its code
+// and place in the two-camera build are that build's; SEAM_CAMERA 1 is the two-camera build's (seamTilesCamera below).
 #ifdef CTRPORT_SEAM_CHECK
-                                ,
-                                void* rec, int32_t* nrec
-#endif
-) {
-    float tileW = (float) page->tileW;
-    float tileH = (float) page->tileH;
-    float w = sx1 - sx0;
-    float h = sy1 - sy0;
-    if (w == 0.0f || h == 0.0f) return;
-    float minX = sx0 < sx1 ? sx0 : sx1, maxX = sx0 < sx1 ? sx1 : sx0;
-    float minY = sy0 < sy1 ? sy0 : sy1, maxY = sy0 < sy1 ? sy1 : sy0;
-    int32_t tx0 = (int32_t) (minX / tileW), tx1 = (int32_t) ((maxX - 0.001f) / tileW);
-    int32_t ty0 = (int32_t) (minY / tileH), ty1 = (int32_t) ((maxY - 0.001f) / tileH);
-    if (0 > tx0) tx0 = 0;
-    if (0 > ty0) ty0 = 0;
-    if (tx1 >= page->tilesX) tx1 = page->tilesX - 1;
-    if (ty1 >= page->tilesY) ty1 = page->tilesY - 1;
-    if (tx0 > tx1 || ty0 > ty1) return;
-#ifndef CTRPORT_SEAM_CHECK
-    CtrTextures_ensureTilesBut(&r->textures, page, tx0, ty0, tx1, ty1, 0);
-#endif
-    float rw = 1.0f / w, rh = 1.0f / h, rtw = 1.0f / tileW, rth = 1.0f / tileH;
-    SEAM_PIN(rw);
-    SEAM_PIN(rh);
-    SEAM_PIN(rtw);
-    SEAM_PIN(rth);
-    for (int32_t ty = ty0; ty1 >= ty; ty++) {
-        for (int32_t tx = tx0; tx1 >= tx; tx++) {
-            CtrTile* tile = &page->tiles[ty * page->tilesX + tx];
-            if (!tile->valid) continue;
-            float ox = (float) tx * tileW, oy = (float) ty * tileH;
-            float cx0 = ox, cx1 = ox + tileW, cy0 = oy, cy1 = oy + tileH;
-            if (cx0 < minX) cx0 = minX;
-            if (cx1 > maxX) cx1 = maxX;
-            if (cy0 < minY) cy0 = minY;
-            if (cy1 > maxY) cy1 = maxY;
-            if (cx0 >= cx1 || cy0 >= cy1) continue;
-            float s0 = (cx0 - sx0) * rw, s2 = (cx1 - sx0) * rw, s1 = (cy0 - sy0) * rh, s3 = (cy1 - sy0) * rh;
-            SEAM_PIN(s0);
-            SEAM_PIN(s1);
-            SEAM_PIN(s2);
-            SEAM_PIN(s3);
-            float dx = sx0 - ox, dy = sy0 - oy;
-            SEAM_PIN(dx);
-            SEAM_PIN(dy);
-            float p0 = w * s0, p2 = w * s2, p1 = h * s1, p3 = h * s3;
-            SEAM_PIN(p0);
-            SEAM_PIN(p1);
-            SEAM_PIN(p2);
-            SEAM_PIN(p3);
-            float a0 = dx + p0, a2 = dx + p2, a1 = dy + p1, a3 = dy + p3; // texels from the tile's corner
-            SEAM_PIN(a0);
-            SEAM_PIN(a1);
-            SEAM_PIN(a2);
-            SEAM_PIN(a3);
-            float u0 = a0 * rtw, u1 = a2 * rtw, v0 = a1 * rth, v1 = a3 * rth;
-            float qx[4], qy[4];
-            seamPosition(px, py, s0, s1, &qx[0], &qy[0]);
-            seamPosition(px, py, s2, s1, &qx[1], &qy[1]);
-            seamPosition(px, py, s2, s3, &qx[2], &qy[2]);
-            seamPosition(px, py, s0, s3, &qx[3], &qy[3]);
-            int32_t m = tx - k->tx0, l = ty - k->ty0;
-            bool copied = 0 <= m && k->ntx > m && 0 <= l && k->nty > l && k->data[l][m] == tile->tex.data && tile->format == k->format;
-            C3D_Tex* tex = CtrTextures_drawTex(tile);
-            // The copy holds the tile's part at its place on the tile, on a texture of the tile's size: the same
-            // texture coordinates read the same texels, under either filter.
-            float du0 = u0, dv0 = v0, du1 = u1, dv1 = v1;
-            if (copied) tex = (C3D_Tex*) &k->tex;
-            // As emitQuad has it, from the coordinates drawn.
-            bool multiSafe = dv0 >= MULTI_MIN_V && dv1 >= MULTI_MIN_V && 1.0f >= dv0 && 1.0f >= dv1;
-#ifdef CTRPORT_SEAM_CHECK
-            (void) r;
-            (void) multiSafe;
-            (void) tex;
-            SeamQuad* q = &((SeamQuad*) rec)[(*nrec)++];
-            memcpy(q->x, qx, sizeof(qx));
-            memcpy(q->y, qy, sizeof(qy));
-            q->u0 = u0, q->v0 = v0, q->u1 = u1, q->v1 = v1;
-            q->cu0 = copied ? du0 : -1.0f, q->cv0 = dv0, q->cu1 = du1, q->cv1 = dv1;
-            q->c = c;
-            q->tx = tx, q->ty = ty;
+#define SEAM_TILES_PARAMS \
+    CtrRenderer* r, const SeamCopy* k, CtrPage* page, float sx0, float sy0, float sx1, float sy1, const float* px, const float* py, CtrColor c, void* rec, int32_t* nrec
+#define SEAM_TILES_ARGS r, k, page, sx0, sy0, sx1, sy1, px, py, c, rec, nrec
 #else
-            // emitQuad's drawing (seamEmitPageTiles has taken its other paths).
-            CtrVertex* v = reserveBatch(r, tex, 6, multiSafe, 1);
-            if (v != nullptr) {
-                float z = r->vertexZ;
-                setVertex(&v[0], qx[0], qy[0], z, du0, dv0, c);
-                setVertex(&v[1], qx[1], qy[1], z, du1, dv0, c);
-                setVertex(&v[2], qx[2], qy[2], z, du1, dv1, c);
-                if (r->batchQuads) {
-                    setVertex(&v[3], qx[3], qy[3], z, du0, dv1, c);
-                } else {
-                    setVertex(&v[3], qx[0], qy[0], z, du0, dv0, c);
-                    setVertex(&v[4], qx[2], qy[2], z, du1, dv1, c);
-                    setVertex(&v[5], qx[3], qy[3], z, du0, dv1, c);
-                }
-            }
-            r->palNextB = nullptr;
+#define SEAM_TILES_PARAMS \
+    CtrRenderer* r, const SeamCopy* k, CtrPage* page, float sx0, float sy0, float sx1, float sy1, const float* px, const float* py, CtrColor c
+#define SEAM_TILES_ARGS r, k, page, sx0, sy0, sx1, sy1, px, py, c
 #endif
-        }
+#define SEAM_CAMERA 0
+#include "ctr_seamtiles.inc"
+#undef SEAM_CAMERA
+
+#ifdef CTRPORT_TWOCAM
+// seamDraw's call in the two-camera build: seamTiles, which keeps the camera-off build's code and
+// place, wherever its parts are the camera form's, else the camera form. The two make the same parts, tile by tile,
+// when the cameras' set is not in force (ctrTcSetIn 0: CTR_TILE_CULL is then EPT_TILE_CULL's test), no part of the draw
+// was proved in view (CTR_TILE_INSIDE false: no skip) and every tile k copied had k's own format when copied (a mixed
+// copy's tiles may not; CtrSeam_formats keeps what k captured, whatever CTR_SEAM_MIXED_ON says now). A tile k left out
+// (data nullptr) is never copied in either form. Nothing seamTiles does sets ctrTcSetIn or ctrTileInside (flushBatch
+// draws a set's batch with the set in force), so the answer taken here holds for the whole draw.
+#if defined(CTRPORT_DRAWPATH)
+#define SEAM_CAMERA_TEST (ctrTcSetIn != 0 || CTR_TILE_INSIDE)
+#else
+#define SEAM_CAMERA_TEST false
+#endif
+#define SEAM_CAMERA_TEXT __attribute__((noinline, noclone, section(".text_twocam")))
+#define SEAM_CAMERA 1
+#include "ctr_seamtiles.inc"
+#undef SEAM_CAMERA
+static void SEAM_CAMERA_TEXT seamTilesCamera(SEAM_TILES_PARAMS) {
+    bool mixed = false;
+    const uint8_t (*formats)[2] = CtrSeam_formats[k->slot];
+    for (int32_t l = 0; k->nty > l; l++) {
+        for (int32_t m = 0; k->ntx > m; m++) mixed |= k->data[l][m] != nullptr && formats[l][m] != k->format;
     }
+    if (!mixed && !SEAM_CAMERA_TEST) {
+        seamTiles(SEAM_TILES_ARGS);
+        return;
+    }
+    seamTilesCameraForm(SEAM_TILES_ARGS);
 }
+#define SEAM_TILES seamTilesCamera
+#else
+#define SEAM_TILES seamTiles
+#endif
 
 #ifdef CTRPORT_SEAM_CHECK
 static inline __attribute__((always_inline)) bool seamSameVertex(const CtrVertex* v, float x, float y, float u, float tv, CtrColor c) {
     return memcmp(&v->x, &x, 4) == 0 && memcmp(&v->y, &y, 4) == 0 && memcmp(&v->u, &u, 4) == 0 && memcmp(&v->v, &tv, 4) == 0 && v->r == c.r &&
            v->g == c.g && v->b == c.b && v->a == c.a;
+}
+
+// Test builds: bytes a texel of tile format f.
+static inline __attribute__((always_inline)) uint32_t seamCheckBpp(uint8_t f) {
+    return f == CTR_TILE_RGBA8 ? 4u : f == CTR_TILE_RGB8 ? 3u : 2u;
+}
+
+// Test builds: the texel at p of tile format f as the GPU reads it, R << 24 | G << 16 | B << 8 | A, 5- and 6-bit
+// channels widened by bit replication: how a mixed copy's texel (z_seamcopy.c, "Mixed copies") is compared with its
+// tile's, which is of another format. Texels of one format are compared byte for byte.
+static uint32_t seamCheckRgba(uint8_t f, const uint8_t* p) {
+    if (f == CTR_TILE_RGBA8) return (uint32_t) p[3] << 24 | (uint32_t) p[2] << 16 | (uint32_t) p[1] << 8 | p[0];
+    if (f == CTR_TILE_RGB8) return (uint32_t) p[2] << 24 | (uint32_t) p[1] << 16 | (uint32_t) p[0] << 8 | 0xFFu;
+    uint32_t v = (uint32_t) p[0] | (uint32_t) p[1] << 8, r = v >> 11, g, b, a = 0xFFu;
+    if (f == CTR_TILE_RGB565) {
+        g = v >> 5 & 63u, g = g << 2 | g >> 4, b = v & 31u;
+    } else {
+        g = v >> 6 & 31u, g = g << 3 | g >> 2, b = v >> 1 & 31u, a = (v & 1u) != 0 ? 0xFFu : 0u;
+    }
+    r = r << 3 | r >> 2, b = b << 3 | b >> 2;
+    return r << 24 | g << 16 | b << 8 | a;
+}
+
+// Test builds: whether tile texel tp (format tf) and copy texel kp (format kf) read the same.
+static bool seamCheckSame(uint8_t tf, const uint8_t* tp, uint8_t kf, const uint8_t* kp) {
+    if (tf == kf) return memcmp(tp, kp, seamCheckBpp(tf)) == 0;
+    return seamCheckRgba(tf, tp) == seamCheckRgba(kf, kp);
 }
 
 // Test builds: the quads emitPageTiles just put in the batch from vertex `from` on against those noted, bit for bit,
@@ -30211,22 +31374,22 @@ static void SEAM_TEXT seamCheck(CtrRenderer* r, const SeamCopy* k, CtrPage* page
         float va = q->v0 < q->v1 ? q->v0 : q->v1, vb = q->v0 < q->v1 ? q->v1 : q->v0;
         int32_t xa = (int32_t) floorf(ua * (float) tw) - 1, xb = (int32_t) ceilf(ub * (float) tw);
         int32_t ya = (int32_t) floorf(va * (float) th) - 1, yb = (int32_t) ceilf(vb * (float) th);
-        uint32_t bpp = k->format == CTR_TILE_RGBA8 ? 4u : k->format == CTR_TILE_RGB8 ? 3u : 2u;
+        uint32_t tbpp = seamCheckBpp(t->format), kbpp = seamCheckBpp(k->format);
         for (int32_t y = ya; filled && yb >= y; y++) {
             for (int32_t x = xa; xb >= x; x++) {
                 int32_t lx = 0 > x ? 0 : x >= tw ? tw - 1 : x, ly = 0 > y ? 0 : y >= th ? th - 1 : y;
                 int32_t cx = lx, cy = ly;
-                if (0 > cx || 0 > cy || cx >= k->tex.width || cy >= k->tex.height ||
-                    memcmp((const uint8_t*) t->tex.data + holoMorton(lx, ly, tw) * bpp,
-                           (const uint8_t*) k->tex.data + holoMorton(cx, cy, k->tex.width) * bpp, bpp) != 0) {
+                const uint8_t* tp = (const uint8_t*) t->tex.data + holoMorton(lx, ly, tw) * tbpp;
+                bool out = 0 > cx || 0 > cy || cx >= k->tex.width || cy >= k->tex.height;
+                const uint8_t* kp = out ? nullptr : (const uint8_t*) k->tex.data + holoMorton(cx, cy, k->tex.width) * kbpp;
+                if (out || !seamCheckSame(t->format, tp, k->format, kp)) {
                     texels++;
                     static uint32_t shown;
                     if (24 > shown) {
                         shown++;
                         uint32_t a = 0, b = 0;
-                        memcpy(&a, (const uint8_t*) t->tex.data + holoMorton(lx, ly, tw) * bpp, bpp);
-                        if (!(0 > cx || 0 > cy || cx >= k->tex.width || cy >= k->tex.height))
-                            memcpy(&b, (const uint8_t*) k->tex.data + holoMorton(cx, cy, k->tex.width) * bpp, bpp);
+                        memcpy(&a, tp, tbpp);
+                        if (!out) memcpy(&b, kp, kbpp);
                         logInfo(seamTexelFmt, (unsigned long) seam.checkDraws, (long) i, (long) q->tx, (long) q->ty, (long) x, (long) y, (long) lx,
                                 (long) ly, (long) cx, (long) cy, (unsigned) k->tex.width, (unsigned) k->tex.height, (long) (ua * 4096.0f),
                                 (long) (va * 4096.0f), (long) (ub * 4096.0f), (long) (vb * 4096.0f), (unsigned long) a, (unsigned long) b);
@@ -30271,12 +31434,12 @@ static void SEAM_TEXT seamDraw(CtrRenderer* r, const SeamCopy* k, CtrPage* page,
 #ifdef CTRPORT_SEAM_CHECK
     SeamQuad rec[4];
     int32_t n = 0;
-    seamTiles(r, k, page, sx0, sy0, sx1, sy1, px, py, c[0], rec, &n);
+    SEAM_TILES(r, k, page, sx0, sy0, sx1, sy1, px, py, c[0], rec, &n);
     uint32_t from = r->vertexCount;
     emitPageTiles(r, page, sx0, sy0, sx1, sy1, px, py, c);
     seamCheck(r, k, page, from, rec, n);
 #else
-    seamTiles(r, k, page, sx0, sy0, sx1, sy1, px, py, c[0]);
+    SEAM_TILES(r, k, page, sx0, sy0, sx1, sy1, px, py, c[0]);
 #endif
 }
 
@@ -30304,56 +31467,33 @@ static void SEAM_TEXT seamEmitPageTiles(CtrRenderer* r, CtrPage* page, float sx0
 
 // emitPageRegionVisible's quads (those smartEmitAveraged doesn't take: turned or scaled under Smart, and every Crisp
 // draw): from a copy when the quad's texels span tiles. seamEmitRegion is the part most such draws go no further than.
-static void SEAM_TEXT seamEmitRegionAsked(CtrRenderer* r, CtrPage* page, float sx0, float sy0, float sx1, float sy1, const float* px, const float* py,
-                                          const CtrColor* c) {
-    int32_t tw = page->tileW, th = page->tileH;
-    if (!CtrSeam_knownNoFit(r->frame) && 0 < tw && 0 < th && (tw & (tw - 1)) == 0 && (th & (th - 1)) == 0) {
-        // Truncated corners in one tile have equal bits above the tile's size, so a draw that fails this lies in one tile
-        // (or starts left of or above the page, which has no copy: the sign bit makes the difference negative).
-        int32_t ix0 = (int32_t) sx0, iy0 = (int32_t) sy0, ix1 = (int32_t) sx1, iy1 = (int32_t) sy1;
-        if ((ix0 ^ ix1) < tw && (iy0 ^ iy1) < th) {
-            CtrSeam_noCopy(r->frame);
-        } else if (CtrSeam_demand(ix0 < ix1 ? ix0 : ix1, iy0 < iy1 ? iy0 : iy1)) {
-            // The tiles emitPageTiles takes (it works them out again, dividing: a power of two's reciprocal gives the same).
-            union {
-                uint32_t u;
-                float f;
-            } rw = {(uint32_t) (127 - __builtin_ctz((unsigned) tw)) << 23}, rh = {(uint32_t) (127 - __builtin_ctz((unsigned) th)) << 23};
-            float minX = sx0 < sx1 ? sx0 : sx1, maxX = sx0 < sx1 ? sx1 : sx0;
-            float minY = sy0 < sy1 ? sy0 : sy1, maxY = sy0 < sy1 ? sy1 : sy0;
-            int32_t tx0 = (int32_t) (minX * rw.f), tx1 = (int32_t) ((maxX - 0.001f) * rw.f);
-            int32_t ty0 = (int32_t) (minY * rh.f), ty1 = (int32_t) ((maxY - 0.001f) * rh.f);
-            // Spanning tiles, and none of what no copy can hold (z_seamcopy.c's seamFits, which rounds the texels out and
-            // so finds as many tiles or more, as wide or wider): more than 2 x 2 tiles, across a seam a tile less a texel
-            // wide or high (its parts would meet), or a first tile of 32 or 24 bits a texel.
-            bool may = (tx0 != tx1 || ty0 != ty1) && 1 >= tx1 - tx0 && 1 >= ty1 - ty0 && 0.0f <= minX && 0.0f <= minY && page->tilesX > tx0 &&
-                       page->tilesY > ty0 && (tx0 == tx1 || (float) (tw - 1) > maxX - minX) && (ty0 == ty1 || (float) (th - 1) > maxY - minY);
-            if (may) {
-                const CtrTile* t = &page->tiles[ty0 * page->tilesX + tx0];
-                may = !(t->valid && (t->format == CTR_TILE_RGBA8 || t->format == CTR_TILE_RGB8));
-            }
-            if (!may) {
-                CtrSeam_noCopy(r->frame);
-            } else {
-                bool uniform = c[0].r == c[1].r && c[0].g == c[1].g && c[0].b == c[1].b && c[0].a == c[1].a && c[0].r == c[2].r && c[0].g == c[2].g &&
-                               c[0].b == c[2].b && c[0].a == c[2].a && c[0].r == c[3].r && c[0].g == c[3].g && c[0].b == c[3].b && c[0].a == c[3].a;
-                if (uniform && c[0].a != 0 && sx1 != sx0 && sy1 != sy0) {
-                    const SeamCopy* k = seamLookup(r, page, minX, minY, maxX, maxY);
-                    if (k != nullptr) {
-#ifdef CTRPORT_SEAM_CHECK
-                        seam.checkRegion++;
-#endif
-                        seamDraw(r, k, page, sx0, sy0, sx1, sy1, px, py, c);
-                        return;
-                    }
-                }
-            }
-        }
-    }
-    emitPageTiles(r, page, sx0, sy0, sx1, sy1, px, py, c);
-}
+// The text is ctr_seamasked.inc's, in two forms (for seamTiles' reason): SEAM_CAMERA 0,
+// seamEmitRegionAsked, is the camera-off build's in every build; SEAM_CAMERA 1 is the two-camera build's mixed form.
+#define SEAM_CAMERA 0
+#include "ctr_seamasked.inc"
+#undef SEAM_CAMERA
 
-static void SEAM_TEXT seamEmitRegion(CtrRenderer* r, CtrPage* page, float sx0, float sy0, float sx1, float sy1, const float* px, const float* py,
+#ifdef CTRPORT_TWOCAM
+// seamEmitRegion's call in the two-camera build: seamEmitRegionAsked, which keeps the camera-off
+// build's code and place, while mixed copies may not be made (CTR_SEAM_MIXED_ON false, the lab A/B word), else the form
+// that asks for a region whose first tile is of 32 or 24 bits a texel too.
+#define SEAM_CAMERA 1
+#include "ctr_seamasked.inc"
+#undef SEAM_CAMERA
+static void SEAM_CAMERA_TEXT seamEmitRegionAskedCamera(CtrRenderer* r, CtrPage* page, float sx0, float sy0, float sx1, float sy1, const float* px,
+                                                       const float* py, const CtrColor* c) {
+    if (!CTR_SEAM_MIXED_ON) {
+        seamEmitRegionAsked(r, page, sx0, sy0, sx1, sy1, px, py, c);
+        return;
+    }
+    seamEmitRegionAskedMixed(r, page, sx0, sy0, sx1, sy1, px, py, c);
+}
+#define SEAM_REGION_ASKED seamEmitRegionAskedCamera
+#else
+#define SEAM_REGION_ASKED seamEmitRegionAsked
+#endif
+
+L1S_REGION_FN(CtrRenderer* r, CtrPage* page, float sx0, float sy0, float sx1, float sy1, const float* px, const float* py,
                                      const CtrColor* c) {
     if (page->tilesX != 1 || page->tilesY != 1) {
         // Any key a region always gives will do: its page and corners' bits, as they are, which costs no conversion. All of
@@ -30364,12 +31504,150 @@ static void SEAM_TEXT seamEmitRegion(CtrRenderer* r, CtrPage* page, float sx0, f
         } x0 = {sx0}, y0 = {sy0}, x1 = {sx1}, y1 = {sy1};
         uint32_t key = (uint32_t) page ^ x0.u ^ (y0.u >> 15 | y0.u << 17) ^ (x1.u >> 7 | x1.u << 25) ^ (y1.u >> 23 | y1.u << 9);
         if (CtrSeam_worthAsking(r->frame, key)) {
-            seamEmitRegionAsked(r, page, sx0, sy0, sx1, sy1, px, py, c);
+            SEAM_REGION_ASKED(r, page, sx0, sy0, sx1, sy1, px, py, c);
             return;
         }
     }
     emitPageTiles(r, page, sx0, sy0, sx1, sy1, px, py, c);
 }
+#if defined(L1S_STEADY)
+// The batch's first seamEmitRegion: the region the seamTiles under it notes, and its places in CtrSeam_drawn (the key,
+// hash and places CtrSeam_worthAsking and CtrSeam_knownNoFit work out for it in this frame).
+static __attribute__((noinline, section(".text_lever1"))) void l1sSteadyArm(const CtrRenderer* r, CtrPage* page, float sx0, float sy0, float sx1,
+                                                                            float sy1) {
+    union {
+        float f;
+        uint32_t u;
+    } x0 = {sx0}, y0 = {sy0}, x1 = {sx1}, y1 = {sy1};
+    l1sPlan.arm = 0;
+    l1sPlan.noting = 1;
+    l1sPlan.n = 0;
+    l1sPlan.page = page;
+    l1sPlan.sx0 = x0.u, l1sPlan.sy0 = y0.u, l1sPlan.sx1 = x1.u, l1sPlan.sy1 = y1.u;
+    l1sPlan.key = (uint32_t) page ^ x0.u ^ (y0.u >> 15 | y0.u << 17) ^ (x1.u >> 7 | x1.u << 25) ^ (y1.u >> 23 | y1.u << 9);
+    l1sPlan.hash = (l1sPlan.key ^ r->frame) * 0x9e3779b1u;
+    l1sPlan.seen = &CtrSeam_drawn.seen[l1sPlan.hash >> 27];
+    l1sPlan.fit = (l1sPlan.key * 0x9e3779b1u) >> CTR_SEAM_NOFIT_SHIFT;
+}
+
+// The cull skip (part of the steady parts, armed with them): whether
+// quadOutsideView says false for every part of the quad px, py, so the steady draw needn't ask it part by part. A
+// part's corners are seamPosition's lerps of the quad's corners at fractions in [0, 1] (seamTiles' s0-s3, clamped to
+// the region), so they lie in the quad up to a few roundings of its coordinates. When the cull view is affine with no
+// shear (x = m00 px + m03, y = m11 py + m13, w = 1: quadOutsideView's other terms are zeros) and every corner of the
+// quad is inside it by 1/256 of its half-size, every part's corners are inside too, and quadOutsideView, which culls
+// only when all four corners are past one edge, says false for each. Drawing both eyes only widens its left and right
+// reach, so that answer stands there too. Any other view (a shear, a perspective row) or a non-finite corner: false,
+// and each part is asked as before.
+static inline __attribute__((always_inline)) bool l1sInside(CtrRenderer* r, const float* px, const float* py) {
+    if (!r->gameProjection) return true; // quadOutsideView: false
+    const C3D_Mtx* m = CTR_CULL_VIEW(r);
+    if (m->r[0].y != 0.0f || m->r[1].x != 0.0f || m->r[3].x != 0.0f || m->r[3].y != 0.0f || m->r[3].w != 1.0f) return false;
+    const float lim = 1.0f - 1.0f / 256.0f;
+    float m00 = m->r[0].x, m03 = m->r[0].w, m11 = m->r[1].y, m13 = m->r[1].w;
+    for (int32_t i = 0; 4 > i; i++) {
+        float x = m00 * px[i] + m03, y = m11 * py[i] + m13;
+        if (!(x > -lim && lim > x && y > -lim && lim > y)) return false; // (a non-finite corner fails too)
+    }
+    return true;
+}
+
+// A later draw of the batch from the note, when seamEmitRegion would make the same parts for it (the tests above, in
+// the order seamEmitRegion, seamEmitRegionAsked, seamLookup, CtrSeam_lookup and seamTiles ask them). False: draw it the
+// usual way.
+static __attribute__((noinline, section(".text_lever1"))) bool l1sSteadyDraw(CtrRenderer* r, CtrPage* page, float sx0, float sy0, float sx1,
+                                                                             float sy1, const float* px, const float* py, const CtrColor* c) {
+    union {
+        float f;
+        uint32_t u;
+    } x0 = {sx0}, y0 = {sy0}, x1 = {sx1}, y1 = {sy1};
+    if (page != l1sPlan.page || x0.u != l1sPlan.sx0 || y0.u != l1sPlan.sy0 || x1.u != l1sPlan.sx1 || y1.u != l1sPlan.sy1) return false;
+    // CtrSeam_worthAsking: drawn before in this frame (not refused); CtrSeam_knownNoFit: not known to fit no copy.
+    if (*l1sPlan.seen != l1sPlan.hash) return false;
+    if (CtrSeam_drawn.noFit[l1sPlan.fit].key == l1sPlan.key && CTR_SEAM_NOFIT_FRAMES > r->frame - CtrSeam_drawn.noFit[l1sPlan.fit].frame - 1u)
+        return false;
+    // seamEmitRegionAsked: a uniform colour that draws; seamLookup: the renderer lets it look.
+    bool uniform = c[0].r == c[1].r && c[0].g == c[1].g && c[0].b == c[1].b && c[0].a == c[1].a && c[0].r == c[2].r && c[0].g == c[2].g &&
+                   c[0].b == c[2].b && c[0].a == c[2].a && c[0].r == c[3].r && c[0].g == c[3].g && c[0].b == c[3].b && c[0].a == c[3].a;
+    if (!uniform || c[0].a == 0) return false;
+    if (!r->inFrame || r->topRightTarget != nullptr || r->palKind != PAL_NONE || r->smart.copy != nullptr || r->shaderFx != SHADER_FX_NONE ||
+        r->palNextB != nullptr || recordingSurface(r) != nullptr)
+        return false;
+    // CtrSeam_lookup: the noted copy is the one found (no lookup since, so no copy made before it), not stale, still
+    // current (seamCurrent) and drawn from in this frame.
+    SeamCopy* k = l1sPlan.k;
+    if (k->page != page || k->stale || k->hitsFrame != r->frame) return false;
+#ifdef CTRPORT_TWOCAM
+    const uint8_t (*formats)[2] = CtrSeam_formats[k->slot];
+#endif
+    for (int32_t l = 0; k->nty > l; l++) {
+        for (int32_t m = 0; k->ntx > m; m++) {
+            const CtrTile* t = &page->tiles[(k->ty0 + l) * page->tilesX + k->tx0 + m];
+            if (k->data[l][m] == nullptr ? t->valid : !t->valid || t->tex.data != k->data[l][m] || t->format != CTR_SEAM_TILE_FORMAT(k, formats, l, m)) return false;
+        }
+    }
+    // seamTiles' CtrTextures_ensureTilesBut changes nothing: each tile stamped this frame, valid and recorded.
+    for (int32_t ty = l1sPlan.ty0; l1sPlan.ty1 >= ty; ty++) {
+        for (int32_t tx = l1sPlan.tx0; l1sPlan.tx1 >= tx; tx++) {
+            const CtrTile* t = &page->tiles[ty * page->tilesX + tx];
+            if (t->lastUsedFrame != r->textures.frame || !t->valid || (0 <= r->textures.recordRoom && t->seenVisit != r->textures.recordVisit))
+                return false;
+        }
+    }
+    // seamTiles' parts, their cull test skipped when no part can be culled (l1sInside).
+    CtrColor cc = c[0];
+    bool cull = CTR_TILE_CULL(r) && !CTR_TILE_INSIDE;
+    if (cull && l1sInside(r, px, py)) cull = false, l1sPlan.inside++;
+    for (uint32_t i = 0; l1sPlan.n > i; i++) {
+        const L1sPart* p = &l1sPlan.part[i];
+        float qx[4], qy[4];
+        seamPosition(px, py, p->s0, p->s1, &qx[0], &qy[0]);
+        seamPosition(px, py, p->s2, p->s1, &qx[1], &qy[1]);
+        seamPosition(px, py, p->s2, p->s3, &qx[2], &qy[2]);
+        seamPosition(px, py, p->s0, p->s3, &qx[3], &qy[3]);
+        if (cull && quadOutsideView(r, qx, qy)) continue;
+        CtrVertex* v = reserveBatch(r, p->tex, 6, p->multiSafe, 1);
+        if (v != nullptr) {
+            float z = r->vertexZ;
+            setVertex(&v[0], qx[0], qy[0], z, p->u0, p->v0, cc);
+            setVertex(&v[1], qx[1], qy[1], z, p->u1, p->v0, cc);
+            setVertex(&v[2], qx[2], qy[2], z, p->u1, p->v1, cc);
+            if (r->batchQuads) {
+                setVertex(&v[3], qx[3], qy[3], z, p->u0, p->v1, cc);
+            } else {
+                setVertex(&v[3], qx[0], qy[0], z, p->u0, p->v0, cc);
+                setVertex(&v[4], qx[2], qy[2], z, p->u1, p->v1, cc);
+                setVertex(&v[5], qx[3], qy[3], z, p->u0, p->v1, cc);
+            }
+        }
+        r->palNextB = nullptr;
+    }
+    // What CtrSeam_worthAsking and CtrSeam_lookup leave: the region asked last, its place, the copy's hit. (CtrSeam_lookup's
+    // store.hits, which nothing reads, is not kept.)
+    CtrSeam_drawn.seenAt = l1sPlan.seen;
+    CtrSeam_drawn.seenNow = nullptr;
+    CtrSeam_drawn.keyNow = l1sPlan.key;
+    k->usedFrame = r->frame;
+    k->hitsNow++;
+    l1sPlan.steady++;
+    return true;
+}
+
+static void SEAM_TEXT seamEmitRegion(CtrRenderer* r, CtrPage* page, float sx0, float sy0, float sx1, float sy1, const float* px, const float* py,
+                                     const CtrColor* c) {
+    if (__builtin_expect((l1sPlan.arm | l1sPlan.on) != 0, 0)) {
+        if (l1sPlan.on != 0) {
+            if (l1sSteadyDraw(r, page, sx0, sy0, sx1, sy1, px, py, c)) return;
+        } else {
+            l1sSteadyArm(r, page, sx0, sy0, sx1, sy1);
+            seamEmitRegionBody(r, page, sx0, sy0, sx1, sy1, px, py, c);
+            l1sPlan.noting = 0;
+            return;
+        }
+    }
+    seamEmitRegionBody(r, page, sx0, sy0, sx1, sy1, px, py, c);
+}
+#endif
 #endif // SEAM_COPY
 
 #ifdef ENABLE_WAD16
@@ -30381,11 +31659,11 @@ static void SEAM_TEXT seamEmitRegion(CtrRenderer* r, CtrPage* page, float sx0, f
 // screen its new picture in the buffer it is not showing, presented with its new format at its vblank; each buffer it
 // was showing is written only once that present has landed.
 //
-// The other screen first: its spare cleared and presented RGB565 right after one of its vblanks, so moveConsoles
-// (main.c) puts the consoles there, the menu's page with them, before the next vblank shows it. That page is read from
-// the menu console's buffer, which while the menu is open is the destination's spare (ctr_optmenu.c's optPlace), so
-// it is read before the frame goes there (R428c: the frame first showed as RGB565 noise on the bottom for a frame when
-// the game moved up from it). Then the game's screen: the frame (the top's sides black) in its spare, presented BGR8.
+// The other screen first: prepare Top with the packed Options page before its flush, or let moveConsoles (main.c)
+// restore Bottom just after the swap request, before the next vblank shows it. Both read the menu's page from
+// the game destination's spare (ctr_optmenu.c's optPlace), so
+// it is read before the frame goes there (else the frame first shows as RGB565 noise on the bottom for a frame when
+// the game moves up from it). Then the game's screen: the frame (the top's sides black) in its spare, presented BGR8.
 // Then, as screensMoveGame leaves them, the frame goes into the game screen's other buffer too and the other screen's
 // old buffer is cleared. dlgtop's backup copy (Loadgame_guardedCarry) is not needed.
 //
@@ -30396,11 +31674,18 @@ static void SEAM_TEXT seamEmitRegion(CtrRenderer* r, CtrPage* page, float sx0, f
 #define SCANOUT_MOVE __attribute__((noinline, noipa, section(".text_scanout")))
 // Return addresses this far into screensConfigureKeepBottom are its releaseMirrors call, which -O2 copies into each
 // branch of onBottom (three copies; test_scanout_move.py checks every copy is in range and keepBottom is longer).
-#define SCANOUT_KEEP_CALL_WITHIN 0x400u
+#define SCANOUT_KEEP_CALL_WITHIN 0x300u
 void CtrScreens_pacerWaitShown(gfxScreen_t screen, bool nextEvent);
 // The carry's copy goes through layout (z_layout.c, commit D: memcpy's arguments and result), which with the move up
 // that took the SOUL flight's lend of the top target carries that target's last frame instead of the bottom's.
 void* CtrLayout_carry18(void* out, const void* in, size_t n);
+// Avoids a black Bottom for one present between Asriel's white fade and his fight: in the move up from the
+// Bottom that game over's room exit makes after a death that never showed the title (ctr_gameoverscreen.inc's GO_KEEP,
+// CtrGameover_keepsBottom), the Bottom's page holds the picture it shows instead of black, and the consoles are bound to
+// it first, so their move copies no page over it: the last game picture stays until the next room's own Bottom flip.
+// The Bottom stays BGR8 (its format wrap), so only that direction copies. Every other move clears the page as before.
+bool CtrGameover_keepsBottom(void);
+void CtrDlgtop_bindConsoles(void* shown);
 
 // Until the screen shows what was presented to it last (taken at one of its vblanks; no held flip).
 SCANOUT_MOVE static void scanoutLanded(gfxScreen_t screen) {
@@ -30408,6 +31693,12 @@ SCANOUT_MOVE static void scanoutLanded(gfxScreen_t screen) {
 }
 
 SCANOUT_MOVE static bool scanoutMove(CtrRenderer* r, bool onBottom) {
+#ifdef ENABLE_WAD16
+    // Cancel an unissued cover before waiting, but still fence a swap already given to GSP.
+    void CtrPacer_utfadeBlack(bool fill);
+    CtrPacer_utfadeBlack(false);
+    CtrLift_forget();
+#endif
     gfxScreen_t game = onBottom ? GFX_BOTTOM : GFX_TOP, other = onBottom ? GFX_TOP : GFX_BOTTOM;
     bool top = game == GFX_TOP;
     // The last frame's transfer and flip done first.
@@ -30430,7 +31721,14 @@ SCANOUT_MOVE static bool scanoutMove(CtrRenderer* r, bool onBottom) {
     CtrLog_beginConsole();
     // A screenshot's notice on the consoles goes with them (screensConfigure paints it again).
     CtrScreens_noticeShown = false;
-    memset(back, 0, otherBytes);
+    if (CtrGameover_keepsBottom()) {
+        GSPGPU_InvalidateDataCache(src, otherBytes);
+        memcpy(back, src, otherBytes);
+        CtrDlgtop_bindConsoles(back);
+    } else {
+        memset(back, 0, otherBytes);
+        if (onBottom) CtrOptmenu_prepareTop(back, now, spare);
+    }
     GSPGPU_FlushDataCache(back, otherBytes);
     if (onBottom) {
         gfxSetWide(false);
@@ -30441,7 +31739,7 @@ SCANOUT_MOVE static bool scanoutMove(CtrRenderer* r, bool onBottom) {
     CtrScreens_onBottom = onBottom;
     CtrScreens_pacerWaitShown(other, true); // a whole refresh to go before the other screen's next vblank
     gfxSetScreenFormat(other, GSP_RGB565_OES);
-    CtrScreens_pacerShow(other); // its cleared spare, RGB565
+    CtrScreens_pacerShow(other); // the prepared console buffer
     gfxSetDoubleBuffering(other, false);
     CtrScreens_moveConsoles(onBottom); // onto that spare, before it is shown; the menu's page from the game's spare
     u8* in = src + (top ? 0 : SCREENS_CARRY_AT);
@@ -30452,12 +31750,14 @@ SCANOUT_MOVE static bool scanoutMove(CtrRenderer* r, bool onBottom) {
         memset(out + SCREENS_CARRY_BYTES, 0, gameBytes - SCREENS_CARRY_AT - SCREENS_CARRY_BYTES);
     }
     CtrLayout_carry18(out, in, SCREENS_CARRY_BYTES);
+    // The carry supplies the gameplay picture, not the destination LCD's HUD.
+    CtrArgui_paintCarried(spare, game);
     GSPGPU_FlushDataCache(spare, gameBytes);
     gfxSetScreenFormat(game, GSP_BGR8_OES);
     CtrScreens_pacerShow(game); // libctru's current buffer becomes the spare, shown BGR8 at the next vblank
     scanoutLanded(other);
     scanoutLanded(game);
-    memcpy(now, spare, gameBytes);
+    CtrFpscarry_mirror(now, spare, gameBytes);
     GSPGPU_FlushDataCache(now, gameBytes);
     memset(src, 0, otherBytes);
     GSPGPU_FlushDataCache(src, otherBytes);
@@ -30514,7 +31814,7 @@ bool (*const Errtext_fontTexel)(CtrPage*, int32_t, int32_t, uint32_t*)
     __attribute__((used, section(".rodata.errtext_e1_in_text"))) = smartTexel;
 #endif
 
-// ===[ Bones in one piece (change bonepulse) ]===
+// ===[ Bones in one piece (bonepulse) ]===
 // UNDERTALE's bones are drawn in three pieces: two end caps (draw_sprite_part of the cap sprites, 13 texels wide;
 // Sans's, 10) and between them the shaft, a filled rectangle 7 pixels wide.
 // On a halved target each screen pixel shows its 2x2 block's even column (Pixel grid), so the shaft shows 4 screen
@@ -30573,7 +31873,7 @@ static float BONEPULSE_TEXT bonePieceDx(Renderer* renderer) {
     }
     int32_t o = inst->objectIndex;
     // Not an object (the global instance layer scripts run as, STRUCT_OBJECT_INDEX -1): never a listed one, even where a
-    // name is missing and its slot holds -1 (review c26rev3 R433-1).
+    // name is missing and its slot holds -1.
     if (o < 0) return 0.0f;
     int32_t i = 0;
     while (BONEPULSE_OBJECTS > i && o != bonePieceObj[i]) i++;
@@ -30622,17 +31922,60 @@ static void BONEPULSE_TEXT bpSkipDrawSpritePartColor(Renderer* renderer, int32_t
                                         pivotY, color1, color2, color3, color4, alpha);
 }
 
-static void BONEPULSE_TEXT bpDrawRectangle(Renderer* renderer, float x1, float y1, float x2, float y2, uint32_t color, float alpha, bool outline) {
+#ifdef __3DS__
+bool CtrRectpc_originalApp(Renderer* renderer);
+bool CtrRectpc_nativeApp(Renderer* renderer);
+BONEPULSE_TEXT bool CtrRectpc_nativeApp(Renderer* renderer) {
+    const VMContext* vm = renderer->runner != nullptr ? renderer->runner->vmContext : nullptr;
+    const Instance* inst = vm != nullptr ? vm->currentInstance : nullptr;
+    if (inst == nullptr || inst->objectIndex < 0 || vm->currentEventType != EVENT_DRAW) return false;
+    int32_t object = inst->objectIndex;
+    if (bonePieceObj[3] != -2) {
+        if (object != bonePieceObj[3]) return false;
+    } else if (strcmp(renderer->dataWin->objt.objects[object].name, bonePieceNames[3]) != 0) {
+        return false;
+    }
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    return r->gridHold == 0 && gridPcPlace(r) && gridActive(r) && r->gridMap.x && gridPcLattice(r);
+}
+
+static inline float bonePlatOutlineDx(float s, float invK, float oldDx) {
+    if (!(fabsf(s) < 8192.0f)) return oldDx;
+    int32_t col = (int32_t) s;
+    col += (float) col < s;
+    return ((float) (col & ~1) - s) * invK;
+}
+#endif
+
+static void BONEPULSE_TEXT bonePlatRectX(Renderer* renderer, float* x1, float* x2, bool outline) {
     float dx = bonePieceDx(renderer);
+#ifdef __3DS__
+    if (outline && CtrRectpc_originalApp(renderer)) {
+        // Each authored edge owns its PC column. Place each stroke in that column's native texel;
+        // a shared translation would move the far stroke when the endpoints have different phases.
+        CtrRenderer* r = (CtrRenderer*) renderer;
+        float k = r->gridMap.kx, o = r->gridMap.ox, invK = r->gridMap.invKx;
+        *x1 += bonePlatOutlineDx(k * *x1 + o, invK, dx);
+        *x2 += bonePlatOutlineDx(k * *x2 + o, invK, dx);
+        return;
+    }
+#else
+    (void)outline;
+#endif
+    *x1 += dx;
+    *x2 += dx;
+}
+static void BONEPULSE_TEXT bpDrawRectangle(Renderer* renderer, float x1, float y1, float x2, float y2, uint32_t color, float alpha, bool outline) {
+    bonePlatRectX(renderer, &x1, &x2, outline);
     float dy = bonePieceDyNow;
-    E5X_OPAQUE(e5xDrawRectangle)(renderer, x1 + dx, y1 + dy, x2 + dx, y2 + dy, color, alpha, outline);
+    E5X_OPAQUE(e5xDrawRectangle)(renderer, x1, y1 + dy, x2, y2 + dy, color, alpha, outline);
 }
 
 static void BONEPULSE_TEXT bpSkipDrawRectangle(Renderer* renderer, float x1, float y1, float x2, float y2, uint32_t color, float alpha,
                                                bool outline) {
-    float dx = bonePieceDx(renderer);
+    bonePlatRectX(renderer, &x1, &x2, outline);
     float dy = bonePieceDyNow;
-    E5X_OPAQUE(ABQ(skipDrawRectangle))(renderer, x1 + dx, y1 + dy, x2 + dx, y2 + dy, color, alpha, outline);
+    E5X_OPAQUE(ABQ(skipDrawRectangle))(renderer, x1, y1 + dy, x2, y2 + dy, color, alpha, outline);
 }
 
 static void BONEPULSE_TEXT bpDrawSprite(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale,
@@ -30750,7 +32093,7 @@ const uint32_t Popbot2_layout[2] __attribute__((used, section(".rodata.popbot2_i
 };
 #endif
 
-// ===[ battlesplit (change battlesplit, UNDERTALE): the split battle layout's arena layer ]===
+// ===[ battlesplit (UNDERTALE): the split battle layout's arena layer ]===
 // In a battle room with native drawing, the application surface's
 // half view uses the first 491,520 bytes of its full texture; the arena layer is a second half view in the bytes
 // after it (4 KiB aligned), so the layer costs no VRAM. Draws route between the two by swapping the surface's
@@ -30759,7 +32102,12 @@ const uint32_t Popbot2_layout[2] __attribute__((used, section(".rodata.popbot2_i
 // Appended at the file's end: no earlier line moves. Own sections; no constants or switches here.
 #if defined(ENABLE_WAD16)
 #include "ctr_battlesplit.h"
+#include "ctr_layout.h"
+#include "ctr_touch_original.h"
+#include "ctr_vramloan.h"
 #define BS_CODE __attribute__((noinline, noipa, section(".text_battlesplit")))
+#define OT_RENDER_CODE __attribute__((noinline, noipa, optimize("Os"), section(".text_touchorig")))
+#define OT_RENDER_BSS __attribute__((section(".bss_touchorig,\"aw\",%nobits @")))
 typedef struct {
     C3D_Tex tex;                  // the arena layer
     C3D_RenderTarget* target;     // its target
@@ -30806,13 +32154,399 @@ static BS_CODE void bsDropLayer(CtrRenderer* r, BsGpu* g) {
     g->appData = nullptr;
 }
 
+static uint8_t originalClaim OT_RENDER_BSS; // CtrVramloanClaim + 1 while claimed
+static CtrVramloan originalLoan OT_RENDER_BSS;
+static C3D_RenderTarget* originalLoanTarget OT_RENDER_BSS;
+static bool originalTwinRendered OT_RENDER_BSS;
+
+enum { HELD_BEAM_NONE, HELD_BEAM_PRESENTED, HELD_BEAM_OPTIONS };
+
+static inline bool heldBeamEpoch(const CtrRenderer* r) {
+    return r->inFrame && r->heldBeam.target != nullptr && !r->heldBeam.failed && r->heldBeam.frame == r->frame;
+}
+
+#ifdef CTRPORT_PLAYER_SHOTS
+static void reportHeldBeam(CtrRenderer*, const C3D_RenderTarget*);
+static const char originalBeamPrepareFormat[] __attribute__((section(".rodata_touchorig"))) =
+    "Original Beam: render %u game %d prepare target %p store %p app %p view %p VRAM %u -> %u; heap gpu %u view %u\n";
+static const char originalBeamPresentFormat[] __attribute__((section(".rodata_touchorig"))) =
+    "Original Beam: render %u game %d draw %p held %p store %p linked %d yielded %d\n";
+#endif
+
+static uint8_t originalPadRoute OT_RENDER_BSS;
+static uint8_t originalReportedRoute OT_RENDER_BSS;
+static const char originalRouteFormat[] __attribute__((section(".rodata_touchorig"))) =
+    "Original Trackpad: frame %u %s\n";
+static const char originalRouteNames[CTR_VRAMLOAN_ROUTES][CTR_VRAMLOAN_NAME_MAX]
+    __attribute__((section(".rodata_touchorig_in_text"))) = CTR_VRAMLOAN_NAMES;
+
+static OT_RENDER_CODE void reportOriginalPadRoute(const CtrRenderer* r, CtrVramloanRoute route) {
+    if (CtrVramloan_report(&originalReportedRoute, route))
+        logInfo(originalRouteFormat, (unsigned) r->frame, originalRouteNames[route]);
+}
+
+// The native drawing layer occupies the second slice of the application
+// texture. The LCD loan, if active, starts after the third slice.
+static OT_RENDER_CODE bool prepareSecondLayer(CtrRenderer* r, BsGpu* g, CtrSurface* s) {
+    if (g->target != nullptr && (s->tex.data != g->appData || (s->target != g->appTarget && s->target != g->target))) bsDropLayer(r, g);
+    if (g->target != nullptr) {
+        if (s->target == g->target) s->target = g->appTarget;
+        return true;
+    }
+    C3D_Tex t = s->tex;
+    uint32_t off = (s->tex.size + 0xFFFu) & ~0xFFFu;
+    t.data = (uint8_t*) s->tex.data + off;
+    C3D_RenderTarget* target = C3D_RenderTargetCreateFromTex(&t, GPU_TEXFACE_2D, 0, -1);
+    if (target == nullptr) return false;
+    target->frameBuf.height = (u16) (t.size / ((uint32_t) t.width * 4u));
+    g->tex = t;
+    g->target = target;
+    g->appTarget = s->target;
+    g->appData = s->tex.data;
+    return true;
+}
+
+// The stamp is valid only for this frame's same dedicated target and native layer. A moved target never turns
+// a beam into an ordinary pad allocation. The second layer borrows a slice of the app texture, not LCD storage.
+bool CtrRenderer_heldBeamFrame(const Renderer* renderer) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    const CtrHeldBeam* beam = &r->heldBeam;
+    if (!heldBeamEpoch(r) || r->bottomYielded || r->bottomTarget != beam->target ||
+        beam->target->frameBuf.colorBuf != beam->color) return false;
+    CtrSurface* s = bsApp(r);
+    return s != nullptr && s->target == beam->app && s->tex.data == beam->appData;
+}
+
+bool CtrRenderer_beginHeldBeam(Renderer* renderer, float top) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    C3D_RenderTarget* target = r->bottomTarget;
+    BsGpu* g = bsGpu;
+    if (!r->inFrame || r->skip.active || r->skipPresent || r->bottomYielded || r->displayDirty ||
+        r->stereoActive || (r->displayCaps.stereo && r->display.stereoMode != STEREO_NORMAL) ||
+        !r->display.dialogueBottom || r->display.bottomMode == BOTTOM_MODE_MAGNIFIER || r->dlg.shown ||
+        target == nullptr || (g != nullptr && g->ownBottom == target) || originalLoan.linked ||
+        target->frameBuf.colorBuf == nullptr || target->frameBuf.depthBuf != nullptr ||
+        target->frameBuf.width != TOP_SCREEN_H || target->frameBuf.height != BOTTOM_SCREEN_W ||
+        target->frameBuf.colorFmt != GPU_RB_RGBA8 || !CtrRenderer_bsAllowed(renderer)) return false;
+    CtrSurface* s = bsApp(r);
+    if (s == nullptr || s->width != 640 || s->height != 480) return false;
+    uintptr_t dst = (uintptr_t) target->frameBuf.colorBuf, app = (uintptr_t) s->tex.data;
+    if ((dst < app + r->appView.tex.size && app < dst + CTR_VRAMLOAN_BYTES) ||
+        target->frameBuf.colorBuf == r->topTarget->frameBuf.colorBuf) return false;
+    CtrHeldBeam* beam = &r->heldBeam;
+    bool contiguous = r->frame - beam->frame == 1u && beam->target == target &&
+                      beam->color == target->frameBuf.colorBuf && beam->app == s->target && beam->appData == s->tex.data;
+    if (contiguous && beam->failed) {
+        beam->frame = r->frame;
+        return false;
+    }
+    beam->frame = r->frame;
+    beam->target = target;
+    beam->color = target->frameBuf.colorBuf;
+    beam->app = s->target;
+    beam->appData = s->tex.data;
+    beam->receipt = HELD_BEAM_NONE;
+    beam->failed = true;
+#ifdef CTRPORT_PLAYER_SHOTS
+    bool firstView = g == nullptr || g->target == nullptr || g->appData != s->tex.data || g->appTarget != s->target;
+    unsigned before = firstView || !contiguous ? vramSpaceFree() : 0;
+#endif
+    bool newGpu = g == nullptr;
+    if (newGpu) {
+        g = calloc(1, sizeof(*g));
+        if (g == nullptr) return false;
+    }
+    if (!prepareSecondLayer(r, g, s)) {
+        if (newGpu) free(g);
+        return false;
+    }
+    bsGpu = g;
+    beam->failed = false;
+#ifdef CTRPORT_PLAYER_SHOTS
+    if (firstView || !contiguous) {
+        logInfo(originalBeamPrepareFormat, (unsigned) r->frame, (int) renderer->runner->frameCount,
+                (void*) target, beam->color, s->tex.data, g->tex.data, before, (unsigned) vramSpaceFree(),
+                newGpu ? (unsigned) sizeof(*g) : 0, firstView ? (unsigned) sizeof(*g->target) : 0);
+    }
+#endif
+    beam->top = top;
+    return true;
+}
+
+// Extend the three authored triangles along their edges, then use the same colour ramp in both viewports.
+static void heldBeamTriangle(Renderer* renderer, float x1, float y1, float x2, float y2, float x3, float y3,
+                             uint32_t c1, uint32_t c2, uint32_t c3, float alpha, bool outline) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    const CtrHeldBeam* beam = &r->heldBeam;
+    const float shift = 480.0f, seam = beam->top + shift;
+    if (!outline && alpha > 0.0f && r->boundSurface == renderer->runner->applicationSurfaceId &&
+        r->boundTarget == bsGpu->appTarget && CtrRenderer_heldBeamFrame(renderer) && y1 < seam && y2 >= seam &&
+        y2 < seam + shift && y3 == y2 && CtrTouchOriginal_currentDraw(renderer->runner->vmContext) == OT_HELD_BEAM_DRAW) {
+        float end = seam + shift, scale = (end - y1) / (y2 - y1);
+        x2 = x1 + (x2 - x1) * scale;
+        x3 = x1 + (x3 - x1) * scale;
+        beam->triangle(renderer, x1, y1, x2, end, x3, end, c1, c2, c3, alpha, false);
+        CtrRenderer_bsLayer(renderer, 1);
+        beam->triangle(renderer, x1, y1 - shift, x2, seam, x3, seam, c1, c2, c3, alpha, false);
+        CtrRenderer_bsLayer(renderer, 0);
+        return;
+    }
+    beam->triangle(renderer, x1, y1, x2, y2, x3, y3, c1, c2, c3, alpha, outline);
+}
+
+static void heldBeamPresented(CtrRenderer* r) {
+    r->heldBeam.shownGame = r->base.runner->frameCount;
+    r->heldBeam.receipt = HELD_BEAM_PRESENTED;
+#ifdef CTRPORT_PLAYER_SHOTS
+    reportHeldBeam(r, r->bottomTarget);
+#endif
+}
+
+#ifdef CTRPORT_PLAYER_SHOTS
+static void reportHeldBeam(CtrRenderer* r, const C3D_RenderTarget* shown) {
+    if (r->heldBeam.published == (shown != nullptr)) return;
+    r->heldBeam.published = shown != nullptr;
+    const C3D_RenderTarget* held = r->bottomTarget;
+    logInfo(originalBeamPresentFormat, (unsigned) r->frame, (int) r->base.runner->frameCount,
+            (const void*) shown, (const void*) held, held != nullptr ? held->frameBuf.colorBuf : nullptr,
+            held != nullptr && held->linked, r->bottomYielded);
+}
+#endif
+
+#ifdef CTRPORT_PLAYER_SHOTS
+enum { ORIGINAL_LOAN_POLICY, ORIGINAL_LOAN_DEDICATED, ORIGINAL_LOAN_REFUSAL };
+static uint8_t originalLoanOverride OT_RENDER_BSS;
+static uint8_t originalReportedClaim OT_RENDER_BSS;
+static const char originalPadClaimFormat[] __attribute__((section(".rodata_touchorig"))) =
+    "Original Trackpad: frame %u claim %u Bottom storage %u B app offset %u B\n";
+static const char originalPadLoanKey[] __attribute__((section(".rodata_touchorig"))) = " vramloan = %d";
+static const char originalPadLoanMode[] __attribute__((section(".rodata_touchorig"))) = "r";
+
+static OT_RENDER_CODE void reportOriginalPadClaim(const CtrRenderer* r, bool lent) {
+    if (originalReportedClaim == originalClaim) return;
+    originalReportedClaim = originalClaim;
+    logInfo(originalPadClaimFormat, (unsigned) r->frame, (unsigned) originalClaim - 1,
+            originalClaim == CTR_VRAMLOAN_CLAIM_DEDICATED + 1 ? CTR_VRAMLOAN_BYTES : 0u,
+            lent ? originalLoan.at : 0u);
+}
+
+bool CtrRenderer_vramloanLine(const char* line);
+OT_RENDER_CODE bool CtrRenderer_vramloanLine(const char* line) {
+    int value;
+    if (sscanf(line, originalPadLoanKey, &value) != 1 || value < 0 || value > 2) return false;
+    originalLoanOverride = value == 0 ? ORIGINAL_LOAN_DEDICATED :
+                           value == 1 ? ORIGINAL_LOAN_POLICY : ORIGINAL_LOAN_REFUSAL;
+    return true;
+}
+
+void CtrRenderer_vramloanLoad(const char* path);
+OT_RENDER_CODE void CtrRenderer_vramloanLoad(const char* path) {
+    originalLoanOverride = ORIGINAL_LOAN_POLICY;
+    FILE* file = fopen(path, originalPadLoanMode);
+    if (file == nullptr) return;
+    char line[128];
+    while (fgets(line, sizeof line, file) != nullptr) CtrRenderer_vramloanLine(line);
+    fclose(file);
+}
+#endif
+
+static OT_RENDER_CODE void releaseOriginalLoan(CtrRenderer* r) {
+    if (originalLoanTarget != nullptr && originalLoanTarget->linked)
+        C3D_RenderTargetSetOutput(r->bottomYielded ? nullptr : r->bottomTarget, GFX_BOTTOM, GFX_LEFT, BOTTOM_TRANSFER_FLAGS);
+    originalLoan = (CtrVramloan) {0};
+}
+
+static OT_RENDER_CODE uint8_t originalPadClaim(const CtrRenderer* r) {
+    const CtrDisplaySettings* d = &r->display;
+    CtrVramloanDisplay display = {
+        .held = d->bottomMode == BOTTOM_MODE_MAGNIFIER || d->dialogueBottom,
+        .drawingFull = d->drawing != DRAWING_NATIVE,
+        .smoothFull = d->smoothing == SMOOTHING_FULL,
+        .wideTop = d->topMode != TOP_MODE_STANDARD,
+        .rightEye = d->stereoMode != STEREO_NORMAL && r->displayCaps.stereo,
+    };
+    CtrVramloanClaim claim = CtrVramloan_claim(&display);
+#ifdef CTRPORT_PLAYER_SHOTS
+    if (claim == CTR_VRAMLOAN_CLAIM_LOAN && originalLoanOverride != ORIGINAL_LOAN_POLICY)
+        claim = CTR_VRAMLOAN_CLAIM_DEDICATED;
+#endif
+    return (uint8_t) claim + 1;
+}
+
+bool CtrRenderer_originalPadCanLoan(const Renderer* renderer);
+OT_RENDER_CODE bool CtrRenderer_originalPadCanLoan(const Renderer* renderer) {
+    const CtrRenderer* r = (const CtrRenderer*) renderer;
+    return CtrVramloan_allowsPad(true, originalPadClaim(r) == CTR_VRAMLOAN_CLAIM_LOAN + 1,
+                                r->bottomTarget != nullptr);
+}
+
+static OT_RENDER_CODE bool originalPadCanDraw(const CtrRenderer* r) {
+    return CtrVramloan_allowsPad(CtrLayout_originalPadProof(), originalClaim == CTR_VRAMLOAN_CLAIM_LOAN + 1,
+                                r->bottomTarget != nullptr);
+}
+
+// Screen setup runs outside the frame. Recompute the claim before it clears
+// or links either target. Release a dedicated target before the loan takes it.
+static OT_RENDER_CODE bool originalPadDisplayChanged(CtrRenderer* r) {
+    if (originalClaim == 0) return false;
+    releaseOriginalLoan(r);
+    CtrLayout_resetOriginalPadClaim();
+    originalClaim = originalPadClaim(r);
+    BsGpu* g = bsGpu;
+    if (g == nullptr || !CtrLayout_originalPadClaim()) return false;
+    if (originalClaim != CTR_VRAMLOAN_CLAIM_LOAN + 1) {
+        if (CtrLayout_originalPadProof()) return false;
+#ifdef CTRPORT_PLAYER_SHOTS
+        if (originalLoanOverride == ORIGINAL_LOAN_REFUSAL) return false;
+#endif
+        return originalClaim == CTR_VRAMLOAN_CLAIM_DEDICATED + 1;
+    }
+    if (g->ownBottom != nullptr && g->ownBottom == r->bottomTarget) {
+        r->bottomTarget = nullptr;
+        CtrLayout_returnBottom(g->ownBottom);
+        g->ownBottom = nullptr;
+    }
+    return false;
+}
+
+static OT_RENDER_CODE void originalPadAdoptBottom(CtrRenderer* r, bool dedicated) {
+    BsGpu* g = bsGpu;
+    if (g != nullptr) g->ownBottom = dedicated ? r->bottomTarget : nullptr;
+}
+
+static OT_RENDER_CODE CtrVramloanFrame originalLoanFrame(const CtrRenderer* r, const CtrSurface* s) {
+    return (CtrVramloanFrame) {
+        .armed = originalClaim == CTR_VRAMLOAN_CLAIM_LOAN + 1, .halfLive = s != nullptr,
+        .yielded = r->bottomYielded, .dedicated = r->bottomTarget != nullptr,
+        .base = s != nullptr ? (uintptr_t) s->tex.data : 0,
+        .halfBytes = s != nullptr ? (uint32_t) s->tex.size : 0,
+        .fullBytes = (uint32_t) r->appView.tex.size,
+        .dedicatedLinked = r->bottomTarget != nullptr && r->bottomTarget->linked,
+    };
+}
+
+static OT_RENDER_CODE C3D_RenderTarget* allocateOriginalPad(void) {
+#ifdef CTRPORT_PLAYER_SHOTS
+    if (originalLoanOverride == ORIGINAL_LOAN_REFUSAL) return nullptr;
+#endif
+    return CtrLayout_lendOriginalBottom(TOP_SCREEN_H, BOTTOM_SCREEN_W, GPU_RB_RGBA8, -1);
+}
+
+static OT_RENDER_CODE int32_t prepareOriginalTarget(CtrRenderer* r, BsGpu* g) {
+    if (originalClaim == 0) originalClaim = originalPadClaim(r);
+    if (!originalPadCanDraw(r)) {
+        originalPadRoute = CTR_VRAMLOAN_PROOF;
+        return 0;
+    }
+    if (r->bottomTarget != nullptr) return 1;
+    originalPadRoute = CTR_VRAMLOAN_PENDING;
+    if (originalClaim != CTR_VRAMLOAN_CLAIM_LOAN + 1) {
+        if (originalClaim == CTR_VRAMLOAN_CLAIM_HELD + 1) {
+            originalPadRoute = CTR_VRAMLOAN_NO_TARGET;
+            return -1;
+        }
+        C3D_RenderTarget* target = allocateOriginalPad();
+        if (target == nullptr) {
+            if (r->inFrame) return 0; // Retry outside the frame, where mirrors can be released safely.
+            CtrTextures_releaseMirrors(&r->textures, true);
+            target = allocateOriginalPad();
+            if (target == nullptr) {
+                originalPadRoute = CTR_VRAMLOAN_NO_VRAM;
+                return -1;
+            }
+        }
+        C3D_RenderTargetSetOutput(target, GFX_BOTTOM, GFX_LEFT, BOTTOM_TRANSFER_FLAGS);
+        g->ownBottom = r->bottomTarget = target;
+        return 1;
+    }
+    if (!r->inFrame) return 0; // The native application view is chosen during beginFrame.
+    CtrVramloanFrame frame = originalLoanFrame(r, bsApp(r));
+    bool unlink;
+    bool lent = CtrVramloan_prepare(&originalLoan, &frame, &unlink);
+    if (unlink && originalLoanTarget != nullptr && originalLoanTarget->linked)
+        C3D_RenderTargetSetOutput(nullptr, GFX_BOTTOM, GFX_LEFT, BOTTOM_TRANSFER_FLAGS);
+    if (!lent) {
+        originalPadRoute = CtrVramloan_present(&originalLoan, &frame);
+        return 0;
+    }
+    if (originalLoanTarget == nullptr) {
+        C3D_Tex view = {
+            .data = (void*) (originalLoan.base + originalLoan.at), .fmt = GPU_RGBA8,
+            .size = CTR_VRAMLOAN_BYTES, .width = TOP_SCREEN_H, .height = BOTTOM_SCREEN_W,
+        };
+        originalLoanTarget = C3D_RenderTargetCreateFromTex(&view, GPU_TEXFACE_2D, 0, -1);
+        if (originalLoanTarget == nullptr) {
+            originalPadRoute = CTR_VRAMLOAN_NO_TARGET;
+            return -1;
+        }
+    }
+    return 1;
+}
+
+bool CtrRenderer_originalMagnifierActive(const Renderer* renderer);
+OT_RENDER_CODE bool CtrRenderer_originalMagnifierActive(const Renderer* renderer) {
+    return ((const CtrRenderer*) renderer)->magnifier.active;
+}
+
+static OT_RENDER_CODE int32_t prepareOriginalPad(CtrRenderer* r, BsGpu* g) {
+    if (r->bottomYielded) {
+        originalPadRoute = CTR_VRAMLOAN_YIELDED;
+        return 0;
+    }
+    if (heldBeamEpoch(r)) {
+        if (CtrRenderer_heldBeamFrame(&r->base)) return 1;
+        originalPadRoute = CTR_VRAMLOAN_MOVED;
+        return 0;
+    }
+    if (g == nullptr) {
+        g = (BsGpu*) calloc(1, sizeof(BsGpu));
+        if (g == nullptr) {
+            originalPadRoute = CTR_VRAMLOAN_NO_TARGET;
+            return -1;
+        }
+        bsGpu = g;
+    }
+    if (r->displayDirty && !r->inFrame) configureScreens(r);
+    int32_t ready = prepareOriginalTarget(r, g);
+    if (ready <= 0) return ready;
+    // Rest the magnifier before beginFrame chooses the application view. A
+    // stock dialogue frame can have activated it again during the encounter.
+    r->magnifier.active = false;
+    r->magnifier.blankSent = 2;
+    if (r->inFrame && CtrLayout_originalTwin(&r->base)) {
+        CtrSurface* s = bsApp(r);
+        if (s == nullptr || !prepareSecondLayer(r, g, s)) {
+            originalPadRoute = s == nullptr ? CTR_VRAMLOAN_FULL : CTR_VRAMLOAN_NO_TARGET;
+            return 0;
+        }
+    }
+    return ready;
+}
+
+static OT_RENDER_CODE void endOriginalPad(CtrRenderer* r) {
+    releaseOriginalLoan(r);
+    if (originalLoanTarget != nullptr) {
+        C3D_RenderTargetDelete(originalLoanTarget);
+        originalLoanTarget = nullptr;
+    }
+    originalClaim = 0;
+#ifdef CTRPORT_PLAYER_SHOTS
+    originalReportedClaim = 0;
+#endif
+}
+
 // Outside a frame, before the real beginFrame: the layer (and the bottom target) made, kept or dropped. 1 when the
-// frame is split.
+// frame is split. Original's output-only pad may prepare after Step.
+#if defined(CTRPORT_M0B) && defined(CTRPORT_DRAWPATH)
+static BS_CODE int32_t bsPrepare(Renderer* renderer, bool on, bool claim) {
+#else
 BS_CODE int32_t CtrRenderer_bsPrepare(Renderer* renderer, bool on) {
+#endif
     CtrRenderer* r = (CtrRenderer*) renderer;
     BsGpu* g = bsGpu;
     if (g != nullptr && g->ownBottom != nullptr && r->bottomTarget != g->ownBottom) g->ownBottom = nullptr;
     if (!on) {
+        if (originalClaim != 0) endOriginalPad(r);
         if (g == nullptr) return 0;
         bsDropLayer(r, g);
         if (g->ownBottom != nullptr) {
@@ -30826,11 +32560,18 @@ BS_CODE int32_t CtrRenderer_bsPrepare(Renderer* renderer, bool on) {
         r->displayDirty = true;
         return 0;
     }
+#if defined(CTRPORT_M0B) && defined(CTRPORT_DRAWPATH)
+    if (claim) {
+#endif
     // A pending display change first, so it can't delete the bottom target made below in this frame's beginFrame.
-    if (r->displayDirty) configureScreens(r);
+    if (CtrLayout_originalPadClaim()) return prepareOriginalPad(r, g);
+    if (r->displayDirty && !r->inFrame) configureScreens(r);
     // The magnifier rests in a split room, so this frame's beginFrame draws the application surface native.
     r->magnifier.active = false;
     if (g != nullptr && g->ownBottom != nullptr && r->bottomTarget != g->ownBottom) g->ownBottom = nullptr;
+#if defined(CTRPORT_M0B) && defined(CTRPORT_DRAWPATH)
+    }
+#endif
     CtrSurface* s = bsApp(r);
     if (s == nullptr) {
         if (g != nullptr) bsDropLayer(r, g);
@@ -30841,22 +32582,12 @@ BS_CODE int32_t CtrRenderer_bsPrepare(Renderer* renderer, bool on) {
         if (g == nullptr) return 0;
         bsGpu = g;
     }
-    if (g->target != nullptr && (s->tex.data != g->appData || (s->target != g->appTarget && s->target != g->target))) bsDropLayer(r, g);
-    if (g->target != nullptr && s->target == g->target) s->target = g->appTarget;
-    if (g->target == nullptr) {
-        C3D_Tex t = s->tex;
-        uint32_t off = (s->tex.size + 0xFFFu) & ~0xFFFu;
-        t.data = (uint8_t*) s->tex.data + off;
-        C3D_RenderTarget* target = C3D_RenderTargetCreateFromTex(&t, GPU_TEXFACE_2D, 0, -1);
-        if (target == nullptr) return 0;
-        target->frameBuf.height = (u16) (t.size / ((uint32_t) t.width * 4u)); // its rows, as makeHalfView's
-        g->tex = t;
-        g->target = target;
-        g->appTarget = s->target;
-        g->appData = s->tex.data;
-    }
+    if (!prepareSecondLayer(r, g, s)) return 0;
+#if defined(CTRPORT_M0B) && defined(CTRPORT_DRAWPATH)
+    if (!claim) return 1;
+#endif
     if (r->bottomTarget == nullptr && !r->bottomYielded) {
-        C3D_RenderTarget* CtrLayout_lendBottom(int, int, int, int); C3D_RenderTarget* b = CtrLayout_lendBottom(TOP_SCREEN_H, BOTTOM_SCREEN_W, GPU_RB_RGBA8, -1); // the held one, lent: never a third (ctr_layout.h)
+        C3D_RenderTarget* b = CtrLayout_lendBottom(TOP_SCREEN_H, BOTTOM_SCREEN_W, GPU_RB_RGBA8, -1);
         if (b == nullptr) {
             bsDropLayer(r, g);
             return 0;
@@ -30867,6 +32598,12 @@ BS_CODE int32_t CtrRenderer_bsPrepare(Renderer* renderer, bool on) {
     }
     return 1;
 }
+
+#if defined(CTRPORT_M0B) && defined(CTRPORT_DRAWPATH)
+BS_CODE int32_t CtrRenderer_bsPrepare(Renderer* renderer, bool on) {
+    return bsPrepare(renderer, on, true);
+}
+#endif
 
 // After the real beginFrame: the split owns the bottom screen this frame (main.c's consoles stay off, the magnifier
 // rests, the backlight is on). False if the half view changed in beginFrame: the frame is then drawn as today.
@@ -30880,7 +32617,7 @@ BS_CODE bool CtrRenderer_bsBegun(Renderer* renderer) {
     r->dlg.shown = true;
     r->magnifier.active = false;
     r->magnifier.blankSent = 2;
-    applyBottomBacklight(r);
+    applyBottomBacklight(r); // utwindow routes this call to the display owner.
     return true;
 }
 
@@ -30895,6 +32632,14 @@ BS_CODE void CtrRenderer_bsClearLayer(Renderer* renderer) {
     (void) renderer;
     BsGpu* g = bsGpu;
     if (g != nullptr && g->target != nullptr) C3D_RenderTargetClear(g->target, C3D_CLEAR_ALL, 0x000000FF, 0);
+}
+
+// The Original twin's layer clears to the Top's colour (Runner_drawViews; z_touch_original.c's
+// CtrTouchOriginal_twinClear): the room's background colour while it draws one, else opaque black as above.
+OT_RENDER_CODE void CtrRenderer_originalTwinClear(Renderer* renderer) {
+    BsGpu* g = bsGpu;
+    if (g != nullptr && g->target != nullptr)
+        C3D_RenderTargetClear(g->target, C3D_CLEAR_ALL, CtrTouchOriginal_twinClear(renderer->runner), 0);
 }
 
 // Draws from here on go to the application surface's own half view (0) or the arena layer (1). Nothing samples
@@ -30924,14 +32669,346 @@ BS_CODE void CtrRenderer_bsLayer(Renderer* renderer, int32_t layer) {
     }
 }
 
+static void originalPlaceRectangle(Renderer*, float, float, float, float, uint32_t, float, bool);
+static void originalPlaceSprite(Renderer*, int32_t, float, float, float, float, float, float, float, uint32_t, float);
+// Substitute the entries on the active stock table during its usual Draw.
+// The saved entries include any active font and instrumentation wrappers.
+#define ORIGINAL_TWIN_SLOTS(X) \
+    X(drawSprite, originalPlaceSprite) \
+    X(drawRectangle, originalPlaceRectangle) \
+    X(drawText, originalTwinText) \
+    X(drawTextColor, originalTwinTextColor)
+
+static struct {
+#define ORIGINAL_SAVE_SLOT(slot, wrapper) __typeof__(((RendererVtable*) nullptr)->slot) slot;
+    ORIGINAL_TWIN_SLOTS(ORIGINAL_SAVE_SLOT)
+#undef ORIGINAL_SAVE_SLOT
+} originalStock OT_RENDER_BSS;
+
+static OT_RENDER_CODE bool useOriginalTwinLayer(Renderer* renderer) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    if (r->boundSurface != renderer->runner->applicationSurfaceId ||
+        r->boundTarget != bsGpu->appTarget ||
+        CtrTouchOriginal_currentBelow(renderer->runner->vmContext) == OT_TOP) return false;
+    CtrRenderer_bsLayer(renderer, 1);
+    return true;
+}
+
+static OT_RENDER_CODE void originalTwinSprite(Renderer* renderer, int32_t tpag, float x, float y,
+                                               float ox, float oy, float sx, float sy, float angle,
+                                               uint32_t color, float alpha) {
+    __typeof__(originalTwinSprite) CtrRenderer_originalTwinSpriteAt; // the body, after presentOriginalFrame
+    bool CtrTouchOriginal_twinParts(Renderer*, int32_t, float, float, float, float, float, float, float, uint32_t, float);
+    // trackpadgeom: a faded box side's parts (z_touch_original.c); every other draw, the body as before.
+    if (!CtrTouchOriginal_twinParts(renderer, tpag, x, y, ox, oy, sx, sy, angle, color, alpha))
+        CtrRenderer_originalTwinSpriteAt(renderer, tpag, x, y, ox, oy, sx, sy, angle, color, alpha);
+}
+
+static OT_RENDER_CODE void originalTwinRectangle(Renderer* renderer, float x0, float y0, float x1, float y1,
+                                                  uint32_t color, float alpha, bool outline) {
+    bool below = useOriginalTwinLayer(renderer);
+    originalStock.drawRectangle(renderer, x0, y0, x1, y1, color, alpha, outline);
+    if (below) {
+        CtrRenderer_bsLayer(renderer, 0);
+        return;
+    }
+    // Copy only a rectangle that actually went to the Top and covers the view.
+    // Reuse its placed alpha and routing decision, including draws already below.
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    Runner* runner = renderer->runner;
+    if (outline || bsGpu == nullptr || r->boundSurface != runner->applicationSurfaceId ||
+        r->boundTarget != bsGpu->appTarget ||
+        (r->shaderFx == SHADER_FX_RIPPLE && !r->fxSuspended) ||
+        !CtrTouchOriginal_fillsBelow(runner, x0, y0, x1, y1, outline)) return;
+    CtrRenderer_bsLayer(renderer, 1);
+    if (r->boundTarget == bsGpu->target)
+        originalStock.drawRectangle(renderer, x0, y0, x1, y1, color, alpha, outline);
+    CtrRenderer_bsLayer(renderer, 0);
+}
+
+static OT_RENDER_CODE void originalTwinText(Renderer* renderer, const char* text, float x, float y,
+                                             float sx, float sy, float angle, float separation) {
+    bool below = useOriginalTwinLayer(renderer), ink = !below || !CtrBattletouch_tapBoxMask || // instmenu168
+        ((CtrRenderer*) renderer)->boundTarget != bsGpu->target || !CtrBattletouch_tapMaskWriter(renderer->runner);
+    if (ink) originalStock.drawText(renderer, text, x, y, sx, sy, angle, separation);
+    if (below) CtrRenderer_bsLayer(renderer, 0);
+}
+
+static OT_RENDER_CODE void originalTwinTextColor(Renderer* renderer, const char* text, float x, float y,
+                                                  float sx, float sy, float angle, int32_t c0, int32_t c1,
+                                                  int32_t c2, int32_t c3, float alpha, float separation) {
+    bool below = useOriginalTwinLayer(renderer), ink = !below || !CtrBattletouch_tapBoxMask ||
+        ((CtrRenderer*) renderer)->boundTarget != bsGpu->target || !CtrBattletouch_tapMaskWriter(renderer->runner);
+    if (ink) originalStock.drawTextColor(renderer, text, x, y, sx, sy, angle, c0, c1, c2, c3, alpha, separation);
+    if (below) CtrRenderer_bsLayer(renderer, 0);
+}
+
+OT_RENDER_CODE void CtrRenderer_originalTwinViews(Runner* runner, int32_t gameW, int32_t gameH,
+                                                   bool debugShowCollisionMasks,
+                                                   void (*drawViews)(Runner*, int32_t, int32_t, bool)) {
+    Renderer* renderer = runner->renderer;
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    bool canDraw = r->inFrame && !r->skip.active && !r->skipPresent && CtrTouchOriginal_hasDrawTable();
+    if (!canDraw) originalPadRoute = CTR_VRAMLOAN_NO_TARGET;
+    originalTwinRendered = canDraw && CtrLayout_prepareOriginalPad(renderer);
+    if (!originalTwinRendered) {
+        drawViews(runner, gameW, gameH, debugShowCollisionMasks);
+        return;
+    }
+    CtrRenderer_originalTwinClear(renderer);
+    RendererVtable* active = renderer->vtable;
+    bool beam = CtrRenderer_heldBeamFrame(renderer);
+    if (beam) {
+        r->heldBeam.triangle = active->drawTriangle;
+        active->drawTriangle = heldBeamTriangle;
+    }
+#define ORIGINAL_SUBSTITUTE(slot, wrapper) originalStock.slot = active->slot; active->slot = wrapper;
+    ORIGINAL_TWIN_SLOTS(ORIGINAL_SUBSTITUTE)
+#undef ORIGINAL_SUBSTITUTE
+    drawViews(runner, gameW, gameH, debugShowCollisionMasks);
+#define ORIGINAL_RESTORE(slot, wrapper) active->slot = originalStock.slot;
+    ORIGINAL_TWIN_SLOTS(ORIGINAL_RESTORE)
+    if (beam) {
+        active->drawTriangle = r->heldBeam.triangle;
+        r->heldBeam.triangle = nullptr;
+    }
+#undef ORIGINAL_RESTORE
+}
+#undef ORIGINAL_TWIN_SLOTS
+
+// Use the stock target binding optimizer for these late presenters. The
+// size-optimized callers otherwise emit a second warm bindTarget entry.
+static __attribute__((noipa, section(".text_touchorig"))) void bindOriginalTarget(CtrRenderer* r, C3D_RenderTarget* target) {
+    bindTarget(r, target, -1);
+}
+
+static OT_RENDER_CODE void applyOriginalBottomBacklight(CtrRenderer* r) {
+#if defined(ENABLE_WAD16) && defined(CTRPORT_DRAWPATH) && defined(CTRPORT_M0B)
+    if (r->dpLight == DP_LIGHT_DEFER) return;
+#endif
+    if (!originalPadPresented) {
+        applyBottomBacklight(r);
+    } else if (r->bottomBacklightOff && R_SUCCEEDED(gspLcdInit())) {
+        GSPLCD_PowerOnBacklight(GSPLCD_SCREEN_BOTTOM);
+        gspLcdExit();
+        r->bottomBacklightOff = false;
+    }
+}
+
+// The pad's outline and the twin's border are one frame now (presentOriginalFrame, below); the outline's clears its
+// target first.
+static void presentOriginalFrame(CtrRenderer* r, C3D_RenderTarget* target, bool clear);
+static OT_RENDER_CODE void presentOriginalOutline(CtrRenderer* r, C3D_RenderTarget* target) {
+    presentOriginalFrame(r, target, true);
+}
+
+static OT_RENDER_CODE CtrVramloanRoute originalPadOutput(CtrRenderer* r, C3D_RenderTarget** out) {
+    *out = nullptr;
+    if (heldBeamEpoch(r)) {
+        if (!CtrRenderer_heldBeamFrame(&r->base)) return CTR_VRAMLOAN_MOVED;
+    } else if (originalPadPresented && !originalPadCanDraw(r)) return CTR_VRAMLOAN_PROOF;
+    CtrVramloanFrame frame = originalLoanFrame(r, r->bottomTarget != nullptr ? nullptr : bsApp(r));
+    CtrVramloanRoute route = CtrVramloan_present(&originalLoan, &frame);
+    if (route == CTR_VRAMLOAN_DEDICATED) {
+        if (CtrVramloan_relink(&frame))
+            C3D_RenderTargetSetOutput(r->bottomTarget, GFX_BOTTOM, GFX_LEFT, BOTTOM_TRANSFER_FLAGS);
+#ifdef CTRPORT_PLAYER_SHOTS
+        reportOriginalPadClaim(r, false);
+#endif
+        *out = r->bottomTarget;
+        return route;
+    }
+    if (route != CTR_VRAMLOAN_LENT) return route;
+    if (originalLoanTarget == nullptr) {
+        originalLoan.linked = false;
+        return CTR_VRAMLOAN_NO_TARGET;
+    }
+    originalLoanTarget->frameBuf.colorBuf = (void*) (originalLoan.base + originalLoan.at);
+    if (!originalLoanTarget->linked)
+        C3D_RenderTargetSetOutput(originalLoanTarget, GFX_BOTTOM, GFX_LEFT, BOTTOM_TRANSFER_FLAGS);
+#ifdef CTRPORT_PLAYER_SHOTS
+    reportOriginalPadClaim(r, true);
+#endif
+    *out = originalLoanTarget;
+    return route;
+}
+
+static OT_RENDER_CODE void presentNativeSecondLayer(CtrRenderer* r, C3D_RenderTarget* target,
+                                                    C3D_Tex* tex, int32_t w, int32_t h) {
+    if (target == nullptr || r->bottomYielded) return;
+    if (w > BOTTOM_SCREEN_W) w = BOTTOM_SCREEN_W;
+    if (h > BOTTOM_SCREEN_H) h = BOTTOM_SCREEN_H;
+    if (w < BOTTOM_SCREEN_W || h < BOTTOM_SCREEN_H)
+        C3D_RenderTargetClear(target, C3D_CLEAR_ALL, 0x000000FF, 0);
+    bindOriginalTarget(r, target);
+    const float dst[4] = {0.0f, 0.0f, (float) w, (float) h};
+    blitApp(r, tex, 0.0f, 0.0f, (float) w, (float) h, 0.0f, 0.0f, dst, false);
+}
+
+// While Sans's escape is dropped the trackpad field stays shown, and the moving box is
+// drawn over it (CtrRenderer_originalEscapeBoxOver, this file's end): the smaller box reads as on top, its black fill
+// hiding the field's lines. It runs only for a
+// twin this present shows (presentOriginalSecondLayer), so it also marks that present for CtrRenderer_originalTwinShown.
+// The new callees by their assembler names: no call edge moves old code.
+static OT_RENDER_CODE void presentOriginalTwinBorder(CtrRenderer* r, C3D_RenderTarget* target) {
+    void osTwinPresented(const CtrRenderer* r) __asm__("CtrRenderer_originalTwinPresented");
+    void osEscapeBoxOver(CtrRenderer* r) __asm__("CtrRenderer_originalEscapeBoxOver");
+    osTwinPresented(r);
+    presentOriginalFrame(r, target, false);
+    osEscapeBoxOver(r);
+}
+
+// The lower screen's frame (z_touch_original.c's CtrTouchOriginal_lowerRects: the trackpad field, the dialogue box, a box
+// moving over the field), solid as the battle box, its stroke the battle box's on screen; the colour
+// is final, so the application's blend mode never shows. Then trackpadpensoul's SOUL
+// under the pen over the field (CtrRenderer_originalPenSoul, the file's end; by its assembler name: no new call edge).
+static void presentOriginalFrameNow(CtrRenderer* r, C3D_RenderTarget* target, bool clear);
+static __attribute__((noinline, noipa, used, optimize("Os"), section(".text_origfield")))
+void presentOriginalFrame(CtrRenderer* r, C3D_RenderTarget* target, bool clear) {
+    void psPenSoul(CtrRenderer* r, C3D_RenderTarget* target, bool clear) __asm__("CtrRenderer_originalPenSoul");
+    presentOriginalFrameNow(r, target, clear);
+    psPenSoul(r, target, clear);
+}
+static __attribute__((noinline, noipa, used, optimize("Os"), section(".text_origfade")))
+void presentOriginalFrameNow(CtrRenderer* r, C3D_RenderTarget* target, bool clear) {
+    if (clear) C3D_RenderTargetClear(target, C3D_CLEAR_ALL, 0x000000FF, 0);
+    int32_t q[CTR_ORIGINAL_FRAME_RECTS][5];
+    int32_t n = CtrTouchOriginal_lowerRects(r->base.runner, !clear, q);
+    if (n == 0) return;
+    bindOriginalTarget(r, target);
+    copyState(r);
+    screenProjection(r);
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA);
+    uint8_t level = (uint8_t) (CtrTouchOriginal_opacity() * 255.0f + 0.5f);
+    const CtrColor ink = {level, level, level, 255};
+    const CtrColor black = {0, 0, 0, 255}; // origfade: a moving box's interior, over the field
+    for (int32_t i = 0; i < n; ++i)
+        emitRect(r, (float) q[i][0], (float) q[i][1], (float) q[i][2], (float) q[i][3], q[i][4] != 0 ? black : ink);
+    flushBatch(r);
+}
+
+// origfade: one battle box. The top screen's battle box and SOUL fade with the turn: each declared
+// draw's place and alpha are z_touch_original.c's (CtrTouchOriginal_place), then the stock twin wrappers above route it
+// as before. A draw faded out is not drawn. The battle entry's SOUL may also have a part on the
+// lower screen as it crosses the hinge: that one goes to the layer the twin presents below, as useOriginalTwinLayer's
+// draws do. This code is in the origfield area; the stock wrappers keep their places (rectangle defined first:
+// the compiler then keeps the stock wrappers' order).
+static __attribute__((noinline, noipa, used, optimize("Os"), section(".text_origfade")))
+void originalPlaceRectangle(Renderer* renderer, float x0, float y0, float x1, float y1, uint32_t color, float alpha,
+                            bool outline) {
+    CtrOriginalPlace p;
+    if ((CtrTouchOriginal_place(renderer->runner, x0, y0, alpha, &p) & OT_PLACE_TOP) != 0) {
+        if (p.boxScaleX != 0.0f) {
+            // Keep the fill five room pixels inside the fixed strokes, excluding the inclusive far edge.
+            x1 = p.x + (x1 - x0) * p.boxScaleX - 1.0f;
+            y1 = p.y + (y1 - y0) * p.boxScaleY - 1.0f;
+            x0 = p.x + 5.0f * (1.0f - p.boxScaleX);
+            y0 = p.y + 5.0f * (1.0f - p.boxScaleY);
+        }
+        originalTwinRectangle(renderer, x0, y0, x1, y1, color, p.alpha, outline);
+    }
+}
+
+static __attribute__((noinline, noipa, used, optimize("Os"), section(".text_origfade")))
+void originalPlaceSprite(Renderer* renderer, int32_t tpag, float x, float y, float ox, float oy, float sx, float sy,
+                         float angle, uint32_t color, float alpha) {
+    CtrOriginalPlace p;
+    uint32_t where = CtrTouchOriginal_place(renderer->runner, x, y, alpha, &p);
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    bool switches = (where & (OT_PLACE_BELOW | OT_PLACE_STOP_RUN)) != 0;
+    bool app = switches && r->boundSurface == renderer->runner->applicationSurfaceId &&
+               r->boundTarget == bsGpu->appTarget;
+    if (!app && (where & OT_PLACE_STOP_RUN) != 0) {
+        originalTwinSprite(renderer, tpag, x, y, ox, oy, sx, sy, angle, color, alpha);
+        return;
+    }
+    if ((where & OT_PLACE_TOP) != 0) {
+        if (p.boxScaleX != 0.0f) {
+            sx *= p.boxScaleX;
+            sy *= p.boxScaleY;
+        }
+        originalTwinSprite(renderer, tpag, p.x, p.y, ox, oy, sx, sy, angle, color, p.alpha);
+    }
+    // Even the stationary first afterimage must not seed a plain run for the translated draws that follow it.
+    if (app) {
+        void CtrRenderer_endPlainRuns(void);
+        CtrRenderer_endPlainRuns();
+    }
+    if ((where & OT_PLACE_BELOW) == 0 || !app) return;
+    CtrRenderer_bsLayer(renderer, 1);
+    originalStock.drawSprite(renderer, tpag, p.belowX, p.belowY, ox, oy, sx, sy, angle, color, p.alpha);
+    CtrRenderer_bsLayer(renderer, 0);
+}
+
+// The twin layer's sprite path (originalTwinSprite branches here). Sans's
+// escape, while it is dropped, draws on the top as stock and again on the lower screen one view height higher: the lower
+// screen continues the top (z_touch_original.c's CtrTouchOriginal_currentPlace). Every other sprite goes as before
+// (useOriginalTwinLayer's test, with Sans's menu bones in the table). A draw sent below or doubled starts no plain or
+// fine run (CtrRenderer_endPlainRuns, this file's end). The file's statics are named by their assembler names, so no
+// existing function gains a reference or a call edge.
+__attribute__((noinline, noipa, used, optimize("Os"), section(".text_origsans")))
+void CtrRenderer_originalTwinSpriteAt(Renderer* renderer, int32_t tpag, float x, float y, float ox, float oy, float sx,
+                                      float sy, float angle, uint32_t color, float alpha) {
+    extern __typeof__(originalStock) osStock __asm__("originalStock");
+    extern BsGpu* osBsGpu __asm__("bsGpu");
+    void osEndPlainRuns(void) __asm__("CtrRenderer_endPlainRuns"); // by its assembler name: no call edge moves old code
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    Runner* runner = renderer->runner;
+    float drop = 0.0f;
+    bool below = r->boundSurface == runner->applicationSurfaceId && r->boundTarget == osBsGpu->appTarget &&
+                 CtrTouchOriginal_currentPlace(runner, &drop) != OT_TOP;
+    if (drop > 0.0f) osStock.drawSprite(renderer, tpag, x, y, ox, oy, sx, sy, angle, color, alpha);
+    if (below) CtrRenderer_bsLayer(renderer, 1);
+    osStock.drawSprite(renderer, tpag, x, y - drop, ox, oy, sx, sy, angle, color, alpha);
+    if (below) CtrRenderer_bsLayer(renderer, 0);
+    if (below || drop > 0.0f) osEndPlainRuns();
+}
+
+static OT_RENDER_CODE void presentOriginalSecondLayer(CtrRenderer* r, BsGpu* g) {
+    CtrSurface* s = originalTwinRendered ? bsApp(r) : nullptr;
+    if (originalTwinRendered) {
+        if (s == nullptr) {
+            originalPadRoute = CTR_VRAMLOAN_FULL;
+            return;
+        }
+        if (g->target == nullptr) {
+            originalPadRoute = CTR_VRAMLOAN_NO_TARGET;
+            return;
+        }
+        if (s->tex.data != g->appData || s->target != g->appTarget) {
+            originalPadRoute = CTR_VRAMLOAN_MOVED;
+            return;
+        }
+    }
+    C3D_RenderTarget* target;
+    originalPadRoute = originalPadOutput(r, &target);
+    if (target == nullptr) return;
+    if (originalTwinRendered) {
+        presentNativeSecondLayer(r, target, &g->tex, s->width / 2, s->height / 2);
+        presentOriginalTwinBorder(r, target);
+    } else {
+        presentOriginalOutline(r, target);
+    }
+}
+
+static OT_RENDER_CODE CtrSurface* secondLayerPresentSource(CtrRenderer* r, BsGpu* g, int32_t band) {
+    if (!r->inFrame || r->skipPresent || r->skip.active || g == nullptr || r->base.runner == nullptr) return nullptr;
+    if (band == CTR_RENDER_LAYER_BOTTOM_ONLY) {
+        presentOriginalSecondLayer(r, g);
+        return nullptr;
+    }
+    if (g->target == nullptr) return nullptr;
+    CtrSurface* s = bsApp(r);
+    return s != nullptr && s->tex.data == g->appData && s->target == g->appTarget ? s : nullptr;
+}
+
 // In place of present: rows 0..band-1 of the frame on the top screen from row topDy, centred across as today; the
 // layer on the bottom screen from row bottomDy. present() is then skipped (skipPresent).
 BS_CODE void CtrRenderer_bsPresent(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy) {
     CtrRenderer* r = (CtrRenderer*) renderer;
     BsGpu* g = bsGpu;
-    if (!r->inFrame || r->skipPresent || r->skip.active || g == nullptr || g->target == nullptr || r->base.runner == nullptr) return;
-    CtrSurface* s = bsApp(r);
-    if (s == nullptr || s->tex.data != g->appData || s->target != g->appTarget) return;
+    CtrSurface* s = secondLayerPresentSource(r, g, band);
+    if (s == nullptr) return;
     int32_t w = s->width / 2, h = s->height / 2;
     if (0 >= band || band > h) band = h;
     if (0 > topDy || topDy + band > TOP_SCREEN_H) topDy = 0;
@@ -30983,6 +33060,115 @@ BS_CODE void CtrRenderer_bsPresent(Renderer* renderer, int32_t band, int32_t top
     r->skipPresent = true;
 }
 
+static const char originalPadRefusal[] __attribute__((section(".rodata_touchorig"))) =
+    "Trackpad works. No outline.";
+static const char originalTwinRefusal[] __attribute__((section(".rodata_touchorig"))) =
+    "Battle menu stays on top.";
+static const CtrColor originalPadNoticeInk __attribute__((section(".rodata_touchorig"))) =
+    {255, 255, 255, 255};
+
+static OT_RENDER_CODE void presentOriginalPadRefusal(CtrRenderer* r, C3D_RenderTarget* target, const char* message, unsigned count) {
+    if (target == nullptr) return;
+    const ConsoleFont* font = &consoleGetDefault()->font;
+    if (font->gfx == nullptr) return;
+    const float width = (float) (8 * count);
+    const float x0 = ((float) target->frameBuf.height - width) * 0.5f;
+    // Keep the notice colour in its late section, outside GCC's ordinary
+    // constant pool shared by the stock renderer and the dialogue helper.
+    const CtrColor ink = *(const volatile CtrColor*) &originalPadNoticeInk;
+    bindOriginalTarget(r, target);
+    copyState(r);
+    screenProjection(r);
+    emitRect(r, x0 - 2, 3, x0 + width + 2, 15, (CtrColor) {0, 0, 0, 255});
+    for (unsigned c = 0; c < count; ++c) {
+        unsigned glyph = (unsigned char) message[c] - (unsigned) font->asciiOffset;
+        if (glyph >= font->numChars) continue;
+        const u8* rows = font->gfx + 8u * glyph;
+        for (unsigned y = 0; y < 8; ++y) {
+            unsigned bits = rows[y];
+            for (unsigned x = 0; bits != 0; ++x, bits = (bits << 1) & 0xFFu) {
+                if ((bits & 0x80u) == 0) continue;
+                const float px = x0 + (float) (c * 8 + x);
+                const float py = (float) (y + 5);
+                emitRect(r, px, py, px + 1, py + 1, ink);
+            }
+        }
+    }
+    flushBatch(r);
+}
+
+C3D_RenderTarget* CtrRenderer_presentOriginalPad(CtrRenderer* r);
+// Presents the outline whenever the layout wants one and the twin was not drawn this frame.
+__attribute__((noinline, noipa, used, optimize("Os"), section(".text_origfield")))
+C3D_RenderTarget* CtrRenderer_presentOriginalPad(CtrRenderer* r) {
+    if (r->bottomYielded) {
+#ifdef CTRPORT_PLAYER_SHOTS
+        reportHeldBeam(r, nullptr);
+#endif
+        if (originalReportedRoute != 0) reportOriginalPadRoute(r, CTR_VRAMLOAN_YIELDED);
+        return nullptr;
+    }
+    Renderer* renderer = &r->base;
+    bool twin = CtrLayout_originalTwin(renderer);
+    bool wanted = CtrLayout_originalPad(renderer);
+    bool show = twin || wanted;
+    // Keep a dedicated target through the encounter, including menu turns.
+    // A last frame with no outline clears the prior publication before leaving it.
+    if (!twin && !wanted && !originalPadPresented && originalLoan.linked) releaseOriginalLoan(r);
+    // The renderer's own admission this frame decides: a twin drawn this frame, or else the outline when the layout
+    // wants one (the 3D slider up, or Drawing or smoothing Full, refuses the twin; the field still shows). The outline
+    // prepares the Bottom target alone (prepareOriginalTarget), never the twin's layer again: prepareOriginalPad
+    // requires that layer whenever the twin is wanted. A latched VRAM refusal stands: no further
+    // target attempt. A twin refusal with no outline wanted (TWIN, TURN) shows none, and its present grants no
+    // receipt (no target).
+    bool ready = (twin && originalTwinRendered)
+                 || (wanted && CtrLayout_originalPadClaim() && !CtrLayout_originalPadRefused() && bsGpu != nullptr
+                     && prepareOriginalTarget(r, bsGpu) > 0);
+    if (show && ready) {
+        if (!originalPadPresented) {
+            originalPadPresented = true;
+            applyOriginalBottomBacklight(r);
+        }
+        originalPadRoute = CTR_VRAMLOAN_NO_TARGET;
+        CtrRenderer_bsPresent(renderer, CTR_RENDER_LAYER_BOTTOM_ONLY, 0, 0);
+        originalTwinRendered = false;
+        if (CtrVramloan_drawn((CtrVramloanRoute) originalPadRoute)) {
+            reportOriginalPadRoute(r, (CtrVramloanRoute) originalPadRoute);
+            if (originalPadRoute == CTR_VRAMLOAN_DEDICATED && heldBeamEpoch(r)) heldBeamPresented(r);
+            return originalPadRoute == CTR_VRAMLOAN_LENT ? originalLoanTarget : r->bottomTarget;
+        }
+    }
+    if (show) {
+        reportOriginalPadRoute(r, (CtrVramloanRoute) originalPadRoute);
+    } else if (CtrLayout_originalPadProof() && !CtrLayout_originalPadClaim()) {
+        reportOriginalPadRoute(r, CTR_VRAMLOAN_PROOF);
+    } else if (originalReportedRoute != 0) {
+        reportOriginalPadRoute(r, CTR_VRAMLOAN_NONE);
+        if (!CtrLayout_originalPadClaim()) originalReportedRoute = 0;
+    }
+    if (originalPadPresented) {
+        originalPadPresented = false;
+        C3D_RenderTarget* target;
+        originalPadOutput(r, &target);
+        if (target != nullptr) {
+            C3D_RenderTargetClear(target, C3D_CLEAR_ALL, 0x000000FF, 0);
+            bindOriginalTarget(r, target);
+        }
+        applyBottomBacklight(r); // utwindow routes the hand-back to the display owner.
+    }
+#ifdef CTRPORT_PLAYER_SHOTS
+    reportHeldBeam(r, nullptr);
+#endif
+    originalTwinRendered = false;
+    if (show && originalPadRoute != CTR_VRAMLOAN_PROOF) {
+        const char* message = twin ? originalTwinRefusal : originalPadRefusal;
+        unsigned count = twin ? sizeof originalTwinRefusal - 1 : sizeof originalPadRefusal - 1;
+        presentOriginalPadRefusal(r, r->topTarget, message, count);
+        if (r->stereoActive) presentOriginalPadRefusal(r, r->topRightTarget, message, count);
+    }
+    return nullptr;
+}
+
 // Stylus with an Original battle (z_battlesplit.c), before the real beginFrame: the game goes to the screen
 // CtrScreens_gameBelow() now names in this frame's configureScreens. The display is narrowed (going below) or put
 // back (saved: what going below returned) as __wrap_CtrRenderer_setDisplay would have it, so main's setDisplay later
@@ -31007,35 +33193,6 @@ BS_CODE uint32_t CtrRenderer_bsMoveGame(Renderer* renderer, bool below, uint32_t
     return was;
 }
 
-// Placement (c), the split default (z_battlesplit.c's CtrBattlesplit_seam; design section 20). CtrRenderer_bsPresent
-// draws the top and, for one piece, the bottom; with a seam it draws the top only (the bottom yielded for the call)
-// and the bottom is drawn here in two pieces: layer rows from the lift to the seam at the top of the screen, the rows
-// from the seam down where they are, black between. Appended (.text_battlesplit5), so CtrRenderer_bsPresent keeps its
-// size and nothing before it moves.
-#define BS_CODE5 __attribute__((noinline, noipa, section(".text_battlesplit5")))
-BS_CODE5 void CtrRenderer_bsPresent5(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy) {
-    CtrRenderer* r = (CtrRenderer*) renderer;
-    int32_t seam = CtrBattlesplit_seam();
-    bool yielded = r->bottomYielded, before = r->skipPresent;
-    bool two = seam > 0 && 0 > bottomDy && seam > -bottomDy && r->bottomTarget != nullptr && !yielded;
-    if (two) r->bottomYielded = true;
-    CtrRenderer_bsPresent(renderer, band, topDy, bottomDy);
-    r->bottomYielded = yielded;
-    if (!two || before || !r->skipPresent) return; // not drawn (CtrRenderer_bsPresent's checks)
-    BsGpu* g = bsGpu;
-    CtrSurface* s = bsApp(r);
-    if (g == nullptr || s == nullptr) return;
-    int32_t w = s->width / 2, h = s->height / 2, y0 = -bottomDy, y2 = BOTTOM_SCREEN_H > h ? h : BOTTOM_SCREEN_H;
-    C3D_RenderTargetClear(r->bottomTarget, C3D_CLEAR_ALL, 0x000000FF, 0);
-    bindTarget(r, r->bottomTarget, -1);
-    float dst[4] = { 0.0f, 0.0f, (float) w, (float) (seam - y0) };
-    blitApp(r, &g->tex, 0.0f, (float) y0, (float) w, (float) (seam - y0), 0.0f, 0.0f, dst, false);
-    if (y2 > seam) {
-        dst[1] = (float) seam;
-        dst[3] = (float) (y2 - seam);
-        blitApp(r, &g->tex, 0.0f, (float) seam, (float) w, (float) (y2 - seam), 0.0f, 0.0f, dst, false);
-    }
-}
 #endif
 
 #ifdef ENABLE_WAD16
@@ -31050,13 +33207,13 @@ void CtrDimlight_topBacklight(void* renderer, bool off) {
 }
 #endif
 
-// (change asgorelong) utaFineDraw plans an ember's tile switch. utaFineDraw refused (UTA_NO 40) any fine sprite whose
+// This plans an ember's tile switch. utaFineDraw refused (UTA_NO 40) any fine sprite whose
 // tile's texture wasn't the held batch's, so in Asgore's helix about 46 of the 90 embers a frame went the full Smart
 // path. Here aslPlan and aslLinear plan that switch as the full path makes it (aslSwitch). aslFineSprite takes
 // utaFineSprite's place in utkDrawSprite: these are utasgore's utaPlan, utaCommit, utaLinear, utaFineDraw and
 // utaFineSprite with the switch added, appended here so that no earlier late code moves (growing them where they sit
-// would shift every later change's late code: review D2). The originals stay, unused, in a section that
-// gc-sections drops (.text.utasgore_unused; codediet B: the utasgore hole); the helpers, the plan keys and the shadow check's
+// would shift all the late code after them). The originals stay, unused, in a section that
+// gc-sections drops (.text.utasgore_unused); the helpers, the plan keys and the shadow check's
 // statics are theirs. Exact by construction; the UTA_SHADOW build checks every planned draw against the full path.
 #if !defined(ENABLE_WAD17) && !defined(CTRPORT_RENDER_TIMING)
 #if ASG_FORCE_SPLIT == 0
@@ -31075,7 +33232,7 @@ typedef struct {
     bool quads; // with tex: the new batch is one of quads
 } AslPlan;
 
-// (change asgorelong) A draw whose tile's texture isn't the held run's batch's (Asgore's embers: three cache tiles, not
+// A draw whose tile's texture isn't the held run's batch's (Asgore's embers: three cache tiles, not
 // the flames'), as the full path makes it: asgBegin takes the run's last held batch back, reserveBatch can't join it
 // (batchUnitFor: asgBegin cleared batchMultiOk), so its addHoldClose holds that batch again exactly as it was, and the
 // new texture's batch starts, quad-aligned where quad indices fit its n quads; asgEnd then holds that batch too. What
@@ -31083,6 +33240,10 @@ typedef struct {
 // test reserveBatch makes after it. count: the vertices. False where the full path would do anything else.
 static inline __attribute__((always_inline)) bool aslSwitch(const CtrRenderer* r, C3D_Tex* tex, uint32_t n, AslPlan* plan,
                                                             uint32_t* count) {
+#ifdef ASG_H9
+    // Not from the run's batch of no vertices (the full path drops it). count >= 1: callers follow utaHeldSteady.
+    if (r->addHold.batches[r->addHold.count - 1].count == 0) return false;
+#endif
     if (r->addHold.count >= ADD_HOLD_BATCHES) return false;
     uint32_t pad = (4u - (r->vertexCount & 3u)) & 3u;
     bool fits = r->quadIndices != nullptr && r->quadIndexOk && r->vertexLimit >= r->vertexCount + pad + 4u * n;
@@ -31130,7 +33291,10 @@ static ASL_LATE bool aslPlan(CtrRenderer* r, CtrPage* page, int32_t tpagIndex, c
     py = plan->py;
     // smartEmitAveraged, at half resolution (nativeSpans). Where it surely answers false (*turnedDown), px/py are
     // gridSnapQuad's quad.
-    const C3D_Mtx* m = &r->projection;
+    const C3D_Mtx* m = CTR_SMART_PLAN_VIEW(r); // smartEmitAveraged's CTR_SMART_VIEW
+#ifdef CTRPORT_DRAWPATH
+    if (m == nullptr) return UTA_NO(15); // under a move of a part of a pixel: the full path's (ctr_drawpath.inc)
+#endif
     if (!r->gameProjection || m->r[0].y != 0.0f || m->r[1].x != 0.0f || m->r[3].x != 0.0f || m->r[3].y != 0.0f || m->r[3].w != 1.0f) {
         return *turnedDown = true, UTA_NO(5);
     }
@@ -31384,6 +33548,13 @@ static ASL_LATE bool aslLinear(CtrRenderer* r, CtrPage* page, const TexturePageI
         index = ty * page->tilesX + tx;
     }
     q->c = pc;
+#if defined(CTRPORT_DRAWPATH) && defined(CTRPORT_TWOCAM) && defined(CTRPORT_ASG_PROBE) // two-camera probe builds only (else aslCameraLinear)
+    // emitPageTiles' tile cull under a moved set or the cameras' set (CTR_TILE_CULL): it makes no quad the cull view
+    // cannot show, where this quad is half a surface pixel up and left of the sprite's, which quadOutsideView
+    // (aslFineDraw's test) kept (an Asgore particle sprite at the view's left edge, 4 vertices the full
+    // path did not make). Such a draw is the full path's.
+    if (CTR_TILE_CULL(r) && quadOutsideView(r, q->x, q->y)) return UTA_NO(27);
+#endif
     // ensureTiles(But) leaves a tile already used this frame (and recorded, while recording) as it was; palTileTex
     // (no palette) draws the tile's own texture, which reserveBatch joins to the run's batch at unit 0, without padding.
     CtrTile* tile = &page->tiles[index];
@@ -31405,6 +33576,28 @@ static ASL_LATE bool aslLinear(CtrRenderer* r, CtrPage* page, const TexturePageI
     plan->averaged = false;
     return true;
 }
+
+#if defined(CTRPORT_DRAWPATH) && defined(CTRPORT_TWOCAM) && !defined(CTRPORT_ASG_PROBE) // two-camera builds but the probe's
+// aslLinear's plan under emitPageTiles' tile cull, under a moved set or the cameras' set (CTR_TILE_CULL): that makes no
+// quad the cull view cannot show, where aslLinear's quad is half a surface pixel up and left of the sprite's, which
+// quadOutsideView (aslFineDraw's test) kept (an Asgore particle sprite at the view's left edge, 4 vertices
+// the full path did not make). Such a draw is the full path's. The test is made here, in the camera area, on the quad
+// aslLinear planned (plan->q[0], which nothing after its quad writes), so that aslLinear keeps its stock code and its
+// place in .text_asgorelong (in it, 84 B more moved every later slot). aslLinear's tests after
+// its quad (24, 26, 25) only read, and write nothing but the caller's plan, which both callers drop on false; so what
+// this answers and plans is what the test between them answered and planned. A probe build (CTRPORT_ASG_PROBE: UTA_NO
+// counts each refusal's reason) makes the test inside aslLinear as before, so that 27 still comes before 24, 26 and 25.
+static __attribute__((noinline, section(".text_twocam"))) bool aslCameraLinear(CtrRenderer* r, CtrPage* page, const TexturePageItem* tpag,
+                                                                              CtrColor c, AslPlan* plan) {
+    if (!aslLinear(r, page, tpag, c, plan)) return false;
+    const SmartQuad* q = &plan->q[0];
+    if (CTR_TILE_CULL(r) && quadOutsideView(r, q->x, q->y)) return UTA_NO(27);
+    return true;
+}
+#define ASL_LINEAR aslCameraLinear
+#else
+#define ASL_LINEAR aslLinear
+#endif
 
 // ctrDrawSprite's draw of a sprite smart smoothing knows is fine, when it is nothing (out of view) or continues the held
 // run with the quads aslPlan works out: true when done. Before either answer it has stamped only the page's use (as
@@ -31458,7 +33651,7 @@ static ASL_LATE bool aslFineDraw(CtrRenderer* r, int32_t tpagIndex, float x, flo
     AslPlan plan;
     bool turnedDown = false;
     CtrColor c = utaColor(color, alpha);
-    if (!aslPlan(r, page, tpagIndex, tpag, px, py, c, &plan, &turnedDown) && (!turnedDown || !aslLinear(r, page, tpag, c, &plan))) {
+    if (!aslPlan(r, page, tpagIndex, tpag, px, py, c, &plan, &turnedDown) && (!turnedDown || !ASL_LINEAR(r, page, tpag, c, &plan))) {
         return UTA_COUNT(4), false;
     }
     if (plan.averaged) UTA_COUNT(6);
@@ -31477,7 +33670,6 @@ static ASL_LATE bool aslFineDraw(CtrRenderer* r, int32_t tpagIndex, float x, flo
     asgRun.endVertex = endVertex;
     utaShadowR.surfaces = surfaces;
     ctrDrawSprite(&r->base, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
-    utaShadowCount[0]++;
     if (asgRun.endVertex != endPlanned && utaShadowCount[3]++ < 8) logInfo("[utashadow] run end differs: item %d\n", (int) tpagIndex);
     if (plan.tex != nullptr) from += plan.pad;
     if (memcmp(utaShadowV, &r->vertices[from], plan.count * sizeof(CtrVertex)) != 0 && utaShadowCount[1]++ < 8) {
@@ -31494,6 +33686,7 @@ static ASL_LATE bool aslFineDraw(CtrRenderer* r, int32_t tpagIndex, float x, flo
     if (memcmp(&utaShadowS, &r->surfaces[r->boundSurface], sizeof(utaShadowS)) != 0 && utaShadowCount[3]++ < 8) {
         logInfo("[utashadow] surface differs: item %d\n", (int) tpagIndex);
     }
+    utaShadowChecked();
     return true;
 #else
     aslCommit(r, &plan, &r->vertices[r->vertexCount + (plan.tex != nullptr ? plan.pad : 0)]);
@@ -31502,11 +33695,31 @@ static ASL_LATE bool aslFineDraw(CtrRenderer* r, int32_t tpagIndex, float x, flo
     return true;
 #endif
 }
-
+static __attribute__((noinline, noipa, section(".text_smartsprite"))) bool ssFineDraw(CtrRenderer* r, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale, float angleDeg, uint32_t color, float alpha); // (smartsprite L1, file end)
+#if defined(CTRPORT_TWOCAM) && !UTA_SHADOW && !SS_SHADOW && !defined(CTRPORT_SMART_BOXES) && !defined(CTRPORT_ASG_PROBE) && \
+    (defined(FBR_LOOP) || (defined(UTK_PLAIN_RUNS) && defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS) && defined(__3DS__)))
+#define SS_CAMERA_FINE __attribute__((noinline, noipa, section(".text_twocam")))
+static SS_CAMERA_FINE bool ssCameraFineDraw(CtrRenderer* r, int32_t tpagIndex, float x, float y, float originX, float originY,
+                                          float xscale, float yscale, float angleDeg, uint32_t color, float alpha);
+#endif
+// trackpadpensoul: a fine draw that a copy of the full path drew (aslFineDraw, or ssUpright under the cameras: utaFine's
+// answer for a known fine, clean item, so no copy, which is smartSpriteFine's accept for it) is recorded for the pen
+// SOUL as smartSpriteFine's accept records it (CtrRenderer_penSoulFine). The copies themselves are unchanged. By
+// assembler names, as smartSpriteFine's and e5xDrawSprite's: no call edge to this file's own definitions.
+#define ASL_PEN_FINE(renderer, tpag) \
+    do { \
+        extern bool aslPenArmed __asm__("CtrRenderer_penArmed"); \
+        void aslPenFine(Renderer* to, int32_t item, const void* copy) __asm__("CtrRenderer_penSoulFine"); \
+        if (aslPenArmed) aslPenFine((renderer), (tpag), nullptr); \
+    } while (0)
 // The renderer's draw of a fine sprite in a held run of a gated frame (utkDrawSprite's utaTakes said so).
 static ASL_LATE void aslFineSprite(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale,
                                    float yscale, float angleDeg, uint32_t color, float alpha) {
-    if (aslFineDraw((CtrRenderer*) renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha)) return;
+#ifdef SS_CAMERA_FINE
+    if (ssCameraFineDraw((CtrRenderer*) renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha)) { ASL_PEN_FINE(renderer, tpagIndex); return; }
+#else
+    if (ssFineDraw((CtrRenderer*) renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha)) { ASL_PEN_FINE(renderer, tpagIndex); return; }
+#endif
     ctrDrawSprite(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
 }
 #else
@@ -31519,7 +33732,7 @@ static __attribute__((noinline, section(".text_asgorelong"))) void aslFineSprite
 #endif
 #endif
 
-// battlesplit's split end (playtest1 P6, and c26rev5's F1 on it). Leaving a split while the bottom screen's target
+// battlesplit's split end. Leaving a split while the bottom screen's target
 // is the player's own (a bottom mode or bottom dialogue that keeps one): CtrRenderer_bsPrepare's display change
 // rebuilt the screens on the next beginFrame, which gave up the room's tile copies in VRAM, waited for the GPU and
 // cleared both screens: a held frame at each return to the room. That target never changed, so the bottom screen is
@@ -31534,13 +33747,13 @@ static __attribute__((noinline, section(".text_asgorelong"))) void aslFineSprite
 // (applyBottomBacklight here would light an Off bottom screen for one frame). z_battlesplit.c's bsLeave8 calls it;
 // declared there, not in ctr_battlesplit.h. Conditions only in statement form, and no signed array index: `bool own
 // = a && b && c` took one more gimplifier temporary name and renumbered this file's two CSWTCH tables (check_layout
-// movers). Appended, own section (.text_battlesplit8). The first version (CtrRenderer_bsLeave6) went in the post-G8
-// move commit.
+// movers). Appended, own section (.text_battlesplit8).
+//
 #if defined(ENABLE_WAD16)
 void CtrRenderer_bsLeave8(Renderer* renderer, bool on);
 __attribute__((noinline, noipa, section(".text_battlesplit8"))) void CtrRenderer_bsLeave8(Renderer* renderer, bool on) {
     CtrRenderer* r = (CtrRenderer*) renderer;
-    BsGpu* g = bsGpu;
+    BsGpu* g = bsGpu; CTR_PP_HANDOFF(on); // presentpub: the spare given back before the bottom is (ctr_gpu_queue.h)
     bool dirty = r->displayDirty;
     bool foreign = true;
     if (g != nullptr && g->ownBottom != nullptr && r->bottomTarget == g->ownBottom) foreign = false;
@@ -31558,10 +33771,50 @@ __attribute__((noinline, noipa, section(".text_battlesplit8"))) void CtrRenderer
 // layout (z_layout.c): the renderer's fields it reads and writes, as offsets, and the two functions it calls
 // (ctr_layout.h's CtrLayoutRendererLinks). The stylus's answer reads whether the bottom screen shows dialogue and
 // whether the menu or a test has it (popbot's words give the rest). The fixed screen targets (S2) keep the two screen
-// targets in topTarget/bottomTarget's roles. Appended late constants; the only code above that changes is two symbol
-// names in asm (configureScreens' first call and the yield wrapper's gsfix call), which name the entry points below.
+// targets in topTarget/bottomTarget's roles. The yield wrapper calls the layout hook by assembler name.
 #if defined(ENABLE_WAD16)
 #include "ctr_layout.h"
+#include "ctr_argui_state.h"
+
+// The handoff belongs to the ordinary scanout pass, not to the extracted game-over sections.
+#define TOP_OFF_CODE SCANOUT_MOVE __attribute__((optimize("Os")))
+static TOP_OFF_CODE unsigned screensTopFpsSize(const CtrRenderer* r) {
+    if (!CtrScreens_otherOff || screensBlankDue || CtrArgui_preparedFlags(GFX_TOP, false) != 2u ||
+        r->bottomYielded || r->inFrame || CtrOptmenu_onTop || CtrArgui_state.menuIsOpen ||
+        r->screenshotRequested || r->screenshotCaptured || r->screenshotNoticeUntil != 0 || r->surfaceShotPath[0] != '\0' ||
+        CtrScreens_noticeShown || CtrLayout_topHolder() != CTR_LAYOUT_TOP_FREE || CtrLayout_originalPadClaim() ||
+        CTR_GO_HOLDS_BOTTOM() || r->display.bottomMode != BOTTOM_MODE_CONSOLE || r->display.dialogueBottom) return 0;
+    return CtrArgui_state.cfg[1] + 1u;
+}
+
+TOP_OFF_CODE bool CtrRenderer_scanoutFpsTop(void* renderer, CtrTopOffProof* prepared) {
+    CtrRenderer* r = renderer;
+    unsigned size = screensTopFpsSize(r);
+    if (!scanoutMove(r, true)) return false;
+    // That move clears/paints Top, publishes it, binds the stats console to that exact page,
+    // then drains the flip. Settings and the APT hooks are confined to the calling thread.
+    if (size != 0 && size == screensTopFpsSize(r)) {
+        prepared->page = CtrScreens_topStatsPage();
+        prepared->fpsSize = size;
+    }
+    return true;
+}
+
+static TOP_OFF_CODE void screensClearOff(CtrRenderer* r, gfxScreen_t spare, const CtrTopOffProof* prepared) {
+    if (spare == GFX_TOP && prepared != nullptr && prepared->page != nullptr && CtrScreens_onBottom &&
+        gfxGetScreenFormat(GFX_TOP) == GSP_RGB565_OES && prepared->page == CtrScreens_topStatsPage() &&
+        prepared->fpsSize == screensTopFpsSize(r)) {
+        // Under the existing console lock, keep only the exact shown page. The distinct back is still cleared.
+        screensClearPages(spare, prepared->page);
+    } else {
+        (void) CtrArgui_clearPrepared(spare, 3u); // fpsmenu439: screensClearBuffers' pages, the counter kept lit
+    }
+}
+
+static TOP_OFF_CODE void screensConfigureUnprepared(void* renderer) {
+    screensConfigureKeepBottom(renderer, nullptr);
+}
+#undef TOP_OFF_CODE
 const CtrLayoutRendererLinks Layout_renderer __attribute__((used, section(".rodata_layout_in_text"))) = {
     .bottomYielded = __builtin_offsetof(CtrRenderer, bottomYielded),
     .topTarget = __builtin_offsetof(CtrRenderer, topTarget),
@@ -31572,12 +33825,11 @@ const CtrLayoutRendererLinks Layout_renderer __attribute__((used, section(".roda
     .textures = __builtin_offsetof(CtrRenderer, textures),
     .display = __builtin_offsetof(CtrRenderer, display),
     .displayFlags = DISPLAY_TRANSFER_FLAGS,
-    .keepBottom = (void (*)(void*)) screensConfigureKeepBottom,
+    .keepBottom = screensConfigureUnprepared,
     .scanoutMove = (bool (*)(void*, bool)) scanoutMove,
 };
-// configureScreens' first call and the yield wrapper's real call go to layout's entry points, which call gsfix's (the
-// yield's F8 version, CtrLayout_yield8, in layout's appended pair).
-__asm__("\t.set CtrScreens_preConfigure, CtrLayout_preConfigure\n\t.set CtrScreens_yieldHook, CtrLayout_yield8\n");
+// Yield's F8 version, CtrLayout_yield8, in layout's appended pair.
+__asm__("\t.set CtrScreens_yieldHook, CtrLayout_yield8\n");
 #else
 __asm__("\t.set CtrScreens_preConfigure, CtrGsfix_preConfigure\n\t.set CtrScreens_yieldHook, CtrGsfix_yield\n");
 #endif
@@ -31667,7 +33919,7 @@ BP_RENDERER_FIELDS(BP_CHECK)
 #endif
 
 #if defined(ENABLE_WAD16) && !defined(CTRPORT_RENDER_TIMING)
-// battlesplit11f (z_battlesplit.c, c26rev5's F1): the run's kept draw (CtrUtk_plainReady's), for the place of each
+// battlesplit (z_battlesplit.c): the run's kept draw (CtrUtk_plainReady's), for the place of each
 // later draw of the run: its texture item, and in f its origin, scale and angle. Own section, appended.
 int32_t CtrUtk_bsRunDraw11f(float* f);
 __attribute__((noinline, noipa, section(".text_battlesplit11f"))) int32_t CtrUtk_bsRunDraw11f(float* f) {
@@ -31676,12 +33928,12 @@ __attribute__((noinline, noipa, section(".text_battlesplit11f"))) int32_t CtrUtk
 }
 #endif
 
-// battlesplit13 (change battlesplit): the split's bottom screen drawn on every split frame. A screenshot sets displayDirty
+// battlesplit13: the split's bottom screen drawn on every split frame. A screenshot sets displayDirty
 // inside beginFrame (and the end of its notice, a second later), after CtrRenderer_bsPrepare made the split's bottom
 // target, so beginFrame's screen set-up ran with the frame's split already prepared. With no bottom mode or bottom
 // dialogue that keeps a target of its own, the set-up took the split's out of the bottom role (lyPlace: the held bottom
 // target is kept, unlinked, and bottomTarget cleared), and CtrRenderer_bsPresent then skipped the bottom: that frame's
-// bottom was never drawn, and the screen kept the frame before (a test run's shots on consecutive frames showed one
+// bottom was never drawn, and the screen kept the frame before (shots on consecutive frames showed one
 // bottom frame for 16 frames). Here, after the real beginFrame, the split's bottom target is lent again by layout
 // (CtrLayout_lendBottom, as CtrRenderer_bsPrepare borrows it: never a third target, ctr_layout.h's ownership rule),
 // then CtrRenderer_bsBegun as before; false (Original) when layout lends none (no held pair, or the game below). A
@@ -31716,94 +33968,17 @@ __attribute__((noinline, noipa, section(".text_battlesplit13"))) bool CtrRendere
 }
 #endif
 
-// (change battlesplit, the close seam: battlesplit14; 14c for c26rev5's F1) The battle grid's strip. On a close seam with
-// a grid mode, z_battlesplit.c's CtrBattlesplit_drawSprite14 draws the grid's rows that sit above room row 0 a second
-// time on the top layer's last rows (rows no screen shows) and puts them on the top screen at once, before any later
-// draw can reach those rows (a later draw low in the room lands there too). CtrRenderer_bsStripClear14, before that
-// draw, makes the rows it reaches black (the frame's earlier draws may sit there; the rows a grid draw of the same frame
-// staged are left); CtrRenderer_bsStripCopy14, after it, copies the strip just above the band, centred across as the
-// band is, on both eyes. The top screens were cleared at the frame's start and CtrRenderer_bsPresent draws rows topDy
-// on, so the strip stays until the frame is shown. Both draw only on the application surface's own half view, bound
-// for the game's projection, in a frame that is shown. Statement-form conditions only (see CtrRenderer_bsLeave8). In
-// the AAC slot (.aacout.text.battlesplit14).
+// The close seam: the AAC slot's text section .aacout.text.battlesplit14 holds
+// the band clip below. The grid strip (bsStrip14, CtrRenderer_bsStripClear14/bsStripCopy14) went with the
+// legacy Split route that drew it.
 #if defined(ENABLE_WAD16)
 #define BS_CODE14R __attribute__((noinline, noipa, section(".aacout.text.battlesplit14")))
-// The application surface while the strip may be drawn and copied now, else nullptr.
-static BS_CODE14R CtrSurface* bsStrip14(CtrRenderer* r) {
-    BsGpu* g = bsGpu;
-    if (!r->inFrame) return nullptr;
-    if (r->skipPresent) return nullptr;
-    if (r->skip.active) return nullptr;
-    if (!r->gameProjection) return nullptr;
-    if (g == nullptr) return nullptr;
-    if (g->target == nullptr) return nullptr;
-    if (r->base.runner == nullptr) return nullptr;
-    if (r->boundSurface != r->base.runner->applicationSurfaceId) return nullptr;
-    if (r->boundTarget != g->appTarget) return nullptr;
-    CtrSurface* s = bsApp(r);
-    if (s == nullptr) return nullptr;
-    if (s->tex.data != g->appData) return nullptr;
-    if (s->target != g->appTarget) return nullptr;
-    return s;
-}
-
-// The room rectangle x0..x1, y0..y1 black on the bound half view (the game's projection), whatever it held. False: no
-// strip now.
-bool CtrRenderer_bsStripClear14(Renderer* renderer, float x0, float y0, float x1, float y1);
-BS_CODE14R bool CtrRenderer_bsStripClear14(Renderer* renderer, float x0, float y0, float x1, float y1) {
-    CtrRenderer* r = (CtrRenderer*) renderer;
-    if (bsStrip14(r) == nullptr) return false;
-    flushBatch(r);
-    copyState(r);
-    r->blendOverridden = true; // written whatever the target held (solidDrawIsNoop), as clearBoundTarget's quad
-    CtrColor black = { 0, 0, 0, 255 };
-    emitRect(r, x0, y0, x1, y1, black);
-    flushBatch(r);
-    r->blendOverridden = false;
-    applyAllState(r);
-    return true;
-}
-
-// The half view's last rows (the strip) on the top screen from row topDy - rows up to topDy, both eyes; then the half
-// view bound again with the game's state.
-void CtrRenderer_bsStripCopy14(Renderer* renderer, int32_t rows, int32_t topDy);
-BS_CODE14R void CtrRenderer_bsStripCopy14(Renderer* renderer, int32_t rows, int32_t topDy) {
-    CtrRenderer* r = (CtrRenderer*) renderer;
-    CtrSurface* s = bsStrip14(r);
-    if (s == nullptr) return;
-    int32_t w = s->width / 2, h = s->height / 2;
-    if (rows > topDy) rows = topDy;
-    if (rows > h) rows = h;
-    if (0 >= rows) return;
-    float dst[4];
-    dst[0] = floorf(((float) r->topW - (float) w) * 0.5f);
-    dst[1] = (float) (topDy - rows);
-    dst[2] = (float) w;
-    dst[3] = (float) rows;
-    C3D_Tex* tex = surfaceTexture(r, r->base.runner->applicationSurfaceId);
-    C3D_RenderTarget* app = r->boundTarget;
-    int32_t id = r->boundSurface;
-    flushBatch(r);
-    // The strip was just drawn: leaving the half view splits the frame, so the copy reads it.
-    r->boundTargetDrawn = true;
-    bindTarget(r, r->topTarget, -1);
-    blitApp(r, tex, 0.0f, (float) (h - rows), (float) w, (float) rows, 0.0f, 0.0f, dst, false);
-    if (r->stereoActive) {
-        if (r->topRightTarget != nullptr) {
-            bindTarget(r, r->topRightTarget, -1);
-            blitApp(r, tex, 0.0f, (float) (h - rows), (float) w, (float) rows, 0.0f, 0.0f, dst, false);
-        }
-    }
-    bindTarget(r, app, id);
-    applyAllState(r);
-}
-
 // battlesplit17: the arena layer's band clip (z_battlesplit.c's __wrap_CtrRenderer_bsLayer). Row > 0: the scissor
 // keeps the bound layer's rows from row on (layer rows, 240 to the surface), inside the game's own scissor when it has
 // one. The cut goes into the scissor fields themselves, the game's kept in bsGpu, as replaySurface does with its own:
 // every path that applies the state again while the copy's draw is still queued (makeCommandRoom's wrap, a frame run
 // so far, a vertex buffer start-over: resumeState -> applyAllState -> applyViewport) applies the cut, not the game's
-// scissor (c26rev5's LOW on 17). Row 0, after the copy (the switch back to the top layer): the queued draw goes to the
+// scissor. Row 0, after the copy (the switch back to the top layer): the queued draw goes to the
 // GPU under the cut, then the game's fields come back and are applied. The cut is set only on the application
 // surface's own arena target, bound in a frame; taking it back needs none of that. Statement-form conditions only
 // (see CtrRenderer_bsLeave6).
@@ -31969,9 +34144,12 @@ SS_CODE void __wrap_CtrRenderer_chainEndFrameBattlesplit(Renderer* renderer) {
     }
     __real_CtrRenderer_chainEndFrameBattlesplit(renderer);
 }
+#ifdef CTRPORT_SHOPCENTRE
+#include "../diag/ctr_shopcentre.inc"
+#endif
 #endif
 
-// battlesplit-rework (change battlesplit, z_battlesplitbsr.c says why; c26rev5 F1, 11-10: appended, in its own
+// battlesplit (z_battlesplitbsr.c says why; the code is in its own
 // late text section .text_bsr, appended last in late_reserve.ld). The renderer's side of a split frame's bottom
 // backlight: op 0 applies it as the display asks (applyBottomBacklight, by its assembler name, so no new call-graph
 // edge), op 1 holds (the cached flag says off while lit: true when it did), op 2 the cached flag says lit again.
@@ -31995,7 +34173,7 @@ __attribute__((noinline, noipa, section(".text_bsr"))) bool CtrRenderer_bsLitBsr
 }
 #endif
 
-// ===[ UNDERTALE's draw alpha byte (change gpuburst C(i)) ]===
+// ===[ UNDERTALE's draw alpha byte ]===
 // PC's runner turns a draw's alpha into the byte trunc(float(alpha) * 255) and blends it with rounding; makeColor,
 // utaColor and unitToByte round (alpha * 255 + 0.5), one more on about half of all alphas (the PC reference's
 // gpuburst_alphaprobe scene). The abq_ stubs (ABQ, ctr_renderer.h) stand in front of every draw that takes a float
@@ -32012,7 +34190,7 @@ __attribute__((noinline, noipa, section(".text_bsr"))) bool CtrRenderer_bsLitBsr
 // drawAlpha of then, through abq_drawTextImpl (ABQ_TEXT_REPLAY, ctr_renderer.h). The float product is never rounded
 // across an integer (tools/analysis/test_alphabyte.py checks every float, on this core's own instructions), so k is
 // trunc of the exact product. Late text of its own, last (late_reserve.ld): Thumb stubs of 4 B, one ARM tail per
-// register the alpha arrives in, one shared core (change gpuburst lists every float-alpha entry and caller).
+// register the alpha arrives in, one shared core.
 #if !defined(ENABLE_WAD17)
 _Static_assert(offsetof(Renderer, drawAlpha) == 12, "the text stub stores drawAlpha at [r0, #12]");
 // The draws, by the s register their alpha arrives in (AAPCS-VFP: the floats before it, in order), T = drawAlpha.
@@ -32043,7 +34221,7 @@ static const void* const abqTargets[] __attribute__((used, aligned(4), section("
     "\t.thumb_func\n\t.type " ABQ_STR(ABQ(fn)) ", %function\n" ABQ_STR(ABQ(fn)) ":\n\tmov ip, pc\n\tb abqTail" #reg "\n"
 // A --wrap'd export keeps its 4 B slot k (a local Thumb stub, so the table's index stays k), and its global name is
 // ARM code (ABQ_WRAPARM): ARM callers that tail-call it with b (z_smalltext.c's stBlit) then need no ARM-to-Thumb
-// veneer from ld, which 3dsxtool relocates wrongly and which moves with every later append (integrate21, 11-10).
+// veneer from ld, which 3dsxtool relocates wrongly and which moves with every later append.
 #define ABQ_WRAP(fn, reg)                                                                                             \
     "\t.thumb_func\n\t.type abqW_" #fn ", %function\nabqW_" #fn ":\n\tmov ip, pc\n\tb abqTail" #reg "\nabqWp_" #fn   \
     ":\n"
@@ -32130,40 +34308,13 @@ __asm__("\t.pushsection " ABQ_TEXT_SECTION ",\"ax\",%progbits\n"
 #include "ctr_dlgtop.inc"
 #endif
 
-// ===[ The Split's top margin (battlesplit22, change battlesplit; 11-11, maintainer's Toriel damage number) ]===
-// On a split frame the top screen shows the band from row topDy, and the topDy rows above it are black: what the game
-// draws above room row 0 (Toriel's damage number as it bounces up from her head) was cut at the band's top edge,
-// where the PC's window ends it. The ruling is to draw past the PC's edge. Here a split frame's batches that reach
-// above the view are kept as flushBatch draws them, and drawn again at present the way 14c and 14f draw Muffet: 240
-// rows lower, on the half view's last rows (rows no screen shows), over black, then copied above the band on the top
-// screen (CtrRenderer_bsStripClear14 and CtrRenderer_bsStripCopy14).
-// - Kept (CtrRenderer_bsProphecy22, prophecyBatches' body: flushBatch asks it before it draws any batch but a shrink
-//   or layer one): a batch on the half view under the game's projection, of 1-3 texture units (none a surface's or a
-//   scratch), with no palette, shader, fog, alpha test, colour mask, stereo or scissor but the viewport's (bs22Plain),
-//   with a vertex above row 0. Its place in the ring is kept with a hash of its vertices, the textures, citro3d's blend
-//   word and the filter; the frame's first kept batch keeps the projection, and one under another is not kept. A batch
-//   looked again at replaces its record; a draw into another target, symTex moving, or the vertex ring starting over
-//   from 0 (CtrRenderer_bs22Ring) drops the frame's records.
-// - Drawn (in front of CtrRenderer_bsPresent5, its --wrap): under the records' own projection, the one the game drew
-//   them with (a shaking screen's moved view too, which the present's does not have: the margin shakes with the view),
-//   moved down by the view (clip y less 2), and a scissor of the strip's rows, each record with its own blend word and
-//   filter, then the strip copied. Not drawn: a frame whose strip 14c or 14f already copied (Muffet, the grid:
-//   CtrRenderer_bsStripCopy14's --wrap notes it), a state at present that is not plain, stereo, a texture that moved,
-//   vertices that changed in the ring, a ring that would start over from 0. Each batch is kept and drawn on its
-//   own. Room in the ring is made, when needed, by starting it over into the part the frame before used. Room in the
-//   command buffer is made before each record's state goes in (asrCommandRoom), so a recovery never falls between
-//   a record's blend and its draw.
-// - Paused (Options open: the same game frame presented again, nothing drawn): the strip the last present ended with
-//   is copied above the band again (c26rev4's F1): the records' from the half view's last rows (nothing draws there
-//   after present). 14c's and 14f's from the pixels their copy read: CtrRenderer_bsStripCopy14's --wrap has the GPU
-//   queue copy those rows, right after the copy's draw, to the full texture's bytes past the arena layer (the stash),
-//   which nothing else in a split frame writes. A later draw of the frame on the strip's rows (14c's grid: BS22-D1) or
-//   the vertex ring starting over (BS13-F1) then changes nothing paused: the pixels, not the draws, are kept.
-// Not covered: what the game draws wholly outside the view other than above it (left, right, below), the bottom
-// screen, the right eye. Nothing the game reads changes; a frame without a record draws exactly as before.
-// Appended, own sections (.text_bsmargin22, .bss_bsmargin22_late); prophecyBatches' slot padded at the end. Every
-// function here is extern or called only from one: GCC then compiles them after the file's own. A static one it
-// compiled earlier changed asgEnd's code (its reloads after asgState), and the old code must stay byte for byte.
+// ===[ The Split's top margin's records ]===
+// flushBatch asks prophecyBatches before it draws any batch but a shrink or layer one; its asm calls
+// CtrRenderer_bsNapProphecy, which is CtrRenderer_bsProphecy22: a split frame's batch on the half view under the game's
+// projection that reaches above the view is recorded (bs22Record). The present that drew the records again above the
+// band (__wrap_CtrRenderer_bsPresent5, the flash's and the pause's copies) went with the legacy Split route
+// and nothing reads the records now. Appended, own sections (.text_bsmargin22, .bss_bsmargin22_late);
+// prophecyBatches' slot padded at the end.
 #if defined(ENABLE_WAD16) && defined(__3DS__) && defined(NDEBUG) && !defined(CTRPORT_RENDER_TIMING)
 #define BS22_CODE __attribute__((noinline, noipa, optimize("Os"), section(".text_bsmargin22")))
 #define BS22_BSS __attribute__((section(".bss_bsmargin22_late,\"aw\",%nobits @")))
@@ -32335,11 +34486,16 @@ BS22_CODE bool CtrRenderer_bs22SameProj(const C3D_Mtx* a, const C3D_Mtx* b) {
 // only. The start-over into the part the frame before used (makeVertexRoom, asgRoomSlow: vertexLimit becomes
 // frameVertexStart, not 0) writes below this frame's first vertex only, and leaves the records be. The other one,
 // after the GPU ran the frame so far, leaves frameVertexStart 0 and vertexLimit the whole ring, and the frame then
-// draws from vertex 0: over the records (c26rev4's F2: a hash alike). No start-over follows it into the part before
+// draws from vertex 0: over the records (with a hash alike). No start-over follows it into the part before
 // (that needs count <= frameVertexStart, which is 0).
+static CTR_VERTEX_RING_CODE bool vertexRetainsHigh(const CtrRenderer* r) {
+    return r->ring.span[r->ring.slot].highEnd != 0;
+}
+
 bool CtrRenderer_bs22Ring(const CtrRenderer* r, uint32_t ring);
 BS22_CODE bool CtrRenderer_bs22Ring(const CtrRenderer* r, uint32_t ring) {
-    return r->vertexCount - r->vertexUsed == ring || r->frameVertexStart != 0 || r->vertexLimit != VERTEX_CAPACITY;
+    if (r->frameVertexStart != 0 || r->vertexCount - r->vertexUsed == ring) return true;
+    return vertexRetainsHigh(r);
 }
 
 // The batch from batchStart to vertexCount, as flushBatch draws it, into e if it can be drawn again: the plain state
@@ -32443,6 +34599,10 @@ refused: // this batch is not kept (the frame's earlier records stay, and a late
     BS22_COUNT(2);
 }
 
+static OT_RENDER_CODE void recordSplitBatch(const CtrRenderer* r) {
+    if (!originalTwinRendered) CtrRenderer_bs22Record(r);
+}
+
 // prophecyBatches' body, then the record of a batch it says flushBatch draws on another path. Called from
 // CtrRenderer_bsNapProphecy only (prophecyBatches' asm calls that: the ghost's draw above the view, below).
 bool CtrRenderer_bsProphecy22(const CtrRenderer* r);
@@ -32450,264 +34610,10 @@ BS22_CODE __attribute__((used)) bool CtrRenderer_bsProphecy22(const CtrRenderer*
     bool p = (r->shaderFx == SHADER_FX_PROPHECY || r->shaderFx == SHADER_FX_LEGEND || r->shaderFx == SHADER_FX_TEXSCROLL ||
               r->shaderFx == SHADER_FX_HOLOGRAM) &&
              !r->fxSuspended && !r->plainTexEnv && r->texgenProgram != nullptr && r->layer.mode == 0;
-    if (!p) CtrRenderer_bs22Record(r);
+    if (!p) recordSplitBatch(r);
     return p;
 }
 
-// The strip a --wrap'd CtrRenderer_bsStripCopy14 just copied (rows and topDy as it clamps them), stashed: its tile rows
-// of the half view (row 0 is memory row 0, 8 rows a tile row), the view's columns, copied by the GPU queue to the same
-// place 2 * off further on (off: the arena layer's, bsPrepare's), past the layer, in the full texture's own memory. The
-// copy's draw went into the queue before (leaving the half view split the frame), so the stash holds what the top
-// screen got; what the frame draws later goes in after it. The half view's memory, or nullptr: no stash (no strip, or
-// no room in the full texture).
-void* CtrRenderer_bs22Stash(CtrRenderer* r, int32_t rows, int32_t topDy);
-BS22_CODE void* CtrRenderer_bs22Stash(CtrRenderer* r, int32_t rows, int32_t topDy) {
-    CtrSurface* s = bsStrip14(r);
-    if (s == nullptr) return nullptr;
-    int32_t h = s->height / 2;
-    if (rows > topDy) rows = topDy;
-    if (rows > h) rows = h;
-    if (0 >= rows) return nullptr;
-    uint32_t off = (s->tex.size + 0xFFFu) & ~0xFFFu;
-    uint32_t stride = (uint32_t) s->tex.width * 32u, line = ((uint32_t) s->width / 2u + 7u) / 8u * 256u; // tile rows, and the view's tiles
-    uint32_t k0 = (uint32_t) (h - rows) / 8u, k1 = ((uint32_t) h + 7u) / 8u;
-    if ((uint64_t) 2u * off + s->tex.size > (uint64_t) r->appView.tex.size || k1 * stride > s->tex.size || line > stride) return nullptr;
-    reserveGxCommands(r, 1);
-    uint8_t* from = (uint8_t*) s->tex.data + k0 * stride;
-    u32 dim = GX_BUFFER_DIM(line >> 4, (stride - line) >> 4);
-    GX_TextureCopy((u32*) from, dim, (u32*) (from + 2u * off), dim, (k1 - k0) * line, GX_TRANSFER_RAW_COPY(1));
-    return s->tex.data;
-}
-
-// A paused present's copy of a stashed strip: CtrRenderer_bsStripCopy14's, sampling the stash. At -O2, not -Os: this
-// file is also compiled a second time with dlgtop added (utwindow_compile.py's helper pass), and only dlgtop's code is
-// taken from that pass. Its calls to bindTarget must name what the first pass emits (bindTarget.part.0, the head
-// inlined). Three more -Os calls to bindTarget made the second pass keep bindTarget out of line, for dlgtop too: an
-// undefined bindTarget at link. -O2 inlines the head here, as in every -O2 caller.
-void CtrRenderer_bs22FromStash(Renderer* renderer, int32_t rows, int32_t topDy);
-__attribute__((noinline, noipa, optimize("O2"), section(".text_bsmargin22")))
-void CtrRenderer_bs22FromStash(Renderer* renderer, int32_t rows, int32_t topDy) {
-    CtrRenderer* r = (CtrRenderer*) renderer;
-    CtrSurface* s = bsStrip14(r);
-    if (s == nullptr || s->tex.data != bs22.stash) return;
-    int32_t w = s->width / 2, h = s->height / 2;
-    if (rows > topDy) rows = topDy;
-    if (rows > h) rows = h;
-    if (0 >= rows) return;
-    float dst[4];
-    dst[0] = floorf(((float) r->topW - (float) w) * 0.5f);
-    dst[1] = (float) (topDy - rows);
-    dst[2] = (float) w;
-    dst[3] = (float) rows;
-    C3D_Tex* tex = &bs22.stashTex;
-    *tex = s->tex;
-    tex->data = (uint8_t*) s->tex.data + 2u * ((s->tex.size + 0xFFFu) & ~0xFFFu);
-    C3D_RenderTarget* app = r->boundTarget;
-    int32_t id = r->boundSurface;
-    flushBatch(r);
-    bindTarget(r, r->topTarget, -1);
-    blitApp(r, tex, 0.0f, (float) (h - rows), (float) w, (float) rows, 0.0f, 0.0f, dst, false);
-    if (r->stereoActive && r->topRightTarget != nullptr) {
-        bindTarget(r, r->topRightTarget, -1);
-        blitApp(r, tex, 0.0f, (float) (h - rows), (float) w, (float) rows, 0.0f, 0.0f, dst, false);
-    }
-    bindTarget(r, app, id);
-    applyAllState(r);
-}
-
-// In front of CtrRenderer_bsPresent5: the records on the strip, then the strip above the band.
-void __real_CtrRenderer_bsPresent5(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy);
-void __wrap_CtrRenderer_bsPresent5(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy);
-BS22_CODE void __wrap_CtrRenderer_bsPresent5(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy) {
-    CtrRenderer* r = (CtrRenderer*) renderer;
-    uint32_t f = r->frame + 1;
-    // CtrRenderer_endFrame drew the pending batch before present (a batch drawn after the records are taken here would
-    // not be kept); so does this, whoever calls it.
-    flushBatch(r);
-    Runner* runner = r->base.runner;
-    uint32_t game = runner != nullptr ? (uint32_t) runner->frameCount + 1 : 0;
-    bool again = game == bs22.game && f == bs22.shown + 1;
-    bs22.game = game;
-    bs22.shown = f;
-#ifdef CTRPORT_BS_MARGIN_CENSUS
-    static uint32_t presents BS22_BSS;
-    if (bs22DiagLines < BS22_DIAG && (bs22.frame == f || 40 > presents++)) {
-        bs22DiagLines++;
-        float pyy = r->projection.r[1].y, pyw = r->projection.r[1].w;
-        int32_t pd = -1;
-        for (int32_t i = 0; 16 > i && 0 > pd; i++)
-            if (r->projection.m[i] != bs22.proj.m[i]) pd = i;
-        logInfo(BS22_STR("bs22diag present frame %u bsframe %u n %u strip %u topDy %d band %d palNextB %d quads %d r1x %.4f yy %.6f yw %.6f projeq %d "
-                "projsame %d first differing %d (%.6f vs %.6f) sym %d mask %08x bound==app %d calls %u\n"), (unsigned) r->frame, (unsigned) bs22.frame,
-                (unsigned) bs22.n, (unsigned) bs22.strip, (int) topDy, (int) band, r->palNextB != nullptr, r->batchQuads,
-                (double) r->projection.r[1].x, (double) pyy, (double) pyw, memcmp(&r->projection, &bs22.proj, sizeof(C3D_Mtx)) == 0,
-                CtrRenderer_bs22SameProj(&r->projection, &bs22.proj), (int) pd, (double) (0 > pd ? 0.0f : r->projection.m[pd]),
-                (double) (0 > pd ? 0.0f : bs22.proj.m[pd]), r->symTex == bs22.sym, (unsigned) bs22Mask(r),
-                bsGpu != nullptr && r->boundTarget == bsGpu->appTarget, (unsigned) bs22Calls);
-    }
-#endif
-    // The frame's records, taken once here. Nothing below adds or drops one: bs22.frame is 0 from here and replaying is
-    // set around the replays, so a flushBatch in this present (the strip's clear, each replay) records nothing; and
-    // a replay draws only if its vertices fit below vertexLimit, after a start-over into the part the frame before
-    // used if need be (below), so reserveBatch never starts the ring over in the loop. The strip's clear can: into
-    // that part, and the loop goes on (the ring check holds); from 0, and the loop stops. Command room is made
-    // before each record (below); that moves no vertex, and the loop goes on.
-    uint32_t n = bs22.frame == f && r->symTex == bs22.sym && CtrRenderer_bs22Ring(r, bs22.ring) ? bs22.n : 0;
-#ifdef CTRPORT_BS_MARGIN_CENSUS
-    bs22RoomNote(r, n);
-#endif
-    bs22.frame = 0;
-    if (again) {
-        // Options open (or a test's pause): the game frame before shown again, with nothing drawn since. Its strip goes
-        // above the band again, from the stash or the half view's last rows: through a pause nothing changes on screen
-        // (maintainer).
-        if (bs22.rows != 0) {
-            if (bs22.stash != nullptr) CtrRenderer_bs22FromStash(renderer, bs22.rows, bs22.top);
-            else CtrRenderer_bsStripCopy14(renderer, bs22.rows, bs22.top);
-        }
-        goto present;
-    }
-    if (bs22.strip == f) {
-        // A --wrap'd copy put its strip on the top screen this frame (14c's grid, 14f's Muffet): the records are not
-        // drawn. For a pause it is in the stash; with none, on its rows if nothing was drawn since (14f's, at present).
-        if (n != 0) BS22_COUNT(5);
-        if (bs22.stash == nullptr && r->vertexUsed != bs22.used) bs22.rows = 0;
-        goto present;
-    }
-    bs22.rows = 0;
-    bs22.stash = nullptr;
-    if (n == 0) goto present;
-    // What is drawn on the strip's rows: the records, under their projection moved down by the view (clip y less 2),
-    // then the strip copied. The ring's difference as the records left it (the clear's own look at Record takes
-    // bs22.ring again).
-    uint32_t ring = bs22.ring;
-    int32_t rows = topDy;
-    // CtrRenderer_bsStripClear14 checks the half view is bound for a shown frame; the strip's rows black (under the
-    // projection at present): view rows 240 - rows to 240, clip y -1 to -1 + rows / 120.
-    float yy = r->projection.r[1].y, yw = r->projection.r[1].w;
-    float ya = (-1.0f - yw) / yy, yb = (rows / 120.0f - 1.0f - yw) / yy;
-    if ((uint32_t) rows - 1 >= TOP_SCREEN_H - 1 || r->palNextB != nullptr || r->batchQuads || r->projection.r[1].x != 0.0f ||
-        yy == 0.0f || !CtrRenderer_bs22Plain(r) || !CtrRenderer_bsStripClear14(renderer, -1.0e5f, ya < yb ? ya : yb, 1.0e5f, ya < yb ? yb : ya)) {
-        BS22_COUNT(6);
-        goto present;
-    }
-    // The records under their own projection moved down by the view (240 half-view rows: clip y less 2), inside the
-    // strip. Their projection is where the game drew them on the half view, so they land as the game screen has them.
-    const CtrSurface* app = &r->surfaces[r->boundSurface];
-    CtrRect was = r->scissor;
-    bool wasOn = r->scissorEnabled;
-    int8_t filter = r->filterOverride;
-    C3D_Mtx proj = r->projection;
-    int32_t y = app->height * (TOP_SCREEN_H - rows) / TOP_SCREEN_H;
-    r->scissorEnabled = true;
-    r->scissor = (CtrRect) { 0, y, app->width, app->height - y };
-    r->projection = bs22.proj;
-    r->projection.r[1].w -= 2.0f;
-    bs22.replaying = true;
-    applyAllState(r);
-#ifdef CTRPORT_BS_MARGIN_CENSUS
-    uint32_t drew = 0;
-#endif
-    for (uint32_t i = 0; n > i && CtrRenderer_bs22Ring(r, ring); i++) {
-        const Bs22Rec* e = &bs22.rec[i];
-        // Its vertices as drawn.
-        const CtrVertex* from = &r->vertices[e->start];
-        uint32_t k = 0;
-        while (e->units > k && e->tex[k]->data == e->texData[k]) k++;
-        if (k != e->units || gpuCmdBuf == nullptr || CtrRenderer_bs22Hash(from, e->count) != e->hash) {
-            BS22_COUNT(7);
-            continue;
-        }
-        // Room for them in the ring (a quad batch's padding too): below vertexLimit, else the ring starts over into
-        // the part the frame before used, as makeVertexRoom does when the whole ring is this frame's from
-        // frameVertexStart and the batch fits below it. No record lies there (they lie from frameVertexStart on), and
-        // vertexLimit is then not the whole ring, so the ring check holds. Starting over from 0 (after the GPU ran the
-        // frame so far) would write over the records: not done.
-        if (r->vertexCount + e->count + 3 > r->vertexLimit) {
-            if (r->vertexLimit != VERTEX_CAPACITY || e->count + 3 > r->frameVertexStart) {
-                BS22_COUNT(7);
-                continue;
-            }
-            flushVertexCache(r);
-            CtrGpu_waitIdle();
-            r->vertexLimit = r->frameVertexStart;
-            r->vertexCount = r->batchStart = r->vertexFlushed = 0;
-        }
-        // Room for the record's commands first: a wrap or a run of the frame so far applies the game's state again
-        // (resumeState), which would replace the record's blend if it came between that and the draw. After it,
-        // CMDBUF_RESERVE_WORDS + ASG_ROOM_WORDS are free and the record's flushBatch makes no room of its own.
-        asrCommandRoom(r);
-        uint32_t w = e->word;
-        setBlendFunc(r, (GPU_BLENDEQUATION) (w & 0xFF), (GPU_BLENDEQUATION) (w >> 8 & 0xFF), (GPU_BLENDFACTOR) (w >> 16 & 0xF),
-                     (GPU_BLENDFACTOR) (w >> 20 & 0xF), (GPU_BLENDFACTOR) (w >> 24 & 0xF), (GPU_BLENDFACTOR) (w >> 28));
-        r->filterOverride = (int8_t) e->filter;
-        CtrVertex* v = reserveBatch(r, e->tex[0], e->count, false, e->quads ? e->count / 4u : 0u);
-        if (v == nullptr) break;
-        // Quads without the quad indices (reserveBatch fell back to triangles): nothing drawn. The ring may have
-        // started over into the part the frame before used since the batch (its vertices then lie ahead): memmove.
-        if (e->quads && !r->batchQuads) memset(v, 0, e->count * sizeof(CtrVertex));
-        else memmove(v, from, e->count * sizeof(CtrVertex));
-        // The batch's other units, as batchUnitFor had them (reserveBatch began it with unit 0 alone): flushBatch then
-        // draws it as drawMultiBatch did, each vertex's z naming its unit.
-        for (k = 1; e->units > k; k++) r->batchTexes[k] = e->tex[k];
-        r->batchTexCount = e->units;
-        flushBatch(r);
-#ifdef CTRPORT_BS_MARGIN_CENSUS
-        drew++;
-#endif
-    }
-#ifdef CTRPORT_BS_MARGIN_CENSUS
-    if (drew != 0) BS22_COUNT(4); // frames where a record drew
-#endif
-    r->filterOverride = filter;
-    r->scissorEnabled = wasOn;
-    r->scissor = was;
-    r->projection = proj;
-    bs22.replaying = false;
-    applyAllState(r);
-    // The records' strip above the band.
-    CtrRenderer_bsStripCopy14(renderer, topDy, topDy);
-    bs22.top = (int16_t) topDy;
-    bs22.rows = (int16_t) rows;
-#ifdef CTRPORT_BS_MARGIN_CENSUS
-    if (r->frame >= bs22.logFrame + 300) {
-        bs22.logFrame = r->frame;
-        logInfo(BS22_STR("bsmargin22: frame %u records %u primitives %u refused %u full %u drawn %u strip %u skipped %u dropped %u\n"), (unsigned) r->frame,
-                (unsigned) bs22.count[0], (unsigned) bs22.count[1], (unsigned) bs22.count[2], (unsigned) bs22.count[3], (unsigned) bs22.count[4],
-                (unsigned) bs22.count[5], (unsigned) bs22.count[6], (unsigned) bs22.count[7]);
-    }
-#endif
-present:
-    __real_CtrRenderer_bsPresent5(renderer, band, topDy, bottomDy);
-}
-
-void __real_CtrRenderer_bsStripCopy14(Renderer* renderer, int32_t rows, int32_t topDy);
-void __wrap_CtrRenderer_bsStripCopy14(Renderer* renderer, int32_t rows, int32_t topDy);
-BS22_CODE void __wrap_CtrRenderer_bsStripCopy14(Renderer* renderer, int32_t rows, int32_t topDy) {
-    CtrRenderer* r = (CtrRenderer*) renderer;
-    bs22.strip = r->frame + 1;
-    __real_CtrRenderer_bsStripCopy14(renderer, rows, topDy);
-    // For a pause: the pixels the copy read, stashed (a later draw of the frame may reach the strip's rows: 14c's).
-    bs22.stash = CtrRenderer_bs22Stash(r, rows, topDy);
-    bs22.used = r->vertexUsed;
-    bs22.rows = (int16_t) rows;
-    bs22.top = (int16_t) topDy;
-}
-
-// prophecyBatches' slot: its old 92 bytes, the stub and padding after it that nothing reaches (smartEmitSlot's way).
-__asm__(".pushsection .text.prophecyBatches, 1\n.space 60\n.popsection");
-#elif defined(ENABLE_WAD16) && defined(__3DS__)
-// Builds without the margin (debug, render timing) keep CMake's two --wraps linking: straight through.
-void __real_CtrRenderer_bsPresent5(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy);
-void __wrap_CtrRenderer_bsPresent5(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy);
-void __wrap_CtrRenderer_bsPresent5(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy) {
-    __real_CtrRenderer_bsPresent5(renderer, band, topDy, bottomDy);
-}
-void __real_CtrRenderer_bsStripCopy14(Renderer* renderer, int32_t rows, int32_t topDy);
-void __wrap_CtrRenderer_bsStripCopy14(Renderer* renderer, int32_t rows, int32_t topDy);
-void __wrap_CtrRenderer_bsStripCopy14(Renderer* renderer, int32_t rows, int32_t topDy) {
-    __real_CtrRenderer_bsStripCopy14(renderer, rows, topDy);
-}
 #endif
 
 // Game-over presentation unit: separate helper pass only, after the ordinary tail.
@@ -32715,293 +34621,13 @@ void __wrap_CtrRenderer_bsStripCopy14(Renderer* renderer, int32_t rows, int32_t 
 #include "ctr_gameoverscreen.inc"
 #endif
 
-// ===[ The Split's flash (change battlesplit2, 11-14; the top Split's flash) ]===
-// A split frame's cover draws (z_battlesplit.c's COVER class: a draw that covers the view goes on both layers) light
-// the whole PC screen, but on the top screen only the band showed them: the rows above and below it and the columns
-// beside it stayed black (a white flash was a lit box in the middle). Here, after the present, those rows and columns
-// take each such draw again, in the frame's order: a game rectangle of its colour and alpha, through the alpha byte's
-// stub as the game's own rectangles (ABQ(ctrDrawRectangle): the band's byte, c26rev6 FLASHFILL-1), blended as the
-// game's normal blend, on each eye (its shd_ripple path is DELTARUNE's: UNDERTALE sets no shader). The band is not
-// drawn over (it already has them), and what the margin holds (black, the top margin's strip of battlesplit22 and
-// 14c/14f) is under them as the game's own frame is under them on PC. z_battlesplit.c keeps the draws (bsFl's notes)
-// and calls this in place of CtrRenderer_bsPresent5 (through its --wrap: a call inside this file would not take it).
-// A paused present (Options open: the same game frame again) gets the same draws.
-// Once (c26rev6 FLASHFILL-2 and -6): a cover reaching above the view is in a batch battlesplit22 keeps, and its present
-// would draw it on the strip above the band too. A frame with notes is presented by CtrRenderer_bsFlashPresent22 in
-// place of __wrap_CtrRenderer_bsPresent5: that body as it stands (the pause, 14c's and 14f's strip, the clear, the
-// state, the ring's and the command buffer's room, the copy), but each record is drawn again as its primitives that
-// hold no note's vertex: each run of them a draw of its own, in their order, straight from where it lies in the ring,
-// under the record's blend, filter and textures (a record with none of the notes' vertices: the one draw the present
-// makes). A primitive (a quad, else a triangle) with any note's vertex is left out whole (a cover not on whole
-// primitives, FLASHFILL-4's misaligned case: the art's other primitives are drawn). The ring is used as the present
-// uses it (FLASHFILL-6): each record's room is made by the present's own check and start-over, for the whole record;
-// each run is copied where its vertices lie in the present's copy of the record (after reserveBatch's padding: runs of
-// whole primitives from the record's start keep a quad batch's alignment), and the ring left at that copy's end. So
-// the ring after each record is the present's, the same records are drawn or refused, less the covers.
-// Which vertices (c26rev6 FLASHFILL-3): the note's, in the ring's generation it stamped (vertexCount - vertexUsed),
-// taken before anything is drawn again (a start-over in the replay changes the difference). A start-over of the whole
-// ring since (makeVertexRoom after running the frame so far: vertexLimit the whole ring again) leaves the cover in no
-// record the present draws (bs22Record drops the records at that change, the present's ring check refuses them), so
-// its numbers are not looked for: they are other art's now. A start-over into the part the frame before used
-// (vertexLimit frameVertexStart: at most one a frame, none after a whole one) writes below the frame's first vertex
-// only, where none of the frame's earlier vertices lie: the numbers hold. A start-over during the cover: its vertices
-// from from to the old part's end, in the first generation, and from 0 to to, in the second.
-// The fill comes after the frame: art the game drew after the cover onto the strip is under it there, as on the rest
-// of the margin.
-// Appended, in the AAC slot (.aacout.text.bsflash, aacout.cmake: the last text input); extern and noipa, so nothing
-// this file compiled before changes. The present is -O2, as bs22FromStash: -Os calls to bindTarget made the dlgtop
-// pass (utwindow_compile.py) keep bindTarget out of line, an undefined bindTarget at link (build turn #22).
+// ===[ The ghost's draw above the view ]===
+// CtrRenderer_bsNapDraw (Mad Dummy's ghost drawn above the view, for the margin) went with the legacy Split
+// route, and with it the Split's flash presents. What stays: prophecyBatches' asm calls
+// CtrRenderer_bsNapProphecy, which is CtrRenderer_bsProphecy22 while no ghost draw is on (bsNapSave nullptr: the draw
+// was its only setter; ctr_drawpath.inc reads it too).
 #ifdef ENABLE_WAD16 // AAC tenants carry an explicit guard (test_aacslot_shared.py)
 #ifdef __3DS__
-// Where the ring is: the next vertex, and vertexCount - vertexUsed (it changes only when the ring starts over).
-__attribute__((noinline, noipa, optimize("Os"), section(".aacout.text.bsflash")))
-void CtrRenderer_bsFlashMark(Renderer* renderer, uint32_t mark[2]) {
-    const CtrRenderer* r = (const CtrRenderer*) renderer;
-    mark[0] = r->vertexCount;
-    mark[1] = r->vertexCount - r->vertexUsed;
-}
-
-#if defined(NDEBUG) && !defined(CTRPORT_RENDER_TIMING)
-// Note i's vertices in a record the present can draw, part 0: from from to to, or (a start-over during the cover) to
-// the old part's end; part 1 (only then): 0 to to. False: none (no part 1; or the whole ring started over since).
-bool CtrRenderer_bsFlashPart(const CtrRenderer* r, const CtrBsFlash* flash, uint32_t i, uint32_t part, uint32_t ab[2]);
-__attribute__((noinline, noipa, optimize("Os"), section(".aacout.text.bsflash")))
-bool CtrRenderer_bsFlashPart(const CtrRenderer* r, const CtrBsFlash* flash, uint32_t i, uint32_t part, uint32_t ab[2]) {
-    bool whole = flash->gen[i][0] == flash->gen[i][1];
-    if ((part != 0 && whole) || (flash->gen[i][part] != r->vertexCount - r->vertexUsed && r->vertexLimit == VERTEX_CAPACITY))
-        return false;
-    ab[0] = part == 0 ? flash->from[i] : 0;
-    ab[1] = part == 0 && !whole ? UINT32_MAX : flash->to[i];
-    return true;
-}
-
-// Whether vertices [a, b) hold any of the notes' (cut: [from, to) pairs, cuts of them).
-bool CtrRenderer_bsFlashCut(const uint32_t (*cut)[2], uint32_t cuts, uint32_t a, uint32_t b);
-__attribute__((noinline, noipa, optimize("Os"), section(".aacout.text.bsflash")))
-bool CtrRenderer_bsFlashCut(const uint32_t (*cut)[2], uint32_t cuts, uint32_t a, uint32_t b) {
-    for (uint32_t i = 0; cuts > i; i++)
-        if (b > cut[i][0] && cut[i][1] > a) return true;
-    return false;
-}
-
-// __wrap_CtrRenderer_bsPresent5 with the frame's notes (c26rev6 FLASHFILL-6): its body as it stands but for the census
-// and diagnostic lines and the replay, where each record is drawn as its runs of primitives that hold no note's
-// vertex (CtrRenderer_bsFlashCut), each run as the present draws a record.
-void CtrRenderer_bsFlashPresent22(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy, const CtrBsFlash* flash);
-__attribute__((noinline, noipa, optimize("Os"), section(".aacout.text.bsflash")))
-void CtrRenderer_bsFlashPresent22(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy, const CtrBsFlash* flash) {
-    CtrRenderer* r = (CtrRenderer*) renderer;
-    uint32_t f = r->frame + 1;
-    flushBatch(r);
-    Runner* runner = r->base.runner;
-    uint32_t game = runner != nullptr ? (uint32_t) runner->frameCount + 1 : 0;
-    bool again = game == bs22.game && f == bs22.shown + 1;
-    bs22.game = game;
-    bs22.shown = f;
-    uint32_t n = bs22.frame == f && r->symTex == bs22.sym && CtrRenderer_bs22Ring(r, bs22.ring) ? bs22.n : 0;
-#ifdef CTRPORT_BS_MARGIN_CENSUS
-    bs22RoomNote(r, n);
-#endif
-    bs22.frame = 0;
-    if (again) {
-        if (bs22.rows != 0) {
-            if (bs22.stash != nullptr) CtrRenderer_bs22FromStash(renderer, bs22.rows, bs22.top);
-            else CtrRenderer_bsStripCopy14(renderer, bs22.rows, bs22.top);
-        }
-        goto present;
-    }
-    if (bs22.strip == f) {
-        if (n != 0) BS22_COUNT(5);
-        if (bs22.stash == nullptr && r->vertexUsed != bs22.used) bs22.rows = 0;
-        goto present;
-    }
-    bs22.rows = 0;
-    bs22.stash = nullptr;
-    if (n == 0) goto present;
-    // The notes' vertices, in the ring as the records left it (before any start-over below).
-    uint32_t cut[CTR_BS_FLASH_MAX * 2][2], cuts = 0;
-    for (uint32_t i = 0; flash->n > i && CTR_BS_FLASH_MAX > i; i++)
-        for (uint32_t part = 0; 2 > part; part++)
-            if (CtrRenderer_bsFlashPart(r, flash, i, part, cut[cuts])) cuts++;
-    uint32_t ring = bs22.ring;
-    int32_t rows = topDy;
-    float yy = r->projection.r[1].y, yw = r->projection.r[1].w;
-    float ya = (-1.0f - yw) / yy, yb = (rows / 120.0f - 1.0f - yw) / yy;
-    if ((uint32_t) rows - 1 >= TOP_SCREEN_H - 1 || r->palNextB != nullptr || r->batchQuads || r->projection.r[1].x != 0.0f ||
-        yy == 0.0f || !CtrRenderer_bs22Plain(r) || !CtrRenderer_bsStripClear14(renderer, -1.0e5f, ya < yb ? ya : yb, 1.0e5f, ya < yb ? yb : ya)) {
-        BS22_COUNT(6);
-        goto present;
-    }
-    const CtrSurface* app = &r->surfaces[r->boundSurface];
-    CtrRect was = r->scissor;
-    bool wasOn = r->scissorEnabled;
-    int8_t filter = r->filterOverride;
-    C3D_Mtx proj = r->projection;
-    int32_t y = app->height * (TOP_SCREEN_H - rows) / TOP_SCREEN_H;
-    r->scissorEnabled = true;
-    r->scissor = (CtrRect) { 0, y, app->width, app->height - y };
-    r->projection = bs22.proj;
-    r->projection.r[1].w -= 2.0f;
-    bs22.replaying = true;
-    applyAllState(r);
-#ifdef CTRPORT_BS_MARGIN_CENSUS
-    uint32_t drew = 0;
-#endif
-    for (uint32_t i = 0; n > i && CtrRenderer_bs22Ring(r, ring); i++) {
-        const Bs22Rec* e = &bs22.rec[i];
-        uint32_t k = 0;
-        while (e->units > k && e->tex[k]->data == e->texData[k]) k++;
-        if (k != e->units || gpuCmdBuf == nullptr || CtrRenderer_bs22Hash(&r->vertices[e->start], e->count) != e->hash) {
-            BS22_COUNT(7);
-            continue;
-        }
-        if (r->vertexCount + e->count + 3 > r->vertexLimit) {
-            if (r->vertexLimit != VERTEX_CAPACITY || e->count + 3 > r->frameVertexStart) {
-                BS22_COUNT(7);
-                continue;
-            }
-            flushVertexCache(r);
-            CtrGpu_waitIdle();
-            r->vertexLimit = r->frameVertexStart;
-            r->vertexCount = r->batchStart = r->vertexFlushed = 0;
-        }
-        // Where the present's copy of the record would lie (reserveBatch's padding for a quad batch: its quad indices
-        // are there, and the room is), and its end: the ring is left there, as the present leaves it.
-        uint32_t at = r->vertexCount, p = e->quads ? 4u : 3u, t = e->start + e->count;
-        if (e->quads && r->quadIndices != nullptr && r->quadIndexOk) at += (4u - (at & 3u)) & 3u;
-        // Its runs: from a, the primitives (p vertices, the last one what is left) up to one with a note's vertex.
-        for (uint32_t a = e->start, b = a; t > a; a = b) {
-            while (t > b && !CtrRenderer_bsFlashCut(cut, cuts, b, t - b > p ? b + p : t)) b = t - b > p ? b + p : t;
-            uint32_t count = b - a;
-            const CtrVertex* from = &r->vertices[a];
-            // Then the left-out primitives: the next run starts after them.
-            while (t > b && CtrRenderer_bsFlashCut(cut, cuts, b, t - b > p ? b + p : t)) b = t - b > p ? b + p : t;
-            if (count == 0) continue;
-            asrCommandRoom(r);
-            uint32_t w = e->word;
-            setBlendFunc(r, (GPU_BLENDEQUATION) (w & 0xFF), (GPU_BLENDEQUATION) (w >> 8 & 0xFF), (GPU_BLENDFACTOR) (w >> 16 & 0xF),
-                         (GPU_BLENDFACTOR) (w >> 20 & 0xF), (GPU_BLENDFACTOR) (w >> 24 & 0xF), (GPU_BLENDFACTOR) (w >> 28));
-            r->filterOverride = (int8_t) e->filter;
-            // The run where its vertices would lie in the present's copy (whole primitives from the record's start: a
-            // quad run is aligned there, no padding of its own).
-            r->vertexUsed += at + (a - e->start) - r->vertexCount;
-            r->vertexCount = r->batchStart = at + (a - e->start);
-            CtrVertex* v = reserveBatch(r, e->tex[0], count, false, e->quads ? count / 4u : 0u);
-            if (v == nullptr) goto done;
-            if (e->quads && !r->batchQuads) memset(v, 0, count * sizeof(CtrVertex));
-            else memmove(v, from, count * sizeof(CtrVertex));
-            for (k = 1; e->units > k; k++) r->batchTexes[k] = e->tex[k];
-            r->batchTexCount = e->units;
-            flushBatch(r);
-#ifdef CTRPORT_BS_MARGIN_CENSUS
-            drew++;
-#endif
-        }
-        r->vertexUsed += at + e->count - r->vertexCount;
-        r->vertexCount = r->batchStart = at + e->count;
-    }
-done:
-#ifdef CTRPORT_BS_MARGIN_CENSUS
-    if (drew != 0) BS22_COUNT(4);
-#endif
-    r->filterOverride = filter;
-    r->scissorEnabled = wasOn;
-    r->scissor = was;
-    r->projection = proj;
-    bs22.replaying = false;
-    applyAllState(r);
-    CtrRenderer_bsStripCopy14(renderer, topDy, topDy);
-    bs22.top = (int16_t) topDy;
-    bs22.rows = (int16_t) rows;
-present:
-    __real_CtrRenderer_bsPresent5(renderer, band, topDy, bottomDy);
-}
-#endif
-
-__attribute__((noinline, noipa, optimize("O2"), section(".aacout.text.bsflash")))
-void CtrRenderer_bsPresentFlash(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy, CtrBsFlash* flash) {
-    CtrRenderer* r = (CtrRenderer*) renderer;
-    bool before = r->skipPresent;
-#if defined(NDEBUG) && !defined(CTRPORT_RENDER_TIMING)
-    if (flash != nullptr && flash->n != 0) CtrRenderer_bsFlashPresent22(renderer, band, topDy, bottomDy, flash);
-    else
-#endif
-        __wrap_CtrRenderer_bsPresent5(renderer, band, topDy, bottomDy);
-    // Only a present that drew (CtrRenderer_bsPresent's checks set skipPresent then).
-    if (flash == nullptr || flash->n == 0 || before || !r->skipPresent) return;
-    CtrSurface* s = bsApp(r);
-    if (s == nullptr) return;
-    // The band's place, as CtrRenderer_bsPresent clamps it.
-    int32_t w = s->width / 2, h = s->height / 2;
-    if (0 >= band || band > h) band = h;
-    if (0 > topDy || topDy + band > TOP_SCREEN_H) topDy = 0;
-    // floorf((topW - w) * 0.5f) as bsPresent takes it: both are whole, so the shift floors alike. The rectangles are
-    // GameMaker's (ctrDrawRectangle: the far row and column included): the band is columns x0..x1-1, rows y0..y1-1. The
-    // strip (battlesplit22's copy above the band) is the band's columns, rows 0..y0-1.
-    int32_t left = (r->topW - w) >> 1;
-    float x0 = (float) left, x1 = (float) (left + w), y0 = (float) topDy, y1 = (float) (topDy + band);
-    float right = (float) (r->topW - 1), bottom = (float) (TOP_SCREEN_H - 1);
-    C3D_RenderTarget* was = r->boundTarget;
-    for (int32_t eye = 0; 2 > eye; eye++) {
-        C3D_RenderTarget* target = eye == 0 ? r->topTarget : r->stereoActive ? r->topRightTarget : nullptr;
-        if (target == nullptr) continue;
-        bindTarget(r, target, -1);
-        copyState(r);
-        screenProjection(r);
-        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA);
-        for (uint32_t i = 0; flash->n > i && CTR_BS_FLASH_MAX > i; i++) {
-            uint32_t c = flash->color[i];
-            float a = flash->alpha[i];
-            ABQ(ctrDrawRectangle)(renderer, 0.0f, 0.0f, right, y0 - 1.0f, c, a, false);  // above the band
-            ABQ(ctrDrawRectangle)(renderer, 0.0f, y1, right, bottom, c, a, false);       // below it
-            ABQ(ctrDrawRectangle)(renderer, 0.0f, y0, x0 - 1.0f, y1 - 1.0f, c, a, false); // its left
-            ABQ(ctrDrawRectangle)(renderer, x1, y0, right, y1 - 1.0f, c, a, false);      // its right
-        }
-        flushBatch(r);
-    }
-    if (was != nullptr) bindTarget(r, was, -1);
-}
-#endif
-#endif
-
-// ===[ The ghost's draw above the view (change battlesplit2, 11-14; R2 on Mad Dummy's D) ]===
-// In Mad Dummy's Split the ghost comes down from above the top screen (z_battlesplit.c's end). Wholly above the view, its
-// quads go no further than the cull (quadOutsideView, the bp/e5x and utk/utfl fast paths: each tests the game's
-// projection), so battlesplit22 never sees them for the top margin. Here its drawSprite runs once with the projection
-// moved down by the view (clip y less 2: battlesplit22's replay shift), so the culls take the rows above the view as in
-// it; its vertices go into the ring as they are (room coordinates), and battlesplit22 keeps the batch as a record when
-// it is drawn and replays it on the strip under its scissor, as it does the ghost's quads that cross the view's top.
-// - What is pending is drawn first, and room made in the ring and the command buffer for a fine item's four tiles
-//   (asgRoomSlow). The draw can still draw a batch of its own: flushBatch, when its texture changes (c26rev6's
-//   NAPD-1; the ghost's frame 0 crosses a tile row of its page). Every draw the renderer makes is flushBatch's (its
-//   draw*Batch, drawWithTexture, drawBothEyes; but battlesplit17's ballast, at present). Its branches but the multi-
-//   texture, pair and one-texture ones are refused here (BS_NAP_OWN_DRAW: shrink, layer, shader, shoujo, colour mask,
-//   palette surface and CRT passes, which also draw no record) and none of those three uploads the projection; before
-//   them flushBatch asks prophecyBatches, whose asm calls CtrRenderer_bsNapProphecy. On the half view under the moved
-//   projection, that has CtrRenderer_bsProphecy22 (bs22Record) look at the batch under the game's projection (put back
-//   for the call), as after the move, and puts the GPU's projection back as it was before the move (a frame split or a
-//   copy may have uploaded the moved one): the batch is drawn as the game's projection places it, wholly above the
-//   view (clip y over 1 at every vertex, as admitted below: nothing on the screen), and battlesplit22 keeps it to replay, as a batch
-//   drawn after the move. Nothing is drawn under the moved projection. Another target, or the half view under another
-//   projection (a copy's, a sample's own), is as without the draw.
-// - The grid's map and the projection come back bitwise, on the one way out (a map worked out in the draw follows the
-//   moved projection: 240 rows on, an even number, so the grid's pixels are the same); the projection's uniforms as
-//   they were before the move. bsNapStray counts what is not as above (a census build logs the first): the half view
-//   under a game projection other than the moved one, a refused branch's state after the draw.
-// - Only onto the half view battlesplit22 records, under the game's upright projection (no depth in its y or w), eyes not
-//   split, and only a sprite whose whole quad (ctrDrawSprite's, unturned) that projection places above the view, its
-//   lowest edge over 1.5 of the viewport's pixels above it: the grid moves a quad down 1.5 at most, the native offset
-//   half a pixel, and a row is drawn when the quad covers its centre, half a pixel in; so no vertex the draw makes,
-//   wherever it is drawn, reaches the view. z_battlesplit.c asks it of the room's camera, which is not the projection
-//   (c26rev6's NAPD-2: the engine's view widened, a free camera, a game's own matrix). False: not drawn, nothing
-//   touched (the caller draws it as it would have).
-// Appended, in the AAC slot (.aacout.text.bsnap, aacout.cmake: the last text input); extern and noipa, so nothing this
-// file compiled before changes.
-#ifdef ENABLE_WAD16 // AAC tenants carry an explicit guard (test_aacslot_shared.py)
-#ifdef __3DS__
-bool CtrRenderer_bsNapDraw(Renderer* renderer, void (*draw)(Renderer*, int32_t, float, float, float, float, float, float, float, uint32_t, float),
-                           int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale, float angleDeg,
-                           uint32_t color, float alpha);
 #if defined(NDEBUG) && !defined(CTRPORT_RENDER_TIMING)
 // flushBatch's branches the draw is refused under (each before prophecyBatches, or one that can upload the projection).
 #define BS_NAP_OWN_DRAW(r) ((r)->shrink.batchMode | (r)->layer.mode | (r)->shaderFx | (r)->shoujoBands | (r)->colorMask | (r)->palSurfPass | (r)->crtPass)
@@ -33039,126 +34665,21 @@ bool CtrRenderer_bsNapProphecy(const CtrRenderer* r) {
     }
     return p;
 }
-__attribute__((noinline, noipa, optimize("Os"), section(".aacout.text.bsnap")))
-bool CtrRenderer_bsNapDraw(Renderer* renderer, void (*draw)(Renderer*, int32_t, float, float, float, float, float, float, float, uint32_t, float),
-                           int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale, float angleDeg,
-                           uint32_t color, float alpha) {
-    CtrRenderer* r = (CtrRenderer*) renderer;
-    const BsGpu* g = bsGpu;
-    const C3D_Mtx* m = &r->projection;
-    if (!r->inFrame || g == nullptr || g->target == nullptr || r->boundTarget != g->appTarget || !r->gameProjection || bs22.replaying ||
-        bsNapSave != nullptr || r->stereoActive || BS_NAP_OWN_DRAW(r) != 0 || m->r[0].y != 0.0f || m->r[1].x != 0.0f ||
-        m->r[3].x != 0.0f || m->r[3].y != 0.0f || m->r[3].w != 1.0f || !(0.0f > m->r[1].y) || m->r[1].z != 0.0f || m->r[3].z != 0.0f)
-        return false;
-    const DataWin* dw = renderer->dataWin;
-    if (angleDeg != 0.0f || dw == nullptr || 0 > tpagIndex || dw->tpag.count <= (uint32_t) tpagIndex || 0 >= r->viewport.h) return false;
-    const TexturePageItem* t = &dw->tpag.items[tpagIndex];
-    float e0 = y + ((float) t->targetY - originY) * yscale, e1 = e0 + (float) t->targetHeight * yscale;
-    if (!(m->r[1].y * (e0 > e1 ? e0 : e1) + m->r[1].w > 1.0f + 3.0f / (float) r->viewport.h)) return false;
-    asgRoomSlow(r);
-    BsNapSave s;
-    s.proj = r->projection;
-    s.target = r->boundTarget;
-    __typeof__(r->gridMap) grid = r->gridMap;
-    C3D_FVec* u = &C3D_FVUnif[GPU_VERTEX_SHADER][r->projectionLoc];
-    memcpy(s.unif, u, sizeof(s.unif));
-    uint32_t stray = bsNapStray;
-    r->projection.r[1].w -= 2.0f;
-    s.moved = r->projection;
-    bsNapSave = &s;
-    draw(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
-    bsNapSave = nullptr;
-    r->projection = s.proj;
-    r->gridMap = grid;
-    if (memcmp(s.unif, u, sizeof(s.unif)) != 0) {
-        memcpy(u, s.unif, sizeof(s.unif));
-        for (int32_t i = 0; 4 > i; i++) C3D_FVUnifDirty[GPU_VERTEX_SHADER][r->projectionLoc + i] = true;
-    }
-    if (BS_NAP_OWN_DRAW(r) != 0) bsNapStray++;
-#ifdef CTRPORT_BS_MARGIN_CENSUS
-    if (stray == 0 && bsNapStray != 0) logInfo(BS22_STR("bsnap: a batch the projection's move may have reached, frame %u\n"), (unsigned) r->frame);
-#endif
-    (void) stray;
-    return true;
-}
-#else
-// Without battlesplit22 (debug and timing builds) there is no margin to draw it on.
-__attribute__((noinline, noipa, optimize("Os"), section(".aacout.text.bsnap")))
-bool CtrRenderer_bsNapDraw(Renderer* renderer, void (*draw)(Renderer*, int32_t, float, float, float, float, float, float, float, uint32_t, float),
-                           int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale, float angleDeg,
-                           uint32_t color, float alpha) {
-    return false;
-}
+#else // a debug or timing build has no ghost's draw: never on (ctr_drawpath.inc)
+#define bsNapSave ((const void*) nullptr)
 #endif
 #endif
 #endif
 
-// ===[ The Split's flash on the bottom's empty rows (change battlesplit2, 11-15; the gap fill) ]===
-// maintainer, 11-15: "both screens should flash white as mettaton fades out". On PC a cover lights the whole screen; on the
-// Split's bottom screen the layer's lifted rows did, but present leaves some rows with nothing drawn on them (black):
-// - (c)'s two pieces (CtrRenderer_bsPresent5: a seam row and a lift below it): the lift's rows above the seam, seam -
-//   lift to seam - 1 (156..195 at the menu lift 40), and any row past the layer's end below the seam;
-// - one piece (CtrRenderer_bsPresent): a lifted bottom's rows past the layer's end, a lowered one's first rows.
-// Here, after the flash's present (CtrRenderer_bsPresentFlash, the call it is given) and only when that present drew
-// (skipPresent set by it, not before), each of the frame's notes is put on those rows as the top margins take them: a
-// game rectangle of its colour and alpha (far edge included) through the alpha byte's stub, under the normal blend, the
-// batch flushed and the target before bound again. Every frame with a note, whatever the scene; the rows come from the
-// frame's own lift and seam, so a per-attack lift moves them and lift 0 (one piece, the whole layer) has none. The
-// layer is UNDERTALE's 320 columns (its 640-wide surface at half): no column is left empty. The bottom yielded to
-// another owner is not drawn on. Present only: nothing the game reads changes.
-// Appended, in the AAC slot (.aacout.text.bsgap, aacout.cmake: the last text input); z_battlesplit.c's bsPresentFl
-// calls it in place of CtrRenderer_bsPresentFlash (the same call, only the target differs: bsflash keeps its bytes).
-// -O2, as the flash's present: -Os calls to bindTarget change how the file's other callers take it (bindTarget.part.0,
-// which the build's passes reroute in; at -Os here dlgtopShown called the whole bindTarget).
-#ifdef ENABLE_WAD16 // AAC tenants carry an explicit guard (test_aacslot_shared.py)
-#ifdef __3DS__
-__attribute__((noinline, noipa, optimize("O2"), section(".aacout.text.bsgap")))
-void CtrRenderer_bsPresentGap(Renderer* renderer, int32_t band, int32_t topDy, int32_t bottomDy, CtrBsFlash* flash) {
-    CtrRenderer* r = (CtrRenderer*) renderer;
-    bool before = r->skipPresent;
-    CtrRenderer_bsPresentFlash(renderer, band, topDy, bottomDy, flash);
-    if (before || !r->skipPresent || flash == nullptr || flash->n == 0 || r->bottomTarget == nullptr || r->bottomYielded) return;
-    CtrSurface* s = bsApp(r);
-    if (s == nullptr) return;
-    int32_t h = s->height / 2, seam = CtrBattlesplit_seam(), lift = -bottomDy, end = h + bottomDy;
-    // The empty rows, two runs [g[k][0], g[k][1]): bsPresent5's test for two pieces, else bsPresent's one piece.
-    int32_t g[2][2];
-    if (seam > 0 && lift > 0 && seam > lift) {
-        end = h;
-        g[0][0] = seam - lift;
-        g[0][1] = seam;
-    } else {
-        g[0][0] = 0;
-        g[0][1] = bottomDy > 0 ? bottomDy : 0;
-    }
-    g[1][0] = BOTTOM_SCREEN_H > end ? end : BOTTOM_SCREEN_H;
-    g[1][1] = BOTTOM_SCREEN_H;
-    if (g[0][0] >= g[0][1] && g[1][0] >= g[1][1]) return;
-    C3D_RenderTarget* was = r->boundTarget;
-    bindTarget(r, r->bottomTarget, -1);
-    copyState(r);
-    screenProjection(r);
-    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA);
-    for (uint32_t i = 0; flash->n > i && CTR_BS_FLASH_MAX > i; i++)
-        for (int32_t k = 0; 2 > k; k++)
-            if (g[k][1] > g[k][0])
-                ABQ(ctrDrawRectangle)(renderer, 0.0f, (float) g[k][0], (float) (BOTTOM_SCREEN_W - 1), (float) (g[k][1] - 1), flash->color[i],
-                                      flash->alpha[i], false);
-    flushBatch(r);
-    if (was != nullptr) bindTarget(r, was, -1);
-}
-#endif
-#endif
-
-// G47's arena drawn higher (change battlesplit2, 11-15; z_battlesplit.c's end, option (i)).
+// G47's arena drawn higher (z_battlesplit.c's end).
 // CtrRenderer_bs47Shift: the game's projection moved by dy room px on y for the draws from here on (dy 0: as it was),
 // keep (17 floats, the caller's: its battle's Bs) holding the projection before the move and the move,
 // only on the application surface's arena layer, bound in a frame with the game's projection up. The projection itself
 // is changed (kept aside as it was), so every path that uploads it again mid-frame (the viewport's, a vertex buffer
 // start-over's) uploads the moved one; a projection the game set since (another surface, its own) is never taken back:
-// it is the one the moved copy no longer matches. CtrRenderer_bs47Clip: the top layer's (the application surface's own
-// half view) scissor kept to its rows above rows, inside the game's, in the fields battlesplit17's cut uses
-// (CtrRenderer_bsClip17(renderer, 0) takes it off). Appended, in the AAC slot (.aacout.text.bsg47, the last input).
+// it is the one the moved copy no longer matches. Appended, in the AAC slot (.aacout.text.bsg47, the last input).
+// (CtrRenderer_bs47Clip, the top layer's scissor for G47's legacy present, went with the legacy route.)
+// CtrRenderer_bs47Shift stays: z_battlesplit.c's G47 and tall moves and ctr_m0b.inc call it.
 #ifdef ENABLE_WAD16 // AAC tenants carry an explicit guard (test_aacslot_shared.py)
 #ifdef __3DS__
 typedef struct {
@@ -33198,69 +34719,6 @@ __attribute__((noinline, noipa, section(".aacout.text.bsg47"))) void CtrRenderer
     if (r->inFrame && r->gameProjection) uploadProjection(r, &r->projection);
 }
 
-__attribute__((noinline, noipa, section(".aacout.text.bsg47"))) bool CtrRenderer_bs47Clip(Renderer* renderer, int32_t rows) {
-    CtrRenderer* r = (CtrRenderer*) renderer;
-    BsGpu* g = bsGpu;
-    if (g == nullptr || g->clip17 || !r->inFrame || r->boundTarget == nullptr || r->base.runner == nullptr) return false;
-    if (r->boundSurface != r->base.runner->applicationSurfaceId || r->boundTarget != g->appTarget) return false;
-    CtrSurface* s = bsApp(r);
-    if (s == nullptr) return false;
-    flushBatch(r);
-    bool wasOn = r->scissorEnabled;
-    CtrRect was = r->scissor;
-    CtrRect cut = { 0, 0, s->width, s->height };
-    if (wasOn) cut = was;
-    int32_t y1 = s->height * rows / 240;
-    if (cut.y + cut.h > y1) cut.h = y1 - cut.y;
-    if (0 > cut.h) cut.h = 0;
-    g->clipWasOn17 = wasOn;
-    g->clipWas17 = was;
-    g->clip17 = true;
-    r->scissorEnabled = true;
-    r->scissor = cut;
-    applyViewport(r);
-    return true;
-}
-#endif
-#endif
-
-// bsmexr (change battlesplit2, 11-15; z_battlesplit.c's end): Mettaton EX's slide up after his heart turns.
-// CtrRenderer_bsmShift: CtrRenderer_bs47Shift on either layer of the application surface (its own half view, the top
-// layer, or the arena layer), as the slide moves a draw on both. The same move otherwise: dy room px on y for the draws
-// from here on (dy 0: as it was), keep the caller's 17 floats, the projection itself changed (kept aside) and never
-// taken back once the game set another. Appended, per model (ctr_place.h): the AAC text slot's last input on
-// UNDERTALE Old (.aacout.text.mexslide), appended late text on New (.text_mexslide).
-#ifdef ENABLE_WAD16 // AAC tenants carry an explicit guard (test_aacslot_shared.py)
-#ifdef __3DS__
-#include "ctr_place.h"
-__attribute__((noinline, noipa)) UT_COLD_TEXT(mexslide) void CtrRenderer_bsmShift(Renderer* renderer, float dy, float* keep) {
-    CtrRenderer* r = (CtrRenderer*) renderer;
-    BsGpu* g = bsGpu;
-    Bs47Keep* k = (Bs47Keep*) (void*) keep;
-    bool on = false;
-    if (k->dy != 0.0f) {
-        C3D_Mtx m = k->base;
-        bs47Moved(&m, k->dy);
-        on = memcmp(&m, &r->projection, sizeof m) == 0;
-    }
-    if (g == nullptr || !r->inFrame || !r->gameProjection || r->boundTarget == nullptr ||
-        (r->boundTarget != g->target && r->boundTarget != g->appTarget))
-        dy = 0.0f;
-    if (on && dy == k->dy) return;
-    if (!on && dy == 0.0f) {
-        k->dy = 0.0f;
-        return;
-    }
-    flushBatch(r);
-    if (on) r->projection = k->base;
-    k->dy = 0.0f;
-    if (dy != 0.0f) {
-        k->base = r->projection;
-        bs47Moved(&r->projection, dy);
-        k->dy = dy;
-    }
-    if (r->inFrame && r->gameProjection) uploadProjection(r, &r->projection);
-}
 #endif
 #endif
 
@@ -33282,7 +34740,7 @@ const uint32_t CtrPopupHome_recOffset[1] __attribute__((used,section(".rodata.po
 
 #include "ctr_promonotice.inc"
 
-// ===[ Runs of copy sprites and of text held as one (change smoothold, 11-16) ]===
+// ===[ Runs of copy sprites and of text held as one ]===
 //
 // Runs of fine draws held as one (asgdraw) held only fine sprites drawn from the page. A fine sprite drawn from its
 // item's clean copy (smartCleanCopy, ITEM_BLACKEN) set smart.copy before asgBegin, and asgBegin's continue check and
@@ -33513,7 +34971,7 @@ SMO_CODE void CtrRenderer_smoHoldDraw(CtrRenderer* r, uint32_t from, uint32_t to
 }
 #endif
 
-// bstall (change asgtall, 11-15; z_battlesplit.c's end): the Split's tall space. CtrRenderer_bsTallClip: the top layer's
+// bstall (z_battlesplit.c's end): the Split's tall space. CtrRenderer_bsTallClip: the top layer's
 // (the application surface's own half view) scissor kept to its rows from row on, inside the game's, in the fields
 // battlesplit17's cut uses (CtrRenderer_bsClip17(renderer, 0) takes it off), as CtrRenderer_bs47Clip keeps the rows
 // above. For the strip's draws at present, below the band's foot. UT_COLD_TEXT(bstall): the named Old capacity
@@ -33548,7 +35006,7 @@ __attribute__((noinline, noipa)) UT_COLD_TEXT(bstall) bool CtrRenderer_bsTallCli
     return true;
 }
 
-// bstall's strip on a flash frame (lead 11-15, exact order): the strip (the half view's last rows) already holds the
+// bstall's strip on a flash frame (exact order): the strip (the half view's last rows) already holds the
 // frame's cover notes among its draws in the game's order, so after the flash's present, whose fill went over the top
 // screen's rows below the band, those rows get the strip again: rows rows from the top screen's foot, both eyes, then
 // the target before bound again. Returns whether a present had drawn (skipPresent) on entry; rows 0 copies nothing (the
@@ -33583,4 +35041,4057 @@ __attribute__((noinline, noipa)) UT_COLD_TEXT(bstall) bool CtrRenderer_bsTallCop
     return drew;
 }
 #endif
+#endif
+
+// ===[ smartcompact: Smart's quad cull, the Crisp path's exact one in front ]===
+// Helper pass only (tools/analysis/utwindow_compile.py adds CTRPORT_SMARTCOMPACT_HELPER to dlgwhite's pass and keeps
+// .text_smartcompact): the ordinary pass never sees this C. A Smart fine sprite's region (emitPageRegion's inlined
+// emitPageRegionDirect), draw_sprite_part's direct draw (ctrDrawSpritePartColor) and asl's embers (aslFineDraw)
+// test every quad with quadOutsideView: about 200 instructions a call, where Crisp's utk path tests with utkOutside. The
+// route sends those four calls of quadOutsideView's out-of-line part (after the callers' inlined gameProjection test)
+// here. This is utkOutside, word for word but for three names: drawingBothEyes written out, and depthDisparity and the
+// out-of-line part called by their assembler names, which the appended code takes from the ordinary pass. For a
+// rectangle under a projection with no rotation or perspective, two x and two y decide (utkOutside's proof); anything
+// else goes to the part itself. tools/analysis/test_smartcompact.py compiles both on the host and compares them.
+#if defined(CTRPORT_SMARTCOMPACT_HELPER) && defined(ENABLE_WAD16) && !defined(ENABLE_WAD17)
+bool scQuadOutsidePart(CtrRenderer* r, const float* px, const float* py) __asm__("quadOutsideView.part.0");
+float scDepthDisparity(CtrRenderer* r) __asm__("depthDisparity");
+bool CtrSmartcompact_outside(CtrRenderer* r, const float* px, const float* py) __attribute__((noinline, section(".text_smartcompact")));
+bool CtrSmartcompact_outside(CtrRenderer* r, const float* px, const float* py) {
+    if (!r->gameProjection) return false;
+    const C3D_Mtx* m = CTR_CULL_VIEW(r);
+    if ((floatBits(m->r[0].y) | floatBits(m->r[1].x) | floatBits(m->r[3].x) | floatBits(m->r[3].y)) << 1 != 0 ||
+        floatBits(px[0]) != floatBits(px[3]) || floatBits(px[1]) != floatBits(px[2]) || floatBits(py[0]) != floatBits(py[1]) ||
+        floatBits(py[2]) != floatBits(py[3]) || !(px[0] - px[0] == 0.0f) || !(px[1] - px[1] == 0.0f) || !(py[0] - py[0] == 0.0f) ||
+        !(py[2] - py[2] == 0.0f)) {
+        return scQuadOutsidePart(r, px, py);
+    }
+    float margin = 0.0f;
+    if (r->depth.active && r->boundSurface == r->base.runner->applicationSurfaceId) {
+        float eyeViewW = (float) (r->viewport.w / 2 > 0 ? r->viewport.w / 2 : 1);
+        margin = (2.0f * fabsf(scDepthDisparity(r)) + 2.0f) / eyeViewW;
+    }
+    float w = m->r[3].w;
+    if (0.0f >= w) return false;
+    float reach = w * (1.0f + margin);
+    float x0 = m->r[0].x * px[0] + m->r[0].w, x1 = m->r[0].x * px[1] + m->r[0].w;
+    float y0 = m->r[1].y * py[0] + m->r[1].w, y1 = m->r[1].y * py[2] + m->r[1].w;
+    return (-reach > x0 && -reach > x1) || (x0 > reach && x1 > reach) || (-w > y0 && -w > y1) || (y0 > w && y1 > w);
+}
+#endif
+
+#ifdef CTRPORT_SHOT_EPOCH
+#include "ctr_shotepoch_access.inc"
+#endif
+
+// tallq2 (the comparator in its narrow form): CtrRenderer_bs47Same says whether
+// CtrRenderer_bs47Shift(renderer, dy, keep) would take its first return (the projection is still the moved one and the
+// move is dy), the one case that writes nothing. z_battlesplit.c's tallq short route asks it first and calls the shift
+// only when it says no, so the shift's rebuilt copy and its 64-byte memcmp are skipped for the draws that change
+// nothing (330 of 360 at the helix peak). The same 512 bits are compared: x, y and z of each row word for word against
+// the kept base, w against the base's w moved by k->dy as bs47Moved computes it, bit for bit (so signed zeros and NaN
+// payloads compare as memcmp does). Reads only; nothing writes. Its own late section (.text_tallq2, after tallq's
+// .text_tallq: ctr_renderer.o links before z_battlesplit.o, so in .text_tallq it would move bsTallNext), at the file's end.
+#ifdef ENABLE_WAD16
+#ifdef __3DS__
+typedef uint32_t __attribute__((may_alias)) Bs47Word; // a float matrix word read as its bits
+__attribute__((noinline, noipa, section(".text_tallq2"))) bool CtrRenderer_bs47Same(Renderer* renderer, float dy, const float* keep) {
+    const CtrRenderer* r = (const CtrRenderer*) renderer;
+    const BsGpu* g = bsGpu;
+    const Bs47Keep* k = (const Bs47Keep*) (const void*) keep;
+    if (k->dy == 0.0f || dy != k->dy) return false;
+    if (g == nullptr || !r->inFrame || !r->gameProjection || r->boundTarget == nullptr || r->boundTarget != g->target) return false;
+    for (int32_t i = 0; 4 > i; i++) {
+        const C3D_FVec* b = &k->base.r[i];
+        const C3D_FVec* p = &r->projection.r[i];
+        // Word compares written out, not memcmp (GCC calls memcmp for it, four calls a matching draw) and not memcpy
+        // into locals (an address-taken local makes GCC name a temporary from the counter that numbers this file's
+        // CSWTCH tables, and that renames them; check_layout). w through a union; z, y, x as words in place.
+        union { float f; uint32_t u; } w;
+        w.f = b->w + b->y * k->dy;
+        const Bs47Word* bw = (const Bs47Word*) (const void*) b;
+        const Bs47Word* pw = (const Bs47Word*) (const void*) p;
+        if (w.u != pw[0] || bw[1] != pw[1] || bw[2] != pw[2] || bw[3] != pw[3]) return false;
+    }
+    return true;
+}
+#endif
+#endif
+// ===[ Fine runs (UNDERTALE Old) ]===
+// runner.c's utkill draws a run of one object's default draws with one setup when the run's first draw, armed and drawn
+// the usual way, proves plain (CtrUtk_plainReady): it reached utkDrawSprite's plain draw with the runner's own
+// arguments. A sprite smart smoothing knows is fine never proves plain (utkDrawSprite sends it to aslFineSprite or
+// ctrDrawSprite before the plain draw), so Asgore's flames, some 245 a frame in the helix and one draw key, each paid
+// the runner's draw, the outer tables (the split's two, smalltext, boxedge, pixgrid), e5x, the alpha stub and the
+// sprite entry before aslFineDraw: about 520 of a flame's 2,290 instructions.
+//
+// Here such a run proves fine. While a draw is armed, the renderer's own table's drawSprite (ctrVtable: what the outer
+// tables call last) is fbrWatch, which keeps the draw's arguments and passes it on unchanged. The run is a fine run
+// when the armed draw did not prove plain and
+// - exactly one sprite draw came to the table, with the runner's arguments bit for bit, and nothing drew after it
+//   (CtrUtk_plainReady's tests of its kept draw: no table in front changed, doubled or added to it);
+// - it is not turned, its alpha is 1 or more (e5x passes it, and the alpha stub passes it bit for bit), its scale is
+//   within boxedge's 2.5, pixgrid does not take the item and the state transcript is not wrapping the table (again
+//   CtrUtk_plainReady's tests), so every later draw of the run would come to the sprite entry as this one did;
+// - the item is fine (and the gate has not already answered off this frame).
+// The armed draw itself need not be one the gate took: a frame's first flames are drawn before the additive hold is
+// held (out of view, 7 of 245 at the helix's peak), and the runner arms an object twice a frame at most.
+// A later draw of the run is then what the sprite entry would make of it: the gate's tests (fbrTakes: utaTakes, the
+// same statements), then aslFineSprite or the full draw. The run ends, nothing changed, at the first draw the gate
+// itself would refuse (its count is short: a light frame, where each draw would cost the runner a gathered batch). CtrFbr_plainBatch does the draws aslFineDraw does itself
+// (planned or out of view), each counted as utaTakes counts it, and stops before the first that would go any other
+// way, having changed nothing for it; the runner gives that one to CtrFbr_plainAt inside the instance's draw context
+// (utkRunDraw), which makes the sprite entry's whole choice for it, so the run goes on. A draw whose item is no longer
+// fine is refused by both (the runner draws it the full way and ends the run).
+//
+// The split's run wrappers (z_battlesplit.c, battlesplit11f) stay in front: they call CtrFbr_plainAt and
+// CtrFbr_plainBatch as their real functions and take the run's kept draw from CtrFbr_runDraw (compile definitions,
+// CMakeLists.txt), so a later draw is routed as before and one that leaves the run's layer goes the full way. Every
+// other run (plain, turned) passes through to utkill's own functions.
+//
+// Nothing existing grows or moves: the code is appended late text of its own, the existing statics and functions are
+// reached by their assembler names (no new reference or call edge the compiler orders by), and the runner's two calls
+// come here by link wraps. Exact by construction; the UTA_SHADOW build checks every planned draw against the full path
+// as before (aslFineDraw's own check), in a run or out of it.
+#if defined(UTK_PLAIN_RUNS) && defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS) && defined(__3DS__)
+#define FBR_TEXT __attribute__((noinline, noipa, section(".text_firebreak")))
+void __real_CtrUtk_armPlain(Renderer* renderer);
+bool __real_CtrUtk_plainReady(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale,
+                              float angleDeg, uint32_t color, float alpha);
+bool __real_CtrUtk_plainAt(Renderer* renderer, float x, float y);
+int32_t __real_CtrUtk_plainBatch(Renderer* renderer, const float* xy, int32_t n);
+void __wrap_CtrUtk_armPlain(Renderer* renderer);
+bool __wrap_CtrUtk_plainReady(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale,
+                              float angleDeg, uint32_t color, float alpha);
+bool CtrFbr_plainAt(Renderer* renderer, float x, float y);
+int32_t CtrFbr_plainBatch(Renderer* renderer, const float* xy, int32_t n);
+int32_t CtrFbr_runDraw(float* f);
+int32_t fbrKeptDraw(float* f) __asm__("CtrUtk_bsRunDraw11f");
+#if ASG_FORCE_SPLIT == 0
+typedef void (*FbrSprite)(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale,
+                          float angleDeg, uint32_t color, float alpha);
+#ifdef SS_CAMERA_FINE
+bool fbrFineDraw(CtrRenderer* r, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale, float angleDeg,
+                 uint32_t color, float alpha) __asm__("ssCameraFineDraw");
+#else
+bool fbrFineDraw(CtrRenderer* r, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale, float angleDeg,
+                 uint32_t color, float alpha) __asm__("ssFineDraw"); // (smartsprite L1) aslFineDraw behind its multi-tile test
+#endif
+void fbrFineSprite(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale,
+                   float angleDeg, uint32_t color, float alpha) __asm__("aslFineSprite");
+// The sprite entry's full draw: utwindow_compile.py sends each of the renderer's direct ctrDrawSprite calls to game
+// over's sprite entry (ctr_gameoverscreen.inc), so that is the call made here, by its name.
+void CtrGameover_drawSprite(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale,
+                            float yscale, float angleDeg, uint32_t color, float alpha);
+extern __typeof__(asgRun) fbrAsg __asm__("asgRun");
+extern uint32_t fbrGateFrame __asm__("utaGateFrame");
+extern uint32_t fbrGateCalls __asm__("utaGateCalls");
+extern uint8_t fbrGateOn __asm__("utaGateOn");
+extern RendererVtable fbrOwn __asm__("ctrVtable");
+// fbrWatch below, for its address: taking a function of this file's address by its own name changed the code of
+// old functions (asgEnd grew 4 B, release Old), so its address too is taken by its assembler name.
+void fbrWatchAt(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale,
+                float angleDeg, uint32_t color, float alpha) __asm__("fbrWatch");
+
+static struct {
+    FbrSprite saved;    // the table's own entry while fbrWatch stands in it
+    uint32_t seen;      // sprite draws that came to the table since the arm
+    uint32_t used;      // vertexUsed after the first of them
+    bool armed;
+    bool on;            // the run in progress is a fine run, of the draw below
+    int32_t tpagIndex;  // the first draw that came to the table since the arm
+    float x, y, originX, originY, xscale, yscale, angleDeg;
+    uint32_t color;
+    float alpha;
+} fbr __attribute__((section(".bss_firebreak_late,\"aw\",%nobits @")));
+// The run's state for ctr_fbrtall.c, by another name only: none of this file's
+// code reads it by this name (new function bodies in this file moved old code).
+extern __typeof__(fbr) CtrFbr_runState __attribute__((alias("fbr")));
+
+// A float's bits (floatBits, always inlined here: late code must not leave a shared helper out of line).
+static inline __attribute__((always_inline)) uint32_t fbrBits(float v) {
+    uint32_t bits;
+    memcpy(&bits, &v, sizeof(bits));
+    return bits;
+}
+
+// utaTakes, statement for statement (the gate's statics by their assembler names).
+static inline __attribute__((always_inline)) bool fbrTakes(const CtrRenderer* r) {
+#ifdef CTRPORT_ASG_PROBE
+    if (utaOff) return false;
+#endif
+    if (!fbrAsg.open || r->addHold.mode != ADD_HOLD_HELD || r->frame != fbrAsg.endFrame) return false;
+    if (fbrGateFrame != r->frame) {
+#ifdef CTRPORT_ASG_PROBE
+        fbrGateOn = fbrGateCalls >= utaGateProbe;
+#else
+        fbrGateOn = fbrGateCalls >= UTA_GATE_CALLS;
+#endif
+        fbrGateCalls = 0;
+        fbrGateFrame = r->frame;
+    }
+    fbrGateCalls++;
+#ifdef CTRPORT_ASG_PROBE
+    if (!fbrGateOn) utaWhy[41]++;
+    utaWhy[42]++;
+#endif
+    return fbrGateOn;
+}
+
+// The sprite entry's test that sends a data item to the gate whatever else holds: smart smoothing knows it is fine.
+static inline __attribute__((always_inline)) bool fbrFineItem(const CtrRenderer* r, int32_t tpagIndex) {
+    return 0 <= tpagIndex && (uint32_t) tpagIndex < r->originalTpagCount && r->smart.active && r->smart.itemState != nullptr &&
+           (r->smart.itemState[tpagIndex] & ITEM_FINE) != 0;
+}
+
+// In the renderer's own table while a draw is armed: the first draw's arguments kept, every draw passed on as it came.
+__attribute__((used)) static FBR_TEXT void fbrWatch(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale,
+                              float angleDeg, uint32_t color, float alpha) {
+    uint32_t seen = fbr.seen++;
+    if (seen == 0) {
+        fbr.tpagIndex = tpagIndex;
+        fbr.x = x;
+        fbr.y = y;
+        fbr.originX = originX;
+        fbr.originY = originY;
+        fbr.xscale = xscale;
+        fbr.yscale = yscale;
+        fbr.angleDeg = angleDeg;
+        fbr.color = color;
+        fbr.alpha = alpha;
+    }
+    fbr.saved(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
+    if (seen == 0) fbr.used = ((const CtrRenderer*) renderer)->vertexUsed;
+}
+
+// runner.c's arm (link wrap): utkill's, and the armed draw is watched at the renderer's own table.
+FBR_TEXT void __wrap_CtrUtk_armPlain(Renderer* renderer) {
+    __real_CtrUtk_armPlain(renderer);
+    fbr.on = false;
+    fbr.armed = true;
+    fbr.seen = 0;
+    if (fbrOwn.drawSprite != fbrWatchAt) {
+        fbr.saved = fbrOwn.drawSprite;
+        fbrOwn.drawSprite = fbrWatchAt;
+    }
+}
+
+// runner.c's question after the armed draw (link wrap): utkill's answer, or a fine run's proof (this section's top).
+FBR_TEXT bool __wrap_CtrUtk_plainReady(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale,
+                                       float yscale, float angleDeg, uint32_t color, float alpha) {
+    const CtrRenderer* r = (const CtrRenderer*) renderer;
+    bool armed = fbr.armed;
+    fbr.armed = false;
+    fbr.on = false;
+    if (fbrOwn.drawSprite == fbrWatchAt) fbrOwn.drawSprite = fbr.saved;
+    if (__real_CtrUtk_plainReady(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha)) return true;
+    if (!armed || fbr.seen != 1 || fbr.tpagIndex != tpagIndex || fbrBits(fbr.x) != fbrBits(x) || fbrBits(fbr.y) != fbrBits(y) ||
+        fbrBits(fbr.originX) != fbrBits(originX) || fbrBits(fbr.originY) != fbrBits(originY) ||
+        fbrBits(fbr.xscale) != fbrBits(xscale) || fbrBits(fbr.yscale) != fbrBits(yscale) ||
+        fbrBits(fbr.angleDeg) != fbrBits(angleDeg) || fbr.color != color || fbrBits(fbr.alpha) != fbrBits(alpha) ||
+        fbr.used != r->vertexUsed) {
+        return false;
+    }
+    if (LEVER1_ANGLE_REFUSED(r, angleDeg) || !(alpha >= 1.0f) || !(2.5f >= xscale && xscale >= -2.5f && 2.5f >= yscale && yscale >= -2.5f) ||
+        StateHash_wrapping() || Pixgrid_takes(tpagIndex) || !fbrFineItem(r, tpagIndex)) {
+        return false;
+    }
+#ifdef CTRPORT_ASG_PROBE
+    if (utaOff) return false;
+#endif
+    // The gate has answered this frame and is off: every draw would go the full way (but a run lever1 acts on, R1).
+    if (fbrGateFrame == r->frame && !fbrGateOn LEVER1_GATE_THROUGH(r)) return false;
+    fbr.on = true; LEVER1_PROVED(r, angleDeg)
+    return true;
+}
+
+// The split's run wrappers' real functions (z_battlesplit.c's compile definitions): utkill's for its runs; for a
+// fine run, the sprite entry's draw of the run's item at (x, y).
+FBR_TEXT bool CtrFbr_plainAt(Renderer* renderer, float x, float y) {
+    if (!fbr.on) return __real_CtrUtk_plainAt(renderer, x, y);
+    const CtrRenderer* r = (const CtrRenderer*) renderer;
+    if (!fbrFineItem(r, fbr.tpagIndex)) return false;
+    // utaTakes's first test would pass and its gate say no (as it stands this frame, or as the frame's first counted
+    // call would set it): the run ends here with nothing written, and the runner's full draw is the one counted (R1).
+#ifdef CTRPORT_ASG_PROBE
+    uint32_t need = utaGateProbe;
+    bool held = !utaOff && fbrAsg.open && r->addHold.mode == ADD_HOLD_HELD && r->frame == fbrAsg.endFrame;
+#else
+    uint32_t need = UTA_GATE_CALLS;
+    bool held = fbrAsg.open && r->addHold.mode == ADD_HOLD_HELD && r->frame == fbrAsg.endFrame;
+#endif
+    if (held && !(fbrGateFrame == r->frame ? fbrGateOn != 0 : fbrGateCalls >= need)) LEVER1_HELD_REFUSAL(renderer, x, y)
+    if (fbrTakes(r)) {
+        fbrFineSprite(renderer, fbr.tpagIndex, x, y, fbr.originX, fbr.originY, fbr.xscale, fbr.yscale, fbr.angleDeg, fbr.color, fbr.alpha);
+    } else {
+        CtrGameover_drawSprite(renderer, fbr.tpagIndex, x, y, fbr.originX, fbr.originY, fbr.xscale, fbr.yscale, fbr.angleDeg, fbr.color, fbr.alpha);
+    }
+    return true;
+}
+#ifdef CTRPORT_M0B
+// The adapter's question after CtrFbr_plainAt said no (diag/ctr_m0b_fast.inc's m0bRunCall;
+// M0B_RUN_BROKEN): whether that no was the gate test above, a fine run's held frame whose gate says no, where the full
+// draw is the one the gate counts (as in the runner's own loop), and not a draw the run could not make. It reads what
+// CtrFbr_plainAt read, which its no left as it was; the test is CtrFbr_plainAt's, word for word (test_m0b_rungate).
+__attribute__((noinline, optimize("Os"), section(".text_m0b"))) bool CtrFbr_m0bGated(const Renderer* renderer) {
+    const CtrRenderer* r = (const CtrRenderer*) renderer;
+    if (!fbr.on || !fbrFineItem(r, fbr.tpagIndex)) return false;
+#ifdef CTRPORT_ASG_PROBE
+    uint32_t need = utaGateProbe;
+    bool held = !utaOff && fbrAsg.open && r->addHold.mode == ADD_HOLD_HELD && r->frame == fbrAsg.endFrame;
+#else
+    uint32_t need = UTA_GATE_CALLS;
+    bool held = fbrAsg.open && r->addHold.mode == ADD_HOLD_HELD && r->frame == fbrAsg.endFrame;
+#endif
+    return held && !(fbrGateFrame == r->frame ? fbrGateOn != 0 : fbrGateCalls >= need);
+}
+#endif
+#if !defined(CTRPORT_RENDER_TIMING)
+// ---[ The run's loop (stage 2) ]---
+// A fine run's later draws differ in x and y alone, and between two of them nothing happens but the loop's own
+// commits. So what aslFineDraw and aslPlan test or work out from anything else is done once (fbrSetup), and a flame
+// then costs only its own arithmetic: well under half of aslFineDraw's instructions. The rules:
+// - fbrSetup makes aslFineDraw's and aslPlan's tests of state that a commit of theirs does not change (the item, the
+//   page, utaHeldSteady, the recording, the item's tile, utaFine's and aslPlan's state, the grid map, the projection,
+//   smartNoteGate returning at once), in their order up to the page's stamp, and works out what follows from that
+//   state alone: aslPlan's kx, ky, ox, oy and their two reciprocals, the transform's products of the item's box.
+// - fbrFlame is then one draw: the tests a commit does change (the vertex room, the surface's version, the batch's
+//   texture), the corners by the transform's own sums as compiled (aslFineDraw's, with the angle +0: products
+//   rounded, then the adds in its order), quadOutsideView's test, gridSnapQuad, aslPlan's rectangle and key, the
+//   positions and aslCommit. Every float is made by the operations, in the order, that aslFineDraw and aslPlan
+//   compile to (utaKeep), with these exceptions, each exact:
+//   - utaFine's side is not worked out. It is at most |px[1] - px[0]| and |py[2] - py[0]| times set-up constants; the
+//     limits kept ask for 0.88 where utaFine asks for 0.891 (and the full path for 0.99), so a draw passed here
+//     passes there, and one not passed here goes to aslFineDraw.
+//   - quadOutsideView's w is 1 at every corner and its x and y need one product each: the projection is the game's,
+//     along the axes (aslPlan's own test, made first here), one eye, and the corners are finite.
+//   - a quad's corners on a tile's part (utaQuadPosition) are two sums a column and two a row: with the quad upright
+//     and the part's fractions in 0..1 (fbrProve), its other sums are x - x times a fraction, +0, added to the value.
+//   - gridSnapQuad's answer is worked out, and where it would leave the quad as it is, nothing is done.
+//   - utaFloor's range test is made on the float's bits, and its step down only for a value below zero.
+// - A key is proved once a batch and parity (fbrProve: aslPlan's fifteen fields, its tile test, the fractions); a draw
+//   of the same size and mirroring then has that key.
+// - Anything else (a key not there yet, another texture's batch, a draw that is scaled or not upright, no room) is
+//   left untouched to aslFineDraw, as stage 1 did every draw; after it the set-up is made again, a few times a batch
+//   at most. So the loop draws what aslFineDraw would, or does not draw.
+// - So are three ways a fine run could go that no scene the checks ran takes (bf_asgore is the one bench with fine
+//   runs): a draw gridSnapQuad moves, a key of whole tiles, a batch without quad indices. The loop has no code for
+//   them: what it has, the vertex hash and the shadow have run.
+// UTA_SHADOW builds undo each of the loop's draws and have aslFineDraw make it again (which checks itself against the
+// full draw), then compare the vertices, the renderer, the surface and the run. FBR_VSH builds hash every vertex.
+#define FBR_LOOP 1
+// TEST: FBR_PIC 1 lets the loop draw on a frame whose picture is being taken, making smartNoteGate's call itself
+// there, so that a picture gate sees frames the loop drew. As shipped (0) the loop leaves such a frame to aslFineDraw.
+// (The test build names the file's static smartNoteGate: GCC keeps only a clone of it, so no assembler name links.)
+#ifndef FBR_PIC
+#define FBR_PIC 0
+#endif
+#if FBR_VSH
+// Which of the loop's ways the scene took: 0 drawn, 1 out of view, 2 moved to the grid, 3 on the grid already (or its
+// size not the grid's), 4 a key of whole tiles, 5 a batch without quad indices, 6 more quads than one, 7 left to
+// aslFineDraw (2, 4 and 5 among them).
+#define FBR_COV(n) (fbrCov[n]++)
+#else
+#define FBR_COV(n) ((void) 0)
+#endif
+extern UtaKey fbrKeys[UTA_KEYS] __asm__("utaKeys");
+extern uint8_t fbrKeysInit __asm__("utaKeysInit");
+CtrSurface* fbrRecording(CtrRenderer* r) __asm__("recordingSurface");
+
+typedef struct {
+    const UtaKey* k; // nullptr: not proved
+    int32_t aw, ah;
+    uint32_t flip;
+    C3D_Tex* tex; // its tile's
+} FbrKey;
+
+typedef struct {
+    CtrSurface* s; // the bound surface
+    // The transform's products (aslFineDraw, angle +0): ly0 * a, ly1 * a, ly0 * ys, ly1 * ys, lx0 * xs, lx1 * xs,
+    // lx0 * a, lx1 * a.
+    float z0, z1, y0, y1, p0, p1, q0, q1;
+    uint32_t limX, limY; // utaFine: the bits of the widest and tallest quad that is surely fine
+    float m00, m03, m11, m13; // quadOutsideView
+    float gkx, gox, ginvKx, gky, goy, ginvKy, sw, sh; // gridSnapQuad
+    float kx, ky, ox, oy, bx, by, rkx, rky; // aslPlan
+    float sx0, sx1, sy0, sy1;
+    float zero; // +0, not known to the compiler
+    bool snap, gx, gy;
+    int32_t tpagIndex;
+    CtrPage* page;
+    uint32_t color; // utaColor's, as the key keeps it
+    FbrKey key[4];
+} FbrRun;
+
+#if UTA_SHADOW
+static CtrRenderer fbrShadowR[2];
+static CtrSurface fbrShadowS[2];
+static CtrVertex fbrShadowV[54];
+uint32_t fbrShadowCount[4]; // the loop's draws checked; vertices, renderer bytes, anything else that differed
+#endif
+
+// |v| < 2^20 (so not NaN or infinite), by its bits.
+static inline __attribute__((always_inline)) bool fbrSmall(float v) {
+    return 0x93000000u > fbrBits(v) << 1;
+}
+
+// utaHeldSteady, statement for statement, with the run's statics by their assembler names.
+static inline __attribute__((always_inline)) bool fbrSteady(const CtrRenderer* r) {
+    const CtrAddHold* h = &r->addHold;
+    if (!fbrAsg.open || fbrAsg.cont || fbrAsg.adjacent || h->mode != ADD_HOLD_HELD || h->page != nullptr || h->count == 0 ||
+        r->frame != fbrAsg.frame || r->frame != fbrAsg.endFrame || r->vertexCount != fbrAsg.endVertex || r->boundTarget != fbrAsg.target ||
+        r->batchStart != r->vertexCount || r->smart.copy != nullptr || r->smart.emitting || r->smart.straight) {
+        return false;
+    }
+    uint32_t word = blendFuncWord(ASG_PREMULT);
+    if (fbrAsg.word != word || CITRO_WORD(r->citroBlendAt) != word) return false;
+    if (r->inFrame && (r->vertexCount + ASG_ROOM_VERTICES > r->vertexLimit ||
+                       (gpuCmdBuf != nullptr && gpuCmdBufOffset + CMDBUF_RESERVE_WORDS + ASG_ROOM_WORDS > gpuCmdBufSize))) {
+        return false;
+    }
+    const CtrHeldBatch* b = &h->batches[h->count - 1];
+#ifdef ASG_H9
+    if (b->count == 0) return (TwoCam_labOn & ASG_H9_ASGKEEP) != 0u && asgHeldEmpty(r, b); // (as utaHeldSteady)
+#endif
+    return b->start + b->count == r->vertexCount && b->count != 0 && b->texCount == 1 && r->batchTex == b->texes[0] &&
+           r->batchTexes[0] == b->texes[0] && r->batchTexes[1] == b->texes[1] && r->batchTexes[2] == b->texes[2] && r->batchTexB == nullptr &&
+           r->batchTexCount == 1 && r->batchMultiOk && !r->batchPlainOnly && !r->batchQuads && !r->batchQuadsAuto;
+}
+
+// The run's draw as the renderer stands, for the loop (this section's rules): false leaves every draw to aslFineDraw.
+// It stamps the page's use where aslFineDraw would for the draw that follows, and nothing else.
+// (The run comes by pointer: named here, its section's anchor would be made early and renumber the file's others.)
+static FBR_TEXT bool fbrSetup(CtrRenderer* r, FbrRun* f, const __typeof__(fbr)* run) {
+    int32_t tpagIndex = run->tpagIndex;
+    DataWin* dw = r->base.dataWin;
+    for (int32_t i = 0; 4 > i; i++) f->key[i].k = nullptr;
+    // aslFineDraw, to the stamp.
+    if (0 > tpagIndex || (uint32_t) tpagIndex >= r->originalTpagCount || dw->tpag.count <= (uint32_t) tpagIndex) return false;
+    uint8_t known = r->smart.itemState != nullptr ? r->smart.itemState[tpagIndex] : 0;
+    if ((known & (ITEM_KNOWN | ITEM_FINE | ITEM_CLEAN)) != (ITEM_KNOWN | ITEM_FINE | ITEM_CLEAN) || r->smart.itemInk == nullptr) return false;
+    const TexturePageItem* tpag = &dw->tpag.items[tpagIndex];
+    if (0 > tpag->texturePageId || r->textures.pageCount <= (uint32_t) tpag->texturePageId) return false;
+    CtrPage* page = &r->textures.pages[tpag->texturePageId];
+    if (!page->layoutKnown) return false;
+    if (!fbrSteady(r)) return false;
+    if (fbrRecording(r) != nullptr) return false;
+    page->lastUsedFrame = r->textures.frame;
+    // Its test of the item's tile.
+    if (page->tileW > 0 && page->tileH > 0) {
+        int32_t tx = page->tilesX == 1 && page->tilesY == 1 ? 0 : (int32_t) ((float) tpag->sourceX / (float) page->tileW);
+        int32_t ty = page->tilesX == 1 && page->tilesY == 1 ? 0 : (int32_t) ((float) tpag->sourceY / (float) page->tileH);
+        if (0 <= tx && tx < page->tilesX && 0 <= ty && ty < page->tilesY) {
+            const CtrTile* tile = &page->tiles[ty * page->tilesX + tx];
+            const CtrTextureCache* cache = &r->textures;
+            if (tile->lastUsedFrame != cache->frame || !tile->valid || (0 <= cache->recordRoom && tile->seenVisit != cache->recordVisit)) return false;
+        }
+    }
+    // The transform: unturned by a +0 (aslFineDraw's compiled sums use the angle's own zero), on a box of ordinary size.
+    float xs = run->xscale, ys = run->yscale, a = run->angleDeg;
+    if (fbrBits(a) != 0) return false;
+    float lx0 = (float) tpag->targetX - run->originX;
+    float ly0 = (float) tpag->targetY - run->originY;
+    float lx1 = lx0 + (float) tpag->targetWidth;
+    float ly1 = ly0 + (float) tpag->targetHeight;
+    if (!fbrSmall(lx0) || !fbrSmall(ly0) || !fbrSmall(lx1) || !fbrSmall(ly1)) return false;
+    f->p0 = utaKeep(lx0 * xs);
+    f->p1 = utaKeep(lx1 * xs);
+    f->q0 = utaKeep(lx0 * a);
+    f->q1 = utaKeep(lx1 * a);
+    f->z0 = utaKeep(ly0 * a);
+    f->z1 = utaKeep(ly1 * a);
+    f->y0 = utaKeep(ly0 * ys);
+    f->y1 = utaKeep(ly1 * ys);
+    if (!fbrSmall(f->p0) || !fbrSmall(f->p1) || !fbrSmall(f->y0) || !fbrSmall(f->y1)) return false;
+    // utaFine's state.
+    float sw = (float) tpag->sourceWidth, sh = (float) tpag->sourceHeight;
+    if (!r->smart.active || 0.0f >= run->alpha || 0.0f >= sw || 0.0f >= sh) return false;
+    int32_t app = r->base.runner->applicationSurfaceId;
+    if (r->boundSurface != app) return false;
+    const BlendFactors* bf = &r->base.blendFactors;
+    if (!(r->blendEnable && r->blendMode == bm_normal && bf->src == bm_src_alpha && bf->dst == bm_inv_src_alpha && r->shaderFx == SHADER_FX_NONE &&
+          r->palKind == PAL_NONE)) {
+        return false;
+    }
+    const uint8_t* ink = r->smart.itemInk[tpagIndex];
+    float ix1 = (float) ink[2], iy1 = (float) ink[3];
+    if ((float) ink[0] >= (ix1 < sw ? ix1 : sw) || (float) ink[1] >= (iy1 < sh ? iy1 : sh)) return false;
+    // aslPlan's state (drawingBothEyes: the application surface is the bound one).
+    if (0 > r->boundSurface || r->depth.active || r->palNextB != nullptr || !r->inFrame || r->boundTarget == nullptr || r->spillLoadPending) return false;
+    CtrSurface* s = &r->surfaces[r->boundSurface];
+    if (s->shift <= 0 || s->skipRec != nullptr || s->lazy != nullptr) return false;
+    f->snap = false;
+    if (r->gridHold == 0) {
+        if (r->gridMap.surface != r->boundSurface) return false;
+        if (r->gridMap.on) {
+            if (0 <= r->snapItem.tpag) return false;
+            f->snap = true;
+        }
+    }
+    f->gx = r->gridMap.x;
+    f->gy = r->gridMap.y;
+    f->gkx = r->gridMap.kx;
+    f->gox = r->gridMap.ox;
+    f->ginvKx = r->gridMap.invKx;
+    f->gky = r->gridMap.ky;
+    f->goy = r->gridMap.oy;
+    f->ginvKy = r->gridMap.invKy;
+    const C3D_Mtx* m = &r->projection;
+    if (!r->gameProjection || m->r[0].y != 0.0f || m->r[1].x != 0.0f || m->r[3].x != 0.0f || m->r[3].y != 0.0f || m->r[3].w != 1.0f) return false;
+    float vw = (float) r->viewport.w, vh = (float) r->viewport.h;
+    float kx = utaKeep(utaKeep(m->r[0].x * 0.5f) * vw), ky = utaKeep(utaKeep(m->r[1].y * -0.5f) * vh);
+    if (kx == 0.0f || ky == 0.0f) return false;
+    float ox = utaKeep((float) r->viewport.x + utaKeep(utaKeep(vw + utaKeep(m->r[0].w * vw)) * 0.5f));
+    float oy = utaKeep((float) r->viewport.y + utaKeep(utaKeep(1.0f - m->r[1].w) * utaKeep(vh * 0.5f)));
+    f->kx = kx;
+    f->ky = ky;
+    f->ox = ox;
+    f->oy = oy;
+    f->bx = utaKeep(ox + 0.5f);
+    f->by = utaKeep(oy + 0.5f);
+    f->rkx = utaKeep(1.0f / kx);
+    f->rky = utaKeep(1.0f / ky);
+    // Finite positions whatever the key's whole numbers: fbrFlame's corner sums rest on it.
+    if (!fbrSmall(f->bx) || !fbrSmall(f->by) || !fbrSmall(f->rkx) || !fbrSmall(f->rky)) return false;
+    f->m00 = CTR_CULL_VIEW_AT(r, m)->r[0].x;
+    f->m03 = CTR_CULL_VIEW_AT(r, m)->r[0].w;
+    f->m11 = CTR_CULL_VIEW_AT(r, m)->r[1].y;
+    f->m13 = CTR_CULL_VIEW_AT(r, m)->r[1].w;
+    // smartNoteGate returns at once (the bound surface is the application's, shifted, and there is no copy).
+#ifdef CTRPORT_SMART_BOXES
+    return false;
+#endif
+#if FBR_PIC
+    if (r->smart.copy != nullptr) return false;
+#else
+    if (r->screenshotRequested || r->smart.copy != nullptr) return false;
+#endif
+    // utaFine's side, as limits on the quad (the rules above). A limit that is not a number passes nothing.
+    float lx = 0.88f / (fabsf(m->r[0].x * (0.5f * vw * r->smart.scaleX)) / sw);
+    float ly = 0.88f / (fabsf(m->r[1].y * (0.5f * vh * r->smart.scaleY)) / sh);
+    f->limX = 0x7f800000u >= fbrBits(lx) ? fbrBits(lx) : 0;
+    f->limY = 0x7f800000u >= fbrBits(ly) ? fbrBits(ly) : 0;
+    f->s = s;
+    f->sw = sw;
+    f->sh = sh;
+    f->sx0 = (float) tpag->sourceX;
+    f->sy0 = (float) tpag->sourceY;
+    f->sx1 = f->sx0 + sw;
+    f->sy1 = f->sy0 + sh;
+    f->zero = utaKeep(0.0f);
+    f->tpagIndex = tpagIndex;
+    f->page = page;
+    CtrColor c = utaColor(run->color, run->alpha);
+    memcpy(&f->color, &c, sizeof(f->color));
+    return true;
+}
+
+// The key of the run's draws of this parity, size and mirroring, if aslPlan would find it there and draw from it
+// without a switch of state: its fifteen fields, its tile's test, and the fractions of the tile's parts that
+// fbrFlame's corner sums rest on. 1 proved, 0 not there (yet), -1 a key the loop does not draw from (whole tiles).
+static FBR_TEXT int32_t fbrProve(const CtrRenderer* r, FbrRun* f, uint32_t parity, int32_t aw, int32_t ah, uint32_t flip) {
+    FbrKey* fk = &f->key[parity];
+    fk->k = nullptr;
+    if (!fbrKeysInit) return 0;
+    const UtaKey* k = &fbrKeys[((uint32_t) f->tpagIndex ^ parity) & (UTA_KEYS - 1)];
+    const CtrPage* page = f->page;
+    float tx0 = (flip & 1u) != 0 ? f->sx1 : f->sx0, tx1 = (flip & 1u) != 0 ? f->sx0 : f->sx1;
+    float ty0 = (flip & 4u) != 0 ? f->sy1 : f->sy0, ty1 = (flip & 4u) != 0 ? f->sy0 : f->sy1;
+    if (k->tpag != f->tpagIndex || k->color != f->color || k->aw != aw || k->ah != ah || k->parity != parity || k->flip != flip || k->page != page ||
+        k->tileW != page->tileW || k->tileH != page->tileH || k->tilesX != page->tilesX || k->tilesY != page->tilesY || k->tx0 != tx0 ||
+        k->tx1 != tx1 || k->ty0 != ty0 || k->ty1 != ty1) {
+        return 0;
+    }
+    CtrTile* tile = &page->tiles[k->ty * page->tilesX + k->tx];
+    const CtrTextureCache* cache = &r->textures;
+    if (tile->lastUsedFrame != cache->frame || !tile->valid || (0 <= cache->recordRoom && tile->seenVisit != cache->recordVisit)) return 0;
+    if (k->whole) {
+        FBR_COV(4);
+        return -1;
+    }
+    for (int32_t i = 0; k->nx > i; i++) {
+        if (fbrBits(k->xs[i][0]) > 0x3f800000u || fbrBits(k->xs[i][1]) > 0x3f800000u) return -1;
+    }
+    for (int32_t j = 0; k->ny > j; j++) {
+        if (fbrBits(k->ys[j][0]) > 0x3f800000u || fbrBits(k->ys[j][1]) > 0x3f800000u) return -1;
+    }
+    fk->k = k;
+    fk->aw = aw;
+    fk->ah = ah;
+    fk->flip = flip;
+    fk->tex = tile->mirror != nullptr ? tile->mirror : &tile->tex;
+    return 1;
+}
+
+// utaFloor's whole number for |v| < 1e6 (the caller's test): it steps down only below zero.
+static inline __attribute__((always_inline)) int32_t fbrFloor(float v) {
+    int32_t t = (int32_t) v;
+    if (0 > (int32_t) fbrBits(v) && (float) t > v) t--;
+    return t;
+}
+
+static inline __attribute__((always_inline)) void fbrVertex(CtrVertex* v, float x, float y, float u, float tv, uint32_t c) {
+    v->x = x;
+    v->y = y;
+    v->z = 0.0f;
+    v->u = u;
+    v->v = tv;
+    memcpy(&v->r, &c, sizeof(c));
+}
+
+// One draw of the run at (x, y) after fbrSetup: 1 done (drawn, or out of view), 0 not done for the renderer's state
+// or the key's, -1 not done for the draw's own shape (so none of the run's will be). Not done: nothing is changed.
+static inline __attribute__((always_inline)) int32_t fbrFlame(CtrRenderer* r, FbrRun* f, float x, float y) {
+    // utaHeldSteady's room; its other tests hold since the set-up (only this loop's commits since).
+    if (r->vertexCount + ASG_ROOM_VERTICES > r->vertexLimit) return 0;
+    CtrSurface* s = f->s;
+    if (s->pattern.version == s->version) return 0;
+    if (!fbrSmall(x) || !fbrSmall(y)) return -1;
+    // The corners.
+    float a0 = utaKeep(x + f->z0), a1 = utaKeep(x + f->z1), b0 = utaKeep(y + f->y0), b1 = utaKeep(y + f->y1);
+    float px0 = utaKeep(f->p0 + a0), px1 = utaKeep(f->p1 + a0), px2 = utaKeep(a1 + f->p1), px3 = utaKeep(a1 + f->p0);
+    float py0 = utaKeep(f->q0 + b0), py1 = utaKeep(f->q1 + b0), py2 = utaKeep(b1 + f->q1), py3 = utaKeep(b1 + f->q0);
+    if (fbrBits(px0) != fbrBits(px3) || fbrBits(px1) != fbrBits(px2) || fbrBits(py0) != fbrBits(py1) || fbrBits(py2) != fbrBits(py3)) return -1;
+    // utaFine.
+    float qw = utaKeep(px1 - px0), qh = utaKeep(py2 - py0);
+    if ((fbrBits(qw) & 0x7fffffffu) >= f->limX || (fbrBits(qh) & 0x7fffffffu) >= f->limY) return -1;
+    // quadOutsideView.
+    float cx0 = utaKeep(utaKeep(f->m00 * px0) + f->m03), cx1 = utaKeep(utaKeep(f->m00 * px1) + f->m03);
+    float cy0 = utaKeep(utaKeep(f->m11 * py0) + f->m13), cy1 = utaKeep(utaKeep(f->m11 * py2) + f->m13);
+    if ((-1.0f > cx0 && -1.0f > cx1) || (cx0 > 1.0f && cx1 > 1.0f) || (-1.0f > cy0 && -1.0f > cy1) || (cy0 > 1.0f && cy1 > 1.0f)) {
+        UTA_COUNT(5);
+        FBR_COV(1);
+        return 1;
+    }
+    // gridSnapQuad (the quad is upright): its answer; a draw it moves is aslFineDraw's.
+    if (f->snap) {
+        float gx = utaKeep(f->gox + utaKeep(px0 * f->gkx)), gy = utaKeep(f->goy + utaKeep(py0 * f->gky));
+        int32_t fx = 16384 - (int32_t) utaKeep(16384.5f - gx), fy = 16384 - (int32_t) utaKeep(16384.5f - gy);
+        float dx = utaKeep(utaKeep((float) (fx & ~1) - gx) * f->ginvKx), dy = utaKeep(utaKeep((float) (fy & ~1) - gy) * f->ginvKy);
+        if (!((fbrBits(dx) | fbrBits(dy)) << 1 == 0 || (f->gx && !utaGridDoubled(utaKeep(qw * f->gkx), f->sw)) ||
+              (f->gy && !utaGridDoubled(utaKeep(qh * f->gky), f->sh)))) {
+            FBR_COV(2);
+            return -1;
+        }
+        FBR_COV(3);
+    }
+    // aslPlan: the rectangle in surface pixels.
+    float x0 = utaKeep(f->ox + utaKeep(px0 * f->kx)), x1 = utaKeep(f->ox + utaKeep(px1 * f->kx));
+    float y0 = utaKeep(f->oy + utaKeep(py0 * f->ky)), y1 = utaKeep(f->oy + utaKeep(py2 * f->ky));
+    uint32_t flip = (px0 > px1 ? 2u : 0u) | (py0 > py2 ? 8u : 0u);
+    if (x0 > x1) {
+        float t = x0;
+        x0 = x1;
+        x1 = t;
+        flip |= 1u;
+    }
+    if (y0 > y1) {
+        float t = y0;
+        y0 = y1;
+        y1 = t;
+        flip |= 4u;
+    }
+    float xw = utaKeep(x1 - x0), yh = utaKeep(y1 - y0);
+    float ex = fabsf(utaKeep(xw - f->sw)), ey = fabsf(utaKeep(yh - f->sh));
+    if (!(0.005f >= ex && 0.005f >= ey)) return -1;
+    float fx0 = utaKeep(x0 + 0.5f), fy0 = utaKeep(y0 + 0.5f), fxw = utaKeep(xw + 0.5f), fyh = utaKeep(yh + 0.5f);
+    // utaFloor's range, 1e6, on the bits.
+    if (fbrBits(fx0) << 1 >= 0x92e84800u || fbrBits(fy0) << 1 >= 0x92e84800u || fbrBits(fxw) << 1 >= 0x92e84800u || fbrBits(fyh) << 1 >= 0x92e84800u) {
+        return -1;
+    }
+    int32_t ax0 = fbrFloor(fx0), ay0 = fbrFloor(fy0), aw = fbrFloor(fxw), ah = fbrFloor(fyh);
+    if (0 >= aw || 0 >= ah) return -1;
+    // The key.
+    uint32_t parity = (uint32_t) ((ax0 & 1) | (ay0 & 1) << 1);
+    const FbrKey* fk = &f->key[parity];
+    if (fk->k == nullptr || fk->aw != aw || fk->ah != ah || fk->flip != flip) {
+        int32_t proved = fbrProve(r, f, parity, aw, ah, flip);
+        if (0 >= proved) return proved;
+    }
+    const UtaKey* k = fk->k;
+    uint32_t n = (uint32_t) k->n;
+    if (r->vertexCount + 6u * n > r->vertexLimit || fk->tex != r->batchTex) return 0;
+    CtrHeldBatch* b = &r->addHold.batches[r->addHold.count - 1];
+    if (!b->quads) {
+        FBR_COV(5);
+        return -1;
+    }
+    uint32_t count = 4u * n;
+    // The positions: each span's two sides, then its two sums on the tile's part (the rules above).
+    float xa[3][2], ya[3][2];
+    float zero = f->zero;
+    for (int32_t i = 0; k->nx > i; i++) {
+        float q0 = utaKeep(utaKeep((float) (ax0 + k->xr[i][0]) - f->bx) * f->rkx), q1 = utaKeep(utaKeep((float) (ax0 + k->xr[i][1]) - f->bx) * f->rkx);
+        float u = k->xswap[i] ? q1 : q0, w = k->xswap[i] ? q0 : q1;
+        float d = utaKeep(w - u);
+        xa[i][0] = utaKeep(utaKeep(u + utaKeep(d * k->xs[i][0])) + zero);
+        xa[i][1] = utaKeep(utaKeep(u + utaKeep(d * k->xs[i][1])) + zero);
+    }
+    for (int32_t j = 0; k->ny > j; j++) {
+        float q0 = utaKeep(utaKeep((float) (ay0 + k->yr[j][0]) - f->by) * f->rky), q1 = utaKeep(utaKeep((float) (ay0 + k->yr[j][1]) - f->by) * f->rky);
+        float u = k->yswap[j] ? q1 : q0, w = k->yswap[j] ? q0 : q1;
+        float top = utaKeep(u + zero), d = utaKeep(utaKeep(w + zero) - top);
+        ya[j][0] = utaKeep(top + utaKeep(d * k->ys[j][0]));
+        ya[j][1] = utaKeep(top + utaKeep(d * k->ys[j][1]));
+    }
+    // aslCommit, joining the run's batch: the vertices (four a quad), then the state.
+    CtrVertex* v = &r->vertices[r->vertexCount];
+    for (uint32_t q = 0; n > q; q++) {
+        const float* qx = xa[k->qi[q]];
+        const float* qy = ya[k->qj[q]];
+        const float* uv = k->uv[q];
+        uint32_t c;
+        memcpy(&c, &k->cc[q], sizeof(c));
+        fbrVertex(&v[0], qx[0], qy[0], uv[0], uv[1], c);
+        fbrVertex(&v[1], qx[1], qy[0], uv[2], uv[1], c);
+        fbrVertex(&v[2], qx[1], qy[1], uv[2], uv[3], c);
+        fbrVertex(&v[3], qx[0], qy[1], uv[0], uv[3], c);
+        v += 4;
+    }
+    uint32_t end = r->vertexCount + count;
+    r->vertexCount = end;
+    r->vertexUsed += count;
+    r->boundTargetDrawn = true;
+    r->clearedTarget = nullptr;
+    r->drawnSinceSplit = true;
+    s->drawnSinceSplit = true;
+    s->version = ++r->contentSerial;
+    if (0 <= r->spillBound) r->spillDirty = true;
+    r->vertexZ = 0.0f;
+#if FBR_PIC
+    if (r->screenshotRequested) {
+        float npx[4] = { px0, px1, px2, px3 }, npy[4] = { py0, py1, py2, py3 };
+        int32_t before = r->smart.count;
+        smartNoteGate(r, npx, npy, 4);
+        if (r->smart.count != before) r->smart.merged--;
+    }
+#endif
+    r->smart.merged++; // smartNoteGate noted nothing
+    r->smart.pixels += (uint32_t) (aw * ah);
+    b->count += count;
+    r->batchStart = end;
+    fbrAsg.endVertex = end;
+    UTA_COUNT(6);
+    FBR_COV(0);
+    if (n > 1) FBR_COV(6);
+    return 1;
+}
+#endif
+
+FBR_TEXT int32_t CtrFbr_plainBatch(Renderer* renderer, const float* xy, int32_t n) {
+    if (!fbr.on) return __real_CtrUtk_plainBatch(renderer, xy, n);
+    CtrRenderer* r = (CtrRenderer*) renderer; LEVER1_BATCH(r)
+    int32_t k = 0;
+#ifdef FBR_LOOP
+#if UTA_SHADOW
+    // A line a frame that has a fine run: the checks so far, the loop's against aslFineDraw and aslFineDraw's own.
+    static uint32_t shadowFrame;
+    if (shadowFrame != r->frame) {
+        shadowFrame = r->frame;
+        logInfo("[fbrshadow] f=%d loop %lu v=%lu s=%lu o=%lu | plan %lu v=%lu s=%lu o=%lu\n", (int) r->base.runner->frameCount,
+                (unsigned long) fbrShadowCount[0], (unsigned long) fbrShadowCount[1], (unsigned long) fbrShadowCount[2],
+                (unsigned long) fbrShadowCount[3], (unsigned long) utaShadowCount[0], (unsigned long) utaShadowCount[1],
+                (unsigned long) utaShadowCount[2], (unsigned long) utaShadowCount[3]);
+    }
+#endif
+    FbrRun f;
+    bool fresh = false, gate = false, fast = false, shaped = LEVER1_SHAPED;
+    int32_t setups = 6;
+#endif
+    for (; n > k; k++) {
+        float x = xy[2 * k], y = xy[2 * k + 1];
+#if FBR_VSH
+        if (fbrPlant == 1 && ++fbrBatchN % 97u == 5u) x += 1.0f;
+#endif
+#ifdef FBR_LOOP
+        // utaTakes would say yes (its tests, nothing written yet): as the renderer stands since the last draw that
+        // was not the loop's own.
+        if (!fresh) {
+            fresh = true;
+#ifdef CTRPORT_ASG_PROBE
+            gate = !utaOff;
+#else
+            gate = true;
+#endif
+            gate = gate && fbrFineItem(r, fbr.tpagIndex) && fbrAsg.open && r->addHold.mode == ADD_HOLD_HELD && r->frame == fbrAsg.endFrame &&
+                   fbrGateFrame == r->frame && fbrGateOn;
+            fast = gate && shaped && setups-- > 0 && fbrSetup(r, &f, &fbr);
+        }
+        if (!gate) break;
+        if (fast) {
+#if UTA_SHADOW
+            memcpy(&fbrShadowR[0], r, sizeof(CtrRenderer));
+            memcpy(&fbrShadowS[0], f.s, sizeof(CtrSurface));
+            __typeof__(fbrAsg) run0, run1;
+            memcpy(&run0, &fbrAsg, sizeof(run0));
+            uint32_t from = r->vertexCount;
+#endif
+            int32_t did = fbrFlame(r, &f, x, y);
+#if UTA_SHADOW
+            if (did > 0) {
+                // The loop's draw kept and undone, aslFineDraw's made, the two compared.
+                memcpy(&fbrShadowR[1], r, sizeof(CtrRenderer));
+                memcpy(&fbrShadowS[1], f.s, sizeof(CtrSurface));
+                memcpy(&run1, &fbrAsg, sizeof(run1));
+                uint32_t wrote = r->vertexCount - from;
+                if (wrote > 54u) wrote = 54u;
+                memcpy(fbrShadowV, &r->vertices[from], wrote * sizeof(CtrVertex));
+#if FBR_VSH
+                if (fbrPlant == 2 && wrote != 0 && fbrShadowCount[0] % 97u == 5u) fbrShadowV[0].x += 1.0f;
+#endif
+                memcpy(r, &fbrShadowR[0], sizeof(CtrRenderer));
+                memcpy(f.s, &fbrShadowS[0], sizeof(CtrSurface));
+                memcpy(&fbrAsg, &run0, sizeof(run0));
+                bool drawn = fbrFineDraw(r, fbr.tpagIndex, x, y, fbr.originX, fbr.originY, fbr.xscale, fbr.yscale, fbr.angleDeg, fbr.color, fbr.alpha);
+                fbrShadowCount[0]++;
+                if (memcmp(fbrShadowV, &r->vertices[from], wrote * sizeof(CtrVertex)) != 0 && fbrShadowCount[1]++ < 8) {
+                    logInfo("[fbrshadow] vertices differ: item %d at %d\n", (int) fbr.tpagIndex, (int) from);
+                }
+                const uint8_t* was = (const uint8_t*) &fbrShadowR[1];
+                const uint8_t* now = (const uint8_t*) r;
+                for (uint32_t i = memcmp(was, now, sizeof(CtrRenderer)) != 0 ? 0 : sizeof(CtrRenderer); sizeof(CtrRenderer) > i; i++) {
+                    if (was[i] != now[i]) {
+                        if (fbrShadowCount[2]++ < 16) logInfo("[fbrshadow] state differs: item %d at byte %u\n", (int) fbr.tpagIndex, (unsigned) i);
+                        break;
+                    }
+                }
+                if ((!drawn || memcmp(&fbrShadowS[1], f.s, sizeof(CtrSurface)) != 0 || memcmp(&run1, &fbrAsg, sizeof(run1)) != 0) &&
+                    fbrShadowCount[3]++ < 8) {
+                    logInfo("[fbrshadow] drawn %d, surface or run differs: item %d\n", (int) drawn, (int) fbr.tpagIndex);
+                }
+                if (!drawn) break;
+                did = 2; // aslFineDraw's draw stands
+            } else if ((memcmp(&fbrShadowR[0], r, sizeof(CtrRenderer)) != 0 || memcmp(&fbrShadowS[0], f.s, sizeof(CtrSurface)) != 0 ||
+                        memcmp(&run0, &fbrAsg, sizeof(run0)) != 0) &&
+                       fbrShadowCount[3]++ < 8) {
+                logInfo("[fbrshadow] a draw not done changed something: item %d\n", (int) fbr.tpagIndex);
+            }
+#endif
+            if (did > 0) {
+                fbrGateCalls++;
+#ifdef CTRPORT_ASG_PROBE
+                utaWhy[42]++;
+#endif
+                continue;
+            }
+            if (0 > did) shaped = false;
+        }
+        fresh = false;
+        FBR_COV(7);
+#else
+        // utaTakes would say yes (its tests, nothing written yet), and aslFineDraw does the draw: then its count.
+#ifdef CTRPORT_ASG_PROBE
+        if (utaOff) break;
+#endif
+        if (!fbrFineItem(r, fbr.tpagIndex) || !fbrAsg.open || r->addHold.mode != ADD_HOLD_HELD || r->frame != fbrAsg.endFrame ||
+            fbrGateFrame != r->frame || !fbrGateOn) {
+            break;
+        }
+#endif
+        if (!fbrFineDraw(r, fbr.tpagIndex, x, y, fbr.originX, fbr.originY, fbr.xscale, fbr.yscale, fbr.angleDeg, fbr.color, fbr.alpha)) break;
+        fbrGateCalls++;
+#ifdef CTRPORT_ASG_PROBE
+        utaWhy[42]++;
+#endif
+    }
+    return k;
+}
+// The run's kept draw for the split's routing: utkill's, or the fine run's.
+FBR_TEXT int32_t CtrFbr_runDraw(float* f) {
+    if (!fbr.on) return fbrKeptDraw(f);
+    f[0] = fbr.originX;
+    f[1] = fbr.originY;
+    f[2] = fbr.xscale;
+    f[3] = fbr.yscale;
+    f[4] = fbr.angleDeg;
+    return fbr.tpagIndex;
+}
+// ===[ The border's parts (the part run; UNDERTALE Old) ]===
+// The border script (engine/src/z_asgborder.c's UtFlames_borderDraw: Asgore's sided flames, Sans's bone walls) ends
+// each call in one draw_sprite_part. Asgore's fight draws bursts of up to 56 a frame, and they hold every frame it
+// still holds on Old: each part went from the split's routing through bpDrawSpritePart, e5x, the
+// alpha stub, partDrawSprite and ctrDrawSpritePartColor to smartEmitAveraged, where a fine sprite in a held run takes
+// aslFineDraw's plan.
+//
+// For one call of the script (its link wrap, __wrap_UtFlames_borderDraw below) the table its part draw calls last (the
+// split's inner table, else the renderer's front table) holds fbrPart in place of bpDrawSpritePart, or fbrPartE in
+// place of e5xDrawSpritePart (bonegate's entry, z_bonegate.c, where no listed bone object is in the room: Asgore's
+// fight); a table holding anything else there is left alone. Each takes a draw only where its entry would come to
+// ctrDrawSpritePartColor's direct draw of a fine item, of a part that is the whole item at scale 1:
+// - bpDrawSpritePart moves nothing: no object's Draw event, or an object its list doesn't name (the list as its first
+//   call made it); it draws at x + 0, y + 0 (where -0 becomes +0). From e5xDrawSpritePart, not at -0 (below: the
+//   plan's corners are x + 0 and y + 0);
+// - the alpha is 1: e5x and the alpha stub pass it on bit for bit;
+// - smart smoothing is on and knows the item fine, the part's size is above 0: partDrawSprite goes its full way;
+// - not turned, no shader effect, not recording, a data item with a page: ctrDrawSpritePartColor's direct draw, whose
+//   view test is made here first, as there (out of view: the page's use stamped, nothing else);
+// - the part is the whole item (offsets +0, the item's source size) at scale 1, of an item drawn at its source size,
+//   at a place under 2^20.
+// ctrDrawSprite's draw of that item at (x, y) with its origin at the item's target corner then has the same corners
+// (aslFineDraw's transform, as GCC orders it: each corner a sum of x or y and +0 or the item's size, the part's
+// x + srcW * 1), colour, texels and smart question, and makes the same calls with the same arguments (emitPageRegion
+// with no effect and not recording is emitPageRegionVisible after the view test), so aslFineDraw's draw of it is the
+// part's. Anything else, and any draw aslFineDraw refuses, goes to the table's own entry with its own arguments,
+// nothing changed for it (aslFineDraw may have stamped the page's use, as that entry does first). The UTA_SHADOW build
+// checks every part this takes against that entry's draw.
+#if defined(CTRPORT_AOT)
+#if FBR_VSH
+// Which way the parts went: 0 aslFineDraw's draw, 1 out of view, 2 a listed object (or the list not made yet), 3 alpha
+// not 1, 4 not ctrDrawSpritePartColor's direct draw of a fine item, 5 not the whole item at scale 1, 6 aslFineDraw
+// refused, 7 every part that came here.
+#define FBR_PCOV(n) (fbrPcov[n]++)
+static uint32_t fbrPartN;
+#else
+#define FBR_PCOV(n) ((void) 0)
+#endif
+void fbrBpPart(Renderer* renderer, int32_t tpagIndex, float srcOffX, float srcOffY, float srcW, float srcH, float x, float y, float xscale,
+               float yscale, float angleDeg, float pivotX, float pivotY, uint32_t color, float alpha) __asm__("bpDrawSpritePart");
+void fbrE5xPart(Renderer* renderer, int32_t tpagIndex, float srcOffX, float srcOffY, float srcW, float srcH, float x, float y, float xscale,
+                float yscale, float angleDeg, float pivotX, float pivotY, uint32_t color, float alpha) __asm__("e5xDrawSpritePart");
+void fbrPartAt(Renderer* renderer, int32_t tpagIndex, float srcOffX, float srcOffY, float srcW, float srcH, float x, float y, float xscale,
+               float yscale, float angleDeg, float pivotX, float pivotY, uint32_t color, float alpha) __asm__("fbrPart");
+void fbrPartEAt(Renderer* renderer, int32_t tpagIndex, float srcOffX, float srcOffY, float srcW, float srcH, float x, float y, float xscale,
+                float yscale, float angleDeg, float pivotX, float pivotY, uint32_t color, float alpha) __asm__("fbrPartE");
+// quadOutsideView where the projection is the game's (its first test): GCC keeps quadOutsideView itself only as a part.
+bool fbrOutsideAsk(CtrRenderer* r, const float* px, const float* py) __asm__("partOutsideAsk");
+extern int16_t fbrBoneObj[BONEPULSE_OBJECTS] __asm__("bonePieceObj");
+#if UTA_SHADOW
+uint32_t fbrPartShadow[4]; // parts checked; vertices, renderer bytes, anything else that differed
+#endif
+
+// What the table's own entry (bp: bpDrawSpritePart, else e5xDrawSpritePart) would make of a part draw, where this can
+// tell: 1 drawn (aslFineDraw), 2 out of view (the page's use stamped), 0 left to that entry, nothing changed for it.
+static inline __attribute__((always_inline)) int32_t fbrPartTake(CtrRenderer* r, bool bp, int32_t tpagIndex, float srcOffX, float srcOffY,
+                                                                 float srcW, float srcH, float x, float y, float xscale, float yscale,
+                                                                 float angleDeg, uint32_t color, float alpha) {
+    if (bp) {
+        // bpDrawSpritePart: bonePieceDx's +0, then x + 0 and y + 0.
+        const VMContext* vm = r->base.runner != nullptr ? r->base.runner->vmContext : nullptr;
+        const Instance* inst = vm != nullptr ? vm->currentInstance : nullptr;
+        if (inst != nullptr && vm->currentEventType == EVENT_DRAW) {
+            if (fbrBoneObj[0] == -2) return FBR_PCOV(2), 0;
+            for (int32_t i = 0; BONEPULSE_OBJECTS > i && 0 <= inst->objectIndex; i++) {
+                if (inst->objectIndex == fbrBoneObj[i]) return FBR_PCOV(2), 0;
+            }
+        }
+        float zero = 0.0f;
+        __asm__("" : "+t"(zero)); // +0 the compiler may not fold away (-ffast-math)
+        x = x + zero;
+        y = y + zero;
+    } else if (fbrBits(x) == 0x80000000u || fbrBits(y) == 0x80000000u) {
+        return FBR_PCOV(5), 0; // e5x draws a corner at -0; the plan's would be +0
+    }
+    // e5x and the alpha stub pass alpha 1 on as it came; partDrawSprite sends a part of a size above 0 of an item smart
+    // smoothing knows is fine the full way.
+    const DataWin* dw = r->base.dataWin;
+    if (fbrBits(alpha) != fbrBits(1.0f)) return FBR_PCOV(3), 0;
+    if (!(0.0f < srcW && 0.0f < srcH) || !fbrFineItem(r, tpagIndex) || dw->tpag.count <= (uint32_t) tpagIndex) return FBR_PCOV(4), 0;
+    // ctrDrawSpritePartColor's direct draw, and its view test before anything else.
+    if (angleDeg != 0.0f || r->shaderFx != SHADER_FX_NONE || fbrRecording(r) != nullptr) return FBR_PCOV(4), 0;
+    const TexturePageItem* tpag = &dw->tpag.items[tpagIndex];
+    int32_t pageId = tpag->texturePageId;
+    if (0 > pageId) return FBR_PCOV(4), 0;
+    float px[4] = { x, x + srcW * xscale, x + srcW * xscale, x };
+    float py[4] = { y, y, y + srcH * yscale, y + srcH * yscale };
+    if (r->gameProjection && fbrOutsideAsk(r, px, py)) {
+        if ((uint32_t) pageId < r->textures.pageCount) r->textures.pages[pageId].lastUsedFrame = r->textures.frame;
+        return FBR_PCOV(1), 2;
+    }
+    // The whole item at scale 1, drawn at its source size: ctrDrawSprite's draw at (x, y), origin at its target corner.
+    if (fbrBits(srcOffX) != 0 || fbrBits(srcOffY) != 0 || srcW != (float) tpag->sourceWidth || srcH != (float) tpag->sourceHeight ||
+        tpag->sourceWidth != tpag->targetWidth || tpag->sourceHeight != tpag->targetHeight || fbrBits(xscale) != fbrBits(1.0f) ||
+        fbrBits(yscale) != fbrBits(1.0f) || !fbrSmall(x) || !fbrSmall(y)) {
+        return FBR_PCOV(5), 0;
+    }
+#if FBR_VSH
+    // The vertex hash's planted difference (fbrplant.txt 4): one part in 97 that would be planned is planned at x + 1.
+    if (fbrPlant == 4 && ++fbrPartN % 97u == 5u) x += 1.0f;
+#endif
+    if (!fbrFineDraw(r, tpagIndex, x, y, (float) tpag->targetX, (float) tpag->targetY, 1.0f, 1.0f, 0.0f, color, alpha)) return FBR_PCOV(6), 0;
+    return FBR_PCOV(0), 1;
+}
+
+// The part as fbrPartTake finds it, else the table's own entry (bp: bpDrawSpritePart, else e5xDrawSpritePart). Called
+// by its assembler name only (fbrPartByAt), so GCC has no caller of it in its graph and emits it here, in source
+// order, after the code above: a static function it sees called goes out before its callers (ahead of stage 2's code
+// in this section, which then moved).
+void fbrPartByAt(Renderer* renderer, bool bp, int32_t tpagIndex, float srcOffX, float srcOffY, float srcW, float srcH, float x, float y,
+                 float xscale, float yscale, float angleDeg, float pivotX, float pivotY, uint32_t color, float alpha) __asm__("fbrPartBy");
+__attribute__((used)) static FBR_TEXT void fbrPartBy(Renderer* renderer, bool bp, int32_t tpagIndex, float srcOffX, float srcOffY, float srcW, float srcH, float x,
+                               float y, float xscale, float yscale, float angleDeg, float pivotX, float pivotY, uint32_t color, float alpha) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    void (*own)(Renderer*, int32_t, float, float, float, float, float, float, float, float, float, float, float, uint32_t, float) =
+        bp ? fbrBpPart : fbrE5xPart;
+    FBR_PCOV(7);
+#if UTA_SHADOW
+    // A line a frame that has a part: the parts checked so far, and aslFineDraw's own check.
+    static uint32_t shadowFrame;
+    if (shadowFrame != r->frame) {
+        shadowFrame = r->frame;
+        logInfo("[fbrpart] f=%d parts %lu v=%lu s=%lu o=%lu | plan %lu v=%lu s=%lu o=%lu\n", (int) r->base.runner->frameCount,
+                (unsigned long) fbrPartShadow[0], (unsigned long) fbrPartShadow[1], (unsigned long) fbrPartShadow[2],
+                (unsigned long) fbrPartShadow[3], (unsigned long) utaShadowCount[0], (unsigned long) utaShadowCount[1],
+                (unsigned long) utaShadowCount[2], (unsigned long) utaShadowCount[3]);
+    }
+    // This draw kept and undone, the table's own entry's made, the two compared; the entry's stands.
+    int32_t bound = r->boundSurface;
+    memcpy(&fbrShadowR[0], r, sizeof(CtrRenderer));
+    if (0 <= bound) memcpy(&fbrShadowS[0], &r->surfaces[bound], sizeof(CtrSurface));
+    __typeof__(fbrAsg) run0, run1;
+    memcpy(&run0, &fbrAsg, sizeof(run0));
+    uint32_t from = r->vertexCount;
+    int32_t took = fbrPartTake(r, bp, tpagIndex, srcOffX, srcOffY, srcW, srcH, x, y, xscale, yscale, angleDeg, color, alpha);
+    if (took == 0) {
+        if ((memcmp(&fbrShadowR[0], r, sizeof(CtrRenderer)) != 0 || (0 <= bound && memcmp(&fbrShadowS[0], &r->surfaces[bound], sizeof(CtrSurface)) != 0) ||
+             memcmp(&run0, &fbrAsg, sizeof(run0)) != 0) &&
+            fbrPartShadow[3]++ < 8) {
+            logInfo("[fbrpart] a part not taken changed something: item %d\n", (int) tpagIndex);
+        }
+        own(renderer, tpagIndex, srcOffX, srcOffY, srcW, srcH, x, y, xscale, yscale, angleDeg, pivotX, pivotY, color, alpha);
+        return;
+    }
+    memcpy(&fbrShadowR[1], r, sizeof(CtrRenderer));
+    if (0 <= bound) memcpy(&fbrShadowS[1], &r->surfaces[bound], sizeof(CtrSurface));
+    memcpy(&run1, &fbrAsg, sizeof(run1));
+    uint32_t wrote = r->vertexCount - from;
+    if (wrote > 54u) wrote = 54u;
+    memcpy(fbrShadowV, &r->vertices[from], wrote * sizeof(CtrVertex));
+#if FBR_VSH
+    // The check's planted difference (fbrplant.txt 3): one checked part in 97 has a kept vertex moved by 1.
+    if (fbrPlant == 3 && wrote != 0 && fbrPartShadow[0] % 97u == 5u) fbrShadowV[0].x += 1.0f;
+#endif
+    memcpy(r, &fbrShadowR[0], sizeof(CtrRenderer));
+    if (0 <= bound) memcpy(&r->surfaces[bound], &fbrShadowS[0], sizeof(CtrSurface));
+    memcpy(&fbrAsg, &run0, sizeof(run0));
+    own(renderer, tpagIndex, srcOffX, srcOffY, srcW, srcH, x, y, xscale, yscale, angleDeg, pivotX, pivotY, color, alpha);
+    fbrPartShadow[0]++;
+    if (memcmp(fbrShadowV, &r->vertices[from], wrote * sizeof(CtrVertex)) != 0 && fbrPartShadow[1]++ < 8) {
+        logInfo("[fbrpart] vertices differ: item %d at %d, took %d\n", (int) tpagIndex, (int) from, (int) took);
+    }
+    const uint8_t* was = (const uint8_t*) &fbrShadowR[1];
+    const uint8_t* now = (const uint8_t*) r;
+    for (uint32_t i = memcmp(was, now, sizeof(CtrRenderer)) != 0 ? 0 : sizeof(CtrRenderer); sizeof(CtrRenderer) > i; i++) {
+        if (was[i] != now[i]) {
+            if (fbrPartShadow[2]++ < 16) logInfo("[fbrpart] state differs: item %d at byte %u, took %d\n", (int) tpagIndex, (unsigned) i, (int) took);
+            break;
+        }
+    }
+    if (((0 <= bound && memcmp(&fbrShadowS[1], &r->surfaces[bound], sizeof(CtrSurface)) != 0) || memcmp(&run1, &fbrAsg, sizeof(run1)) != 0) &&
+        fbrPartShadow[3]++ < 8) {
+        logInfo("[fbrpart] surface or run differs: item %d, took %d\n", (int) tpagIndex, (int) took);
+    }
+#else
+    if (fbrPartTake(r, bp, tpagIndex, srcOffX, srcOffY, srcW, srcH, x, y, xscale, yscale, angleDeg, color, alpha) != 0) return;
+    own(renderer, tpagIndex, srcOffX, srcOffY, srcW, srcH, x, y, xscale, yscale, angleDeg, pivotX, pivotY, color, alpha);
+#endif
+}
+
+// In the table the border script's part draw calls last, for one call of the script, in place of bpDrawSpritePart
+// (fbrPart) or e5xDrawSpritePart (fbrPartE).
+__attribute__((used)) static FBR_TEXT void fbrPart(Renderer* renderer, int32_t tpagIndex, float srcOffX, float srcOffY, float srcW, float srcH,
+                                                   float x, float y, float xscale, float yscale, float angleDeg, float pivotX, float pivotY,
+                                                   uint32_t color, float alpha) {
+    fbrPartByAt(renderer, true, tpagIndex, srcOffX, srcOffY, srcW, srcH, x, y, xscale, yscale, angleDeg, pivotX, pivotY, color, alpha);
+}
+__attribute__((used)) static FBR_TEXT void fbrPartE(Renderer* renderer, int32_t tpagIndex, float srcOffX, float srcOffY, float srcW, float srcH,
+                                                    float x, float y, float xscale, float yscale, float angleDeg, float pivotX, float pivotY,
+                                                    uint32_t color, float alpha) {
+    fbrPartByAt(renderer, false, tpagIndex, srcOffX, srcOffY, srcW, srcH, x, y, xscale, yscale, angleDeg, pivotX, pivotY, color, alpha);
+}
+
+// The border script's call (both callers: its AOT wrapper and SansSpawn_borderFirst; link wrap, CMakeLists.txt), with
+// fbrPart or fbrPartE in the table its part draw calls last while the table holds bpDrawSpritePart or e5xDrawSpritePart
+// there; the entry found put back after. A call that finds anything else there (a skipped frame's entry, or fbrPart or
+// fbrPartE: a call of the script from inside one) runs as before.
+RValue __real_UtFlames_borderDraw(VMContext* ctx, uint32_t k, RValue (*generated)(VMContext*), const int32_t* a);
+RValue __wrap_UtFlames_borderDraw(VMContext* ctx, uint32_t k, RValue (*generated)(VMContext*), const int32_t* a);
+RendererVtable* CtrBattlesplit_innerOf(const Renderer* renderer);
+typedef void (*FbrPartFn)(Renderer*, int32_t, float, float, float, float, float, float, float, float, float, float, float, uint32_t, float);
+#ifdef CTRPORT_ASG_PROBE
+FbrPartFn* CtrAsgprobe_partSlot(FbrPartFn entry);
+#endif
+FBR_TEXT RValue __wrap_UtFlames_borderDraw(VMContext* ctx, uint32_t k, RValue (*generated)(VMContext*), const int32_t* a) {
+    Renderer* renderer = ctx->runner != nullptr ? ctx->runner->renderer : nullptr;
+    RendererVtable* table = renderer != nullptr ? CtrBattlesplit_innerOf(renderer) : nullptr;
+    if (table == nullptr && renderer != nullptr) table = (RendererVtable*) renderer->vtable;
+    FbrPartFn* slot = table != nullptr ? &table->drawSpritePart : nullptr;
+#ifdef CTRPORT_ASG_PROBE
+    // The counter probe's part wrapper there (apPart, ctr_asgprobe.c): the entry it forwards to.
+    FbrPartFn* past = slot != nullptr ? CtrAsgprobe_partSlot(*slot) : nullptr;
+    if (past != nullptr) slot = past;
+#endif
+    FbrPartFn own = slot != nullptr ? *slot : nullptr;
+#if FBR_VSH
+    // TEST (diagnosis): calls that find something else, outside a call of this (the first few logged, with the tables
+    // found) and inside one; a line at each frame that has a call.
+    static uint32_t fbrWrapDepth, fbrWrapTop, fbrWrapNest, fbrWrapAll, fbrWrapLogged;
+    fbrWrapAll++;
+    if (own != fbrBpPart && own != fbrE5xPart) {
+        if (fbrWrapDepth != 0) {
+            fbrWrapNest++;
+        } else if (fbrWrapTop++ < 6) {
+            logInfo("[fbrwrap] miss %lu renderer %p front %p inner %p table %p slot %p entry %p bp %p\n", (unsigned long) fbrWrapTop,
+                    (void*) renderer, renderer != nullptr ? (void*) renderer->vtable : nullptr,
+                    renderer != nullptr ? (void*) CtrBattlesplit_innerOf(renderer) : nullptr, (void*) table, (void*) slot, (void*) own,
+                    (void*) fbrBpPart);
+        }
+    }
+    if (ctx->runner != nullptr && fbrWrapLogged != (uint32_t) ctx->runner->frameCount) {
+        fbrWrapLogged = (uint32_t) ctx->runner->frameCount;
+        logInfo("[fbrwrap] f=%d calls %lu top misses %lu nested %lu\n", (int) ctx->runner->frameCount, (unsigned long) fbrWrapAll,
+                (unsigned long) fbrWrapTop, (unsigned long) fbrWrapNest);
+    }
+#endif
+    if (own != fbrBpPart && own != fbrE5xPart) return __real_UtFlames_borderDraw(ctx, k, generated, a);
+    *slot = own == fbrBpPart ? fbrPartAt : fbrPartEAt;
+#if FBR_VSH
+    fbrWrapDepth++;
+#endif
+    RValue v = __real_UtFlames_borderDraw(ctx, k, generated, a);
+#if FBR_VSH
+    fbrWrapDepth--;
+#endif
+    *slot = own;
+    return v;
+}
+#endif
+#else
+// The forced split's builds (ASG_FORCE_SPLIT, tests) have no fine path: every run is utkill's.
+FBR_TEXT void __wrap_CtrUtk_armPlain(Renderer* renderer) {
+    __real_CtrUtk_armPlain(renderer);
+}
+FBR_TEXT bool __wrap_CtrUtk_plainReady(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale,
+                                       float yscale, float angleDeg, uint32_t color, float alpha) {
+    return __real_CtrUtk_plainReady(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
+}
+FBR_TEXT bool CtrFbr_plainAt(Renderer* renderer, float x, float y) {
+    return __real_CtrUtk_plainAt(renderer, x, y);
+}
+FBR_TEXT int32_t CtrFbr_plainBatch(Renderer* renderer, const float* xy, int32_t n) {
+    return __real_CtrUtk_plainBatch(renderer, xy, n);
+}
+FBR_TEXT int32_t CtrFbr_runDraw(float* f) {
+    return fbrKeptDraw(f);
+}
+#endif
+#endif
+// (the part run) The border script's link wrap (CMakeLists.txt, UNDERTALE Old) in builds without
+// the fine path (the forced split's tests, tracing and render-timing builds): the call as before.
+#if defined(ENABLE_WAD16) && defined(CTRPORT_AOT) && defined(CTRPORT_TARGET_O3DS) && defined(__3DS__) && \
+    !(defined(UTK_PLAIN_RUNS) && ASG_FORCE_SPLIT == 0)
+RValue __real_UtFlames_borderDraw(VMContext* ctx, uint32_t k, RValue (*generated)(VMContext*), const int32_t* a);
+RValue __wrap_UtFlames_borderDraw(VMContext* ctx, uint32_t k, RValue (*generated)(VMContext*), const int32_t* a);
+__attribute__((noinline, section(".text_firebreak"))) RValue __wrap_UtFlames_borderDraw(VMContext* ctx, uint32_t k,
+                                                                                        RValue (*generated)(VMContext*), const int32_t* a) {
+    return __real_UtFlames_borderDraw(ctx, k, generated, a);
+}
+#endif
+
+
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+// The grid already filled the strip, so its present skips the general above-view replay.
+// Only put back the ghost pixels the application layer clipped, over the prepared margin.
+__attribute__((noinline, noipa, section(".text_g45ghost")))
+void CtrRenderer_bsGhostMargin(Renderer* renderer, const CtrBsGhostMargin* ghost, int32_t topDy) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    if (!r->inFrame || !r->skipPresent || r->boundTarget == nullptr || topDy <= 0 || topDy >= TOP_SCREEN_H) return;
+    TexturePageItem* tpag;
+    CtrPage* page = acquireTpagPage(r, ghost->tpagIndex, &tpag);
+    if (page == nullptr) return;
+    C3D_RenderTarget* was = r->boundTarget;
+    int32_t surface = r->boundSurface;
+    float x0 = ghost->x + (float) ((r->topW - 320) >> 1) + (float) tpag->targetX - ghost->originX;
+    float y0 = ghost->y + (float) topDy + (float) tpag->targetY - ghost->originY;
+    float x1 = x0 + (float) tpag->targetWidth, y1 = y0 + (float) tpag->targetHeight;
+    float px[4] = {x0, x1, x1, x0}, py[4] = {y0, y0, y1, y1};
+    CtrColor color = makeColor(ghost->color, ghost->alpha);
+    CtrColor colors[4] = {color, color, color, color};
+    for (int32_t eye = 0; eye < 2; eye++) {
+        C3D_RenderTarget* target = eye == 0 ? r->topTarget : r->stereoActive ? r->topRightTarget : nullptr;
+        if (target == nullptr) continue;
+        bindTarget(r, target, -1);
+        copyState(r);
+        screenProjection(r);
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA);
+        // The tilted viewport maps screen row y to framebuffer x = 240 - y.
+        C3D_SetScissor(GPU_SCISSOR_NORMAL, (u32) (TOP_SCREEN_H - topDy), 0, TOP_SCREEN_H, (u32) target->frameBuf.height);
+        emitPageRegion(r, page, tpag->sourceX, tpag->sourceY, tpag->sourceX + tpag->sourceWidth,
+                       tpag->sourceY + tpag->sourceHeight, px, py, colors);
+        flushBatch(r);
+    }
+    bindTarget(r, was, surface);
+    copyState(r);
+    screenProjection(r);
+}
+#endif
+
+#ifdef CTRPORT_M0B
+#include "compose/compose_extend.h"
+
+void CtrRenderer_drawPartsNearest(Renderer* renderer, const RendererVtable* inner, int32_t item, const ComposeExtendPart* parts,
+                                   uint32_t count, uint32_t color, float alpha);
+__attribute__((noinline, section(".text.compose_cold"))) void CtrRenderer_drawPartsNearest(
+    Renderer* renderer, const RendererVtable* inner, int32_t item, const ComposeExtendPart* parts, uint32_t count, uint32_t color,
+    float alpha) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    // Sampling must not change at the split edge. Smart can average the two parts independently, even when the
+    // game's texture filter is nearest. If the enclosing filter is linear, keep its batches outside this draw.
+    const int8_t filter = r->filterOverride;
+    const bool linear = filter != 0 ? filter == FILTER_LINEAR : r->base.texFilter;
+    const bool smart = r->smart.active;
+    if (linear) flushBatch(r);
+    r->smart.active = false;
+    r->filterOverride = FILTER_NEAREST;
+    for (uint32_t k = 0; count > k; k++) {
+        const ComposeExtendPart* p = &parts[k];
+        inner->drawSpritePart(renderer, item, p->sx, p->sy, p->sw, p->sh, p->x, p->y, p->xs, p->ys, 0.0f, 0.0f, 0.0f, color, alpha);
+    }
+    if (linear) flushBatch(r);
+    r->filterOverride = filter;
+    r->smart.active = smart;
+}
+#endif
+
+// The legacy route's row-zero hazard pieces (.text_row0hazards: CtrRenderer_row0Begin/End/HitsBottom/Note/StripCopy and
+// row0ExCuts, .bss_splitall_row0) went with it (retiredel).
+
+
+#if defined(ENABLE_WAD16) && defined(__3DS__) && defined(CTRPORT_G100_CORNER_HELPER)
+#define G100_CODE __attribute__((noinline, noipa, section(".text_splitall_g100_corner")))
+
+// The offset is valid only for the arena's game projection in this frame.
+// Keep the matrix in native coordinates so the GPU clips at native row 240.
+static struct {
+    CtrRenderer* renderer;
+    C3D_RenderTarget* target;
+    uint32_t frame;
+    const float* keep;
+    int32_t rows;
+} g100Corner __attribute__((section(".bss_splitall_g100_corner,\"aw\",%nobits @")));
+
+bool CtrBattlesplit_g100Corner(void);
+extern __typeof__(CtrRenderer_bs47Shift) g100ProjectionShift __asm__("CtrRenderer_bs47Shift");
+extern __typeof__(CtrRenderer_bs47Same) g100ProjectionSame __asm__("CtrRenderer_bs47Same");
+extern __typeof__(applyEyeViewport) g100ApplyViewport __asm__("applyEyeViewport");
+extern __typeof__(flushBatch) g100FlushBatch __asm__("flushBatch");
+
+static G100_CODE bool g100CornerInFrame(const CtrRenderer* r) {
+    return g100Corner.rows != 0 && g100Corner.renderer == r && r->inFrame && r->frame == g100Corner.frame;
+}
+
+static G100_CODE const C3D_RenderTarget* g100CornerTarget(void) {
+    if (g100Corner.rows == 0) return nullptr;
+    const CtrRenderer* r = g100Corner.renderer;
+    if (!g100CornerInFrame(r) || !r->gameProjection || r->boundTarget != g100Corner.target) return nullptr;
+    return g100Corner.target;
+}
+
+G100_CODE void CtrRenderer_g100Viewport(u32 x, u32 y, u32 w, u32 h) {
+    if (g100CornerTarget() != nullptr) y += g100Corner.rows;
+    C3D_SetViewport(x, y, w, h);
+}
+
+G100_CODE void CtrRenderer_g100Scissor(GPU_SCISSORMODE mode, u32 x0, u32 y0, u32 x1, u32 y1) {
+    const C3D_RenderTarget* target = g100CornerTarget();
+    if (target != nullptr) {
+        if (mode == GPU_SCISSOR_DISABLE) {
+            mode = GPU_SCISSOR_NORMAL;
+            x1 = target->frameBuf.width;
+            y1 = target->frameBuf.height;
+        } else {
+            if (y1 > target->frameBuf.height) y1 = target->frameBuf.height;
+            if (y0 > y1) y0 = y1;
+        }
+    }
+    C3D_SetScissor(mode, x0, y0, x1, y1);
+}
+
+__attribute__((used, noipa, optimize("Os"), section(".text_splitall_undyne_corner"))) static bool g100CornerSame(Renderer* renderer, float dy, const float* keep) {
+    const CtrRenderer* r = (const CtrRenderer*) renderer;
+    const Bs47Keep* k = (const Bs47Keep*) (const void*) keep;
+    if (g100Corner.keep != keep || k->dy != dy || !r->gameProjection ||
+        r->boundTarget != g100Corner.target) return false;
+
+    // The corner path leaves the projection in native coordinates. Compare
+    // all 64 bytes as words so signed zeros and NaN payloads keep bit identity.
+    const Bs47Word* base = (const Bs47Word*) (const void*) k->base.m;
+    const Bs47Word* current = (const Bs47Word*) (const void*) r->projection.m;
+    for (int word = 0; word < 16; word++)
+        if (base[word] != current[word]) return false;
+    return true;
+}
+
+G100_CODE bool CtrRenderer_g100Same(Renderer* renderer, float dy, const float* keep) {
+    const CtrRenderer* r = (const CtrRenderer*) renderer;
+    if (!g100CornerInFrame(r)) return g100ProjectionSame(renderer, dy, keep);
+    return g100CornerSame(renderer, dy, keep);
+}
+
+__attribute__((used, noipa, section(".text_splitall_undyne_guard"))) void CtrRenderer_g100Shift(Renderer* renderer, float dy, float* keep) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    Bs47Keep* k = (Bs47Keep*) (void*) keep;
+    bool on = g100CornerInFrame(r);
+    uint32_t surfaceId = (uint32_t) r->boundSurface;
+    const CtrSurface* surface = surfaceId < r->surfaceCount ? &r->surfaces[surfaceId] : nullptr;
+    bool halfLayer = surface != nullptr && surface->used && surface->shift == 1 &&
+                     surface->target == r->boundTarget;
+    if (on && halfLayer && g100CornerSame(renderer, dy, keep)) return;
+    if (g100Corner.rows != 0 && g100Corner.renderer == r) {
+        if (on) g100FlushBatch(r);
+        g100Corner.rows = 0;
+        if (g100Corner.keep == keep) k->dy = 0.0f;
+        if (on && r->inFrame && r->boundTarget != nullptr) g100ApplyViewport(r, false);
+    }
+    if (!halfLayer || dy >= 0.0f || bsGpu == nullptr || bsGpu->target == nullptr || r->boundTarget != bsGpu->target ||
+        !r->inFrame || !r->gameProjection || r->projection.r[0].y != 0.0f || !CtrBattlesplit_g100Corner()) {
+        g100ProjectionShift(renderer, dy, keep);
+        return;
+    }
+    float distance = r->projection.r[1].y * dy * 120.0f;
+    int32_t rows = (int32_t) lroundf(distance);
+    if (rows <= 0 || rows >= 240 || fabsf(distance - (float) rows) > 0.001f ||
+        r->viewport.x != 0 || r->viewport.y != 0 || r->viewport.w != 640 || r->viewport.h != 480 || k->dy != 0.0f) {
+        g100ProjectionShift(renderer, dy, keep);
+        return;
+    }
+
+    g100FlushBatch(r);
+    g100Corner.renderer = r;
+    g100Corner.target = r->boundTarget;
+    g100Corner.frame = r->frame;
+    g100Corner.keep = keep;
+    g100Corner.rows = rows;
+    k->base = r->projection;
+    k->dy = dy;
+    g100ApplyViewport(r, false);
+}
+
+#endif
+// The draw path (a CTRPORT_DRAWPATH build only): ctr_place_piece.h's backend 2. At the file's end: no
+// earlier line moves, and without the word nothing of it is compiled.
+#if defined(CTRPORT_DRAWPATH) && defined(ENABLE_WAD16)
+#include "ctr_drawpath.inc"
+static inline bool liftNoPlacement(void) {
+    return dpState == nullptr || !(dpState->setOn || dpState->above || dpState->inBatch);
+}
+#include "compose/compose.h"
+#include "../diag/ctr_m0b_rule.h"
+
+static DP_CODE bool dpCapturePart(CtrRenderer* r, uint8_t panel, float dx, float dy, int32_t x, int32_t y,
+                                 int32_t w, int32_t h, DpCapturePart* out) {
+    int32_t ox, viewW, viewH;
+    if (dpPanelAt(r, panel, &ox, &viewW, &viewH) != 0 || viewW != 320 || viewH != 240) return false;
+    BsGpu* g = bsGpu;
+    bool bottom = panel == CTR_PLACE_BOTTOM;
+    C3D_RenderTarget* target = bottom ? g->target : g->appTarget;
+    void* data = bottom ? g->tex.data : g->appData;
+    if (target == nullptr || data == nullptr || target->frameBuf.colorBuf != data) return false;
+    float sx = (float) x + 2.0f * (dx - (float) ox), sy = (float) y + 2.0f * dy;
+    if (!(sx >= 0 && sx + (float) w <= 2 * viewW && sy >= 0 && sy + (float) h <= 2 * viewH)) return false;
+    if ((float) (int32_t) sx != sx || (float) (int32_t) sy != sy) return false;
+    out->data = data;
+    out->x = (int32_t) sx;
+    out->y = (int32_t) sy;
+    return true;
+}
+
+#ifdef CTRPORT_M0B
+// Book's synthetic Bottom-only text may never change the application image
+// sampled by the native death observer. Check the live attachment ranges, not
+// the target handles (the kept layer can change its backing storage).
+// prepareSecondLayer and the keep-buffer swap are frame setup; the only release
+// of a kept buffer is the adapter's frame start or after present. dpEndFrame
+// drains the side stream before that present, so packets still bind this range.
+static DP_CODE bool dpBookDisjoint(const void* a, size_t an, const void* b, size_t bn) {
+    uintptr_t x = (uintptr_t) a, y = (uintptr_t) b;
+    if (!x || !y || !an || !bn || an > UINTPTR_MAX - x || bn > UINTPTR_MAX - y) return false;
+    return x + an <= y || y + bn <= x;
+}
+
+static DP_CODE bool dpBookAttachment(const C3D_RenderTarget* target, const C3D_Tex* tex) {
+    return target != nullptr && tex->data != nullptr && target->frameBuf.colorBuf == tex->data &&
+           tex->fmt == GPU_RGBA8 && target->frameBuf.colorFmt == GPU_RB_RGBA8 &&
+           target->frameBuf.width != 0 && target->frameBuf.height != 0 &&
+           (uint64_t) target->frameBuf.width * target->frameBuf.height * 4u <= tex->size;
+}
+
+bool CtrDrawpath_bookBottomOwned(Renderer* renderer, const ComposeReadPlan* reader);
+DP_CODE bool CtrDrawpath_bookBottomOwned(Renderer* renderer, const ComposeReadPlan* reader) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    DpState* d = dpState;
+    BsGpu* g = bsGpu;
+    if (d == nullptr || !d->live || !d->mine || d->inBatch || d->open || g == nullptr ||
+        r->skip.active || r->bottomYielded || reader->status != COMPOSE_READ_SINGLE ||
+        !reader->declared || reader->panel != COMPOSE_PANEL_TOP) return false;
+    CtrSurface* app = bsApp(r);
+    if (app == nullptr || app->target != g->appTarget || app->tex.data != g->appData ||
+        !dpBookAttachment(g->appTarget, &app->tex) || !dpBookAttachment(g->target, &g->tex)) return false;
+    DpCapturePart sampled;
+    if (!dpCapturePart(r, reader->panel, reader->dx, reader->dy, 0, 0, 640, 480, &sampled) ||
+        sampled.data != g->appData) return false;
+    return dpBookDisjoint(sampled.data, app->tex.size, g->tex.data, g->tex.size);
+}
+#endif
+
+int32_t CtrDrawpath_capture(Renderer* renderer, const ComposeReadPlan* plan, int32_t x, int32_t y, int32_t w, int32_t h,
+                           bool removeback, bool smooth, int32_t xorig, int32_t yorig);
+DP_CODE int32_t CtrDrawpath_capture(Renderer* renderer, const ComposeReadPlan* plan, int32_t x, int32_t y, int32_t w, int32_t h,
+                                   bool removeback, bool smooth, int32_t xorig, int32_t yorig) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    DpState* d = dpState;
+    BsGpu* g = bsGpu;
+    if (d == nullptr || !d->live || !d->mine || d->inBatch || g == nullptr) return -1;
+    int32_t id = renderer->runner->applicationSurfaceId;
+    CtrSurface* s = &r->surfaces[id];
+    if (s->shift != 1 || s->tex.data != g->appData) return -1;
+
+    // Apply the translation in logical units, preserving the phase of an odd source origin and the sprite's size.
+    bool stitched = plan->status == COMPOSE_READ_STITCHED;
+    DpCapturePart first, second;
+    int32_t firstHeight = h;
+    if (stitched) {
+        if (!m0bRuleCaptureSplit(plan, y, h, &firstHeight) ||
+            !dpCapturePart(r, plan->second.panel, plan->second.dx, plan->second.dy, x, y + firstHeight, w,
+                           h - firstHeight, &second)) return -1;
+        second.destY = firstHeight;
+    }
+    if (!dpCapturePart(r, plan->panel, plan->dx, plan->dy, x, y, w, firstHeight, &first)) return -1;
+
+    if (d->open != 0 && dpOthers(r, d, DP_KINDS) >= CTR_PLACE_NO_GROUP) return -1;
+    dpLeave(r, d);
+    // The private-surface copy's bindTarget splits the command list before the texture read. The draw path's split
+    // wrapper splices deferred panel packets into that list. No separate GPU wait is needed for the copy.
+    r->boundTargetDrawn = true;
+    s->tex.data = first.data;
+    int32_t sprite = ctrCreateSpriteFromSurfaceParts(renderer, id, first.x, first.y, w, h, removeback, smooth,
+                                                    xorig, yorig, stitched ? &second : nullptr);
+    r->surfaces[id].tex.data = g->appData; // allocating the copy can move the surface array
+    return sprite;
+}
+// The Bottom layer's second colour buffer, for a Step-time read of the next frame
+// (diag/ctr_m0b.inc m0bStepKeep: a scene whose declaration has a Step-time observer, COMPOSE_OBSERVER_STEP).
+// On PC such a read finds the image the last Draw left; here each draw-path frame's begin clears the layer before its
+// Step. So while the adapter asks (CtrDrawpath_keepBottom), the layer alternates between its own buffer (`home`, the
+// application surface's second slot) and `block`, one VRAM block of the same size: each draw-path begin, before its clear
+// (CtrDrawpath_frameBegun), puts the layer's texture and its target's colour buffer on the other one (dpKeepSwap), so the
+// buffer the frame before drew stays as that frame's present left it. Nothing is copied. `shown`: the buffer the last
+// shown present left its finished Bottom panel in (CtrDrawpath_keptShown); the Step reads it only while the layer is on
+// the other one (CtrDrawpath_captureKept).
+// The GPU's order: frame N's draws into X and N+1's read of X are in N's and N+1's queues, N+2's clear and draws into X
+// in N+2's; a frame's queue starts at its C3D_FrameEnd, after CtrGpu_waitIdle has seen the frame before finish
+// (ctr_gpu_queue.c), and the queue a frame records into is not run before then (CtrGpu_frameBeginOverlapped).
+static struct {
+    C3D_Tex block; // data nullptr: none made
+    void* home;
+    void* shown;
+    bool want;
+} dpKeep __attribute__((section(".bss_drawpath,\"aw\",%nobits @")));
+
+static DP_CODE void dpKeepPut(BsGpu* g, void* data) {
+    g->tex.data = data;
+    g->target->frameBuf.colorBuf = data; // citro3d reads it at the clear (C3D_FrameBufClear) and at the frame's first
+                                         // bind of the layer (C3D_FrameDrawOn: bindTarget, boundTarget nullptr since
+                                         // beginFrame), which copies it into its context and marks the frame buffer dirty
+}
+
+// At a draw-path frame's begin, before its clear (CtrDrawpath_frameBegun): the layer onto the buffer it is not on.
+static DP_CODE void dpKeepSwap(CtrRenderer* r) {
+    if (!dpKeep.want) return;
+    BsGpu* g = bsGpu;
+    CtrSurface* s = bsApp(r);
+    void* now = g != nullptr && g->target != nullptr ? g->tex.data : nullptr;
+    if (now == nullptr || s == nullptr || s->tex.data != g->appData || g->target->frameBuf.colorBuf != now) {
+        dpKeep.shown = nullptr;
+        return;
+    }
+    if (now != dpKeep.home && now != dpKeep.block.data) { // the layer made (again) on the application surface's slot
+        dpKeep.home = now;
+        if (dpKeep.shown != now) dpKeep.shown = nullptr;
+    }
+    if (dpKeep.block.data != nullptr && (dpKeep.block.size != g->tex.size || dpKeep.block.width != g->tex.width ||
+                                         dpKeep.block.height != g->tex.height)) {
+        queueDeferredFree(r, (CtrDeferredFree) {.tex = dpKeep.block, .target = nullptr}); // the GPU may still use it
+        memset(&dpKeep.block, 0, sizeof(dpKeep.block));
+        dpKeep.shown = dpKeep.shown == now ? now : nullptr;
+    }
+    if (dpKeep.block.data == nullptr) {
+        void* data = vramAlloc(g->tex.size);
+        if (data == nullptr) {
+            LOG_ONCE("drawpath: no VRAM for the kept Bottom panel (%u B): a Step-time read refuses (M0B_STEP_CAPTURE_REFUSED)\n",
+                     (unsigned) g->tex.size);
+            dpKeep.shown = nullptr;
+            return;
+        }
+        dpKeep.block = g->tex;
+        dpKeep.block.data = data;
+    }
+    if (r->boundTarget == g->target) { // bound already: citro3d would not be given the other buffer before a draw
+        LOG_ONCE("drawpath: the layer is bound at its frame's begin: not swapped; a Step-time read refuses (M0B_STEP_CAPTURE_REFUSED)\n");
+        dpKeep.shown = nullptr;
+        return;
+    }
+    dpKeepPut(g, now == dpKeep.home ? dpKeep.block.data : dpKeep.home);
+}
+
+// The adapter's frame start, outside a frame: keep (true) the two buffers, so the next draw-path begin swaps; or give the
+// block back (false), the layer on its own buffer again. False: nothing kept.
+bool CtrDrawpath_keepBottom(Renderer* renderer, bool keep);
+DP_CODE bool CtrDrawpath_keepBottom(Renderer* renderer, bool keep) {
+    dpKeep.want = keep;
+    if (keep) return true;
+    dpKeep.shown = nullptr;
+    if (dpKeep.block.data == nullptr) return false;
+    BsGpu* g = bsGpu;
+    if (g != nullptr && g->tex.data == dpKeep.block.data) {
+        g->tex.data = dpKeep.home;
+        if (g->target != nullptr && g->target->frameBuf.colorBuf == dpKeep.block.data) g->target->frameBuf.colorBuf = dpKeep.home;
+    }
+    queueDeferredFree((CtrRenderer*) renderer, (CtrDeferredFree) {.tex = dpKeep.block, .target = nullptr}); // the GPU may still use it
+    memset(&dpKeep.block, 0, sizeof(dpKeep.block));
+    dpKeep.home = nullptr;
+    return false;
+}
+
+// At the present of a frame the draw path showed whole with the composer's pieces (the adapter's CtrM0b_present): the
+// buffer the layer is on holds that frame's finished Bottom panel. False: none kept (a skipped frame shows nothing drawn).
+bool CtrDrawpath_keptShown(Renderer* renderer);
+DP_CODE bool CtrDrawpath_keptShown(Renderer* renderer) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    BsGpu* g = bsGpu;
+    dpKeep.shown = nullptr;
+    if (g == nullptr || g->target == nullptr || r->skip.active || g->target->frameBuf.colorBuf != g->tex.data) return false;
+    dpKeep.shown = g->tex.data;
+    return true;
+}
+
+// A Step-time read of the application image answered from the kept Bottom panel (diag/ctr_m0b.inc, m0bStepCapture):
+// the plan's rectangle on the Bottom panel, sampled from the buffer the layer is not on, as CtrDrawpath_capture samples
+// the layer. -1: that buffer is not the last shown present's, a plan that is not the Bottom panel's, or a rectangle
+// outside the panel.
+int32_t CtrDrawpath_captureKept(Renderer* renderer, const ComposeReadPlan* plan, int32_t x, int32_t y, int32_t w, int32_t h,
+                                bool removeback, bool smooth, int32_t xorig, int32_t yorig);
+DP_CODE int32_t CtrDrawpath_captureKept(Renderer* renderer, const ComposeReadPlan* plan, int32_t x, int32_t y, int32_t w, int32_t h,
+                                        bool removeback, bool smooth, int32_t xorig, int32_t yorig) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    BsGpu* g = bsGpu;
+    int32_t ox, viewW, viewH;
+    void* other = g == nullptr || g->target == nullptr || dpKeep.block.data == nullptr || g->target->frameBuf.colorBuf != g->tex.data
+                      ? nullptr
+                  : g->tex.data == dpKeep.home       ? dpKeep.block.data
+                  : g->tex.data == dpKeep.block.data ? dpKeep.home
+                                                     : nullptr;
+    if (other == nullptr || other != dpKeep.shown || plan->panel != CTR_PLACE_BOTTOM ||
+        dpPanelAt(r, plan->panel, &ox, &viewW, &viewH) != 0 || viewW != 320 || viewH != 240)
+        return -1;
+    int32_t id = renderer->runner->applicationSurfaceId;
+    CtrSurface* s = &r->surfaces[id];
+    if (s->shift != 1 || s->tex.data != g->appData || s->tex.size != dpKeep.block.size || s->tex.width != dpKeep.block.width) return -1;
+    float sx = (float) x + 2.0f * (plan->dx - (float) ox), sy = (float) y + 2.0f * plan->dy;
+    if (!(sx >= 0 && sx + (float) w <= 2 * viewW && sy >= 0 && sy + (float) h <= 2 * viewH)) return -1;
+    if ((float) (int32_t) sx != sx || (float) (int32_t) sy != sy) return -1;
+    r->boundTargetDrawn = true;
+    s->tex.data = other;
+    int32_t sprite = ctrCreateSpriteFromSurface(renderer, id, (int32_t) sx, (int32_t) sy, w, h, removeback, smooth, xorig, yorig);
+    r->surfaces[id].tex.data = g->appData; // allocating the copy can move the surface array
+    return sprite;
+}
+#include "ctr_waverbatch_3ds.h"
+#if defined(CTR_WAVER_LAB) && !defined(CTRPORT_RENDER_TIMING)
+#include "ctr_waverbatch.inc"
+#endif
+#endif
+#ifdef CTRPORT_M0B
+// m0b sprite bounds (diag/ctr_m0b_box.h): the pixel grid's map for a quad drawn now (gridActive, updateGridMap;
+// under the draw path's carried move, the grid's projection): surface pixel = k * unit + o.
+// unitsX, unitsY = 1 / k (drawing units per surface pixel); offX, offY = o.
+// All 0 in an axis whose grid is off (frame, projection or target).
+// CtrRenderer_bsLayer keeps the projection and viewport.
+void CtrRenderer_m0bGrid(Renderer* renderer, float* unitsX, float* unitsY, float* offX, float* offY) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    gridActive(r); // the map's fields are all 0 in an axis that does not snap
+    *unitsX = r->gridMap.invKx;
+    *offX = r->gridMap.ox;
+    *unitsY = r->gridMap.invKy;
+    *offY = r->gridMap.oy;
+}
+#endif
+// Whether the renderer's entry drops this draw: e5x's two terms, as its wrappers test them
+// (makeColor alpha 0, e5xNoop), for the producer (diag/ctr_m0b.inc, m0bQuiet),
+// asked after the composer answers, before placing a piece.
+// CTRPORT_M0B only.
+#ifdef CTRPORT_M0B
+bool CtrRenderer_alphaNoop(const Renderer* renderer, float alpha);
+__attribute__((noinline, section(".text_m0b"))) bool CtrRenderer_alphaNoop(const Renderer* renderer, float alpha) {
+    return makeColor(0, alpha).a == 0 && e5xNoop(renderer);
+}
+// True while the sprite and TPAG tables hold only parsed slots (none the run made),
+// for m0b's early sprite snapshot (diag/ctr_m0b.inc, m0bBind, m0bSprites).
+bool CtrRenderer_m0bParsedSpriteTables(const Renderer* renderer);
+__attribute__((noinline, section(".text_m0b"))) bool CtrRenderer_m0bParsedSpriteTables(const Renderer* renderer) {
+    const CtrRenderer* r = (const CtrRenderer*) renderer;
+    return renderer->dataWin->tpag.count == r->originalTpagCount && renderer->dataWin->sprt.count == r->originalSpriteCount;
+}
+#endif
+// Excursion Bottom observation (diag/ctr_m0b.inc, m0bExcAfter), read-only, in surface pixels, y down
+// (applyEyeViewport scales a half-resolution surface's after).
+// g = the game's scissor as the draw path takes it (dpGameScissor, kept beside the band cut): x, y, w, h;
+// then the game's viewport x, y, w, h; the bound target's w, h.
+// m0bRuleScissorCut decides what they leave.
+// False: no game scissor.
+#ifdef CTRPORT_M0B
+bool CtrRenderer_m0bScissor(const Renderer* renderer, int32_t* g);
+__attribute__((noinline, section(".text_m0b"))) bool CtrRenderer_m0bScissor(const Renderer* renderer, int32_t* g) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    bool on = r->scissorEnabled;
+    CtrRect s = r->scissor;
+#if defined(ENABLE_WAD16)
+    const BsGpu* gpu = bsGpu;
+    if (gpu != nullptr && gpu->clip17) {
+        on = gpu->clipWasOn17;
+        s = gpu->clipWas17;
+    }
+#endif
+    if (!on) return false;
+    const CtrSurface* bound = r->boundSurface >= 0 ? getSurface(r, r->boundSurface) : nullptr;
+    g[0] = s.x, g[1] = s.y, g[2] = s.w, g[3] = s.h;
+    g[4] = r->viewport.x, g[5] = r->viewport.y, g[6] = r->viewport.w, g[7] = r->viewport.h;
+    g[8] = bound != nullptr ? bound->width : r->boundTarget != nullptr ? (int32_t) r->boundTarget->frameBuf.width : 0;
+    g[9] = bound != nullptr ? bound->height : r->boundTarget != nullptr ? (int32_t) r->boundTarget->frameBuf.height : 0;
+    return true;
+}
+#endif
+
+/* Sprite geometry in the original PC view, for the M0B producer. */
+#ifdef CTRPORT_M0B
+bool CtrM0b_boxedgeCouldFit(Renderer* renderer, int32_t item, float ox, float oy, float xs, float ys);
+#ifndef ENABLE_WAD17
+bool Pixgrid_takes(int32_t tpagIndex);
+#endif
+
+// Turn the same spans smartEmitAveraged submits into their enclosing room quad.
+static __attribute__((noinline, section(".text_m0b"))) int
+m0bSmartAxes(CtrRenderer* r, float sx0, float sy0, float sx1, float sy1, const float* px, const float* py, float* gx, float* gy) {
+#define M0B_CHECK_SMART_RANGE
+#include "ctr_smart_region_axes.inc"
+#undef M0B_CHECK_SMART_RANGE
+    if (nx == 0 || ny == 0) return -1;
+    float l = xa[0].q0, right = l, top = ya[0].q0, bottom = top;
+    for (int i = 0; i < nx; i++) {
+        l = minF(l, minF(xa[i].q0, xa[i].q1));
+        right = maxF(right, maxF(xa[i].q0, xa[i].q1));
+    }
+    for (int i = 0; i < ny; i++) {
+        top = minF(top, minF(ya[i].q0, ya[i].q1));
+        bottom = maxF(bottom, maxF(ya[i].q0, ya[i].q1));
+    }
+    gx[0] = gx[3] = l; gx[1] = gx[2] = right;
+    gy[0] = gy[1] = top; gy[2] = gy[3] = bottom;
+    return true;
+}
+
+#ifdef ENABLE_WAD16
+// Whether thinruleSharp takes a draw m0bSpritePixels finds at its gate (a fine upright draw smartEmitAveraged refuses,
+// its source corner's bit set): thinruleSharp's own tests, in its order, on the values it reads, so a draw it would
+// refuse goes on to the blur. Its view (CTR_SMART_VIEW) is the game's projection, r->projection here (DrawPC installs
+// the game's). Its tests that m0bDrawPixels and m0bSpritePixels make before this are not asked again: the bound
+// surface is the application surface (so the native-or-application test holds) and its shift is 1 (the gate), the
+// runner is there, r->gameProjection, an upright quad, the projection's r[3]. It only reads (thinruleFind searches
+// the table).
+// Out of line and small (only fine upright draws Smart's spans refuse, with a listed corner, reach it).
+static __attribute__((noinline, optimize("Os"), section(".text_m0b"))) bool
+m0bThinruleTakes(const CtrRenderer* r, const TexturePageItem* t, float sx0, float sy0, float sx1, float sy1, const float* px, const float* py) {
+    if ((uint32_t)t->texturePageId >= r->textures.pageCount) return false; // (the item's data page)
+    const C3D_Mtx* m = &r->projection;
+    if (m->r[0].y != 0.0f || m->r[1].x != 0.0f) return false;
+    float fw = sx1 - sx0, fh = sy1 - sy0;
+    if (!(sx0 >= 0.0f && sy0 >= 0.0f && 4096.0f > sx0 && 4096.0f > sy0 && fw >= 1.0f && fh >= 1.0f && 256.0f > fw && 256.0f > fh)) return false;
+    int32_t x0 = (int32_t)sx0, y0 = (int32_t)sy0, w = (int32_t)fw, h = (int32_t)fh;
+    if ((float)x0 != sx0 || (float)y0 != sy0 || (float)w != fw || (float)h != fh) return false;
+    float kx = m->r[0].x * 0.5f * (float)r->viewport.w, ky = -m->r[1].y * 0.5f * (float)r->viewport.h;
+    if (kx == 0.0f || ky == 0.0f) return false;
+    float sideX = fabsf(kx * (px[1] - px[0])) * 0.5f / fw, sideY = fabsf(ky * (py[2] - py[0])) * 0.5f / fh;
+    if (!(sideX >= THINRULE_MIN_SIDE && sideY >= THINRULE_MIN_SIDE && 0.99f > minF(sideX, sideY) && THINRULE_MAX_SIDE >= maxF(sideX, sideY))) return false;
+    if (t->texturePageId > 255) return false;
+    const ThinruleEntry* e = thinruleFind((uint32_t)t->texturePageId << 24 | (uint32_t)y0 << 12 | (uint32_t)x0);
+    return e != nullptr && e->w == w && e->h == h;
+}
+#endif
+
+// choose 0: the box the draw will make, or false while a decision of the draw's own is still to come (Smart's verdict
+// for an item not classified yet, a cold clean copy, drawSymmetric's verdict for an item not classified yet: each is
+// made by the draw, and making it can change renderer state). M0B_PX_BOUND | bits: the box for one answer of each such
+// decision, bit 0 Smart's (fine), bit 1 drawSymmetric's (a step), each taken as given; every decision already made is
+// read as the draw reads it. Both forms only read the renderer: no state is decided, made or advanced here.
+#define M0B_PX_BOUND 0x100u
+static __attribute__((noinline, section(".text_m0b"))) bool
+m0bSpritePixels(CtrRenderer* r, int32_t item, const TexturePageItem* t, const float* part, float ox, float oy, float xs, float ys, float angle, float alpha,
+                float* px, float* py, float* pc, bool* coldCopy, uint32_t choose) {
+    const C3D_Mtx* gp = &r->projection;
+    if (gp->r[0].z != 0.0f || gp->r[1].z != 0.0f || gp->r[3].x != 0.0f || gp->r[3].y != 0.0f ||
+        gp->r[3].z != 0.0f || gp->r[3].w != 1.0f) return false;
+    if (r->shaderFx != SHADER_FX_NONE || r->palKind != PAL_NONE || r->magnifier.active || r->smart.emitting ||
+        recordingSurface(r) != nullptr || r->snapItem.tpag >= 0 || !t->sourceWidth || !t->sourceHeight)
+        return false;
+#ifndef ENABLE_WAD17
+    if (part == nullptr && Pixgrid_takes(item)) return false;
+#endif
+    if (part == nullptr && angle == 0.0f && (fabsf(xs) > 2.5f || fabsf(ys) > 2.5f) &&
+        (r->boundTarget == nullptr || CtrM0b_boxedgeCouldFit(&r->base, item, ox, oy, xs, ys))) return false;
+    float sw = (float)t->sourceWidth, sh = (float)t->sourceHeight;
+    // The page source rectangle the draw hands gridSnapQuad: ctrDrawSprite's whole item, or the part's endpoints as
+    // ctrDrawSpritePartColor and partDrawSprite form them.
+    float snapX0 = (float)t->sourceX, snapY0 = (float)t->sourceY, snapX1 = snapX0 + sw, snapY1 = snapY0 + sh;
+    if (part != nullptr) {
+        if (!(part[0] >= 0 && part[1] >= 0 && part[2] > 0 && part[3] > 0 &&
+              part[0] + part[2] <= sw && part[1] + part[3] <= sh)) return false;
+        sw = part[2];
+        sh = part[3];
+        snapX0 = (float)t->sourceX + part[0], snapY0 = (float)t->sourceY + part[1];
+        snapX1 = snapX0 + sw, snapY1 = snapY0 + sh;
+    }
+    float snapWidth = snapX1 - snapX0, snapHeight = snapY1 - snapY0;
+    bool fine = false;
+    uint8_t verdict = r->smart.itemState != nullptr ? r->smart.itemState[item] : 0;
+#if defined(CTRPORT_TWOCAM) && !defined(ENABLE_WAD17) && !defined(CTRPORT_RENDER_TIMING)
+    // Omega's repeat bounds: a classified coarse and actually tilted whole sprite
+    // can neither snap nor take a symmetry copy. A nonzero angle alone is not
+    // proof. Keep the grid map refresh and project the original four corners.
+    if (part == nullptr && angle != 0.0f && verdict && !(verdict & ITEM_FINE) &&
+        CtrOmega_basis.enabled && !quadUpright(px, py)) {
+        if (r->gridHold == 0) (void) gridActive(r);
+        goto projectActual;
+    }
+#endif
+    if (r->smart.active && alpha > 0.0f && (verdict == 0 || (verdict & ITEM_FINE) != 0) && smartPerDrawState(r)) {
+        float side = smartTexelSide(r, (px[1]-px[0])/sw, (py[1]-py[0])/sw, (px[3]-px[0])/sh, (py[3]-py[0])/sh);
+        if (side < SMART_FINE_SIDE) {
+            // Classification and acquiring a clean copy can change renderer state. Only consume a known answer.
+            if (verdict == 0 || (uint32_t)t->texturePageId >= r->textures.pageCount ||
+                !r->textures.pages[t->texturePageId].layoutKnown || r->smart.itemInk == nullptr) {
+                if (choose == 0) return false;
+                fine = (choose & 1u) != 0;
+                goto smartDone;
+            }
+            float sx = part != nullptr ? part[0] : 0.0f, sy = part != nullptr ? part[1] : 0.0f;
+            const uint8_t* ink = r->smart.itemInk[item];
+            bool overlaps = maxF((float)ink[0] - sx, 0.0f) < minF((float)ink[2] - sx, sw) &&
+                            maxF((float)ink[1] - sy, 0.0f) < minF((float)ink[3] - sy, sh);
+            fine = overlaps && (verdict & ITEM_CLEAN) != 0;
+            if (overlaps && !fine && (verdict & ITEM_BLACKEN)) {
+                // smartCleanCopy returns a resident item before choosing a slot. Its UVs change, its quad does not.
+                for (int32_t i = 0; i < r->smart.copyCount; i++) {
+                    if (r->smart.copies[i].tpag == item) { fine = true; break; }
+                }
+                if (!fine) {
+                    if (choose == 0) {
+                        *coldCopy = true;
+                        return false;
+                    }
+                    fine = (choose & 1u) != 0; // smartCleanCopy gives the copy (fine) or none (not fine)
+                }
+            }
+        }
+    }
+smartDone:
+    if (r->gridHold == 0 && gridActive(r) && quadUpright(px,py)) {
+        for (int k = 0; k < 4; k++) {
+            float sx = r->gridMap.kx*px[k] + r->gridMap.ox, sy = r->gridMap.ky*py[k] + r->gridMap.oy;
+            if ((floatBits(sx) & 0x7fffffffu) >= floatBits(16000.0f) ||
+                (floatBits(sy) & 0x7fffffffu) >= floatBits(16000.0f)) return false;
+        }
+    }
+    // The draw's placement: a Smart-fine draw is placed while Smart averages it (smart.emitting, set by its emit), so
+    // it takes the even move (gridSnapKept), as gridSnapQuad then gives; any other draw gridSnapQuad's (the PC's place
+    // where gridPcPlace holds), unless drawSymmetric takes it (below).
+    float gx[4], gy[4];
+    bool snapped = fine ? gridSnapKept(r, px, py, snapWidth, snapHeight, gx, gy) : gridSnapQuad(r, px, py, snapX0, snapY0, snapX1, snapY1, gx, gy);
+    bool linear = r->filterOverride != 0 ? r->filterOverride == FILTER_LINEAR : r->base.texFilter;
+    bool sym = !fine && part == nullptr && r->grid.pick && r->gridHold == 0 && !linear && r->gridMap.x && quadUpright(px, py) &&
+               fabsf(fabsf((px[1]-px[0])*r->gridMap.kx)-sw) <= 0.001f && t->sourceWidth >= 4 && (t->sourceWidth & 1) == 0 &&
+               t->sourceWidth == t->targetWidth && t->sourceHeight == t->targetHeight;
+    if (sym) {
+        // drawSymmetric's copy is placed by the even move in the rows (gridSnapKept), then its left edge onto an even
+        // column. Where that quad differs from the plain draw's, the box depends on its verdict. No classification or
+        // texture allocation here.
+        float cx[4], cy[4];
+        if (!gridSnapKept(r, px, py, snapWidth, snapHeight, cx, cy)) {
+            memcpy(cx, px, sizeof(cx));
+            memcpy(cy, py, sizeof(cy));
+        }
+        float dx = -gridExcess(r->gridMap.kx * minF(cx[0], cx[1]) + r->gridMap.ox) * r->gridMap.invKx;
+        for (int k = 0; k < 4; k++) cx[k] += dx;
+        const float* plainX = snapped ? gx : px;
+        const float* plainY = snapped ? gy : py;
+        bool same = true;
+        for (int k = 0; k < 4; k++) same = same && floatBits(cx[k]) == floatBits(plainX[k]) && floatBits(cy[k]) == floatBits(plainY[k]);
+        if (!same) {
+            uint16_t verdict = r->symState != nullptr ? r->symState[item] : 0;
+            if (verdict == 0 && choose == 0) return false;
+            if (verdict == 0 ? (choose & 2u) != 0 : verdict != SYM_STATE_PLAIN) {
+                // (verdict != 0: classified, and the copy unless plain)
+                memcpy(gx, cx, sizeof(gx));
+                memcpy(gy, cy, sizeof(gy));
+                snapped = true;
+            }
+        }
+    }
+    if (snapped) { px = gx; py = gy; }
+    const CtrSurface* surface = &r->surfaces[r->boundSurface];
+    if (fine && surface->pattern.version != surface->version) {
+        bool upright = px[0] == px[3] && px[1] == px[2] && py[0] == py[1] && py[2] == py[3];
+        int spans = 0;
+        bool sharp = false;
+        if (upright) {
+            float sx = (float)t->sourceX + (part != nullptr ? part[0] : 0.0f);
+            float sy = (float)t->sourceY + (part != nullptr ? part[1] : 0.0f);
+            spans = m0bSmartAxes(r, sx, sy, sx+sw, sy+sh, px, py, gx, gy);
+            if (spans < 0) return false;
+#ifdef ENABLE_WAD16
+            // Only the native, table-listed upright fallback can reach thinruleSharp, before the blur below. Taken, it
+            // draws px/py where they stand (no shift): one quad, or a listed row's segments (thinruleAxis), whose outer
+            // edges are the draw's own corners and whose inner edges are whole raster pixels mapped back, so the
+            // segments cover px/py's pixels and no others. m0bThinruleTakes asks its gates; refused, the blur.
+            if (spans == 0 && surface->shift == 1 && Thinrule_table.count && Thinrule_table.bits != nullptr) {
+                uint32_t bit = thinruleHash((uint32_t)(int32_t)sx, (uint32_t)(int32_t)sy);
+                sharp = ((Thinrule_table.bits[bit >> 5] >> (bit & 31)) & 1u) && m0bThinruleTakes(r, t, sx, sy, sx+sw, sy+sh, px, py);
+            }
+#endif
+        }
+        if (spans > 0) {
+            px = gx; py = gy;
+        } else if (!sharp && gridActive(r)) {
+            smartShiftQuad(r, px, py, gx, gy);
+            px = gx; py = gy;
+        }
+    }
+#if defined(CTRPORT_TWOCAM) && !defined(ENABLE_WAD17) && !defined(CTRPORT_RENDER_TIMING)
+projectActual:;
+#endif
+    C3D_Mtx uploaded = *gp;
+    nativeOffset(r, &uploaded);
+    // A whole application viewport maps to the PC picture (320 x 240) at every surface resolution.
+    for (int k = 0; k < 4; k++) {
+        float x = (1.0f + (uploaded.r[0].x*px[k] + uploaded.r[0].y*py[k] + uploaded.r[0].w)) * 160.0f;
+        float y = (1.0f - (uploaded.r[1].x*px[k] + uploaded.r[1].y*py[k] + uploaded.r[1].w)) * 120.0f;
+        if ((floatBits(x) << 1) >= 0xff000000u || (floatBits(y) << 1) >= 0xff000000u) return false;
+        if (k == 0) { pc[0] = pc[2] = x; pc[1] = pc[3] = y; }
+        else { pc[0] = minF(pc[0],x); pc[1] = minF(pc[1],y); pc[2] = maxF(pc[2],x); pc[3] = maxF(pc[3],y); }
+    }
+    return true;
+}
+
+// Compare the full engine and placed matrices as aligned float words. Bit identity includes signed zero and NaN payloads.
+static inline bool m0bSameProjection(const C3D_Mtx* a, const C3D_Mtx* b) {
+    _Static_assert(sizeof(C3D_Mtx) == 16 * sizeof(float), "projection has 16 words");
+    for (int row = 0; row < 4; row++) {
+        if ((floatBits(a->r[row].x) ^ floatBits(b->r[row].x)) |
+            (floatBits(a->r[row].y) ^ floatBits(b->r[row].y)) |
+            (floatBits(a->r[row].z) ^ floatBits(b->r[row].z)) |
+            (floatBits(a->r[row].w) ^ floatBits(b->r[row].w))) return false;
+    }
+    return true;
+}
+
+// The body of CtrRenderer_m0bDrawPC (choose 0) and of each answer CtrRenderer_m0bDrawBound asks (m0bSpritePixels'
+// M0B_PX_BOUND forms): one copy for both.
+static __attribute__((noinline, section(".text_m0b"))) bool
+m0bDrawPixels(Renderer* renderer, int32_t item, const float* part, float ox, float oy, float xs, float ys, float angle, float alpha,
+              float* px, float* py, float* pc, bool* coldCopy, uint32_t choose) {
+    CtrRenderer* r = (CtrRenderer*)renderer;
+    *coldCopy = false;
+    if (!r->inFrame || !r->gameProjection || renderer->runner == nullptr || renderer->dataWin == nullptr ||
+        item < 0 || (uint32_t)item >= r->originalTpagCount || (uint32_t)item >= renderer->dataWin->tpag.count ||
+        (uint32_t)r->boundSurface >= r->surfaceCount || r->boundSurface != renderer->runner->applicationSurfaceId || drawingBothEyes(r) ||
+        boundWindow(r) != nullptr || (r->edgeCut.live && (r->edgeCut.ax != 1.0f || r->edgeCut.ay != 1.0f))) return false;
+    const CtrSurface* app = &r->surfaces[r->boundSurface];
+    if (r->viewport.x != 0 || r->viewport.y != 0 || r->viewport.w != app->width || r->viewport.h != app->height) return false;
+    const TexturePageItem* t = &renderer->dataWin->tpag.items[item];
+    if (!r->m0bEngineProjectionKnown) return false;
+    // The grid and Smart size gates read the installed projection. A previous Split draw can leave its lift,
+    // slide or piece transform installed. Evaluate against the game's matrix without uploading or flushing.
+    if (!m0bSameProjection(&r->m0bEngineProjection, &r->projection)) {
+        C3D_Mtx placed = r->projection;
+        __typeof__(r->gridMap) grid = r->gridMap;
+        r->projection = r->m0bEngineProjection;
+        updateGridMap(r);
+        bool known = m0bSpritePixels(r, item, t, part, ox, oy, xs, ys, angle, alpha, px, py, pc, coldCopy, choose);
+        r->projection = placed;
+        r->gridMap = grid;
+        return known;
+    }
+    return m0bSpritePixels(r, item, t, part, ox, oy, xs, ys, angle, alpha, px, py, pc, coldCopy, choose);
+}
+
+bool CtrRenderer_m0bDrawPC(Renderer* renderer, int32_t item, const float* part, float ox, float oy, float xs, float ys, float angle, float alpha,
+                           float* px, float* py, float* pc, bool* coldCopy);
+__attribute__((noinline, section(".text_m0b")))
+bool CtrRenderer_m0bDrawPC(Renderer* renderer, int32_t item, const float* part, float ox, float oy, float xs, float ys, float angle, float alpha,
+                           float* px, float* py, float* pc, bool* coldCopy) {
+    return m0bDrawPixels(renderer, item, part, ox, oy, xs, ys, angle, alpha, px, py, pc, coldCopy, 0);
+}
+// A bound of the draw's PC pixels while CtrRenderer_m0bDrawPC has none because a decision of the draw's own is still to
+// come (m0bSpritePixels): the union of its boxes under every answer of those decisions, in pc; 1, or 0: no such bound.
+// check: whether the draw's own box (DrawPC's, once the draw has made its decisions) lies inside the bound pc: 1 inside,
+// 2 outside, 0 not known. `ask`: DrawPC's ox, oy, xs, ys, angle, alpha, px[4], py[4]. It decides, makes and advances
+// nothing (the Smart verdicts r->smart.itemState, ink r->smart.itemInk, clean copies r->smart.copies and drawSymmetric's
+// r->symState are read as they stand), so the draw still makes each decision afterwards.
+uint32_t CtrRenderer_m0bDrawBound(Renderer* renderer, int32_t item, const float* part, float* ask, float* pc, bool check);
+__attribute__((noinline, optimize("Os"), section(".text_m0b"))) // (cold: backend 2's refusal path only)
+uint32_t CtrRenderer_m0bDrawBound(Renderer* renderer, int32_t item, const float* part, float* ask, float* pc, bool check) {
+    CtrRenderer* r = (CtrRenderer*)renderer;
+    __typeof__(r->gridMap) grid = r->gridMap;
+    float u[4] = { INFINITY, INFINITY, -INFINITY, -INFINITY };
+    uint32_t answers = check ? 1u : 4u, got = 1;
+    bool coldCopy;
+    for (uint32_t c = 0; answers > c; c++) {
+        float q[4];
+        if (!m0bDrawPixels(renderer, item, part, ask[0], ask[1], ask[2], ask[3], ask[4], ask[5], ask + 6, ask + 10, q, &coldCopy,
+                           check ? 0 : M0B_PX_BOUND | c)) {
+            got = 0;
+            break;
+        }
+        u[0] = minF(u[0], q[0]); u[1] = minF(u[1], q[1]); u[2] = maxF(u[2], q[2]); u[3] = maxF(u[3], q[3]);
+    }
+    if (got != 0 && check) got = u[0] >= pc[0] && u[1] >= pc[1] && pc[2] >= u[2] && pc[3] >= u[3] ? 1 : 2;
+    else if (got != 0) memcpy(pc, u, sizeof(u));
+    r->gridMap = grid; // (gridActive's refresh of its cached grid map too: the renderer is left exactly as it was found)
+    return got;
+}
+#endif
+// ===[ The fine path's multi-tile test (UNDERTALE) ]===
+// aslFineDraw, as aslFineSprite and the fine runs (fbrFineDraw) call it, behind one test: a fine item whose source
+// rectangle crosses a tile of its page (the star sprite Asriel rains crosses y = 768 of the 256 px grid) goes the full
+// way at once. aslFineDraw only refuses such an item, after its transform, utaFine, the view test and both plans:
+// aslPlan's key is made only where utaFill passes, and utaFill's tile test (UTA_NO 31) refuses it; aslLinear's
+// (UTA_NO 22) refuses it too. Both tests read nothing but the item's source rectangle and its page's grid, which is
+// what is tested here, with their own expressions. So the answer is the item's and the grid's: no pose, scale, colour
+// or frame changes it, and nothing is stored that could go stale. Out of view, aslFineDraw's answer is "nothing to
+// draw"; the full path's view test (emitPageRegionDirect) gives the same nothing, as for any draw aslFineDraw sends
+// the full way before its view test (its tile test, UTA_NO 40). Nothing else of aslFineDraw's runs before its
+// refusal but its page stamp, which the full path's acquireTpagPage makes as well.
+// aslFineSprite calls this (declared in a blank line's place above it) and the fine runs reach it by assembler name
+// (fbrFineDraw); this calls aslFineDraw, so the compiler keeps the two old functions in their order (with aslFineSprite
+// no longer aslFineDraw's caller, it emitted aslFineSprite first: both moved in the Old release build). No old function
+// grows or moves. SS_SHADOW check builds (never shipped) run aslFineDraw on each draw this sends the
+// full way and count any it would have drawn (red), and check the full path leaves the renderer as aslFineDraw's
+// "nothing" does for those out of view; SS_SHADOW 2 is the negative control (every fine item sent the full way: red).
+// Each item this sends the full way counts as refusal 44 in the probe's reasons (UTA_NO, utaWhy[44]; CTRPORT_ASG_PROBE
+// builds only: without the probe UTA_NO is a plain false, so default builds compile what they did).
+#if !defined(ENABLE_WAD17) && !defined(CTRPORT_RENDER_TIMING) && ASG_FORCE_SPLIT == 0
+#define SS_TEXT __attribute__((noinline, noipa, section(".text_smartsprite")))
+#ifndef SS_SHADOW
+#define SS_SHADOW 0
+#endif
+#if SS_SHADOW
+// aslFineSprite's full draw: its ctrDrawSprite call goes to game over's sprite entry (utwindow_compile.py), as here.
+void CtrGameover_drawSprite(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale,
+                            float yscale, float angleDeg, uint32_t color, float alpha);
+extern __typeof__(asgRun) ssAsg __asm__("asgRun");
+static CtrRenderer ssR;
+static CtrSurface ssS;
+static CtrPage ssP;
+static __typeof__(asgRun) ssA;
+// 0 sent the full way, 1 of them turned, 2 aslFineDraw would have drawn one (red), 3 out of view, 4 the full path
+// changed something there (red), 5 items seen.
+static uint32_t ssCount[6];
+static int32_t ssItems[16];
+static uint32_t ssLogFrame;
+#endif
+
+// aslLinear's UTA_NO(22) and utaFill's UTA_NO(31) on the item's source rectangle, for a page of more than one tile.
+static inline __attribute__((always_inline)) bool ssSpansTiles(const CtrPage* page, const TexturePageItem* tpag) {
+    float tileW = (float) page->tileW, tileH = (float) page->tileH;
+    float sx0 = (float) tpag->sourceX, sy0 = (float) tpag->sourceY;
+    float sx1 = sx0 + (float) tpag->sourceWidth, sy1 = sy0 + (float) tpag->sourceHeight;
+    int32_t tx = (int32_t) (sx0 / tileW), ty = (int32_t) (sy0 / tileH);
+    return tx != (int32_t) (utaKeep(sx1 - 0.001f) / tileW) || ty != (int32_t) (utaKeep(sy1 - 0.001f) / tileH) || 0 > tx || 0 > ty ||
+           tx >= page->tilesX || ty >= page->tilesY;
+}
+
+// ---[ The upright fine draw (two-camera builds) ]---
+// The camera entry's draw of a fine item at angle +0 (Asgore's sided flames, border flames and embers outside a fine run),
+// fused: aslFineDraw's tests and aslPlan's arithmetic for an upright quad, without the transform's matrix, utaFine's
+// divides and square roots, quadOutsideView's call or the plan's copy. Each value that reaches a vertex is the old
+// path's, by the same operations in the same order (utaKeep's barriers): the corners (the angle-0 matrix's product and
+// sum), the grid snap, aslPlan's surface box and size test, the key's spans (utaFill), the positions, utaQuadPosition's
+// upright case (its + 0 through ssuView.zero, which the compiler can't see) and aslCommit's vertex order. utaFine's side
+// test becomes a limit per axis that is stricter than its own (0.88 against 0.9 x SMART_FINE_SIDE), as fbrSetup's. 1:
+// drawn (or out of view, as aslFineDraw), 0: the full way (ssFineDraw's false), -1: ask the old path. Before a -1
+// nothing is changed but the caches below and the page's use stamp, which the old path makes at the same point. The
+// scaled case (aslPlan's size test over 0.02: the embers) is aslLinear's and aslCommit's, as aslFineDraw makes it.
+// Not built with CTRPORT_SMART_BOXES, where smartNoteGate notes every draw. tools/analysis/test_ssupright.py runs it
+// against the old path bit for bit.
+#ifdef SS_CAMERA_FINE
+#define SSU_TEXT __attribute__((noinline, section(".text_twocam")))
+// Keys as utaKeys' (the same fields, filled by utaFill), 64 of them by (tpag << 2 | parity): a sided flame's several
+// parities in a frame no longer evict one another. A key's content is utaFill's for its fields, so which table holds
+// it changes no draw. While a fine run is armed a key is copied into utaKeys' slot as well (the run reads that table).
+// 64, not 16: at the Sided peak (frames 2637, 2680) 16 keys collide, and
+// utaFill's refills cost 15-17 kI of Draw's 55-66 kI saving there.
+#define SSU_KEYS 64u
+static UtaKey ssuKeys[SSU_KEYS] TWOCAM_BSS;
+static uint8_t ssuKeysInit TWOCAM_BSS;
+// twocam.h: off while compose_twocam_h10 = 0 (TwoCam_h10Off); the strong TwoCam_h10Built says the code is here.
+extern uint8_t TwoCam_h10Off;
+const uint8_t TwoCam_h10Built __attribute__((section(".rodata_twocam"))) = 1u; // camera area
+// twocam.h TwoCam_h10Count: ssUpright's answers (TWOCAM_H10_OLD, _FULL, _DRAWN by answer + 1), the key table's asks and
+// fills; the adapter reads and zeroes them. (Not in probe builds: the probe's reason counts and stamps
+// are aslFineDraw's, so there the old path draws every fine sprite and the probe's counts stay comparable.)
+extern uint32_t TwoCam_h10Count[5];
+// aslPlan's constants of the projection and viewport, kept while the bits of everything they come from are the same.
+static struct {
+    uint8_t valid;
+    CtrRect vp;
+    uint32_t m00, m03, m11, m13, c00, c03, c11, c13, sxBits, syBits;
+    float kx, ky, ox, oy, bx, by, rkx, rky, zero, cm00, cm03, cm11, cm13, limX, limY;
+} ssuView TWOCAM_BSS;
+
+// aslFineDraw's turned-down draw (aslLinear, then aslCommit) of the snapped upright quad.
+static SSU_TEXT int32_t ssuLinear(CtrRenderer* r, CtrPage* page, const TexturePageItem* tpag, float px0, float px1, float py0, float py2,
+                                  CtrColor c) {
+    AslPlan plan;
+    plan.px[0] = plan.px[3] = px0;
+    plan.px[1] = plan.px[2] = px1;
+    plan.py[0] = plan.py[1] = py0;
+    plan.py[2] = plan.py[3] = py2;
+    if (!ASL_LINEAR(r, page, tpag, c, &plan)) return 0;
+    aslCommit(r, &plan, &r->vertices[r->vertexCount + (plan.tex != nullptr ? plan.pad : 0)]);
+    return 1;
+}
+
+static SSU_TEXT int32_t ssUpright(CtrRenderer* r, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale,
+                                  float yscale, uint32_t color, float alpha) {
+    // aslFineDraw's tests, to the page's stamp.
+    const DataWin* dw = r->base.dataWin;
+    if (0 > tpagIndex || (uint32_t) tpagIndex >= r->originalTpagCount || dw->tpag.count <= (uint32_t) tpagIndex) return 0;
+    uint8_t known = r->smart.itemState != nullptr ? r->smart.itemState[tpagIndex] : 0;
+    if ((known & (ITEM_KNOWN | ITEM_FINE | ITEM_CLEAN)) != (ITEM_KNOWN | ITEM_FINE | ITEM_CLEAN) || r->smart.itemInk == nullptr) return 0;
+    const TexturePageItem* tpag = &dw->tpag.items[tpagIndex];
+    if (0 > tpag->texturePageId || r->textures.pageCount <= (uint32_t) tpag->texturePageId) return 0;
+    CtrPage* page = &r->textures.pages[tpag->texturePageId];
+    if (!page->layoutKnown) return 0;
+    int32_t tw = page->tileW, th = page->tileH;
+    if (0 >= tw || 0 >= th || (tw & (tw - 1)) != 0 || (th & (th - 1)) != 0 || tpag->sourceWidth == 0 || tpag->sourceHeight == 0) return -1;
+    // ssSpansTiles and aslFineDraw's tile, by shifts (whole numbers over powers of two).
+    int32_t tx = 0, ty = 0;
+    if (page->tilesX != 1 || page->tilesY != 1) {
+        uint32_t sx0i = (uint32_t) tpag->sourceX, sy0i = (uint32_t) tpag->sourceY;
+        uint32_t sx1i = sx0i + (uint32_t) tpag->sourceWidth - 1u, sy1i = sy0i + (uint32_t) tpag->sourceHeight - 1u;
+        uint32_t xsh = (uint32_t) __builtin_ctz((unsigned) tw), ysh = (uint32_t) __builtin_ctz((unsigned) th);
+        tx = (int32_t) (sx0i >> xsh);
+        ty = (int32_t) (sy0i >> ysh);
+        if ((int32_t) (sx1i >> xsh) != tx || (int32_t) (sy1i >> ysh) != ty || tx >= page->tilesX || ty >= page->tilesY) return 0;
+    }
+    if (!utaHeldSteady(r)) return 0;
+    if ((r->dlg.armed || r->boundTarget == nullptr) && recordingSurface(r) != nullptr) return 0; // recordingSurface's nullptr otherwise
+    page->lastUsedFrame = r->textures.frame;
+    CtrTile* tile = &page->tiles[ty * page->tilesX + tx];
+    const CtrTextureCache* cache = &r->textures;
+    if (tile->lastUsedFrame != cache->frame || !tile->valid || (0 <= cache->recordRoom && tile->seenVisit != cache->recordVisit)) return 0;
+    // utaFine's tests but its side, and aslPlan's of the renderer's state.
+    float sw = (float) tpag->sourceWidth, sh = (float) tpag->sourceHeight;
+    if (!r->smart.active || 0.0f >= alpha) return 0;
+    int32_t app = r->base.runner->applicationSurfaceId;
+    if (0 > app || r->boundSurface != app || drawingBothEyes(r) || r->palNextB != nullptr || !r->inFrame || r->boundTarget == nullptr ||
+        r->spillLoadPending)
+        return -1;
+    CtrSurface* s = &r->surfaces[app];
+    if (s->shift <= 0 || s->pattern.version == s->version || s->skipRec != nullptr || s->lazy != nullptr) return -1;
+    const BlendFactors* bf = &r->base.blendFactors;
+    if (!(r->blendEnable && r->blendMode == bm_normal && bf->src == bm_src_alpha && bf->dst == bm_inv_src_alpha && r->shaderFx == SHADER_FX_NONE &&
+          r->palKind == PAL_NONE))
+        return 0;
+    const uint8_t* ink = r->smart.itemInk[tpagIndex];
+    if ((float) ink[0] >= minF((float) ink[2], sw) || (float) ink[1] >= minF((float) ink[3], sh)) return 0;
+    // The projection: the game's, axis-aligned, w 1, in the plan's view and the cull view; its constants kept.
+    const C3D_Mtx* m = CTR_SMART_PLAN_VIEW(r);
+    if (m == nullptr || m != &r->projection || !r->gameProjection) return -1;
+    const C3D_Mtx* cm = CTR_CULL_VIEW_AT(r, m);
+    if (((fbrBits(m->r[0].y) | fbrBits(m->r[1].x) | fbrBits(m->r[3].x) | fbrBits(m->r[3].y) | fbrBits(cm->r[0].y) | fbrBits(cm->r[1].x) |
+          fbrBits(cm->r[3].x) | fbrBits(cm->r[3].y)) << 1) != 0u ||
+        fbrBits(m->r[3].w) != 0x3f800000u || fbrBits(cm->r[3].w) != 0x3f800000u)
+        return -1;
+    uint32_t m00 = fbrBits(m->r[0].x), m03 = fbrBits(m->r[0].w), m11 = fbrBits(m->r[1].y), m13 = fbrBits(m->r[1].w);
+    uint32_t c00 = fbrBits(cm->r[0].x), c03 = fbrBits(cm->r[0].w), c11 = fbrBits(cm->r[1].y), c13 = fbrBits(cm->r[1].w);
+    uint32_t sxB = fbrBits(r->smart.scaleX), syB = fbrBits(r->smart.scaleY);
+    if (!ssuView.valid || ((ssuView.m00 ^ m00) | (ssuView.m03 ^ m03) | (ssuView.m11 ^ m11) | (ssuView.m13 ^ m13) | (ssuView.c00 ^ c00) |
+                           (ssuView.c03 ^ c03) | (ssuView.c11 ^ c11) | (ssuView.c13 ^ c13) | (ssuView.sxBits ^ sxB) | (ssuView.syBits ^ syB) |
+                           (uint32_t) (ssuView.vp.x ^ r->viewport.x) | (uint32_t) (ssuView.vp.y ^ r->viewport.y) |
+                           (uint32_t) (ssuView.vp.w ^ r->viewport.w) | (uint32_t) (ssuView.vp.h ^ r->viewport.h)) != 0u) {
+        // aslPlan's kx, ky, ox, oy, bx, by and reciprocals, as there.
+        float vw = (float) r->viewport.w, vh = (float) r->viewport.h;
+        float kx = utaKeep(utaKeep(m->r[0].x * 0.5f) * vw), ky = utaKeep(utaKeep(m->r[1].y * -0.5f) * vh);
+        if (kx == 0.0f || ky == 0.0f) return -1;
+        float ox = utaKeep((float) r->viewport.x + utaKeep(utaKeep(vw + utaKeep(m->r[0].w * vw)) * 0.5f));
+        float oy = utaKeep((float) r->viewport.y + utaKeep(utaKeep(1.0f - m->r[1].w) * utaKeep(vh * 0.5f)));
+        float bx = utaKeep(ox + 0.5f), by = utaKeep(oy + 0.5f);
+        float rkx = utaKeep(1.0f / kx), rky = utaKeep(1.0f / ky);
+        if (!fbrSmall(bx) || !fbrSmall(by) || !fbrSmall(rkx) || !fbrSmall(rky)) return -1;
+        // utaFine's side per axis: |m00 * dx / sw * kx'| for kx' = 0.5 vw scaleX, under 0.88 (dx under limX * sw).
+        float fxDen = fabsf(m->r[0].x * (0.5f * vw * r->smart.scaleX)), fyDen = fabsf(m->r[1].y * (0.5f * vh * r->smart.scaleY));
+        if (!(fxDen > 0.0f && fyDen > 0.0f)) return -1;
+        ssuView.m00 = m00, ssuView.m03 = m03, ssuView.m11 = m11, ssuView.m13 = m13;
+        ssuView.c00 = c00, ssuView.c03 = c03, ssuView.c11 = c11, ssuView.c13 = c13;
+        ssuView.sxBits = sxB, ssuView.syBits = syB;
+        ssuView.vp = r->viewport;
+        ssuView.kx = kx, ssuView.ky = ky, ssuView.ox = ox, ssuView.oy = oy;
+        ssuView.bx = bx, ssuView.by = by, ssuView.rkx = rkx, ssuView.rky = rky;
+        ssuView.zero = utaKeep(0.0f);
+        ssuView.cm00 = cm->r[0].x, ssuView.cm03 = cm->r[0].w, ssuView.cm11 = cm->r[1].y, ssuView.cm13 = cm->r[1].w;
+        ssuView.limX = 0.88f / fxDen;
+        ssuView.limY = 0.88f / fyDen;
+        ssuView.valid = 1;
+    }
+    // The corners: setDrawTransform's angle-0 matrix through transformPoint (product, then the sum).
+    float lx0 = (float) tpag->targetX - originX, ly0 = (float) tpag->targetY - originY;
+    float lx1 = lx0 + (float) tpag->targetWidth, ly1 = ly0 + (float) tpag->targetHeight;
+    if (!fbrSmall(x) || !fbrSmall(y) || !fbrSmall(lx0) || !fbrSmall(ly0) || !fbrSmall(lx1) || !fbrSmall(ly1) || !fbrSmall(xscale) ||
+        !fbrSmall(yscale))
+        return -1;
+    float px0 = utaKeep(utaKeep(lx0 * xscale) + x), px1 = utaKeep(utaKeep(lx1 * xscale) + x);
+    float py0 = utaKeep(utaKeep(ly0 * yscale) + y), py2 = utaKeep(utaKeep(ly1 * yscale) + y);
+    // A corner at +0 or -0: the old path. setDrawTransform's angle-0 matrix adds its +0 cross terms (+0 * lx, +0 * ly) in
+    // transformPoint, which can make either zero there (a mirrored sprite at y -0: -0 on one corner, +0 on its
+    // neighbour), and quadUpright compares the corners' bits. Elsewhere a signed zero added to a nonzero number leaves
+    // it as it is, so these four are the old corners bit for bit.
+    if ((fbrBits(px0) << 1) == 0u || (fbrBits(px1) << 1) == 0u || (fbrBits(py0) << 1) == 0u || (fbrBits(py2) << 1) == 0u) return -1;
+    // utaFine's side, inside its limit with room (near it: the old path).
+    if (!(ssuView.limX * sw > fabsf(px1 - px0) && ssuView.limY * sh > fabsf(py2 - py0))) return -1;
+    // quadOutsideView on the two x and two y of the quad (w 1, one eye).
+    float cx0 = ssuView.cm00 * px0 + ssuView.cm03, cx1 = ssuView.cm00 * px1 + ssuView.cm03;
+    float cy0 = ssuView.cm11 * py0 + ssuView.cm13, cy1 = ssuView.cm11 * py2 + ssuView.cm13;
+    if ((-1.0f > cx0 && -1.0f > cx1) || (cx0 > 1.0f && cx1 > 1.0f) || (-1.0f > cy0 && -1.0f > cy1) || (cy0 > 1.0f && cy1 > 1.0f)) return 1;
+    // aslPlan's grid snap (gridSnapQuad), from the unsnapped first corner.
+    if (r->gridHold == 0) {
+        if (r->gridMap.surface != app) return -1;
+        if (r->gridMap.on) {
+            if (0 <= r->snapItem.tpag) return -1;
+            float dx = -gridExcess(r->gridMap.kx * px0 + r->gridMap.ox) * r->gridMap.invKx;
+            float dy = -gridExcess(r->gridMap.ky * py0 + r->gridMap.oy) * r->gridMap.invKy;
+            if (!((floatBits(dx) | floatBits(dy)) << 1 == 0 || (r->gridMap.x && !utaGridDoubled((px1 - px0) * r->gridMap.kx, sw)) ||
+                  (r->gridMap.y && !utaGridDoubled((py2 - py0) * r->gridMap.ky, sh)))) {
+                px0 += dx, px1 += dx, py0 += dy, py2 += dy;
+            }
+        }
+    }
+    // aslPlan's surface box, texels and size test.
+    float x0 = utaKeep(ssuView.ox + utaKeep(px0 * ssuView.kx)), x1 = utaKeep(ssuView.ox + utaKeep(px1 * ssuView.kx));
+    float y0 = utaKeep(ssuView.oy + utaKeep(py0 * ssuView.ky)), y1 = utaKeep(ssuView.oy + utaKeep(py2 * ssuView.ky));
+    float tx0 = (float) tpag->sourceX, ty0 = (float) tpag->sourceY;
+    float tx1 = tx0 + sw, ty1 = ty0 + sh;
+    uint8_t flip = (uint8_t) ((px0 > px1 ? 2 : 0) | (py0 > py2 ? 8 : 0));
+    if (x0 > x1) {
+        float t = x0; x0 = x1; x1 = t;
+        t = tx0; tx0 = tx1; tx1 = t;
+        flip |= 1;
+    }
+    if (y0 > y1) {
+        float t = y0; y0 = y1; y1 = t;
+        t = ty0; ty0 = ty1; ty1 = t;
+        flip |= 4;
+    }
+    float xw = utaKeep(x1 - x0), yh = utaKeep(y1 - y0);
+    float ex = fabsf(xw - fabsf(tx1 - tx0)), ey = fabsf(yh - fabsf(ty1 - ty0));
+    CtrColor c = utaColor(color, alpha);
+    if (ex > 0.02f || ey > 0.02f) return ssuLinear(r, page, tpag, px0, px1, py0, py2, c);
+    if (ex > 0.005f || ey > 0.005f) return -1;
+    // utaFloor's first pixels and size (|v| under 1e6, else the old path).
+    float fx0 = utaKeep(x0 + 0.5f), fy0 = utaKeep(y0 + 0.5f), fxw = utaKeep(xw + 0.5f), fyh = utaKeep(yh + 0.5f);
+    if (fbrBits(fx0) << 1 >= 0x92e84800u || fbrBits(fy0) << 1 >= 0x92e84800u || fbrBits(fxw) << 1 >= 0x92e84800u ||
+        fbrBits(fyh) << 1 >= 0x92e84800u)
+        return -1;
+    int32_t ax0 = fbrFloor(fx0), ay0 = fbrFloor(fy0), aw = fbrFloor(fxw), ah = fbrFloor(fyh);
+    if (0 >= aw || 0 >= ah) return -1;
+    // The key (aslPlan's fields), from utaKeys' slot if it holds it, else this table's (filled by utaFill).
+    uint32_t cword;
+    memcpy(&cword, &c, sizeof(cword));
+    uint8_t parity = (uint8_t) ((ax0 & 1) | (ay0 & 1) << 1);
+    const UtaKey* k = nullptr;
+    UtaKey* runKey = nullptr;
+    if (__builtin_expect(fbr.armed || fbr.on, 0)) {
+        if (!utaKeysInit) {
+            for (int32_t i = 0; UTA_KEYS > i; i++) utaKeys[i].tpag = -1;
+            utaKeysInit = 1;
+        }
+        UtaKey* uk = &utaKeys[((uint32_t) tpagIndex ^ parity) & (UTA_KEYS - 1)];
+        if (uk->tpag == tpagIndex && uk->color == cword && uk->aw == aw && uk->ah == ah && uk->parity == parity && uk->flip == flip && uk->page == page &&
+            uk->tileW == page->tileW && uk->tileH == page->tileH && uk->tilesX == page->tilesX && uk->tilesY == page->tilesY && uk->tx0 == tx0 &&
+            uk->tx1 == tx1 && uk->ty0 == ty0 && uk->ty1 == ty1)
+            k = uk;
+        else
+            runKey = uk;
+    }
+    if (k == nullptr) {
+        if (!ssuKeysInit) {
+            for (uint32_t i = 0; SSU_KEYS > i; i++) ssuKeys[i].tpag = -1;
+            ssuKeysInit = 1;
+        }
+        UtaKey* hk = &ssuKeys[((uint32_t) tpagIndex << 2 | parity) & (SSU_KEYS - 1u)];
+        TwoCam_h10Count[3]++; // TWOCAM_H10_KEY_ASKS
+        if (hk->tpag != tpagIndex || hk->color != cword || hk->aw != aw || hk->ah != ah || hk->parity != parity || hk->flip != flip || hk->page != page ||
+            hk->tileW != page->tileW || hk->tileH != page->tileH || hk->tilesX != page->tilesX || hk->tilesY != page->tilesY || hk->tx0 != tx0 ||
+            hk->tx1 != tx1 || hk->ty0 != ty0 || hk->ty1 != ty1) {
+            hk->tpag = tpagIndex;
+            TwoCam_h10Count[4]++; // TWOCAM_H10_KEY_FILLS
+            hk->color = cword;
+            hk->aw = aw;
+            hk->ah = ah;
+            hk->parity = parity;
+            hk->flip = flip;
+            hk->page = page;
+            hk->tileW = page->tileW;
+            hk->tileH = page->tileH;
+            hk->tilesX = page->tilesX;
+            hk->tilesY = page->tilesY;
+            hk->tx0 = tx0;
+            hk->tx1 = tx1;
+            hk->ty0 = ty0;
+            hk->ty1 = ty1;
+            if (!utaFill(hk, page, c, ax0, ay0, tx0, tx1, ty0, ty1)) {
+                hk->tpag = -1;
+                return 0;
+            }
+        }
+        if (runKey != nullptr) *runKey = *hk;
+        k = hk;
+    }
+    // Fractions outside [+0, 1] (not seen): the old path.
+    if (!k->whole) {
+        for (int32_t i = 0; k->nx > i; i++)
+            if (fbrBits(k->xs[i][0]) > 0x3f800000u || fbrBits(k->xs[i][1]) > 0x3f800000u) return -1;
+        for (int32_t j = 0; k->ny > j; j++)
+            if (fbrBits(k->ys[j][0]) > 0x3f800000u || fbrBits(k->ys[j][1]) > 0x3f800000u) return -1;
+    }
+    // aslPlan's tile (the key's), its vertex room, and reserveBatch: the run's batch, or aslSwitch's new one.
+    CtrTile* ktile = k->tx == tx && k->ty == ty ? tile : &page->tiles[k->ty * page->tilesX + k->tx];
+    if (ktile != tile && (ktile->lastUsedFrame != cache->frame || !ktile->valid || (0 <= cache->recordRoom && ktile->seenVisit != cache->recordVisit)))
+        return 0;
+    uint32_t kn = (uint32_t) k->n;
+    if (r->vertexCount + 6u * kn > r->vertexLimit) return 0;
+    C3D_Tex* tex = CtrTextures_drawTex(ktile);
+    CtrHeldBatch* b;
+    uint32_t count;
+    if (tex == r->batchTex) {
+        b = &r->addHold.batches[r->addHold.count - 1];
+        count = (b->quads ? 4u : 6u) * kn;
+    } else {
+        AslPlan to; // aslSwitch's tex, pad and quads
+        if (!aslSwitch(r, tex, kn, &to, &count)) return 0;
+        // aslCommit's new batch.
+        r->vertexCount += to.pad;
+        r->vertexUsed += to.pad;
+        r->batchTex = tex;
+        r->batchTexes[0] = tex;
+        b = &r->addHold.batches[r->addHold.count++];
+        b->start = r->vertexCount;
+        b->count = 0;
+        memcpy(b->texes, r->batchTexes, sizeof(b->texes));
+        b->texCount = 1;
+        b->quads = to.quads;
+        b->plainOnly = false;
+    }
+    // aslPlan's positions and aslCommit's vertices.
+    bool quads = b->quads;
+    CtrVertex* v = &r->vertices[r->vertexCount];
+    const float bx = ssuView.bx, by = ssuView.by, rkx = ssuView.rkx, rky = ssuView.rky, zero = ssuView.zero;
+    float xa[3][2], ya[3][2];
+    for (int32_t i = 0; k->nx > i; i++) {
+        float q0 = utaKeep(utaKeep((float) (ax0 + k->xr[i][0]) - bx) * rkx), q1 = utaKeep(utaKeep((float) (ax0 + k->xr[i][1]) - bx) * rkx);
+        float u = k->xswap[i] ? q1 : q0, w = k->xswap[i] ? q0 : q1;
+        if (k->whole) {
+            xa[i][0] = u;
+            xa[i][1] = w;
+        } else {
+            float d = utaKeep(w - u);
+            xa[i][0] = utaKeep(utaKeep(u + utaKeep(d * k->xs[i][0])) + zero);
+            xa[i][1] = utaKeep(utaKeep(u + utaKeep(d * k->xs[i][1])) + zero);
+        }
+    }
+    for (int32_t j = 0; k->ny > j; j++) {
+        float q0 = utaKeep(utaKeep((float) (ay0 + k->yr[j][0]) - by) * rky), q1 = utaKeep(utaKeep((float) (ay0 + k->yr[j][1]) - by) * rky);
+        float u = k->yswap[j] ? q1 : q0, w = k->yswap[j] ? q0 : q1;
+        if (k->whole) {
+            ya[j][0] = u;
+            ya[j][1] = w;
+        } else {
+            float top = utaKeep(u + zero), d = utaKeep(utaKeep(w + zero) - top);
+            ya[j][0] = utaKeep(top + utaKeep(d * k->ys[j][0]));
+            ya[j][1] = utaKeep(top + utaKeep(d * k->ys[j][1]));
+        }
+    }
+    for (uint32_t n = 0; kn > n; n++) {
+        const float* qx = xa[k->qi[n]];
+        const float* qy = ya[k->qj[n]];
+        const float* uv = k->uv[n];
+        uint32_t cc;
+        memcpy(&cc, &k->cc[n], sizeof(cc));
+        fbrVertex(&v[0], qx[0], qy[0], uv[0], uv[1], cc);
+        fbrVertex(&v[1], qx[1], qy[0], uv[2], uv[1], cc);
+        fbrVertex(&v[2], qx[1], qy[1], uv[2], uv[3], cc);
+        if (quads) {
+            fbrVertex(&v[3], qx[0], qy[1], uv[0], uv[3], cc);
+            v += 4;
+        } else {
+            fbrVertex(&v[3], qx[0], qy[0], uv[0], uv[1], cc);
+            fbrVertex(&v[4], qx[1], qy[1], uv[2], uv[3], cc);
+            fbrVertex(&v[5], qx[0], qy[1], uv[0], uv[3], cc);
+            v += 6;
+        }
+    }
+    // aslCommit's notes (smartNoteGate returns at once unless a picture is taken: no copy, the surface is the
+    // application's, shifted).
+    uint32_t end = r->vertexCount + count;
+    r->vertexCount = end;
+    r->vertexUsed += count;
+    r->boundTargetDrawn = true;
+    r->clearedTarget = nullptr;
+    r->drawnSinceSplit = true;
+    s->drawnSinceSplit = true;
+    s->version = ++r->contentSerial;
+    if (0 <= r->spillBound) r->spillDirty = true;
+    r->vertexZ = 0.0f;
+    int32_t before = r->smart.count;
+    if (r->screenshotRequested) {
+        float npx[4] = { px0, px1, px1, px0 }, npy[4] = { py0, py0, py2, py2 };
+        smartNoteGate(r, npx, npy, 4);
+    }
+    if (r->smart.count == before) r->smart.merged++;
+    r->smart.pixels += (uint32_t) (aw * ah);
+    b->count += count;
+    r->batchStart = end;
+    asgRun.endVertex = end;
+    return 1;
+}
+
+// Both sprite dispatch and fine-run fallback enter here before the stock multi-tile test.
+static SS_CAMERA_FINE bool ssCameraFineDraw(CtrRenderer* r, int32_t tpagIndex, float x, float y, float originX, float originY,
+                                          float xscale, float yscale, float angleDeg, uint32_t color, float alpha) {
+    if (fbrBits(angleDeg) == 0u && TwoCam_h10Off == 0u) {
+        int32_t done = ssUpright(r, tpagIndex, x, y, originX, originY, xscale, yscale, color, alpha);
+        TwoCam_h10Count[done + 1]++; // TWOCAM_H10_OLD, _FULL, _DRAWN
+        if (0 <= done) return done != 0;
+    }
+    return ssFineDraw(r, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
+}
+#endif
+static SS_TEXT bool ssFineDraw(CtrRenderer* r, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale,
+                                                     float yscale, float angleDeg, uint32_t color, float alpha) {
+    const DataWin* dw = r->base.dataWin;
+    if (0 <= tpagIndex && (uint32_t) tpagIndex < r->originalTpagCount && dw->tpag.count > (uint32_t) tpagIndex) {
+        const TexturePageItem* tpag = &dw->tpag.items[tpagIndex];
+        if (0 <= tpag->texturePageId && r->textures.pageCount > (uint32_t) tpag->texturePageId) {
+            const CtrPage* page = &r->textures.pages[tpag->texturePageId];
+#if SS_SHADOW == 2
+            bool spans = page->layoutKnown;
+#else
+            bool spans = page->layoutKnown && page->tileW > 0 && page->tileH > 0 && (page->tilesX != 1 || page->tilesY != 1) && ssSpansTiles(page, tpag);
+#endif
+            if (spans) {
+#if SS_SHADOW
+                // aslFineDraw on the renderer as it stands; its answer decides.
+                CtrPage* own = &r->textures.pages[tpag->texturePageId];
+                bool bound = 0 <= r->boundSurface;
+                memcpy(&ssR, r, sizeof(ssR));
+                if (bound) ssS = r->surfaces[r->boundSurface];
+                ssP = *own;
+                ssA = ssAsg;
+                bool done = aslFineDraw(r, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
+                bool changed = memcmp(&ssR, r, sizeof(ssR)) != 0 || (bound && memcmp(&ssS, &r->surfaces[r->boundSurface], sizeof(ssS)) != 0) ||
+                               memcmp(&ssA, &ssAsg, sizeof(ssA)) != 0;
+                ssCount[0]++;
+                if ((floatBits(angleDeg) << 1) != 0) ssCount[1]++;
+                uint32_t seen = 0;
+                while (ssCount[5] > seen && ssItems[seen] != tpagIndex) seen++;
+                if (seen == ssCount[5] && 16 > ssCount[5]) {
+                    ssItems[ssCount[5]++] = tpagIndex;
+                    logInfo("[ssshadow] item %d page %d source %d,%d %dx%d grid %dx%d of %dx%d\n", (int) tpagIndex, (int) tpag->texturePageId,
+                            (int) tpag->sourceX, (int) tpag->sourceY, (int) tpag->sourceWidth, (int) tpag->sourceHeight, (int) page->tilesX,
+                            (int) page->tilesY, (int) page->tileW, (int) page->tileH);
+                }
+                if (ssLogFrame != r->frame && r->frame % 60u == 0) {
+                    ssLogFrame = r->frame;
+                    logInfo("[ssshadow] f=%d sent %lu turned %lu red-plan %lu outview %lu red-full %lu items %lu\n", (int) r->base.runner->frameCount,
+                            (unsigned long) ssCount[0], (unsigned long) ssCount[1], (unsigned long) ssCount[2], (unsigned long) ssCount[3],
+                            (unsigned long) ssCount[4], (unsigned long) ssCount[5]);
+                }
+                if (done && changed) {
+                    // Drawn, and kept: aslFineDraw's draw is the full path's (its own check, UTA_SHADOW, proves that).
+                    if (ssCount[2]++ < 16) logInfo("[ssshadow] RED fine plan taken: item %d angle %08x\n", (int) tpagIndex, (unsigned) floatBits(angleDeg));
+                    return true;
+                }
+                if (done) {
+                    // Out of view: the full path from the same state must leave everything as aslFineDraw's nothing did
+                    // (the page with its use stamp, which the full path makes too). Then production's answer, false: the
+                    // caller goes its own full way (aslFineSprite's ctrDrawSprite; a fine run stops before counting it),
+                    // from the state production has there.
+                    ssCount[3]++;
+                    ssP = *own;
+                    CtrGameover_drawSprite(&r->base, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
+                    if ((memcmp(&ssR, r, sizeof(ssR)) != 0 || (bound && memcmp(&ssS, &r->surfaces[r->boundSurface], sizeof(ssS)) != 0) ||
+                         memcmp(&ssA, &ssAsg, sizeof(ssA)) != 0 || memcmp(&ssP, own, sizeof(ssP)) != 0) && ssCount[4]++ < 16) {
+                        logInfo("[ssshadow] RED full path out of view changed state: item %d\n", (int) tpagIndex);
+                    }
+                }
+#endif
+                return UTA_NO(44);
+            }
+        }
+    }
+    return aslFineDraw(r, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
+}
+#endif
+
+// ===[ The seam ensure skip (UNDERTALE on the Old models) ]===
+// seamTiles' ensure calls skipped where they would change nothing. Helper pass only: tools/analysis/utwindow_compile.py
+// adds CTRPORT_SEAMAVG_HELPER to its helper pass and keeps .text_seamavg (late_reserve.ld), so the ordinary pass never
+// sees this C and every existing function keeps its code. Its route_seamavg sends seamTiles' call of
+// CtrTextures_ensureTilesBut to CtrSeamavg_ensureTilesBut: the same arguments, the same (void) result. The design's
+// second half (a straddling averaged draw's quads with one reservation) is left out: in one frame 22 of its 24 draws
+// went back to the per-quad loop after their quads were gathered, for about 55k more instructions than it saved.
+// Builds whose wraps of the ensure call act on every call (flowdiag, frametrace, the room plan recorder) leave
+// SEAM_ENSURE_SKIP out (CMakeLists.txt) and make every call.
+#if defined(CTRPORT_SEAMAVG_HELPER) && defined(SEAM_COPY) && defined(SEAM_ENSURE_SKIP) && !defined(CTRPORT_SEAM_CHECK)
+#define SEAM_AVG_TEXT __attribute__((noinline, noclone, section(".text_seamavg")))
+
+// Whether CtrTextures_ensureTilesBut(cache, page, tx0, ty0, tx1, ty1, 0) would change nothing: each tile of the range
+// has been drawn in this frame already (so the hot list doesn't take it again and its lastUsedFrame stays), is
+// resident (so nothing is requested or loaded, and entryload's and tilenames' wraps find nothing to do), and has
+// been recorded for this room visit if a room is being recorded (utkTileDone's test, for a range).
+static inline __attribute__((always_inline)) bool seamSettled(const CtrTextureCache* cache, const CtrPage* page, int32_t tx0, int32_t ty0,
+                                                              int32_t tx1, int32_t ty1) {
+    bool recording = 0 <= cache->recordRoom;
+    for (int32_t ty = ty0; ty1 >= ty; ty++) {
+        const CtrTile* tile = &page->tiles[ty * page->tilesX + tx0];
+        for (int32_t tx = tx0; tx1 >= tx; tx++, tile++) {
+            if (!tile->valid || tile->lastUsedFrame != cache->frame || (recording && tile->seenVisit != cache->recordVisit)) return false;
+        }
+    }
+    return true;
+}
+
+// seamTiles' ensure call: made unless it would change nothing.
+void CtrSeamavg_ensureTilesBut(CtrTextureCache* cache, CtrPage* page, int32_t tx0, int32_t ty0, int32_t tx1, int32_t ty1,
+                               uint64_t drawnElsewise) SEAM_AVG_TEXT;
+void CtrSeamavg_ensureTilesBut(CtrTextureCache* cache, CtrPage* page, int32_t tx0, int32_t ty0, int32_t tx1, int32_t ty1,
+                               uint64_t drawnElsewise) {
+    if (drawnElsewise != 0 || !seamSettled(cache, page, tx0, ty0, tx1, ty1)) CtrTextures_ensureTilesBut(cache, page, tx0, ty0, tx1, ty1, drawnElsewise);
+}
+#endif
+
+// ===[ Smart sprite L2 eligibility gate (UNDERTALE on Old 3DS) ]===
+// emitPageRegionVisible's Smart fallback asks thinruleAveraged, which asks smartEmitAveraged and then, for a source
+// corner with a thinrule bit, thinruleSharp. Both refuse a quad whose corners are not axis-aligned, having written
+// nothing; in a drawpath build each may first have counted smartPart (CtrDrawpath_smartProjection, under a move of a
+// part of a pixel), and there the gate asks them anyway. The gate makes the refusal before the three calls: G255's
+// turned stars (117 a frame at the volley) are told no each time. Helper pass only: utwindow_compile.py
+// adds CTRPORT_SMARTGATE_HELPER to its helper pass and keeps .text_smartgate (late_reserve.ld); its route_smartgate
+// sends emitPageRegionVisible's one call of thinruleAveraged here, and every instruction of the ordinary pass keeps its
+// place. A quad that passes goes on to thinruleAveraged by a tail branch, with the same registers and stack.
+#if defined(CTRPORT_SMARTGATE_HELPER) && defined(ENABLE_WAD16) && defined(CTRPORT_TARGET_O3DS)
+bool CtrSmartgate_thinruleAveraged(CtrRenderer* r, CtrPage* page, float sx0, float sy0, float sx1, float sy1, const float* px,
+                                   const float* py, const CtrColor* c) __attribute__((noinline, noclone, section(".text_smartgate")));
+bool CtrSmartgate_thinruleAveraged(CtrRenderer* r, CtrPage* page, float sx0, float sy0, float sx1, float sy1, const float* px,
+                                   const float* py, const CtrColor* c) {
+    // smartEmitAveraged's and thinruleSharp's corner test, on the same (snapped) corners.
+    if (px[0] != px[3] || px[1] != px[2] || py[0] != py[1] || py[2] != py[3]) {
+#ifdef CTRPORT_DRAWPATH
+        if (CtrDrawpath_smartQuiet(r)) return false;
+#else
+        return false;
+#endif
+    }
+    return thinruleAveraged(r, page, sx0, sy0, sx1, sy1, px, py, c);
+}
+#endif
+
+#ifdef CTRPORT_MAGICROW_HELPER
+#include "ctr_magic_legacy.inc"
+#endif
+
+#if defined(ENABLE_WAD16) && defined(CTRPORT_STOCKFADE_HELPER)
+#include "ctr_stockfade.inc"
+#endif
+
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+#include "ctr_savewarn_state.h"
+extern SwState CtrSavewarn_state;
+void CtrBlank_yieldBottom(void* renderer, bool yield);
+void CtrBench_yieldBottom(void* renderer, bool yield);
+// Keep the existing renderer functions' call graph and layout.
+void CtrBench_clearBottom(gfxScreen_t screen) __asm__("screensClearBuffers");
+void CtrBench_applyBottomLight(CtrRenderer* r) __asm__("applyBottomBacklight");
+
+__attribute__((noinline, noipa, optimize("Os"), section(".text_benchbottom")))
+void CtrBench_yieldBottom(void* renderer, bool yield) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    // On release, pendCause records the previous borrower.
+    bool loan = !yield && CtrSavewarn_state.pendCause == SW_BENCH &&
+                r->bottomYielded && !CtrScreens_onBottom;
+    if (loan) {
+        // The packed console clear can leave RGB8 pixels behind. Clear before the yield wrapper
+        // can repaint the screenshot notice, and before the next beginFrame can take a shot.
+        CtrGpu_waitIdle();
+        CtrLog_beginConsole();
+        CtrBench_clearBottom(GFX_BOTTOM);
+        CtrLog_endConsole();
+    }
+    CtrBlank_yieldBottom(renderer, yield);
+    if (loan && !r->bottomYielded && !CtrScreens_onBottom) CtrBench_applyBottomLight(r);
+}
+#endif
+
+#if defined(ENABLE_WAD16)
+// trackpadpensoul: the SOUL under the pen, over the trackpad field's lines
+// (presentOriginalFrame's second call, right after them, in both presents: the field alone and the twin's). The SOUL,
+// its frame, colour and corners in the lower screen's px are z_touch_original.c's (CtrTouchOriginal_penSoul); drawn here
+// once a present, opaque, as the top screen shows it at half size (the Bottom shows the room at half size too):
+// - Crisp: when the Top drew the SOUL's frame this frame as z_smalltext.c's Crisp soul (its own per-draw test: scale 1,
+//   upright, one surface pixel per 640-space pixel; psDrawn), that atlas entry in the colour drawn, one texel a pixel,
+//   nearest, its top left on the sprite's top left (the marker's place below), in every smoothing.
+// - Off: each 2x2 block's first texel (nearest, a quarter pixel in from the whole-pixel corners, so no centre ties two
+//   texels), or the item's Symmetric half-width copy (the heart) when upright at its half width, as the Top draws it.
+// - Smart (r->smart.active): as the Top's own draw of it this frame went (psDrawn: smartSpriteFine's answer for that
+//   draw, or that of its copies in Asgore's held runs, aslFineSprite's ASL_PEN_FINE; CtrRenderer_penSoulFine): averaged,
+//   linear filtering where the four texels of each block meet (corners on whole pixels), blended ONE /
+//   ONE_MINUS_SRC_ALPHA as smartLinearBegin blends, from the clean copy the draw sampled
+//   when it took one (ITEM_BLACKEN); turned, the Top's own fallback (emitPageRegionVisible) samples those same points
+//   linearly. A draw that wasn't averaged (coarse, declined, or the Symmetric copy): the Off rule, as the Top shows it.
+// - Full: the Top draws the frame at full size and presentFull shrinks it, averaging each 2x2 block of the composite.
+//   For an item whose texels are opaque or transparent black (smartRegionClean over its own texels, looked at once per
+//   item, psItemClean) that is the averaged draw above where the Top drew the item on the half-size grid: axis-aligned
+//   (upright, flipped or a quarter turn), the Top's own corners (psDrawn, after the grid's move) on even surface px
+//   (CtrTouchOriginal_penAligned), a texel half a pixel, its texels in whole 2x2 blocks of the page (so no block
+//   crosses its edge or a tile's). Anywhere else (an odd surface px on either axis, turned off the quarter turns, or an
+//   item not clean) the four samples of each block are not the averaged draw's: the marker is the Top's composite
+//   itself, worked out on the CPU (CtrTouchOriginal_penRaster: the item's texels drawn nearest at the Top's own
+//   corners, each pixel the mean of its block's four centres over transparency, premultiplied), put in one of two
+//   16x16 textures (psRaster) and drawn 1:1.
+// The SOUL drawn is the Top's own last draw of it this frame (psDrawn, kept by CtrRenderer_penSoulDraw around the
+// renderer's sprite entry, e5xDrawSprite, while the field is up, or by CtrRenderer_penSoulCrisp for z_smalltext.c's Crisp
+// soul): the steered instance's (CtrBattletouch_penOwnerIs: the SOUL this take steers) draw of its own frame's
+// item onto the Top (the application surface, not the twin's lower layer), kept only once its body emitted vertices
+// (vertexUsed moved: a draw culled, dropped at alpha 0 or out of view leaves the record before it as it was). The
+// present takes the record of this frame and instance before the item's page (CtrTouchOriginal_penSoul): its item,
+// scale, turn and colour, even when the SOUL's sprite or frame changed after it (Sans f450: drawn red, blue by the
+// present). Another instance's draws, draws elsewhere and the trackpad's ghosts (z_battletouch.c clears
+// CtrRenderer_penArmed around their draws, the Crisp record requires it) never touch it; of two drawn the last (the one
+// on top) is kept. The draw's alpha is not used: the marker is opaque. With no record (none drawn yet, another frame's
+// or instance's) the live SOUL's item and draw stand in, logged as reason 5.
+// A SOUL turned off the quarter turns, and in Full every axis-aligned one, is placed as the Top drew it within the
+// pixel: the record gives its corners in surface px, and the marker is that quad (or its raster) moved by whole pixels
+// onto the pen and inside the walls (CtrTouchOriginal_penFit), so each sample falls where the Top's did. Upright, Off
+// and Smart: the Top snaps the quad to the pixel grid and the marker's whole pixels are the Top's.
+// What the top screen shows but this draw does not reproduce is logged once per reason (psLine), and drawn: 1 Full, the
+// texels not opaque or transparent black (or not readable): the Off rule; 2 Full, turned or off the half-size grid, the
+// raster refused (the Top's draw filtered linearly or not blended normally, a colour other than white, an item over 16
+// texels a side or scaled on its page, a texel partly transparent, a tile not resident, the raster over 16 px, or no
+// buffer the GPU is done with): averaged at the Top's place; 3 Smart, the clean copy the Top's draw sampled reused for
+// another item before the present: the Off rule; 4 averaged but upright off the half-size grid: averaged; 5 the Top's
+// draw not known this frame (none recorded: the live SOUL's item and draw; turned; or in Full axis-aligned: a turned
+// or not half-size view, another target, another shape, or an upright draw the grid moves by an item's parity or the
+// PC's place, or under an effect): at whole pixels; 6 the Crisp entry larger than the inside: the sprite. The raster's
+// near ties are counted (psRasterLine, at powers of two).
+// Kept between presents: psSeen (the items looked at and the reasons logged), psDrawn and psRaster. The frame's state is
+// restored as the field's own draw leaves it. Plain-S sections (.text.pensoul, .rodata.pensoul, .bss.pensoul).
+#define PS_SEEN 4
+static struct {
+    int32_t item[PS_SEEN]; // the item's index + 1, 0 a free slot
+    uint8_t clean[PS_SEEN];
+    uint8_t next, logged;
+} psSeen __attribute__((section(".bss.pensoul")));
+static const char psLine[] __attribute__((section(".rodata.pensoul"))) =
+    "Pen SOUL: item %d (state %d) not drawn as the top screen samples it, reason %d\n";
+static const char psRasterLine[] __attribute__((section(".rodata.pensoul"))) =
+    "Pen SOUL: Full, turned: %lu rasters; samples within 1/16 texel of a texel's edge %lu (1/256: %lu); channels whose "
+    "four samples' sum is not a multiple of 4 %lu (halfway: %lu)\n";
+#define PS_BSS __attribute__((section(".bss.pensoul")))
+// As reviewed: Os, no switch tables.
+#define PS_RENDER_CODE \
+    __attribute__((noinline, noipa, used, optimize("Os", "no-jump-tables", "no-tree-switch-conversion"), section(".text.pensoul")))
+
+// The top screen's last draw this frame of the steered SOUL (its own frame's item on the application surface's top
+// layer), its record (draw: the instance, frame, item, scale, turn and colour, which CtrTouchOriginal_penSoul selects;
+// the first member), with its corners as ctrDrawSprite works them out, in application-surface px, and whether that draw
+// was the Crisp soul's atlas entry.
+typedef struct {
+    CtrOriginalPenDraw draw;
+    bool mapped;            // the view maps drawing units to surface px unturned, and the Top shows the surface at half
+    bool turned;            // the quad is not upright (quadUpright's test): the grid leaves it where it is
+    bool phase;             // sx, sy are the corners the Top draws (turned; or upright, with the grid's even move)
+    bool plain;             // sampled nearest and blended normally (the raster's model)
+    float sx[4], sy[4];     // the item's corners (top left, top right, bottom right, bottom left of its texels)
+    const C3D_Tex* atlas;   // the Crisp entry drawn instead (z_smalltext.c), or nullptr
+    int32_t cu, cv, cw, ch; // its texel rectangle
+    uint32_t mixed;         // its colour, 0xBBGGRR
+    bool linear;            // Smart: this draw averaged (smartSpriteFine said fine), from copy when not nullptr
+    const struct SmartCopy* copy;
+} PsDrawn;
+static PsDrawn psDrawn PS_BSS;
+// The record a sprite draw of the steered SOUL makes while its body runs (CtrRenderer_penSoulDraw's), which
+// smartSpriteFine's accept and the copies' mark (CtrRenderer_penSoulFine); nullptr outside one.
+static PsDrawn* psPending PS_BSS;
+// The renderer's sprite entry records while this is set: a present showed the trackpad field (at psArmedAt, the
+// runner's frame then). Presents without the Original lower frame (out of battle) don't run that present, so the first
+// record more than PS_ARM_FRAMES later (frame skips included) clears it: the sprite entry stops calling at once.
+bool CtrRenderer_penArmed PS_BSS;
+static uint32_t psArmedAt PS_BSS;
+#define PS_ARM_FRAMES 8u
+
+// Full's turned rasters: two 16x16 RGBA8 textures, made the first time one is needed. A texture drawn by a present is
+// handed to the GPU when that frame ends; the first present after it seals it with the completion count due then
+// (CtrGpu_completionDue), and it is written again only once the GPU has reached that count or is idle.
+static struct {
+    C3D_Tex tex[2];
+    __typeof__(((CtrRenderer*) nullptr)->frame) drawn[2]; // r->frame + 1 of the present that drew it, 0 none
+    uint32_t due[2];
+    bool sealed[2];
+    uint8_t made; // 0 not yet, 1 made, 2 refused (no memory; not asked again)
+    unsigned long rasters;
+    CtrOriginalPenTies ties;
+} psRaster PS_BSS;
+
+// smartRegionClean's answer for item tpag's own texels (1 opaque or transparent black, 2 partly transparent, 3
+// transparent with a colour; 0 a tile not resident, asked again next time), its tiles made resident first as the draw
+// makes them; kept for the last PS_SEEN items, so each is looked at once. Inlined into the draw: as a function of its
+// own, GCC laid out New's drawTowerStrips' stack slots differently (an old section's bytes moved).
+static inline __attribute__((always_inline))
+uint8_t psItemClean(CtrRenderer* r, int32_t tpag, const TexturePageItem* t, CtrPage* page) {
+    for (int k = 0; k < PS_SEEN; ++k)
+        if (psSeen.item[k] == tpag + 1) return psSeen.clean[k];
+    int32_t x0 = t->sourceX, y0 = t->sourceY, w = t->sourceWidth, h = t->sourceHeight;
+    if (0 > t->texturePageId || !page->layoutKnown || 0 >= w || 0 >= h) return 0;
+    CtrTextures_ensureTiles(&r->textures, page, x0 / page->tileW, y0 / page->tileH, (x0 + w - 1) / page->tileW,
+                            (y0 + h - 1) / page->tileH);
+    uint8_t clean = smartRegionClean(page, x0, y0, w, h);
+    if (clean != 0) {
+        psSeen.item[psSeen.next] = tpag + 1;
+        psSeen.clean[psSeen.next] = clean;
+        psSeen.next = (uint8_t) ((psSeen.next + 1) % PS_SEEN);
+    }
+    return clean;
+}
+// gridDoubled, forced inline: called from here the shared one is emitted out of line (.text.gridDoubled, ordinary text).
+static inline __attribute__((always_inline)) bool psGridDoubled(float quad, float src) {
+    float q = fabsf(quad);
+    if (GRID_SIZE_SLACK > fabsf(q - src)) return ((int32_t) src & 1) == 0;
+    return GRID_SIZE_SLACK > fabsf(q - 2.0f * src) || GRID_SIZE_SLACK > fabsf(q - 4.0f * src);
+}
+
+// Whether a draw now is recorded: armed, and not more than PS_ARM_FRAMES since a present showed the field.
+static inline __attribute__((always_inline)) bool psArmed(const Renderer* renderer) {
+    const Runner* runner = renderer->runner;
+    if (runner != nullptr && (uint32_t) runner->frameCount - psArmedAt > PS_ARM_FRAMES) CtrRenderer_penArmed = false;
+    return CtrRenderer_penArmed;
+}
+
+// The record of this draw of item tpag into d, or false when it is none: the current instance is the steered SOUL
+// (CtrBattletouch_penOwnerIs) drawing its own frame's item, onto the Top (in a frame, the application surface, not the
+// twin's lower layer). Nothing is written to the frame's record here.
+static PS_RENDER_CODE bool psCandidate(Renderer* renderer, int32_t tpag, float x, float y, float originX, float originY,
+                                       float xscale, float yscale, float angle, uint32_t colour, PsDrawn* d) {
+    const CtrRenderer* r = (const CtrRenderer*) renderer;
+    const Runner* runner = renderer->runner;
+    if (runner == nullptr || runner->vmContext == nullptr || runner->dataWin == nullptr) return false;
+    const Instance* self = runner->vmContext->currentInstance;
+    if (self == nullptr || runner->dataWin->objt.count != CTR_PEN_OBJECTS ||
+        !CtrBattletouch_penOwnerIs(runner, self) ||
+        CtrTouchOriginal_penItem(runner, self) != tpag || !r->inFrame || r->boundSurface != runner->applicationSurfaceId ||
+        (bsGpu != nullptr && r->boundTarget == bsGpu->target))
+        return false;
+    const TexturePageItem* t = &runner->dataWin->tpag.items[tpag];
+    // ctrDrawSprite's corners: setDrawTransform's matrix and transformPoint's sums (matrix_math.h), written out.
+    const float lx0 = (float) t->targetX - originX, ly0 = (float) t->targetY - originY;
+    const float lx[4] = {lx0, lx0 + (float) t->targetWidth, lx0 + (float) t->targetWidth, lx0};
+    const float ly[4] = {ly0, ly0, ly0 + (float) t->targetHeight, ly0 + (float) t->targetHeight};
+    float m0 = xscale, m1 = 0.0f, m4 = 0.0f, m5 = yscale;
+    if (angle != 0.0f) {
+        const float a = -angle * ((float) M_PI / 180.0f), c = cosf(a), s = sinf(a);
+        m0 = c * xscale, m1 = s * xscale, m4 = -s * yscale, m5 = c * yscale;
+    }
+    float px[4], py[4];
+    for (int k = 0; k < 4; ++k) px[k] = m0 * lx[k] + m4 * ly[k] + x, py[k] = m1 * lx[k] + m5 * ly[k] + y;
+    // The surface px of a drawing unit, as updateGridMap works it out (the top of the image is NDC +1).
+    const C3D_Mtx* p = &r->projection;
+    const float kx = p->r[0].x * 0.5f * (float) r->viewport.w, ky = -p->r[1].y * 0.5f * (float) r->viewport.h;
+    const float ox = (p->r[0].w + 1.0f) * 0.5f * (float) r->viewport.w + (float) r->viewport.x;
+    const float oy = (1.0f - p->r[1].w) * 0.5f * (float) r->viewport.h + (float) r->viewport.y;
+    uint32_t b[4];
+    memcpy(&b[0], &px[0], 4), memcpy(&b[1], &px[3], 4), memcpy(&b[2], &py[0], 4), memcpy(&b[3], &py[1], 4);
+    const bool linear = r->filterOverride != 0 ? r->filterOverride == FILTER_LINEAR : r->base.texFilter;
+    d->draw = (CtrOriginalPenDraw) {self, (uint32_t) runner->frameCount + 1u, tpag, xscale, yscale, angle, colour};
+    d->mapped = r->gameProjection && !r->depth.active && r->grid.x && r->grid.y && p->r[0].y == 0.0f &&
+                p->r[1].x == 0.0f && p->r[3].x == 0.0f && p->r[3].y == 0.0f && p->r[3].w == 1.0f && kx > 0.0f &&
+                ky > 0.0f && fabsf(xscale) <= 2.5f && fabsf(yscale) <= 2.5f;
+    d->turned = b[0] != b[1] || b[2] != b[3];
+    d->plain = !linear && r->blendEnable && !r->blendOverridden && r->blendMode == bm_normal;
+    for (int k = 0; k < 4; ++k) d->sx[k] = kx * px[k] + ox, d->sy[k] = ky * py[k] + oy;
+    // Upright, in Full only (the one consumer: originalPenSoul's axis-aligned Full path), the grid's move as
+    // emitPageRegionVisible's gridSnapQuad makes it for a sprite (gridHold first, then gridActive, gridDelta,
+    // gridDoubled): the even move, unless the quad is on it or not doubled. Under Full grid.pick is off (smoothingShown)
+    // and smart.emitting never set; a sprite has no item parity (snapItem is the tiled draws', ended before this hook).
+    // An effect's own path is not written out: phase unknown.
+    d->phase = d->turned;
+    if (!d->turned && d->mapped && r->display.smoothing == SMOOTHING_FULL && r->shaderFx == SHADER_FX_NONE) {
+        CtrRenderer* g = (CtrRenderer*) renderer;
+        if (g->gridHold != 0) {
+            d->phase = true;
+        } else {
+            if (g->gridMap.surface != g->boundSurface) updateGridMap(g);
+            d->phase = true;
+            if (g->gridMap.on) {
+                // gridDelta written out and gridDoubled's copy forced inline: called here either is emitted out of
+                // line (gridDelta then shared with utasgore's late code; .text.gridDoubled in ordinary text).
+                const float s0 = g->gridMap.kx * px[0] + g->gridMap.ox, s1 = g->gridMap.ky * py[0] + g->gridMap.oy;
+                const int32_t f0 = 16384 - (int32_t) (16384.5f - s0), f1 = 16384 - (int32_t) (16384.5f - s1);
+                const float dx = -(s0 - (float) (f0 & ~1)) * g->gridMap.invKx;
+                const float dy = -(s1 - (float) (f1 & ~1)) * g->gridMap.invKy;
+                if ((floatBits(dx) | floatBits(dy)) << 1 != 0 &&
+                    (!g->gridMap.x || psGridDoubled((px[1] - px[0]) * g->gridMap.kx, (float) t->sourceWidth)) &&
+                    (!g->gridMap.y || psGridDoubled((py[2] - py[0]) * g->gridMap.ky, (float) t->sourceHeight)))
+                    for (int k = 0; k < 4; ++k) d->sx[k] = kx * (px[k] + dx) + ox, d->sy[k] = ky * (py[k] + dy) + oy;
+            }
+        }
+    }
+    d->atlas = nullptr;
+    d->linear = false;
+    d->copy = nullptr;
+    return true;
+}
+
+// The renderer's sprite entry while armed (e5xDrawSprite): the draw (draw, its body), recorded as the frame's when it is
+// the steered SOUL's (psCandidate) and its body emitted vertices.
+typedef void (*PsDraw)(Renderer*, int32_t, float, float, float, float, float, float, float, uint32_t, float);
+PS_RENDER_CODE
+void CtrRenderer_penSoulDraw(Renderer* renderer, int32_t tpag, float x, float y, float originX, float originY,
+                             float xscale, float yscale, float angle, uint32_t colour, float alpha, PsDraw draw) {
+    PsDrawn c;
+    PsDrawn* const outer = psPending;
+    PsDrawn* const mine = psArmed(renderer) && psCandidate(renderer, tpag, x, y, originX, originY, xscale, yscale, angle,
+                                                           colour, &c) ? &c : nullptr;
+    const uint32_t used = ((const CtrRenderer*) renderer)->vertexUsed;
+    psPending = mine;
+    draw(renderer, tpag, x, y, originX, originY, xscale, yscale, angle, colour, alpha);
+    psPending = outer;
+    if (mine != nullptr && ((const CtrRenderer*) renderer)->vertexUsed != used) psDrawn = c;
+}
+
+// z_smalltext.c's Crisp soul: the vertices drawn before its atlas entry's blit (CtrRenderer_penSoulCrisp's used).
+PS_RENDER_CODE
+uint32_t CtrRenderer_penUsed(Renderer* renderer) {
+    return ((const CtrRenderer*) renderer)->vertexUsed;
+}
+
+// Whether the Crisp soul's blit, made since used, put a pixel on the Top. Its quad is read as emitQuad wrote it: the
+// last vertices reserved, corners 0, 1, 2 first and corner 3 last (v[3] in a quad batch, v[5] as two triangles), so
+// the grid's snap and every move are the drawn ones. Not wholly past the view (quadOutsideView, the renderer's own
+// cull), and, outside 3D depth (each eye's own viewport), some pixel centre of the viewport (and scissor) inside the
+// quad in the projection the cull uses: a quad on whole pixels just against an edge submits vertices and draws none.
+// No blit's vertices (none drawn, a dialogue recording) or the castle reflection's own quads (castleQuad): no.
+static inline __attribute__((always_inline)) bool psCrispShown(CtrRenderer* r, uint32_t used) {
+    const uint32_t n = r->batchQuads ? 4u : 6u, added = r->vertexUsed - used;
+    if (n > added || added > n + 3u || n > r->vertexCount ||
+        (r->shaderFx == SHADER_FX_CASTLE && !r->plainTexEnv && !r->fxSuspended && !r->castleCut))
+        return false;
+    const CtrVertex* v = &r->vertices[r->vertexCount - n];
+    const float px[4] = {v[0].x, v[1].x, v[2].x, v[n - 1].x}, py[4] = {v[0].y, v[1].y, v[2].y, v[n - 1].y};
+    if (quadOutsideView(r, px, py)) return false;
+    if (drawingBothEyes(r)) return true;
+    const C3D_Mtx* m = CTR_CULL_VIEW(r);
+    float lo[2] = {3.0e38f, 3.0e38f}, hi[2] = {-3.0e38f, -3.0e38f};
+    for (int k = 0; k < 4; ++k) {
+        const float w = m->r[3].x * px[k] + m->r[3].y * py[k] + m->r[3].w;
+        if (0.0f >= w) return true; // behind the eye: the GPU's to clip, as quadOutsideView leaves it
+        const float nx = (m->r[0].x * px[k] + m->r[0].y * py[k] + m->r[0].w) / w;
+        const float ny = (m->r[1].x * px[k] + m->r[1].y * py[k] + m->r[1].w) / w;
+        // Image px (rows down from the top): the top of the image is NDC +1, or -1 under a host pass.
+        const float s[2] = {(nx + 1.0f) * 0.5f * (float) r->viewport.w + (float) r->viewport.x,
+                            (r->hostPass ? ny + 1.0f : 1.0f - ny) * 0.5f * (float) r->viewport.h + (float) r->viewport.y};
+        for (int i = 0; i < 2; ++i) lo[i] = fminf(lo[i], s[i]), hi[i] = fmaxf(hi[i], s[i]);
+    }
+    float cut[4] = {fmaxf((float) r->viewport.x, 0.0f), fmaxf((float) r->viewport.y, 0.0f),
+                    (float) (r->viewport.x + r->viewport.w), (float) (r->viewport.y + r->viewport.h)};
+    if (r->scissorEnabled) {
+        cut[0] = fmaxf(cut[0], (float) r->scissor.x), cut[1] = fmaxf(cut[1], (float) r->scissor.y);
+        cut[2] = fminf(cut[2], (float) (r->scissor.x + r->scissor.w));
+        cut[3] = fminf(cut[3], (float) (r->scissor.y + r->scissor.h));
+    }
+    // A pixel centre i + 0.5 in [a, b) on both axes: the first at or after a is ceil(a - 0.5) + 0.5.
+    for (int i = 0; i < 2; ++i)
+        if (!(ceilf(fmaxf(lo[i], cut[i]) - 0.5f) + 0.5f < fminf(hi[i], cut[i + 2]))) return false;
+    return true;
+}
+
+// After the Crisp soul's blit (its draw's colour; the atlas entry, its texel rectangle and colour mixed), recorded as
+// the frame's when armed, the steered SOUL's and the blit put a pixel on the Top (psCrispShown, since used).
+PS_RENDER_CODE
+void CtrRenderer_penSoulCrisp(Renderer* renderer, int32_t tpag, float x, float y, float originX, float originY,
+                              uint32_t colour, const void* atlas, int32_t u, int32_t v, int32_t w, int32_t h, uint32_t mixed,
+                              uint32_t used) {
+    PsDrawn c;
+    if (!psArmed(renderer) || !psCrispShown((CtrRenderer*) renderer, used) ||
+        !psCandidate(renderer, tpag, x, y, originX, originY, 1.0f, 1.0f, 0.0f, colour, &c))
+        return;
+    c.atlas = atlas;
+    c.cu = u, c.cv = v, c.cw = w, c.ch = h;
+    c.mixed = mixed;
+    psDrawn = c;
+}
+
+// smartSpriteFine's accept (or a copy's, ASL_PEN_FINE) inside the SOUL's draw: that draw averages, from copy if set.
+PS_RENDER_CODE
+void CtrRenderer_penSoulFine(Renderer* renderer, int32_t tpag, const void* copy) {
+    (void) renderer;
+    if (psPending == nullptr || psPending->draw.tpag != tpag) return;
+    psPending->linear = true;
+    psPending->copy = (const struct SmartCopy*) copy;
+}
+
+// Item t's texels (w x h, RGBA8 packed R << 24 | G << 16 | B << 8 | A; RGBA5551, RGB565 and RGB8 widened by bit
+// repetition as the GPU widens them; an empty tile transparent), its tiles made resident first; false when it is over
+// CTR_PEN_RASTER texels a side, scaled on its page or a tile isn't resident.
+static inline __attribute__((always_inline))
+bool psTexels(CtrRenderer* r, CtrPage* page, const TexturePageItem* t, uint32_t* out) {
+    const int32_t x0 = t->sourceX, y0 = t->sourceY, w = t->sourceWidth, h = t->sourceHeight;
+    if (0 > t->texturePageId || !page->layoutKnown || 0 >= w || 0 >= h || w > CTR_PEN_RASTER || h > CTR_PEN_RASTER ||
+        w != t->targetWidth || h != t->targetHeight)
+        return false;
+    CtrTextures_ensureTiles(&r->textures, page, x0 / page->tileW, y0 / page->tileH, (x0 + w - 1) / page->tileW,
+                            (y0 + h - 1) / page->tileH);
+    for (int32_t y = 0; y < h; ++y) {
+        for (int32_t x = 0; x < w; ++x) {
+            const int32_t tx = (x0 + x) / page->tileW, ty = (y0 + y) / page->tileH;
+            const CtrTile* tile = &page->tiles[ty * page->tilesX + tx];
+            uint32_t v = 0;
+            if (tile->format != CTR_TILE_EMPTY) {
+                if (!tile->valid) return false;
+                const uint32_t lx = (uint32_t) (x0 + x - tx * page->tileW), ly = (uint32_t) (y0 + y - ty * page->tileH);
+                const size_t i = (size_t) (ly >> 3) * (size_t) (tile->tex.width / 8) * 64 + (size_t) (lx >> 3) * 64 +
+                                 ((lx & 1) | ((ly & 1) << 1) | ((lx & 2) << 1) | ((ly & 2) << 2) | ((lx & 4) << 2) |
+                                  ((ly & 4) << 3));
+                switch (tile->format) {
+                    case CTR_TILE_RGBA8: v = ((const uint32_t*) tile->tex.data)[i]; break;
+                    case CTR_TILE_RGBA5551: {
+                        const uint32_t q = ((const uint16_t*) tile->tex.data)[i];
+                        const uint32_t cr = q >> 11 & 31u, cg = q >> 6 & 31u, cb = q >> 1 & 31u;
+                        v = (cr << 3 | cr >> 2) << 24 | (cg << 3 | cg >> 2) << 16 | (cb << 3 | cb >> 2) << 8 | ((q & 1u) ? 255u : 0u);
+                        break;
+                    }
+                    case CTR_TILE_RGB565: {
+                        const uint32_t q = ((const uint16_t*) tile->tex.data)[i];
+                        const uint32_t cr = q >> 11 & 31u, cg = q >> 5 & 63u, cb = q & 31u;
+                        v = (cr << 3 | cr >> 2) << 24 | (cg << 2 | cg >> 4) << 16 | (cb << 3 | cb >> 2) << 8 | 255u;
+                        break;
+                    }
+                    case CTR_TILE_RGB8: {
+                        const uint8_t* q = (const uint8_t*) tile->tex.data + i * 3;
+                        v = (uint32_t) q[2] << 24 | (uint32_t) q[1] << 16 | (uint32_t) q[0] << 8 | 255u;
+                        break;
+                    }
+                    default: return false;
+                }
+            }
+            out[y * w + x] = v;
+        }
+    }
+    return true;
+}
+
+// A raster texture the GPU is done with (see psRaster), now this present's; nullptr when none is.
+static inline __attribute__((always_inline)) C3D_Tex* psRasterTex(const CtrRenderer* r) {
+    if (psRaster.made == 0) {
+        psRaster.made = 2;
+        if (C3D_TexInit(&psRaster.tex[0], CTR_PEN_RASTER, CTR_PEN_RASTER, GPU_RGBA8)) {
+            if (C3D_TexInit(&psRaster.tex[1], CTR_PEN_RASTER, CTR_PEN_RASTER, GPU_RGBA8)) {
+                for (int b = 0; b < 2; ++b) {
+                    C3D_TexSetFilter(&psRaster.tex[b], GPU_NEAREST, GPU_NEAREST);
+                    C3D_TexSetWrap(&psRaster.tex[b], GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+                }
+                psRaster.made = 1;
+            } else {
+                C3D_TexDelete(&psRaster.tex[0]);
+            }
+        }
+    }
+    if (psRaster.made != 1) return nullptr;
+    const __typeof__(r->frame) now = r->frame + 1;
+    for (int b = 0; b < 2; ++b) {
+        if (psRaster.drawn[b] == 0 || psRaster.drawn[b] == now) continue;
+        psRaster.due[b] = CtrGpu_completionDue(); // its frame has ended: everything it drew is handed over
+        psRaster.drawn[b] = 0;
+        psRaster.sealed[b] = true;
+    }
+    for (int b = 0; b < 2; ++b) {
+        if (psRaster.drawn[b] != 0 ||
+            (psRaster.sealed[b] && CtrGpu_busy() && 0 > (int32_t) (CtrGpu_completions() - psRaster.due[b])))
+            continue;
+        psRaster.sealed[b] = false;
+        psRaster.drawn[b] = now;
+        return &psRaster.tex[b];
+    }
+    return nullptr;
+}
+
+#include "ctr_battletouch.h"
+void CtrRenderer_originalPenSoul(CtrRenderer* r, C3D_RenderTarget* target, bool clear);
+// ghostopt: the touchpad SOUL has the default opacity of the ghost SOUL. The pen SOUL
+// draws at the ghost's CTR_BATTLETOUCH_AID_ALPHA (1/3) times the cover's light, whatever the Ghost SOUL row
+// says. Its quads' colour: alpha at that level, and the colour scaled by it too for a premultiplied source only.
+#define PS_K(premultiplied, light) ((premultiplied) ? CTR_BATTLETOUCH_AID_ALPHA * (light) : 1.0f)
+#define PS_COLOUR(colour, premultiplied, light) ({ const float psLight_ = (light);                                     \
+    (CtrColor) {(uint8_t) ((float) BGR_R(colour) * PS_K(premultiplied, psLight_) + 0.5f),                              \
+                (uint8_t) ((float) BGR_G(colour) * PS_K(premultiplied, psLight_) + 0.5f),                              \
+                (uint8_t) ((float) BGR_B(colour) * PS_K(premultiplied, psLight_) + 0.5f),                              \
+                (uint8_t) (255.0f * CTR_BATTLETOUCH_AID_ALPHA * psLight_ + 0.5f)}; })
+PS_RENDER_CODE
+void CtrRenderer_originalPenSoul(CtrRenderer* r, C3D_RenderTarget* target, bool clear) {
+    CtrOriginalTurn turn;
+    const CtrOriginalLayout below = CtrBattletouch_below(&turn);
+    CtrRenderer_penArmed = below == OT_LAYOUT_PAD || below == OT_LAYOUT_FIELD;
+    if (r->base.runner != nullptr) psArmedAt = (uint32_t) r->base.runner->frameCount;
+    // The steered SOUL's record of this frame, chosen before its item's page is taken: the item the Top drew.
+    CtrOriginalPenSoul m;
+    if (!CtrTouchOriginal_penSoul(r->base.runner, !clear, &psDrawn.draw, &m)) return;
+    const PsDrawn* d = (const PsDrawn*) m.drawn; // its record's first member, or nullptr
+    TexturePageItem* t;
+    CtrPage* page = acquireTpagPage(r, m.tpag, &t);
+    if (page == nullptr) return;
+    // The half-size grid (see above): the item's axes along the screen's (upright, a flip or a quarter turn), corners
+    // on whole pixels, each side half the item's, and the item in whole 2x2 blocks of its page at its own size.
+    const float ex = m.x[1] - m.x[0], ey = m.y[1] - m.y[0], fx = m.x[3] - m.x[0], fy = m.y[3] - m.y[0];
+    bool axes = (ex == 0.0f || ey == 0.0f) && (fx == 0.0f || fy == 0.0f);
+    bool grid = axes && m.x[0] == floorf(m.x[0]) && m.y[0] == floorf(m.y[0]) &&
+                fabsf(ex + ey) * 2.0f == (float) t->sourceWidth && fabsf(fx + fy) * 2.0f == (float) t->sourceHeight &&
+                t->targetWidth == t->sourceWidth && t->targetHeight == t->sourceHeight &&
+                ((t->sourceX | t->sourceY | t->sourceWidth | t->sourceHeight) & 1) == 0;
+    // Turned: the Top's own quad in top-screen px, moved by whole pixels (box: the pixels it covers, then where they go).
+    float q[2][4] = {{m.x[0], m.x[1], m.x[2], m.x[3]}, {m.y[0], m.y[1], m.y[2], m.y[3]}}, top[2][4] = {{0.0f}};
+    bool placed = false;
+    const bool known = d != nullptr && d->mapped && d->phase;
+    if (!axes && known && d->turned) {
+        float lo[2] = {1e9f, 1e9f}, hi[2] = {-1e9f, -1e9f};
+        for (int k = 0; k < 4; ++k) {
+            top[0][k] = d->sx[k] * 0.5f, top[1][k] = d->sy[k] * 0.5f;
+            for (int i = 0; i < 2; ++i) lo[i] = fminf(lo[i], top[i][k]), hi[i] = fmaxf(hi[i], top[i][k]);
+        }
+        int32_t box[4] = {(int32_t) floorf(lo[0]), (int32_t) floorf(lo[1]), (int32_t) ceilf(hi[0]), (int32_t) ceilf(hi[1])};
+        const int32_t was[2] = {box[0], box[1]};
+        placed = CtrTouchOriginal_penFit(&m, top[0], top[1], box);
+        for (int k = 0; placed && k < 4; ++k)
+            q[0][k] = top[0][k] + (float) (box[0] - was[0]), q[1][k] = top[1][k] + (float) (box[1] - was[1]);
+    }
+    // Crisp: the entry's top left on the sprite's (the item's corner less its place in the sprite), whole pixels.
+    int32_t cbox[4] = {0, 0, 0, 0};
+    bool crisp = false;
+    if (d != nullptr && d->atlas != nullptr && axes && t->targetWidth > 0 && t->targetHeight > 0) {
+        cbox[0] = (int32_t) floorf(m.x[0] - (float) t->targetX * ex / (float) t->targetWidth + 0.5f);
+        cbox[1] = (int32_t) floorf(m.y[0] - (float) t->targetY * fy / (float) t->targetHeight + 0.5f);
+        cbox[2] = cbox[0] + d->cw, cbox[3] = cbox[1] + d->ch;
+        crisp = CtrTouchOriginal_penPin(&m, cbox);
+    }
+    uint8_t judged = 0; // logged: Smart, the item's verdict; Full, psItemClean's answer
+    int reason = 0;
+    bool average = false;
+    const struct SmartCopy* clean = nullptr;
+    C3D_Tex* raster = nullptr;
+    int32_t rbox[4] = {0, 0, 0, 0};
+    if (crisp) {
+    } else if (r->smart.active) {
+        judged = r->smart.itemState != nullptr && (uint32_t) m.tpag < r->originalTpagCount ? r->smart.itemState[m.tpag]
+                                                                                             : 0;
+        average = d != nullptr && d->linear;
+        clean = average ? d->copy : nullptr;
+        if (clean != nullptr && clean->tpag != m.tpag) {
+            average = false, clean = nullptr, reason = 3;
+        } else {
+            reason = d == nullptr ? 5 : average && axes && !grid ? 4 : !axes && !placed ? 5 : 0;
+        }
+    } else if (r->display.smoothing == SMOOTHING_FULL) {
+        judged = psItemClean(r, m.tpag, t, page);
+        average = judged == 1;
+        // Axis-aligned: the averaged draw only where it is the Top's composite (above); else the Top's own raster.
+        const bool phased = axes && known && !(average && grid && CtrTouchOriginal_penAligned(d->sx, d->sy));
+        if (phased)
+            for (int k = 0; k < 4; ++k) top[0][k] = d->sx[k] * 0.5f, top[1][k] = d->sy[k] * 0.5f;
+        if ((placed || phased) && d->plain && m.colour == 0xFFFFFFu) {
+            // The Top's composite of the SOUL, moved as its quad.
+            uint32_t texels[CTR_PEN_RASTER * CTR_PEN_RASTER], image[CTR_PEN_RASTER * CTR_PEN_RASTER];
+            CtrOriginalPenTies ties = {0, 0, 0, 0};
+            if (psTexels(r, page, t, texels) &&
+                CtrTouchOriginal_penRaster(texels, t->sourceWidth, t->sourceHeight, d->sx, d->sy, rbox, image, &ties) &&
+                CtrTouchOriginal_penFit(&m, top[0], top[1], rbox))
+                raster = psRasterTex(r);
+            if (raster != nullptr) {
+                uint32_t* data = (uint32_t*) raster->data;
+                for (int32_t y = 0; y < rbox[3] - rbox[1]; ++y)
+                    for (int32_t x = 0; x < rbox[2] - rbox[0]; ++x)
+                        data[(y >> 3) * (CTR_PEN_RASTER / 8) * 64 + (x >> 3) * 64 +
+                             ((x & 1) | ((y & 1) << 1) | ((x & 2) << 1) | ((y & 2) << 2) | ((x & 4) << 2) | ((y & 4) << 3))] =
+                            image[y * CTR_PEN_RASTER + x];
+                C3D_TexFlush(raster);
+                unsigned long n = ++psRaster.rasters;
+                psRaster.ties.near16 += ties.near16, psRaster.ties.near256 += ties.near256;
+                psRaster.ties.inexact += ties.inexact, psRaster.ties.halfway += ties.halfway;
+                if ((n & (n - 1)) == 0)
+                    logInfo(psRasterLine, n, (unsigned long) psRaster.ties.near16, (unsigned long) psRaster.ties.near256,
+                            (unsigned long) psRaster.ties.inexact, (unsigned long) psRaster.ties.halfway);
+            }
+        }
+        reason = raster != nullptr ? 0 : (!axes && !placed) || (axes && !known) ? 5 : !axes ? 2 : !average ? 1 : phased ? 2 : !grid ? 4 : 0;
+    } else if (d == nullptr || (!axes && !placed)) {
+        reason = 5;
+    }
+    if (reason == 0 && d != nullptr && d->atlas != nullptr && !crisp) reason = 6;
+    if (reason != 0 && (psSeen.logged & (1u << reason)) == 0) {
+        psSeen.logged |= (uint8_t) (1u << reason);
+        logWarn(psLine, (int) m.tpag, (int) judged, reason);
+    }
+    bindOriginalTarget(r, target);
+    copyState(r);
+    screenProjection(r);
+    bool premultiplied = average || raster != nullptr;
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, premultiplied ? GPU_ONE : GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA,
+                   GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA);
+    int8_t keep = r->filterOverride;
+    r->filterOverride = average && raster == nullptr && !crisp ? FILTER_LINEAR : FILTER_NEAREST;
+    float px[4], py[4];
+    if (crisp || raster != nullptr) {
+        // 1:1 on whole pixels: each pixel's centre is a texel's.
+        const int32_t* b = crisp ? cbox : rbox;
+        px[0] = px[3] = (float) b[0], px[1] = px[2] = (float) b[2];
+        py[0] = py[1] = (float) b[1], py[2] = py[3] = (float) b[3];
+        const uint32_t colour = crisp ? d->mixed : 0xFFFFFFu;
+        const CtrColor c = PS_COLOUR(colour, premultiplied, CtrTouchOriginal_coverLight());
+        const CtrColor cs[4] = {c, c, c, c};
+        C3D_Tex* tex = crisp ? (C3D_Tex*) d->atlas : raster;
+        const float u0 = crisp ? (float) d->cu : 0.0f, v0 = crisp ? (float) d->cv : 0.0f;
+        emitQuad(r, tex, px, py, u0 / (float) tex->width, v0 / (float) tex->height,
+                 (u0 + (float) (b[2] - b[0])) / (float) tex->width, (v0 + (float) (b[3] - b[1])) / (float) tex->height, cs);
+    } else {
+        float in = average ? 0.0f : 0.25f;
+        for (int k = 0; k < 4; ++k) px[k] = q[0][k] + in, py[k] = q[1][k] + in;
+        const CtrColor c = PS_COLOUR(m.colour, premultiplied, CtrTouchOriginal_coverLight());
+        const CtrColor cs[4] = {c, c, c, c};
+        uint16_t state = r->symState != nullptr && (uint32_t) m.tpag < r->originalTpagCount ? r->symState[m.tpag] : 0;
+        bool upright = m.x[0] == m.x[3] && m.y[0] == m.y[1] &&
+                       fabsf(fabsf(m.x[1] - m.x[0]) * 2.0f - (float) t->sourceWidth) < 0.001f;
+        if (!average && state > SYM_STATE_PLAIN && upright) {
+            C3D_Tex* copy = &r->symTex[state - 2];
+            emitQuad(r, copy, px, py, 0.0f, 0.0f, (float) (t->sourceWidth / 2) / (float) copy->width,
+                     (float) t->sourceHeight / (float) copy->height, cs);
+        } else if (clean != nullptr) {
+            // smartCopyQuad's coordinates: the copy's texel (0, 0) is the page's (x, y).
+            const float tw = (float) clean->tex.width, th = (float) clean->tex.height;
+            emitQuad(r, (C3D_Tex*) &clean->tex, px, py, ((float) t->sourceX - (float) clean->x) / tw,
+                     ((float) t->sourceY - (float) clean->y) / th,
+                     ((float) (t->sourceX + t->sourceWidth) - (float) clean->x) / tw,
+                     ((float) (t->sourceY + t->sourceHeight) - (float) clean->y) / th, cs);
+        } else {
+            emitPageRegion(r, page, (float) t->sourceX, (float) t->sourceY, (float) (t->sourceX + t->sourceWidth),
+                           (float) (t->sourceY + t->sourceHeight), px, py, cs);
+        }
+    }
+    flushBatch(r);
+    r->filterOverride = keep;
+}
+// Main's line numbers from the textfit census on, with or without this block (its tail is preprocessor groups only).
+#else
+#endif
+// textfit: the other-screen text fit census, build.sh textfit only (diag/ctr_textfit.inc).
+#ifdef CTRPORT_TEXTFIT_LOG
+#include "../diag/ctr_textfit.inc"
+#endif
+// lever1: turned fine runs, a CTRPORT_LEVER1 measurement build only (its hooks are above CtrUtk_turnedAt).
+#if defined(CTRPORT_LEVER1)
+#include "../diag/ctr_lever1.inc"
+#if !defined(CTRPORT_M0B_T1) // lever1 stars (spikestars S2/S2b): lab and -pt builds, not the release form (rcjoin r15)
+#include "../diag/ctr_lever1_stars.inc"
+#endif
+#endif
+
+#if defined(CTRPORT_DRAWPATH) && defined(CTRPORT_M0B) && defined(ENABLE_WAD16)
+#include "compose/compose_read_cover.h"
+
+// An accepted quad must still be pending in the vertex batch and sample the original data tile.
+static DP_CODE __attribute__((optimize("Os"))) bool dpCoverTexture(CtrRenderer* r, int32_t item, const CtrVertex* q, uint32_t corners) {
+    uint32_t unit = 0;
+    while (unit < r->batchTexCount && q->z != (float) unit * MULTI_UNIT_Z) unit++;
+    if (unit == r->batchTexCount) return false;
+    C3D_Tex* tex = r->batchTexes[unit];
+    if (item < 0) return tex == &r->white;
+    if ((uint32_t) item >= r->originalTpagCount || (uint32_t) item >= r->base.dataWin->tpag.count ||
+        (r->filterOverride != 0 ? r->filterOverride == FILTER_LINEAR : r->base.texFilter)) return false;
+    const TexturePageItem* t = &r->base.dataWin->tpag.items[item];
+    if ((uint32_t) t->texturePageId >= r->textures.pageCount) return false;
+    CtrPage* page = &r->textures.pages[t->texturePageId];
+    if (!page->layoutKnown || !t->sourceWidth || !t->sourceHeight) return false;
+    int32_t tx = t->sourceX / page->tileW, ty = t->sourceY / page->tileH;
+    if (tx >= page->tilesX || ty >= page->tilesY) return false;
+    CtrTile* tile = &page->tiles[ty * page->tilesX + tx];
+    if (!tile->valid || tex != CtrTextures_drawTex(tile)) return false;
+    int32_t u0 = t->sourceX - tx * page->tileW, v0 = t->sourceY - ty * page->tileH;
+    int32_t u1 = u0 + t->sourceWidth, v1 = v0 + t->sourceHeight;
+    if (u1 > page->tileW || v1 > page->tileH) return false;
+    for (uint32_t k = 0; k < corners; k++) {
+        float u = q[k].u * page->tileW, v = q[k].v * page->tileH;
+        if (!(u0 <= u && u <= u1 && v0 <= v && v <= v1)) return false;
+    }
+    return true;
+}
+
+bool CtrDrawpath_coverRect(Renderer* renderer, uint32_t panel, float dx, float dy, int32_t item, ComposeCoverRect* placed);
+DP_CODE __attribute__((optimize("Os"))) bool CtrDrawpath_coverRect(
+    Renderer* renderer, uint32_t panel, float dx, float dy, int32_t item, ComposeCoverRect* placed) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    const DpState* d = dpState;
+    uint32_t n = r->batchQuads ? 4 : 6;
+    uint32_t vertex = dpCoverVertex - 1;
+    int32_t ox, w, h;
+    if (d == nullptr || !d->live || !d->mine || d->refused || d->open || d->edge || d->xform || d->cutOn ||
+        dpCoverRing != r->vertexCount - r->vertexUsed || vertex < r->batchStart ||
+        vertex > r->vertexCount || r->vertexCount - vertex != n ||
+        dpPanelAt(r, panel, &ox, &w, &h) != 0 || w != 320 || h != 240 ||
+        r->viewport.x != 0 || r->viewport.y != 0 || r->viewport.w != 2 * w || r->viewport.h != 2 * h ||
+        !r->gameProjection || !r->m0bEngineProjectionKnown || r->depth.active || r->blendOverridden ||
+        !asgNormal(r) || !r->colorWrite[0] || !r->colorWrite[1] || !r->colorWrite[2] || !r->colorWrite[3] ||
+        r->alphaTestEnable || r->base.currentShader >= 0 || r->shaderFx != SHADER_FX_NONE || r->fogEnable ||
+        r->opAlphaCut || r->towerStrips || r->plainTexEnv || r->palKind != PAL_NONE || r->shrink.batchMode ||
+        r->crtPass || r->layer.mode || r->shoujoBands || r->colorMask || r->palSurfPass || r->batchTexB != nullptr ||
+        r->smart.emitting || r->magnifier.active || boundWindow(r) != nullptr || recordingSurface(r) != nullptr)
+        return false;
+    CtrRect scissor;
+    if (dpGameScissor(r, r->scissorEnabled, r->scissor, &scissor)) return false;
+
+    const int16_t* clip = NULL;
+    int32_t clipOrigin = 0;
+    if (d->setOn) {
+        for (uint32_t i = 0; i < d->setN; i++) {
+            const DpPut* put = &d->set[i];
+            if (put->panel != panel) continue;
+            if (clip != NULL || put->k != 1 || put->gx + ox != dx || put->gy != dy ||
+                (put->how != DP_HOW_CORNER && put->how != DP_HOW_WHOLE)) return false;
+            clip = put->clip;
+        }
+    } else if (d->placed && d->k == 1 && !d->only && r->boundTarget == d->target &&
+               d->target == (panel == CTR_PLACE_BOTTOM ? bsGpu->target : bsGpu->appTarget) &&
+               d->gx + ox == dx && d->gy == dy && (d->how == DP_HOW_CORNER || d->how == DP_HOW_WHOLE)) {
+        clip = d->clip;
+        clipOrigin = ox; // the immediate viewport stores target pixels
+    }
+    if (clip == NULL) return false;
+
+    const CtrVertex* q = &r->vertices[vertex];
+    const CtrVertex* last = &q[n - 1];
+    if (!(q[0].x == last->x && q[1].x == q[2].x && q[0].y == q[1].y && q[2].y == last->y) ||
+        (n == 6 && !(q[0].x == q[3].x && q[0].y == q[3].y && q[2].x == q[4].x && q[2].y == q[4].y))) return false;
+    for (uint32_t i = 0; i < n; i++)
+        if (q[i].a != 255 || q[i].z != q[0].z) return false;
+    if (!dpCoverTexture(r, item, q, n)) return false;
+
+    const C3D_Mtx* game = dpGameProjection(r, d);
+    if (!m0bSameProjection(game, &r->m0bEngineProjection) || game->r[0].y != 0.0f || game->r[1].x != 0.0f ||
+        game->r[0].z != 0.0f || game->r[1].z != 0.0f || game->r[3].x != 0.0f || game->r[3].y != 0.0f ||
+        game->r[3].z != 0.0f || game->r[3].w != 1.0f) return false;
+    C3D_Mtx projection = *game;
+    nativeOffset(r, &projection);
+    float x0 = (1.0f + projection.r[0].x * q[0].x + projection.r[0].w) * 160.0f;
+    float x1 = (1.0f + projection.r[0].x * q[2].x + projection.r[0].w) * 160.0f;
+    float y0 = (1.0f - (projection.r[1].y * q[0].y + projection.r[1].w)) * 120.0f;
+    float y1 = (1.0f - (projection.r[1].y * q[2].y + projection.r[1].w)) * 120.0f;
+    if (!isfinite(x0) || !isfinite(x1) || !isfinite(y0) || !isfinite(y1)) return false;
+    ComposeCoverRect moved = {minF(x0, x1) + dx, minF(y0, y1) + dy, maxF(x0, x1) + dx, maxF(y0, y1) + dy};
+    ComposeCoverRect panelClip = {maxF(ox, clip[0] + clipOrigin), maxF(0, clip[1]), minF(ox + w, clip[2] + clipOrigin), minF(h, clip[3])};
+    *placed = Compose_coverIntersect(moved, panelClip);
+    return true;
+}
+#endif
+
+#if !defined(CTRPORT_REND2_ROUTED) || defined(CTRPORT_REND2_HELPER)
+static inline bool rend2Enabled(const CtrRenderer* r, uint32_t bit) {
+#ifdef CTRPORT_REND2_LAB
+    return (r->rend2Off & bit) == 0;
+#else
+    (void) r;
+    (void) bit;
+    return true;
+#endif
+}
+#endif
+
+#ifndef CTRPORT_REND2_ROUTED
+static inline bool rend2PlainSurface(const CtrSurface* s, const C3D_RenderTarget* target) {
+    return s != nullptr && s->target == target && !s->spilled && !s->recorded && !s->windowed;
+}
+
+// Keep the existing call graph for splitFrame in the placement build.
+extern void rend2Split(CtrRenderer* r) __asm__("splitFrame");
+#if defined(ENABLE_WAD17) && defined(CTRPORT_TARGET_N3DS)
+extern void Titan_leaveSplit(CtrRenderer* r);
+#endif
+
+static REND2_TEXT void rend2BindBarrier(CtrRenderer* r, C3D_RenderTarget* target, const CtrSurface* next) {
+    bool legacySplit = r->boundTarget != nullptr && r->boundTargetDrawn && 0 <= r->boundSurface;
+    if (rend2Enabled(r, REND2_NOSPLIT)) {
+        // surfaceTexture leaves same-bound reads alone. Submit an earlier
+        // binding's writes before making that surface current again.
+        if (target != nullptr && next != nullptr && next->drawnSinceSplit) {
+#ifdef CTRPORT_REND2_LAB
+            r->rend2Bind.rebind++;
+#endif
+            rend2Split(r);
+            return;
+        }
+#if !(defined(ENABLE_WAD17) && defined(CTRPORT_TARGET_N3DS))
+        if (legacySplit) {
+            const CtrSurface* prev = getSurface(r, r->boundSurface);
+            if (target != nullptr && r->spillBound < 0 && rend2PlainSurface(prev, r->boundTarget) && prev->drawnSinceSplit &&
+                (next == nullptr || rend2PlainSurface(next, target))) {
+                // The framebuffer switch itself is in the PICA list.
+                // surfaceTexture still submits writes before texture reads.
+#ifdef CTRPORT_REND2_LAB
+                r->rend2Bind.deferred++;
+#endif
+                return;
+            }
+#ifdef CTRPORT_REND2_LAB
+            r->rend2Bind.declined++;
+#endif
+        }
+#endif
+    }
+    if (legacySplit) {
+#if defined(ENABLE_WAD17) && defined(CTRPORT_TARGET_N3DS)
+        // Use Titan's checks for lazy draws, sampled surfaces and frame skip.
+        Titan_leaveSplit(r);
+#else
+        rend2Split(r);
+#endif
+    }
+}
+
+static REND2_TEXT void rend2ClearBarrier(CtrRenderer* r) {
+    // A GX fill is queued outside the PICA list. Pending draws on another
+    // target can still sample these texels, even if this target has no draws.
+    bool pending = rend2Enabled(r, REND2_NOSPLIT) && r->drawnSinceSplit;
+#ifdef CTRPORT_REND2_LAB
+    if (pending && !r->boundTargetDrawn) r->rend2Bind.fill++;
+#endif
+    if (r->boundTargetDrawn || pending) rend2Split(r);
+}
+
+#endif // !CTRPORT_REND2_ROUTED
+
+#ifdef CTRPORT_REND2_LAB
+#include "ctr_launch_args.h"
+CtrLaunchArgs* CtrBenchIo_launch(void);
+
+static const char rend2Key[] __attribute__((section(".rodata_rend2"))) = "rend2_off=";
+static const char rend2ClearBoundKey[] __attribute__((section(".rodata_rend2"))) = "rend2_clear_bound=";
+static const char rend2ClearBoundFmt[] __attribute__((section(".rodata_rend2"))) =
+    "[rend2] top clear timing bound=%u omitted=%u\n";
+static const char rend2BindFmt[] __attribute__((section(".rodata_rend2"))) =
+    "[rend2] off=%u nosplit deferred=%u declined=%u rebind=%u fill=%u\n";
+static REND2_DIAG_TEXT void rend2TopClear(CtrRenderer* r) {
+    // Timing only. The omitted fill can leave old pixels in the target.
+    if (r->rend2ClearBound) r->rend2ClearsOmitted++;
+    else C3D_RenderTargetClear(r->topTarget, C3D_CLEAR_ALL, 0x000000FF, 0);
+}
+
+REND2_DIAG_TEXT bool CtrRend2_override(Renderer* renderer, const char* line) {
+    if (strncmp(line, rend2ClearBoundKey, sizeof(rend2ClearBoundKey) - 1) == 0) {
+        const char* value = line + sizeof(rend2ClearBoundKey) - 1;
+        if ((*value != '0' && *value != '1') || value[1] != '\0') return false;
+        if (renderer != nullptr) ((CtrRenderer*) renderer)->rend2ClearBound = *value == '1';
+        return true;
+    }
+    if (strncmp(line, rend2Key, sizeof(rend2Key) - 1) != 0) return false;
+    const char* value = line + sizeof(rend2Key) - 1;
+    if (*value < '0' || *value > '9') return false;
+    uint32_t bits = (uint32_t) (*value++ - '0');
+    if ('0' <= *value && *value <= '9') bits = bits * 10u + (uint32_t) (*value++ - '0');
+    // Older lab rows still send the retired bits. Only bit 0 affects NOSPLIT.
+    if (*value != '\0' || bits > 15u) return false;
+    if (renderer != nullptr) ((CtrRenderer*) renderer)->rend2Off = bits;
+    return true;
+}
+
+static REND2_DIAG_TEXT void rend2ReadLaunch(Renderer* renderer) {
+    const CtrLaunchArgs* args = CtrBenchIo_launch();
+    for (int i = 0; args->iniCount > i; i++) CtrRend2_override(renderer, args->ini[i]);
+}
+
+static REND2_DIAG_TEXT void rend2BindReport(const CtrRenderer* r) {
+    logInfo(rend2ClearBoundFmt, (unsigned) r->rend2ClearBound, (unsigned) r->rend2ClearsOmitted);
+    logInfo(rend2BindFmt, (unsigned) r->rend2Off, (unsigned) r->rend2Bind.deferred, (unsigned) r->rend2Bind.declined,
+            (unsigned) r->rend2Bind.rebind, (unsigned) r->rend2Bind.fill);
+}
+#endif
+
+#ifdef CTRPORT_REND2_HELPER
+// Only these late functions are retained from the helper pass. The asm names
+// refer to the ordinary pass.
+extern void Rend2_baseFlush(CtrRenderer*) __asm__("flushBatch");
+extern void Rend2_baseSplit(CtrRenderer*) __asm__("splitFrame");
+REND2_TEXT void CtrRend2_flushRebind(CtrRenderer* r, const C3D_RenderTarget* target, const CtrSurface* next) {
+    Rend2_baseFlush(r);
+    // Same-target sampling does not submit draws left in an older binding.
+    if (target != nullptr && next != nullptr && next->drawnSinceSplit && rend2Enabled(r, REND2_NOSPLIT)) {
+#ifdef CTRPORT_REND2_LAB
+        r->rend2Bind.rebind++;
+#endif
+        Rend2_baseSplit(r);
+    }
+}
+
+#if !(defined(ENABLE_WAD17) && defined(CTRPORT_TARGET_N3DS))
+static inline bool rend2RoutedPlain(const CtrSurface* s, const C3D_RenderTarget* target) {
+    return s != nullptr && s->target == target && !s->spilled && !s->recorded && !s->windowed;
+}
+
+REND2_TEXT void CtrRend2_exitSplit(CtrRenderer* r, const C3D_RenderTarget* target, const CtrSurface* next) {
+    if (rend2Enabled(r, REND2_NOSPLIT)) {
+        const CtrSurface* previous = getSurface(r, r->boundSurface);
+        if (target != nullptr && r->spillBound < 0 && rend2RoutedPlain(previous, r->boundTarget) && previous->drawnSinceSplit &&
+            (next == nullptr || rend2RoutedPlain(next, target))) {
+#ifdef CTRPORT_REND2_LAB
+            r->rend2Bind.deferred++;
+#endif
+            return;
+        }
+#ifdef CTRPORT_REND2_LAB
+        r->rend2Bind.declined++;
+#endif
+    }
+    Rend2_baseSplit(r);
+}
+#endif
+
+REND2_TEXT void CtrRend2_clearWhole(CtrRenderer* r) {
+    Rend2_baseFlush(r);
+    // GX fills need earlier sampling submitted even if the bound target has
+    // no pending draws. The ordinary path splits when boundTargetDrawn is set.
+    if (!r->quadClears && !r->boundTargetDrawn && r->drawnSinceSplit && rend2Enabled(r, REND2_NOSPLIT)) {
+#ifdef CTRPORT_REND2_LAB
+        r->rend2Bind.fill++;
+#endif
+        Rend2_baseSplit(r);
+    }
+}
+
+#endif
+// ===[ Turned sprites wholly in view (the two-camera builds) ]===
+// utflOffView's other answer, for the turned draws it does not drop: whether every quad the draw makes lies inside the
+// cull view, so that utkOutside and the tile tests of its parts (emitPageTiles, seamTiles: quadOutsideView each) would
+// all say "not outside". Glyde's bullets (G135, attack 3) come here; on the o2ds the skipped tests were 32.9 kI and
+// 0.58 ms per frame. Use this shortcut only when it can prove:
+// 1. The draw is not upright, by utflOffView's own test 1 (the angle at least 2 degrees from a multiple of 180, and
+//    corners 0 and 3 then differ in x): drawSymmetric's grid branch can't take it, and partEmit's gridSnapQuad, whose
+//    first test is quadUpright, leaves its corners where utkEmit put them. Every quad tested later is the draw's quad or
+//    a part of it, whose corners are interpolations of the draw's (quadPosition, seamPosition).
+// 2. The square of half-side reach around (x, y), utflOffView's, holds every corner of the draw at least a pixel inside
+//    its sides (utflOffView's comment says why), and so every part's corner too, interpolation's rounding being far
+//    below a pixel at these magnitudes (the 1/65536 tests). Under a projection with no rotation or perspective, a
+//    point's clip x depends on its x alone and its clip y on its y alone, monotonically, and w is the matrix's own; so
+//    with the square's sides at clip x within +-(w - 2 sx) and clip y within +-(w - 2 sy) (two room units in from the view's edge),
+//    no corner is past any edge, and quadOutsideView's test (its edges w, or w widened for both eyes) is false for
+//    every quad. Anything else (NaN, an infinity, a rotated or perspective view, a sprite near an edge) says no, and
+//    the draw goes the stock way.
+// It changes nothing and draws nothing: it only reads the draw and the cull view. The debug word TwoCam_h11Off's bit 2
+// turns it off for an A/B (compose_twocam_h11_off).
+#if defined(CTRPORT_TWOCAM) && defined(CTRPORT_DRAWPATH) && !defined(ENABLE_WAD17) && !defined(CTRPORT_RENDER_TIMING)
+bool utflInView(CtrRenderer* r, const UtkPlain* d, float x, float y) {
+    if (!r->gameProjection) return false;
+    float lx = maxF(fabsf(d->lx0), fabsf(d->lx1)), ly = maxF(fabsf(d->ly0), fabsf(d->ly1));
+    float ax = fabsf(d->xscale), ay = fabsf(d->yscale), a = fabsf(d->angleDeg);
+    float reach = maxF(ax, ay) * (lx + ly) * 1.001f + 1.0f;
+    if (!(reach - reach == 0.0f) || !(x - x == 0.0f) || !(y - y == 0.0f) || !(65536.0f > a)) return false;
+    float past = a - 180.0f * (float) (int32_t) (a * (1.0f / 180.0f));
+    if (2.0f > past || past > 178.0f) return false;
+    float m = ax * lx + ay * ly + fabsf(x) + fabsf(y);
+    if (!(0.03f * ay * fabsf(d->ly1 - d->ly0) > m * (1.0f / 65536.0f))) return false;
+    const C3D_Mtx* p = CTR_CULL_VIEW(r);
+    if ((floatBits(p->r[0].y) | floatBits(p->r[1].x) | floatBits(p->r[3].x) | floatBits(p->r[3].y)) << 1 != 0) return false;
+    float w = p->r[3].w, sx = fabsf(p->r[0].x), sy = fabsf(p->r[1].y);
+    if (!(w > 0.0f) || !(sx > (sx * (fabsf(x) + reach) + fabsf(p->r[0].w) + w) * (1.0f / 65536.0f)) ||
+        !(sy > (sy * (fabsf(y) + reach) + fabsf(p->r[1].w) + w) * (1.0f / 65536.0f))) {
+        return false;
+    }
+    float gx = w - 2.0f * sx, gy = w - 2.0f * sy;
+    float cx0 = p->r[0].x * (x - reach) + p->r[0].w, cx1 = p->r[0].x * (x + reach) + p->r[0].w;
+    float cy0 = p->r[1].y * (y - reach) + p->r[1].w, cy1 = p->r[1].y * (y + reach) + p->r[1].w;
+    return gx >= cx0 && cx0 >= -gx && gx >= cx1 && cx1 >= -gx && gy >= cy0 && cy0 >= -gy && gy >= cy1 && cy1 >= -gy;
+}
+#endif
+
+#ifdef ENABLE_WAD16
+// ===[ The PC's raster's draws (appended late code, .text_g20orig) ]===
+// See "The PC's raster where a scale isn't whole". emitPageRegionVisible's REGION_TILES: a draw on the raster is drawn
+// per tile on it; any other goes on as it always has (seamEmitRegion, or emitPageTiles without the seam copies).
+// palReadyPlan, always inline: an outlined copy would be folded into palReadyPlan (identical code), which would then
+// have two callers and no longer be inlined into emitPageTiles.
+static inline __attribute__((always_inline)) const CtrPalTable* g20origPalReadyPlan(CtrRenderer* r, bool dataPage, CtrPalPlan* p) {
+    if (r->palKind == PAL_NONE || !r->palCopyOnly || !dataPage || CtrTextures_roomThrashing(&r->textures)) return nullptr;
+    const CtrPalTable* t = palPlanFor(r, p);
+    if (t == nullptr || (p->needX && p->tileX) || (p->needY && p->tileY)) return nullptr;
+    return t;
+}
+
+// emitPageTiles on the PC's raster g: emitPageTiles' source, with the lines marked "// raster" added.
+static void __attribute__((noinline, noclone, section(".text_g20orig"))) g20origRasterTiles(CtrRenderer* r, CtrPage* page, float sx0, float sy0,
+                                                                                           float sx1, float sy1, const float* px, const float* py,
+                                                                                           const CtrColor* c, const GridPcRaster* g) {
+    bool dataPage = page >= r->textures.pages && page < r->textures.pages + r->textures.pageCount;
+    float tileW = (float) page->tileW;
+    float tileH = (float) page->tileH;
+    // Under a palette shader, tiles whose copies are ready are drawn from
+    // those alone (see "Drawing from copies alone").
+    CtrPalPlan plan;
+    const CtrPalTable* palReady = g20origPalReadyPlan(r, dataPage, &plan);
+    int32_t pageId = dataPage ? (int32_t) (page - r->textures.pages) : -1;
+    if (page->tilesX == 1 && page->tilesY == 1) {
+        float u0 = sx0 / tileW, v0 = sy0 / tileH, u1 = sx1 / tileW, v1 = sy1 / tileH;
+        float gx[4], gy[4], guv[4] = { u0, v0, u1, v1 }; // raster
+        memcpy(gx, px, sizeof(gx)), memcpy(gy, py, sizeof(gy)); // raster
+        if (!gridPcPart(g, sx0, sx1, sy0, sy1, 0.0f, 0.0f, tileW, tileH, guv, gx, gy)) return; // raster
+        px = gx, py = gy; // raster
+        u0 = guv[0], v0 = guv[1], u1 = guv[2], v1 = guv[3]; // raster
+        CtrPalCopy* copy = palReady != nullptr ? palReadyCopy(r, palReady, &plan, pageId, 0, tileW, tileH, u0, v0, u1, v1) : nullptr;
+        C3D_Tex* tex;
+        if (copy != nullptr) {
+            CtrTextures_ensureTilesBut(&r->textures, page, 0, 0, 0, 0, 1u);
+            tex = palDrawFrom(r, &plan, copy, nullptr, tileW, tileH, &u0, &v0, &u1, &v1);
+        } else {
+            CtrTextures_ensureTiles(&r->textures, page, 0, 0, 0, 0);
+            if (!page->tiles[0].valid) return;
+            tex = palTileTex(r, page, 0, &page->tiles[0].tex, &u0, &v0, &u1, &v1);
+        }
+        emitQuad(r, tex, px, py, u0, v0, u1, v1, c);
+        r->palNextB = nullptr;
+        return;
+    }
+
+    float w = sx1 - sx0;
+    float h = sy1 - sy0;
+    if (w == 0.0f || h == 0.0f) return;
+    float minX = sx0 < sx1 ? sx0 : sx1, maxX = sx0 < sx1 ? sx1 : sx0;
+    float minY = sy0 < sy1 ? sy0 : sy1, maxY = sy0 < sy1 ? sy1 : sy0;
+    int32_t tx0 = (int32_t) (minX / tileW), tx1 = (int32_t) ((maxX - 0.001f) / tileW);
+    int32_t ty0 = (int32_t) (minY / tileH), ty1 = (int32_t) ((maxY - 0.001f) / tileH);
+    if (0 > tx0) tx0 = 0;
+    if (0 > ty0) ty0 = 0;
+    if (tx1 >= page->tilesX) tx1 = page->tilesX - 1;
+    if (ty1 >= page->tilesY) ty1 = page->tilesY - 1;
+    if (tx0 > tx1 || ty0 > ty1) return;
+#ifdef __3DS__ // raster
+    bool centre = (tx0 != tx1 || ty0 != ty1) && dataPage && r->shaderFx == SHADER_FX_NONE && // raster
+                  r->palKind == PAL_NONE && CtrBattlesplit_originalPageDraw(&r->base); // raster
+#endif // raster
+    // The tiles drawn from ready copies (bit k for the k-th of the range, row
+    // by row), and those copies.
+    uint64_t fromCopies = 0;
+    CtrPalCopy* copies[64];
+    if (palReady != nullptr && 64 >= (tx1 - tx0 + 1) * (ty1 - ty0 + 1)) {
+        uint32_t k = 0;
+        for (int32_t ty = ty0; ty1 >= ty; ty++) {
+            for (int32_t tx = tx0; tx1 >= tx; tx++, k++) {
+                float s[4], uv[4];
+                if (!regionTilePart(sx0, sy0, w, h, minX, minY, maxX, maxY, tileW, tileH, tx, ty, s, uv)) continue;
+                copies[k] = palReadyCopy(r, palReady, &plan, pageId, ty * page->tilesX + tx, tileW, tileH, uv[0], uv[1], uv[2], uv[3]);
+                if (copies[k] != nullptr) fromCopies |= (uint64_t) 1u << k;
+            }
+        }
+    }
+    // Loads the tiles not resident yet. Fully transparent tiles stay invalid
+    // and are skipped: they would draw nothing.
+    CtrTextures_ensureTilesBut(&r->textures, page, tx0, ty0, tx1, ty1, fromCopies);
+    // A uniform colour interpolates to itself exactly, so skip the per-corner lerps (most sprite draws are untinted).
+    bool uniform = c[0].r == c[1].r && c[0].g == c[1].g && c[0].b == c[1].b && c[0].a == c[1].a &&
+                   c[0].r == c[2].r && c[0].g == c[2].g && c[0].b == c[2].b && c[0].a == c[2].a &&
+                   c[0].r == c[3].r && c[0].g == c[3].g && c[0].b == c[3].b && c[0].a == c[3].a;
+
+    uint32_t k = 0;
+    for (int32_t ty = ty0; ty1 >= ty; ty++) {
+        for (int32_t tx = tx0; tx1 >= tx; tx++, k++) {
+            CtrTile* tile = &page->tiles[ty * page->tilesX + tx];
+            bool fromCopy = 64 > k && (fromCopies >> k & 1u) != 0;
+            float s[4], uv[4];
+            if ((!fromCopy && !tile->valid) || !regionTilePart(sx0, sy0, w, h, minX, minY, maxX, maxY, tileW, tileH, tx, ty, s, uv)) continue;
+            float qx[4], qy[4];
+            CtrColor qc[4];
+            if (uniform) {
+                quadPosition(px, py, s[0], s[1], &qx[0], &qy[0]);
+                quadPosition(px, py, s[2], s[1], &qx[1], &qy[1]);
+                quadPosition(px, py, s[2], s[3], &qx[2], &qy[2]);
+                quadPosition(px, py, s[0], s[3], &qx[3], &qy[3]);
+                qc[0] = qc[1] = qc[2] = qc[3] = c[0];
+            } else {
+                quadPoint(px, py, c, s[0], s[1], &qx[0], &qy[0], &qc[0]);
+                quadPoint(px, py, c, s[2], s[1], &qx[1], &qy[1], &qc[1]);
+                quadPoint(px, py, c, s[2], s[3], &qx[2], &qy[2], &qc[2]);
+                quadPoint(px, py, c, s[0], s[3], &qx[3], &qy[3], &qc[3]);
+            }
+            if (!gridPcTilePart(g, tx, ty, tileW, tileH, minX, minY, maxX, maxY, uv, qx, qy)) continue; // raster
+#ifdef __3DS__ // raster
+            if (centre) gridPcCentreFullTile(g, tx, ty, tileW, tileH, minX, minY, maxX, maxY, uv); // raster
+#endif // raster
+#ifdef CTRPORT_DRAWPATH
+            // Under a moved set (ctr_drawpath.inc: the cull view is a placed one, never in Original), each tile's quad
+            // is tested on its own, as the whole part was: a tile the placed view cannot show is neither made nor
+            // drawn, and does not break the batch's texture run (some strips cross five tiles, and each panel shows a
+            // band of a few of them).
+            if (CTR_TILE_CULL(r) && !CTR_TILE_INSIDE && quadOutsideView(r, qx, qy)) continue;
+#endif
+            C3D_Tex* tex = fromCopy ? palDrawFrom(r, &plan, copies[k], nullptr, tileW, tileH, &uv[0], &uv[1], &uv[2], &uv[3])
+                                    : palTileTex(r, page, ty * page->tilesX + tx, &tile->tex, &uv[0], &uv[1], &uv[2], &uv[3]);
+            emitQuad(r, tex, qx, qy, uv[0], uv[1], uv[2], uv[3], qc);
+            r->palNextB = nullptr;
+        }
+    }
+}
+
+// The region dispatch reaches this branch only after preparing a raster. Full-resolution and off-lattice draws
+// still go through the normal tile emitter. Keep the lattice check here to preserve the region slot.
+static void __attribute__((noinline, noclone, section(".text_r16rect"))) g20origLatticeTiles(CtrRenderer* r, CtrPage* page,
+                               float sx0, float sy0, float sx1, float sy1, const float* px, const float* py,
+                               const CtrColor* c, const GridPcRaster* g) {
+    if (gridPcLattice(r)) {
+        g20origRasterTiles(r, page, sx0, sy0, sx1, sy1, px, py, c, g);
+        return;
+    }
+#ifdef SEAM_COPY
+    seamEmitRegion(r, page, sx0, sy0, sx1, sy1, px, py, c);
+#else
+    emitPageTiles(r, page, sx0, sy0, sx1, sy1, px, py, c);
+#endif
+}
+
+static void g20origRegionTiles(CtrRenderer* r, CtrPage* page, float sx0, float sy0, float sx1, float sy1, const float* px, const float* py,
+                               const CtrColor* c) {
+    GridPcRaster g;
+    if (gridPcRasterBegin(r, &g, px, py, sx0, sy0, sx1, sy1, c)) {
+        g20origLatticeTiles(r, page, sx0, sy0, sx1, sy1, px, py, c, &g);
+        return;
+    }
+#ifdef SEAM_COPY
+    seamEmitRegion(r, page, sx0, sy0, sx1, sy1, px, py, c);
+#else
+    emitPageTiles(r, page, sx0, sy0, sx1, sy1, px, py, c);
+#endif
+}
+
+// ctrDrawRectangle's filled rectangle on the PC's raster (gridPcFillRect).
+static void g20origFillRect(CtrRenderer* r, float x0, float y0, float x1, float y1, CtrColor c) {
+    gridPcFillRect(r, &x0, &y0, &x1, &y1);
+    emitRect(r, x0, y0, x1, y1, c);
+}
+#endif
+
+
+// Options closed over bottom-screen dialogue, the elevator's floor list. The close
+// clears the console page the menu had painted over the box (ctr_ctrlui.c's CtrOptbugs_closeMenu), the frame that
+// closes it began with the screen still lent (dlgBeginFrame: not armed), and the next frame's screen set-up dropped the
+// box (dlg.shown false), so the Bottom stayed black for three samples and the box came back one row higher (centred
+// again). The target the box was last sent from is kept, unlinked, while the menu has the screen (engfix), so the box
+// goes back as it was: the target linked again and the box kept shown at its row, with this frame armed as if it had
+// begun with the screen given back, so this frame's own present (the normal one: its release, destination and Bottom
+// scan-window rules) sends it. Nothing is written to a screen page here (a direct
+// transfer would bypass those rules and its GPU time would be sampled as the frame's). Only for the options menu's loan
+// (savewarn's borrower) of a box that was up (savewarn's boxBefore), with no display change waiting: anything else
+// keeps the full screen set-up. z_savewarn.c's one call of CtrBench_yieldBottom comes here (CMakeLists.txt); its own
+// section. The menu's close leaves its page up (no black clear) when that hand-back is sure to follow, so the page
+// stays until the present replaces it instead of going black: the close (ctr_ctrlui.c's CtrOptbugs_closeMenu) is
+// wrapped (--wrap in CMakeLists.txt), and every other close clears as before.
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+#include "ctr_menu.h"
+#include "ctr_safe_save.h"
+#include "ctr_savewarn_state.h"
+extern SwState CtrSavewarn_state;
+void CtrBench_yieldBottom(void* renderer, bool yield);
+void CtrUiclose_applyBottomLight(CtrRenderer* r) __asm__("applyBottomBacklight");
+void CtrUiclose_yield(void* renderer, bool yield);
+void __real_CtrOptbugs_closeMenu(CtrMenu* menu);
+void __wrap_CtrOptbugs_closeMenu(CtrMenu* menu);
+#define UICLOSE_CODE __attribute__((noinline, noipa, optimize("Os"), section(".text_uiclose")))
+
+// The renderer's side of the hand-back: the box below, on a Bottom of its own (not the game's, no notice).
+UICLOSE_CODE static bool uicloseBoxBelow(const CtrRenderer* r) {
+    return r->display.dialogueBottom && r->display.bottomMode != BOTTOM_MODE_MAGNIFIER && r->bottomTarget != nullptr &&
+           !CtrScreens_onBottom && !CtrScreens_noticeShown && r->screenshotNoticeUntil == 0;
+}
+
+// Options can keep the same dedicated Bottom while the game is frozen. Only its actual last beam present can
+// lend this receipt; a live display change or a different borrower voids it. Normal frame present still draws.
+static bool heldBeamMenuYield(CtrRenderer* r, bool yield, bool lent, bool dirty) {
+    CtrHeldBeam* beam = &r->heldBeam;
+    uint8_t receipt = beam->receipt;
+    beam->receipt = HELD_BEAM_NONE;
+    if (dirty || CtrSavewarn_state.pendCause != SW_MENU || CtrSavewarn_state.boxBefore ||
+        beam->shownGame != r->base.runner->frameCount || !uicloseBoxBelow(r) ||
+        r->dlg.shown || r->bottomTarget != beam->target || r->bottomTarget->frameBuf.colorBuf != beam->color)
+        return false;
+    if (yield) {
+        if (r->bottomYielded && (lent ? receipt == HELD_BEAM_OPTIONS :
+            receipt == HELD_BEAM_PRESENTED && r->frame - beam->frame == 1u))
+            beam->receipt = HELD_BEAM_OPTIONS;
+        return false;
+    }
+    if (receipt != HELD_BEAM_OPTIONS || !lent || r->bottomYielded || !r->displayDirty ||
+        !r->inFrame || r->skip.active || r->skipPresent) return false;
+    CtrSurface* s = bsApp(r);
+    if (s == nullptr || s->target != beam->app || s->tex.data != beam->appData) return false;
+    C3D_RenderTargetSetOutput(r->bottomTarget, GFX_BOTTOM, GFX_LEFT, BOTTOM_TRANSFER_FLAGS);
+    r->displayDirty = false;
+    applyOriginalBottomBacklight(r);
+#ifdef CTRPORT_PLAYER_SHOTS
+    static const char msg[] = "Original Beam: Options handed back dedicated Bottom\n";
+    logInfo(msg);
+#endif
+    return true;
+}
+
+// At the menu's close: the give-back this frame will take the hand-back. The menu has the screen (savewarn's last
+// borrower, no failed save to warn of), a box was up when it was lent, and nothing waits for the screen set-up: a close
+// leaves main's settings as they were (main.c), so this frame's setDisplay changes nothing. Not Quit's close (its cursor
+// -1, ctr_optmenu.c's quitblack: the game ends with no give-back). Any other close clears as before.
+UICLOSE_CODE static bool uicloseKeepsPage(const CtrMenu* menu) {
+    const CtrRenderer* r = (const CtrRenderer*) CtrSavewarn_state.renderer;
+    if (r == nullptr || !menu->open || menu->cursor == -1 || menu->console == nullptr) return false;
+    if (CtrSavewarn_state.lastBorrow != SW_MENU || !CtrSavewarn_state.boxBefore || CtrSavewarn_state.hold != 0 ||
+        __atomic_load_n(&CtrSave_failed, __ATOMIC_ACQUIRE))
+        return false;
+    return r->bottomYielded && !r->displayDirty && uicloseBoxBelow(r);
+}
+
+UICLOSE_CODE void __wrap_CtrOptbugs_closeMenu(CtrMenu* menu) {
+#ifdef CTRPORT_PLAYER_SHOTS
+    // Lab only: what the close's test saw.
+    const CtrRenderer* lr = (const CtrRenderer*) CtrSavewarn_state.renderer;
+    if (lr != nullptr)
+        logInfo("uiclose: close: open %d cursor %d borrow %d box %d hold %d failed %d yielded %d dirty %d below %d\n",
+                (int) menu->open, (int) menu->cursor, (int) CtrSavewarn_state.lastBorrow,
+                (int) CtrSavewarn_state.boxBefore, (int) CtrSavewarn_state.hold,
+                (int) __atomic_load_n(&CtrSave_failed, __ATOMIC_ACQUIRE), (int) lr->bottomYielded,
+                (int) lr->displayDirty, (int) uicloseBoxBelow(lr));
+#endif
+    if (!uicloseKeepsPage(menu)) {
+        __real_CtrOptbugs_closeMenu(menu);
+        return;
+    }
+    // The close without its clear, in either of its forms (ctr_ctrlui.c's fast clear, or ctr_menu.c's CtrMenu_close
+    // with libctru's consoleClear, which in this build homes the cursor to 1,1 and flushes only what it painted): the
+    // menu shut and the console's cursor home, the page left until this frame's present replaces it.
+    menu->open = false;
+    CtrLog_beginConsole();
+    consoleSelect(menu->console);
+    menu->console->cursorX = 1;
+    menu->console->cursorY = 1;
+    CtrLog_endConsole();
+#ifdef CTRPORT_PLAYER_SHOTS
+    logInfo("uiclose: menu closed without its clear (the box follows)\n");
+#endif
+}
+
+#ifdef CTRPORT_PLAYER_SHOTS
+// Lab only (a control for Auto-levels): the GPU costs Auto's levels are given at the ends
+// of the hand-back's frame and the two after it. The first is the frame before's (it equals the hand-back's own reading),
+// the next the hand-back frame's own present: the hand-back runs nothing on the GPU of its own. CMakeLists.txt wraps
+// CtrPacer_levelGpu in shots builds only.
+void __real_CtrPacer_levelGpu(float gpuMs);
+void __wrap_CtrPacer_levelGpu(float gpuMs);
+static int32_t uicloseGpuLeft;
+void __wrap_CtrPacer_levelGpu(float gpuMs) {
+    if (uicloseGpuLeft > 0)
+        logInfo("uiclose: levels GPU sample %d from the hand-back: %.3f ms\n", (int) (3 - uicloseGpuLeft--), (double) gpuMs);
+    __real_CtrPacer_levelGpu(gpuMs);
+}
+#endif
+
+UICLOSE_CODE void CtrUiclose_yield(void* renderer, bool yield) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    bool lent = r->bottomYielded, dirty = r->displayDirty;
+    CtrBench_yieldBottom(renderer, yield);
+#ifdef CTRPORT_PLAYER_SHOTS
+    // Lab only: the give-back after an options-menu loan, and what this hook saw.
+    if (!yield && CtrSavewarn_state.pendCause == SW_MENU)
+        logInfo("uiclose: give-back lent %d dirty %d -> yielded %d dirty %d; box %d dlgBottom %d mode %d target %d "
+                "onBottom %d notice %d shotNotice %d dlgShown %d\n",
+                (int) lent, (int) dirty, (int) r->bottomYielded, (int) r->displayDirty,
+                (int) CtrSavewarn_state.boxBefore, (int) r->display.dialogueBottom, (int) r->display.bottomMode,
+                (int) (r->bottomTarget != nullptr), (int) CtrScreens_onBottom, (int) CtrScreens_noticeShown,
+                (int) (r->screenshotNoticeUntil != 0), (int) r->dlg.shown);
+#endif
+    if ((lent || yield) && r->heldBeam.receipt != HELD_BEAM_NONE && heldBeamMenuYield(r, yield, lent, dirty)) return;
+    if (yield || !lent || r->bottomYielded || dirty || !r->displayDirty) return;
+    if (CtrSavewarn_state.pendCause != SW_MENU || !CtrSavewarn_state.boxBefore) return;
+    if (!uicloseBoxBelow(r)) return;
+    C3D_RenderTargetSetOutput(r->bottomTarget, GFX_BOTTOM, GFX_LEFT, DISPLAY_TRANSFER_FLAGS);
+    r->displayDirty = false;
+    r->dlg.shown = true;
+    r->dlg.holdFrames = DLG_HOLD_FRAMES;
+    r->magnifier.active = false;
+    r->magnifier.blankSent = 2;
+    r->dlg.armed = r->dlg.policy.redirectCount > 0;
+#ifdef CTRPORT_PLAYER_SHOTS
+    logInfo("uiclose: box handed to this frame's present (armed %d, top %d); GPU reading now %.3f ms (the frame before's)\n",
+            (int) r->dlg.armed, (int) r->dlg.top, (double) C3D_GetDrawingTime());
+    uicloseGpuLeft = 3;
+#endif
+    CtrUiclose_applyBottomLight(r);
+}
+#endif
+
+#if defined(CTRPORT_DRAWPATH) && defined(CTRPORT_M0B) && defined(ENABLE_WAD16)
+#include "ctr_drawpath_heat.inc"
+#endif
+
+#if defined(CTRPORT_TEXTSHIP) && defined(CTRPORT_SMOOTHOLD_HELPER)
+#include "ctr_smooth_writer.inc"
+#endif
+
+#ifdef ENABLE_WAD16
+// twintap: the twin's receipt. ctr_stockfade.inc's one call to CtrRenderer_presentOriginalPad comes here
+// instead (its branch word only). After each present of Original's lower screen the stylus's receipt hears the target
+// a drawn twin's route (lent or dedicated) returned, or none: the hand-back, a yield (the early return too), a refusal
+// and an outline-only success give none. It tags that target for the queue (the twin's taps act on the
+// menu only once that target's own Bottom flip showed it; z_battletouch.c). In its own late area (.text_twintap),
+// appended last, so nothing earlier in this file moves.
+void Battletouch_twinReceipt(const Renderer* renderer, const C3D_RenderTarget* target);
+C3D_RenderTarget* CtrTwintap_presentOriginalPad(CtrRenderer* r);
+// instmenu168: only a present that drew the twin this frame makes the receipt or the tap hold's target; an outline
+// fallback's target (the twin asked for but refused) makes neither.
+static C3D_RenderTarget* twinTapTarget OT_RENDER_BSS;
+static uint16_t twinTapFrame OT_RENDER_BSS;
+__attribute__((noinline, noipa, section(".text_twintap"))) C3D_RenderTarget* CtrTwintap_presentOriginalPad(CtrRenderer* r) {
+    bool twin = !r->bottomYielded && CtrLayout_originalTwin(&r->base) && originalTwinRendered;
+    C3D_RenderTarget* target = CtrRenderer_presentOriginalPad(r);
+#ifdef CTRPORT_PRESENTPUB
+    CTR_PP_TRACKPAD(target);
+#endif
+    twinTapTarget = twin ? target : nullptr;
+    twinTapFrame = (uint16_t) r->frame;
+    Battletouch_twinReceipt(&r->base, twin ? target : nullptr);
+    return target;
+}
+// The tap hold's Bottom (ctr_renderer.c's bth*): with the twin up, the drawn twin's target from this frame's present
+// or none (no present yet, a skipped, yielded or refused one); otherwise the game's Bottom target, as before.
+__attribute__((noinline, noipa, section(".text_twintap"))) C3D_RenderTarget* CtrTwintap_tapBottom(CtrRenderer* r) {
+    if (!CtrLayout_originalTwin(&r->base)) return r->bottomTarget;
+    return twinTapFrame == (uint16_t) r->frame ? twinTapTarget : nullptr;
+}
+#endif
+
+#ifdef ENABLE_WAD16
+// A draw went below or was doubled, so no plain or fine run may follow it. Every
+// route that moves a draw to another layer calls this one helper (the Original twin's sprite path today; the Asgore and
+// Asriel adapters next), never its own copy of these writes. runner.c's utkDrawRoom draws the later instances of one
+// object drawn alike as a run (CtrUtk_plainAt; on Old a fine run's CtrFbr_plainAt) on the current layer once the first
+// draw proves plain; a layer switch around that first draw is invisible to both proofs, so Sans's four row bones lost
+// all but the first to the top (seen in the emulator). The run's later draws then go the full way, the route's way. Only
+// an armed proof is refused: utkill's from its arm to CtrUtk_plainReady (state 1 or 2), the fine
+// run's while fbrWatch stands in the table (fbr.armed); an unarmed proof is left as it is, so no stale state follows
+// into other objects or frames. Both states by their own types (a layout change is a compile error) and assembler names
+// (no existing function gains a reference). Each refusal is counted, with an EXPECTED line at each power of two.
+static const char osRunsLine[] __attribute__((section(".rodata_origsans_in_text"))) =
+    "Twin route: %lu armed plain runs refused after a draw sent below or doubled (EXPECTED)\n";
+static uint32_t osRunsRefused __attribute__((section(".bss_origsans,\"aw\",%nobits @")));
+__attribute__((noinline, noipa, used, optimize("Os"), section(".text_origsans"))) void CtrRenderer_endPlainRuns(void) {
+    bool refused = false;
+#if !defined(ENABLE_WAD17) && !defined(CTRPORT_RENDER_TIMING) // the plain runs' (utkRun's) builds
+    extern __typeof__(utkRun) osUtkRun __asm__("utkRun");
+    if (osUtkRun.state == 1 || osUtkRun.state == 2) {
+        osUtkRun.state = 3; // CtrUtk_plainReady's "more than one draw": no run follows
+        refused = true;
+    }
+#endif
+#if defined(UTK_PLAIN_RUNS) && defined(CTRPORT_TARGET_O3DS) && defined(__3DS__) && ASG_FORCE_SPLIT == 0
+    extern __typeof__(fbr) osFbr __asm__("fbr");
+    if (osFbr.armed) {
+        osFbr.seen = 2; // __wrap_CtrUtk_plainReady's fine run asks for exactly one draw since the arm
+        refused = true;
+    }
+#endif
+    if (!refused) return;
+    uint32_t n = ++osRunsRefused;
+    if ((n & (n - 1)) == 0) logInfo(osRunsLine, (unsigned long) n);
+}
+
+// Whether the renderer actually showed the Original twin on the last present (never the layout asked for alone),
+// for the escape's geometry (z_touch_original.c's CtrTouchOriginal_escapeStep): 1 shown, 0 not (refused: the 3D slider
+// up forcing a full-size frame, no target, an allocation refusal; or no twin asked for), -1 unknown (that frame was
+// skipped unshown, r->skip.active, so the caller keeps what it had). The mark is made by presentOriginalTwinBorder,
+// which only a present that shows the twin reaches (presentOriginalSecondLayer). Frames are stored one past their
+// number, so 0 is never. Called once a Step while the escape lives; each call notes whether this frame is skipped.
+static __typeof__(((CtrRenderer*) nullptr)->frame) osTwinMark __attribute__((section(".bss_origsans,\"aw\",%nobits @")));
+static __typeof__(((CtrRenderer*) nullptr)->frame) osSkipMark __attribute__((section(".bss_origsans,\"aw\",%nobits @")));
+void CtrRenderer_originalTwinPresented(const CtrRenderer* r);
+__attribute__((noinline, noipa, used, optimize("Os"), section(".text_origsans")))
+void CtrRenderer_originalTwinPresented(const CtrRenderer* r) {
+    osTwinMark = r->frame + 1;
+}
+__attribute__((noinline, noipa, used, optimize("Os"), section(".text_origsans")))
+int CtrRenderer_originalTwinShown(const Runner* runner) {
+    const CtrRenderer* r = (const CtrRenderer*) runner->renderer;
+    if (r == nullptr) return 0;
+    int shown = osTwinMark == r->frame ? 1 : osSkipMark == r->frame ? -1 : 0; // the frame before: its number plus one
+    if (r->skip.active) osSkipMark = r->frame + 1;
+    return shown;
+}
+
+// After the trackpad field, the moving box's part of the twin's own layer again, over it:
+// its black fill, its border and the SOUL inside, as the game drew them, so the box reads as on top of the field and
+// no field line crosses it. The layer is the lower screen's own pixels one for one (presentNativeSecondLayer's blit),
+// cleared to the Top's colour (CtrRenderer_originalTwinClear). Nothing while the escape isn't dropped.
+void CtrRenderer_originalEscapeBoxOver(CtrRenderer* r);
+__attribute__((noinline, noipa, used, optimize("Os"), section(".text_origsans")))
+void CtrRenderer_originalEscapeBoxOver(CtrRenderer* r) {
+    extern BsGpu* osBsGpu __asm__("bsGpu");
+    int32_t box[4];
+    if (osBsGpu == nullptr || !CtrTouchOriginal_escapeBox(r->base.runner, box)) return;
+    const float dst[4] = {(float) box[0], (float) box[1], (float) (box[2] - box[0]), (float) (box[3] - box[1])};
+    blitApp(r, &osBsGpu->tex, dst[0], dst[1], dst[2], dst[3], 0.0f, 0.0f, dst, false);
+}
+#endif
+
+#if defined(ENABLE_WAD16) && defined(CTRPORT_M0B) && defined(CTRPORT_DRAWPATH) && defined(CTRPORT_TWOCAM)
+// The Split adapter may ask both sides of the existing bounds query. The Draw still owns symmetry classification.
+bool CtrRenderer_m0bRepeatBoxes(Renderer* renderer, int32_t item, float* ask, float boxes[2][4]);
+__attribute__((noipa, section(".text_omegafall")))
+bool CtrRenderer_m0bRepeatBoxes(Renderer* renderer, int32_t item, float* ask, float boxes[2][4]) {
+    const DpState* d = dpState;
+    CtrRenderer* r = (CtrRenderer*)renderer;
+    if (d == nullptr || !d->live || d->open || d->moved || d->above || d->nearest || d->volume || d->xform || d->edge ||
+        d->seamTest || d->replayAll || r->depth.active || CTR_CULL_VIEW(r) != &r->projection ||
+        r->topW != TOP_SCREEN_W || (uint32_t)item >= r->originalTpagCount || ask[5] != 1.0f ||
+        r->smart.itemState == nullptr || r->smart.itemState[item] != ITEM_KNOWN ||
+        (r->symState != nullptr && r->symState[item] != 0)) return false;
+    // An enabled scissor may be just the view's port. Use the placement backend's own distinction, including
+    // the saved game scissor under a band cut. The proof only covers uncut ink; the piece clips still apply.
+    CtrRect game;
+    if (dpGameScissor(r, r->scissorEnabled, r->scissor, &game)) return false;
+    __typeof__(r->gridMap) grid = r->gridMap;
+    for (uint32_t i = 0; i < 2; ++i) {
+        bool coldCopy;
+        bool known = m0bDrawPixels(renderer, item, nullptr, ask[0], ask[1], ask[2], ask[3], ask[4], ask[5],
+                                   ask + 6, ask + 10, boxes[i], &coldCopy, M0B_PX_BOUND | (i << 1));
+        r->gridMap = grid;
+        if (!known || coldCopy) return false;
+    }
+    return memcmp(boxes[0], boxes[1], sizeof(boxes[0])) != 0;
+}
+
+// Omega's TV face E4 (the adapter's m0bOmegaEyesDraw asks it once, after the face's own
+// draw, with the face's item): whether that item drawn now is kept only at Top's native points, every other surface
+// row at its middle, one surface row a drawing unit, nearest on the PC's place (gridPcPlace, its whole-scale rows on
+// whole rows) under Smart. The item must be coarse and unphased, with no shader effect, palette or linear filter.
+// The recorded texture-filter setter updates renderer->texFilter when it records the call. The blend setter's
+// renderer fields can lag behind, so the adapter asks the frame's blend getters instead.
+bool CtrRenderer_omegaEyesNative(Renderer* renderer, int32_t item);
+__attribute__((noinline, section(".text_omegafall")))
+bool CtrRenderer_omegaEyesNative(Renderer* renderer, int32_t item) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    if (!r->smart.active || (uint32_t) item >= r->originalTpagCount || r->shaderFx != SHADER_FX_NONE || r->palKind != PAL_NONE ||
+        (r->filterOverride != 0 ? r->filterOverride == FILTER_LINEAR : renderer->texFilter) || !gridPcPlace(r) || r->gridHold != 0 ||
+        !gridActive(r) || !r->gridMap.y || fabsf(r->gridMap.ky - 1.0f) >= 1.0f / 1024.0f || !gridPcLattice(r))
+        return false;
+    uint8_t verdict = r->smart.itemState != nullptr ? r->smart.itemState[item] : 0;
+    if (verdict == 0) {
+        // A recorded E4 has not reached the renderer's usual Smart classification yet. Make that same decision
+        // before recording its parts, without draining the face or changing its draw order.
+        TexturePageItem* t;
+        CtrPage* page = acquireTpagPage(r, item, &t);
+        if (page == nullptr) return false;
+        verdict = itemVerdict(r, item, t, page);
+    }
+    return (verdict & (ITEM_KNOWN | ITEM_FINE | ITEM_PHASED)) == ITEM_KNOWN;
+}
+#endif
+
+#if defined(ENABLE_WAD16) && defined(CTRPORT_M0B) && defined(CTRPORT_DRAWPATH) && defined(CTRPORT_TWOCAM)
+// w5tight: the cameras' quick ask of a whole sprite draw (CtrDrawpath_twocamQuickPC) at two of the adapter's
+// sites, m0bTcSpriteRows' row test and m0bTcQuickIn's ink (diag/ctr_m0b_twocam.inc; m0bTcLeanExc keeps the plain ask).
+// The quick ask refuses COLD (a clean copy still to be made) and SYM (drawSymmetric's verdict not known) wider than
+// DrawPC: it never looks at the draw's corners. DrawPC (m0bSpritePixels) asks for the copy only where the draw's texel
+// side is under SMART_FINE_SIDE, and for the verdict only where the draw's width on the grid is the item's to 0.001 of
+// a surface pixel. Past either refusal this asks DrawPC's own tests of the corners: m0bBoxCorners as m0bSpriteBox hands
+// them to DrawPC, and smartTexelSide and the grid map (updateGridMap) under the engine's projection, put in and taken
+// out as m0bDrawPixels does. Where they settle that DrawPC gives the draw a box, the quick ask gives its box:
+// CtrDrawpath_twocamQuickPC again with what its whole ask would have kept (a memo of this one draw, on the stack), so
+// its one ctrTcqBox makes it. Any other answer is the quick ask's own; the run group's memo is not read here, nor
+// written. The renderer is left as found (but for CtrDrawpath_gridProjection's count under a carried move, which the
+// same asks of DrawPC make too). Margins: the side 1/128 over SMART_FINE_SIDE (DrawPC's sums and these may round apart
+// under fast-math, by far less); the width twice DrawPC's 0.001, and asked only of an unturned draw, whose corners are
+// one product and one sum each, the same here and in DrawPC's caller.
+#define M0B_BOX_FN static inline __attribute__((always_inline))
+#include "../diag/ctr_m0b_box.h"
+#define W5_SIDE_OVER (1.0f / 128.0f)
+#define W5_WIDTH_OFF 0.002f
+uint32_t CtrDrawpath_twocamQuickTight(Renderer* renderer, int32_t item, float x, float y, const float* f, float alpha, float* pc,
+                                      CtrTcqMemo* memo);
+__attribute__((noinline, noipa, flatten, section(".text_w5tight")))
+uint32_t CtrDrawpath_twocamQuickTight(Renderer* renderer, int32_t item, float x, float y, const float* f, float alpha, float* pc,
+                                      CtrTcqMemo* memo) {
+    uint32_t why = CtrDrawpath_twocamQuickPC(renderer, item, x, y, f, alpha, pc, memo);
+    if (why != CTR_TCQ_COLD && why != CTR_TCQ_SYM) return why;
+    // (COLD and SYM come after every other refusal of the whole ask: the item, its sizes and the state are DrawPC's)
+    CtrRenderer* r = (CtrRenderer*)renderer;
+    const TexturePageItem* t = &renderer->dataWin->tpag.items[item];
+    float px[4], py[4];
+    m0bBoxCorners((float)t->targetX, (float)t->targetY, (float)t->targetWidth, (float)t->targetHeight, x, y, f[0], f[1], f[2], f[3], f[4], px,
+                  py);
+    C3D_Mtx placed = r->projection;
+    __typeof__(r->gridMap) grid = r->gridMap;
+    if (!m0bSameProjection(&r->m0bEngineProjection, &r->projection)) {
+        r->projection = r->m0bEngineProjection;
+        updateGridMap(r);
+    }
+    float sw = (float)t->sourceWidth, sh = (float)t->sourceHeight;
+    bool ok = true;
+    // COLD: the quick ask has found DrawPC's Smart branch entered (on, alpha, a fine verdict, the per-draw state); at
+    // this side DrawPC's draw is not fine, so nothing of the branch is asked, the copy included.
+    if (why == CTR_TCQ_COLD)
+        ok = smartTexelSide(r, (px[1] - px[0]) / sw, (py[1] - py[0]) / sw, (px[3] - px[0]) / sh, (py[3] - py[0]) / sh) >=
+             SMART_FINE_SIDE + W5_SIDE_OVER;
+    // drawSymmetric's test for a draw that is not fine (a fine one takes no step at all), its terms in m0bSpritePixels'
+    // `sym`: where all but the corners' hold (SYM's own refusal, or a COLD draw's after its side), its grid width must
+    // be off the item's.
+    bool linear = r->filterOverride != 0 ? r->filterOverride == FILTER_LINEAR : r->base.texFilter;
+    if (ok && r->grid.pick && r->gridHold == 0 && !linear && t->sourceWidth >= 4 && (t->sourceWidth & 1) == 0 &&
+        t->sourceWidth == t->targetWidth && t->sourceHeight == t->targetHeight && (r->symState == nullptr || r->symState[item] == 0)) {
+        if (r->gridMap.surface != r->boundSurface) updateGridMap(r); // (gridActive, as DrawPC's range test asks it first)
+        ok = f[4] == 0.0f && (!r->gridMap.x || fabsf(fabsf((px[1] - px[0]) * r->gridMap.kx) - sw) > W5_WIDTH_OFF);
+    }
+    r->projection = placed;
+    r->gridMap = grid;
+    if (!ok) return why;
+    // What the whole ask keeps for a TAKEN draw (dpTcqWhole's rows, item rectangle and view).
+    const CtrSurface* app = &r->surfaces[r->boundSurface];
+    const C3D_Mtx* gp = &r->m0bEngineProjection;
+    CtrTcqMemo kept = { .live = 1, .lit = alpha > 0.0f, .item = item };
+    memcpy(kept.f, f, sizeof(kept.f));
+    ctrTcqRows(gp->r[0].x, gp->r[0].y, gp->r[0].w, gp->r[1].x, gp->r[1].y, gp->r[1].w, gp->r[3].x, gp->r[3].y, gp->r[3].w, app->shift != 0,
+               (float)app->width, (float)app->height, kept.p);
+    kept.tr[0] = (float)t->targetX, kept.tr[1] = (float)t->targetY, kept.tr[2] = (float)t->targetWidth, kept.tr[3] = (float)t->targetHeight;
+    kept.view[0] = (float)r->viewport.w, kept.view[1] = (float)r->viewport.h;
+    return CtrDrawpath_twocamQuickPC(renderer, item, x, y, f, alpha, pc, &kept);
+}
+#endif
+
+// ===[ Monster dust's wide pixels (origdust; UNDERTALE) ]===
+// A dust maker whose sprite is over 120 pixels wide makes each run of a row's pixels one pixel stretched across the run
+// (z_utkill_vapor.c's wide branch, z_utkill_swarm.c's wideXscale), so a subimage's pixels come with many stretches.
+// Where nothing routes the runner's runs (plain Original: z_battlesplit.c's CtrBattlesplit_plainRuns), runner.c's
+// utswDrawSpan keeps one run per subimage whatever the stretch and gives these two its draws:
+// - CtrUtk_wideReady: CtrUtk_plainReady's answer for the run's armed draw, its 2.5 bound on the x stretch replaced by
+//   boxedge's own test (Boxedge_moves: a draw boxedge would move goes the full way). The bound is there because
+//   boxedge fits a draw above 2.5x; a draw it leaves as it is reaches utkDrawSprite with the runner's arguments, which
+//   the kept draw's bits prove. It disarms through the usual answer (the fine runs' watch taken out on the Old).
+// - CtrUtk_plainBatchWide: CtrUtk_plainAt's way for each later draw at its own stretch, the corners worked out for it
+//   as utkDrawSpriteBody works them out for a first draw (scale times offset), without utkEmit's last resort (which
+//   draws at the run's first stretch). It stops before a draw it can't make this way, having changed nothing for it.
+// Appended late code (late_reserve.ld's origdust): the existing statics and functions by their assembler names, so no
+// existing code or data moves or changes.
+#if !defined(ENABLE_WAD17) && !defined(CTRPORT_RENDER_TIMING) && defined(ENABLE_WAD16) && defined(UTK_PLAIN_RUNS)
+#define OD_TEXT __attribute__((noinline, section(".text_origdust")))
+extern __typeof__(utkRun) odRun __asm__("utkRun");
+int odEmitSteady(CtrRenderer* r, float x, float y) __asm__("utkEmitSteady");
+int odEmitRun(CtrRenderer* r, CtrPage* page, float x, float y) __asm__("utkEmitRun");
+bool Boxedge_moves(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale,
+                   float angleDeg, float alpha);
+bool CtrUtk_wideReady(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale,
+                      float angleDeg, uint32_t color, float alpha);
+int32_t CtrUtk_plainBatchWide(Renderer* renderer, const float* xy, const float* xs, int32_t n);
+#if defined(CTRPORT_TARGET_O3DS) && defined(__3DS__)
+#define OD_READY __wrap_CtrUtk_plainReady // the fine runs' wrapper (above): it puts the watched table back
+#else
+#define OD_READY CtrUtk_plainReady
+#endif
+static inline __attribute__((always_inline)) uint32_t odBits(float v) {
+    uint32_t bits;
+    memcpy(&bits, &v, sizeof(bits));
+    return bits;
+}
+#ifdef CTRPORT_ORIGDUST_LAB
+// Lab counts (z_utkill_vapor.c logs them): calls, draws made, of them by utkEmitRun, stops for boxedge, calls that
+// stopped short; and the forced refusal (a testpage build's card file): at most one draw a call.
+uint32_t CtrUtk_wideStats[5] __attribute__((section(".bss_origdust,\"aw\",%nobits @")));
+bool CtrUtk_wideRefuse __attribute__((section(".bss_origdust,\"aw\",%nobits @")));
+#define OD_COUNT(i, v) (CtrUtk_wideStats[i] += (uint32_t) (v))
+#else
+#define OD_COUNT(i, v) ((void) 0)
+#endif
+
+OD_TEXT bool CtrUtk_wideReady(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale,
+                              float angleDeg, uint32_t color, float alpha) {
+    bool kept = odRun.state == 2 && odRun.tpagIndex == tpagIndex && odBits(odRun.x) == odBits(x) && odBits(odRun.y) == odBits(y) &&
+                odBits(odRun.originX) == odBits(originX) && odBits(odRun.originY) == odBits(originY) &&
+                odBits(odRun.xscale) == odBits(xscale) && odBits(odRun.yscale) == odBits(yscale) &&
+                odBits(odRun.angleDeg) == odBits(angleDeg) && odRun.color == color && odBits(odRun.alpha) == odBits(alpha) &&
+                2.5f >= yscale && yscale >= -2.5f && !StateHash_wrapping() && odRun.used == ((const CtrRenderer*) renderer)->vertexUsed &&
+                !Pixgrid_takes(tpagIndex);
+    // The usual answer, for what it undoes (disarmed, the watch out). Not taken: a fine run's proof (the Old's wrapper)
+    // is no plain run's, and utkill's own is kept without the bound (kept is false for every draw it refuses but that).
+    (void) OD_READY(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
+    return kept && !Boxedge_moves(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, alpha);
+}
+
+// One later draw at odRun's corners (CtrUtk_plainAt's way without utkEmit): UTK_RUN_DONE, or nothing done.
+static OD_TEXT int odWideAt(CtrRenderer* r, float x, float y) {
+    if (CTR_UTK_STEADY(r, odRun.steady)) {
+        int how = odEmitSteady(r, x, y);
+        if (how != UTK_RUN_SLOW) return how;
+        odRun.steady = false;
+    }
+    if (!utkPlainState(r) || !odRun.fast) return UTK_RUN_SLOW;
+    TexturePageItem* tpag = odRun.d.tpag;
+    if (0 > tpag->texturePageId || r->textures.pageCount <= (uint32_t) tpag->texturePageId) return UTK_RUN_SLOW;
+    CtrPage* page = &r->textures.pages[tpag->texturePageId];
+    if (!page->layoutKnown) return UTK_RUN_SLOW;
+    page->lastUsedFrame = r->textures.frame;
+    if (!utkCoarse(r, tpag, odRun.d.tpagIndex, odRun.alpha)) return UTK_RUN_SLOW;
+    int how = odEmitRun(r, page, x, y);
+    if (how == UTK_RUN_DONE) OD_COUNT(2, 1);
+    return how;
+}
+
+OD_TEXT int32_t CtrUtk_plainBatchWide(Renderer* renderer, const float* xy, const float* xs, int32_t n) {
+    CtrRenderer* r = (CtrRenderer*) renderer;
+    OD_COUNT(0, 1);
+    const float ox0 = odRun.ox0, ox1 = odRun.ox1;
+    const float yscale = odRun.yscale;
+    int32_t k = 0;
+#ifdef CTRPORT_ORIGDUST_LAB
+    if (CtrUtk_wideRefuse && n > 1) n = 1;
+#endif
+    for (; n > k; k++) {
+        float x = xy[2 * k], y = xy[2 * k + 1], xscale = xs[k];
+        if (Boxedge_moves(renderer, odRun.tpagIndex, x, y, odRun.originX, odRun.originY, xscale, yscale, odRun.angleDeg, odRun.alpha)) {
+            OD_COUNT(3, 1);
+            break;
+        }
+        odRun.ox0 = xscale * odRun.d.lx0, odRun.ox1 = xscale * odRun.d.lx1;
+        if (odWideAt(r, x, y) != UTK_RUN_DONE) break;
+    }
+    odRun.ox0 = ox0, odRun.ox1 = ox1;
+    OD_COUNT(1, k);
+#ifdef CTRPORT_ORIGDUST_LAB
+    if (n > k || CtrUtk_wideRefuse) OD_COUNT(4, 1);
+#endif
+    return k;
+}
+#endif
+
+#if defined(ENABLE_WAD17) && !defined(CTRPORT_TARGET_O3DS)
+// The callers require clean citro3d state, so the previous context word is the GPU's held word.
+static void DR_BLEND_CODE putDrBlendWord(uint32_t held, uint32_t word) {
+    const uint32_t header = GPUREG_BLEND_FUNC | 0xF0000u;
+    if (gpuCmdBufOffset == 0 || gpuCmdBuf[gpuCmdBufOffset - 1] != header) {
+        gpuCmdBuf[gpuCmdBufOffset++] = held;
+        gpuCmdBuf[gpuCmdBufOffset++] = header;
+    }
+    gpuCmdBuf[gpuCmdBufOffset++] = word;
+    gpuCmdBuf[gpuCmdBufOffset++] = header;
+}
+#endif
+
+#ifdef CTRPORT_NEONX_HELPER
+#include "ctr_neonx_render.inc"
 #endif

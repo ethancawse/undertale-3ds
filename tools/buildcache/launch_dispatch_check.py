@@ -71,7 +71,7 @@
         writes are not seen. The identity check before each delete narrows, but cannot close, the window between
         reading the build path and deleting it, or between the mkdir and reading its identity: a process outside
         the job that swaps the path in that instant is not caught. Treat the sentence that rules deletes only its
-        own directory as scoped by those limits, not as an absolute security property (c26rev4 round 12): it holds
+        own directory as scoped by those limits, not as an absolute security property: it holds
         for trusted launchers on an idle tree, with nothing else writing there during the run.
 """
 import argparse
@@ -92,6 +92,8 @@ import threading
 import time
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from devkit_tools import candidate_roots  # noqa: E402
 ROOT = HERE.parents[1]
 
 # What compare checks. The identity proof is about outputs: every file the build writes must be byte-identical on
@@ -105,7 +107,7 @@ ROOT = HERE.parents[1]
 #     byte but for its members' dates, a .cia as ctrtool unpacks it. Both kept copies must be there and match their
 #     snapshot hashes.
 # A thin archive ("!<thin>\n") is refused wherever it is seen, equal hashes or not: its members are files outside it,
-# which no snapshot binds (c26rev4 BF5-F2).
+# which no snapshot binds.
 TIMING_LOGS = {
     'compile_cache.log': 'per-compile wall times and the cache directory (diagnostic)',
     'launch_dispatch.log': 'per-compile wall times (B only; diagnostic)',
@@ -130,15 +132,9 @@ def build_system(name):
 # ------------------------------------------------------------------------------------------- unpacked outputs
 
 def devkitpro():
-    """DEVKITPRO, then the builder's own install discovery (registry, user folders, standard roots). Never a fixed
-    folder here (11-17: devkitPro can live under the user folder)."""
-    roots = [os.environ.get('DEVKITPRO')]
-    try:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'release/builder'))
-        import toolchain
-        roots += toolchain.candidate_roots()
-    except ImportError:
-        pass                                # a mirrored build tree has no builder; DEVKITPRO alone then
+    """DEVKITPRO, then the install discovery (registry, user folders, standard roots). Never a fixed folder here
+    (devkitPro can live under the user folder)."""
+    roots = [os.environ.get('DEVKITPRO')] + candidate_roots()
     for d in roots:
         if d and Path(native(d)).is_dir():
             return Path(native(d))
@@ -438,6 +434,7 @@ def chain_of(build, rebase=False):
         toks = toks[:cut]
         if any(t.endswith('launch_dispatch.py') for t in toks):
             toks = toks[toks.index(next(t for t in toks if t.endswith('launch_dispatch.py'))) + 1:]
+            toks = toks[1:] if toks[:1] == ['--processes'] else toks
         if rebase:
             cache = (Path(build) / 'CMakeCache.txt').read_text(encoding='utf-8', errors='replace')
             home = re.search(r'^CMAKE_HOME_DIRECTORY:\w+=(.+)$', cache, re.M).group(1).strip()
@@ -504,7 +501,7 @@ def kept_copy_problem(name, a_dir, b_dir, ha, hb):
 
 def library_refusal(name, sides, a_dir, b_dir):
     """Why `name` is refused before its hashes are looked at (None: it is not): a thin archive, by either snapshot
-    or a kept copy (c26rev4 BF5-F2: a thin archive's hash does not cover its members); a static library on both
+    or a kept copy (a thin archive's hash does not cover its members); a static library on both
     sides (.a) whose kept copies are not bound to the snapshots or do not read strictly as regular archives. Every
     library is read from its kept copies, equal hashes or not."""
     for side, snap, d in zip('AB', sides, (a_dir, b_dir)):
@@ -725,7 +722,7 @@ def probe_groups(checks):
     """The checks in groups that share no file: two checks of one object, or of objects whose side files can overlap
     (same directory, one stem the other's or its prefix before a '.'), are in one group and run one after the other.
     Each check saves, recompiles, hashes and restores its object's files; run at once, one check's recompile would
-    show in another's hash and its restore would undo the other's result (c26rev4 BF-F2)."""
+    show in another's hash and its restore would undo the other's result."""
     keys = sorted({obj for _n, _m, _s, obj, _l in checks})
     parent = {k: k for k in keys}
 
@@ -1118,7 +1115,7 @@ RULES_FAILURE_STARTS = ('NOT CLEAN after ', 'PRISTINE TREE LEFT AT ', 'RECOVER B
 _RP_CHECK = re.compile(r'(?P<name>\S+\.py) +(?P<source>\S+) +(?P<obj>\S+) +(?P<verdict>RED \(.+\)|same without it|'
                        r'ERROR \(.+\)) (?P<seconds>\d+) s(?: (?P<problem>RESTORE FAILED|WRITERS MAY BE ALIVE|NOT RUN))?')
 # The only two RED verdicts rules prints (one() in rules): a nonzero status, or the sorted, distinct names of the files
-# that differ. Any other text in RED (...) earns no credit (c26rev4 BF-RP2-F2).
+# that differ. Any other text in RED (...) earns no credit.
 _RP_RED = re.compile(r'RED \((?:fails without it: status (?P<status>-?[1-9][0-9]*)|'
                      r'differs without it: (?P<files>[^,()\s](?:[^,()]*[^,()\s])?(?:, [^,()\s](?:[^,()]*[^,()\s])?)*))\)')
 
@@ -1150,7 +1147,7 @@ _RP_KINDS = (('check', _RP_CHECK), ('touched', _RP_TOUCHED), ('rules', _RP_RULES
 
 
 def rules_receipt_problems(text, expected, tree=None):
-    """What a receipt reviewer must reject in the output of ONE rules run: [] only when the text is exactly one clean,
+    """What a receipt check must reject in the output of ONE rules run: [] only when the text is exactly one clean,
     complete, self-consistent run in which every launcher in `expected` (unique names, with or without .py) is ACTIVE.
 
     Input: the undecorated stdout of one direct rules call, as the gate (iii) driver captures it in process. A job
@@ -1222,7 +1219,7 @@ def rules_receipt_problems(text, expected, tree=None):
     if malformed:
         problems.append('%d check lines have a RED verdict rules never prints, first: %s' % (
             len(malformed), malformed[0][:300]))
-    # One check per launcher and object, one source per object (c26rev4 BF-RP2-F1): a repeated line is not evidence
+    # One check per launcher and object, one source per object: a repeated line is not evidence
     # that another source ran.
     seen, source_of = {}, {}
     for m in checks:
@@ -1268,7 +1265,7 @@ def rules_receipt_problems(text, expected, tree=None):
     if len(envelope) - 3 != int(rules_m.group('launchers')):
         problems.append('%d LAUNCHER lines, the RULES line says %s launchers' % (
             len(envelope) - 3, rules_m.group('launchers')))
-    # Groups and order (c26rev4 BF-RP2-N1): rules runs probe_groups(checks) in its order, each group's checks in
+    # Groups and order: rules runs probe_groups(checks) in its order, each group's checks in
     # chain order (the LAUNCHER lines' order), then by source. The same function, given the printed checks, must
     # find the summary's group count and give back the printed order: no group split, reordered or reopened.
     groups = probe_groups([(m.group('name'), None, m.group('source'), m.group('obj'), None) for m in checks])
@@ -1322,11 +1319,11 @@ def testproc():
     """tools/testproc.py, whose kill group (_Group) the probes run in: on Windows a job object the command joins
     while still suspended, before it runs; elsewhere a new session. Loaded without writing bytecode: the first load
     happens inside the first probe, after the source snapshot, and a tools/__pycache__ file written then made the
-    checker report its own write as NOT CLEAN (N5 suite 11-14). The suppression is this loader's own (_NoBytecode),
+    checker report its own write as NOT CLEAN. The suppression is this loader's own (_NoBytecode),
     never the process-wide sys.dont_write_bytecode, which another thread's load or import would see or restore
-    wrongly (c26rev4 N6-N1); the lock makes concurrent first calls load it once. Initialization is not re-entrant:
+    wrongly; the lock makes concurrent first calls load it once. Initialization is not re-entrant:
     a call from the loading thread while the load runs (a callback or audit hook inside it) raises RuntimeError
-    instead of waiting on its own lock forever; other threads still wait (c26rev4 N6-N2)."""
+    instead of waiting on its own lock forever; other threads still wait."""
     if threading.get_ident() in _TESTPROC_LOADING:
         raise RuntimeError('testproc() re-entered during its own first load of tools/testproc.py')
     with _TESTPROC_LOCK:

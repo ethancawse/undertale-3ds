@@ -17,7 +17,7 @@ typedef enum {
     TOP_MODE_WIDE,     // 800x240 wide mode: full horizontal resolution, no 3D
     TOP_MODE_COUNT
 } CtrTopMode;
-// top_mode = 2 was Zoom, a 1:1 crop of the frame, retired on 2026-10-19 (Smart
+// top_mode = 2 was Zoom, a 1:1 crop of the frame, now retired (Smart
 // smoothing and the magnifier made the whole frame readable). Settings files
 // and --ini values that still say 2 load as Standard.
 #define TOP_MODE_RETIRED_ZOOM 2
@@ -132,6 +132,11 @@ typedef struct {
     // to 5 bits a channel (New 3DS only, see CtrPack_setExact). Slower in
     // heavy rooms; takes effect when a data.win is next loaded.
     bool exactColours;
+    // omega_step (UNDERTALE builds with the play word; engine/src/play/omega_step.c): 1 (the default) Omega's knife
+    // SOUL knives' Step runs natively, 0 every knife runs its generated event as before. No menu entry; settings.ini's
+    // 0 is kept by a save, a --ini value is for that run only. Present in every build (one layout everywhere), in the
+    // padding after exactColours, so the struct's size and every other field's offset stay as they were.
+    bool omegaStep;
     // bench_frames: a benchmark scene settles for a fixed number of game frames after it is ready
     // (BENCH_SETTLE_FRAMES, ctr_benchmark.c) and then measures this many game frames, instead of 3 s and 20 s.
     // Arms of an A/B that differ in speed then measure the same game frames. 0 (the default): the timed window.
@@ -145,6 +150,15 @@ typedef struct {
 } CtrDisplayCaps;
 
 CtrDisplayCaps CtrDisplay_queryCaps(void);
+// The hardware's caps above, read on every build: the renderer's clamp, configure and the backlight
+// (CtrScreens_backlightShared tells the original 2DS by caps.wide) keep them. Wide and 3D are not offered in 1.0:
+// their source stays, built only with CMake's CTRPORT_WIDE3D, OFF in every recipe. With it off,
+// z_wide3doff.c gives what this version offers (CtrWide3doff_caps: neither, on every model), which only
+// z_memreclaim.c's top screen buffers read, and its CtrWide3doff_setDisplay refuses either before the renderer.
+#ifndef CTRPORT_WIDE3D
+#define CTRPORT_WIDE3D 0
+#endif
+CtrDisplayCaps CtrWide3doff_caps(void);
 
 void CtrDisplay_defaults(CtrDisplaySettings* settings);
 // Missing or unreadable files leave the defaults in place. Settings the
@@ -175,7 +189,7 @@ void CtrArgui_saveEdits(const CtrDisplaySettings* before, const CtrDisplaySettin
 #define CtrDisplay_saveEdits CtrArgui_saveEdits
 #endif
 
-// freebytes round 3 (change freebytes, 2026-10-29): late code that never runs in a played frame (the screens menu, a
+// Late code that never runs in a played frame (the screens menu, a
 // move of the game between screens) is compiled for size on UNDERTALE Old 3DS only, where late code is the scarce
 // reserve. Every other target compiles it as before. Here, at the header's end, so no line number moves; this header
 // because ctr_screens.c's settings-only host build (tools/analysis/test_display_settings.py) includes it too.
@@ -183,6 +197,45 @@ void CtrArgui_saveEdits(const CtrDisplaySettings* before, const CtrDisplaySettin
 #define CTR_COLD_OS __attribute__((optimize("Os")))
 #else
 #define CTR_COLD_OS
+#endif
+
+// deathheart (UNDERTALE): after game over's hand-back the Bottom has one owner, the hand-back, until it gives the Bottom
+// to the consoles (ctr_gameoverscreen.inc, CtrGameover_backStep). Meanwhile the screen set-up (ctr_renderer.c's
+// screensConfigureKeepBottom and fps75Configure) asks it, and leaves the Bottom's Off clear and backlight alone; the
+// Top's part runs as asked. The settings are read as they are. At the header's end, so no line number moves.
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+bool CtrGameover_holdsBottom(void);
+#define CTR_GO_HOLDS_BOTTOM() CtrGameover_holdsBottom()
+#else
+#define CTR_GO_HOLDS_BOTTOM() false
+#endif
+
+// deathheart (UNDERTALE): screensConfigureKeepBottom's Bottom backlight asks the owner out of line, in one call to
+// ctr_gameoverscreen.inc's CtrGameover_bottomBacklight (the game-over pass, so the renderer's own compile gains no
+// function: one there reordered its call graph and moved warm text 8 B). Asked inline, GCC copied the
+// set-up's backlight tail past its 1288-byte release slot. Every other build calls applyBottomBacklight as before.
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+#define CTR_GO_BOTTOM_BACKLIGHT(r) \
+    do { void CtrGameover_bottomBacklight(CtrRenderer* renderer); CtrGameover_bottomBacklight(r); } while (0)
+#else
+#define CTR_GO_BOTTOM_BACKLIGHT(r) applyBottomBacklight(r)
+#endif
+
+// deathheart on the r15 tip (rcjoin r15): screensConfigureKeepBottom's Off-clear question asks the owner out of line
+// too, in one call to ctr_gameoverscreen.inc's CtrGameover_offClear. The hand-back is checked when Other screen is Off
+// or an Original Bottom fight owns the dark Top, provided the Bottom isn't yielded. Asked inline, the
+// set-up was 1,292 B on the r15 tip's UT Old release (base 1,284 B), past its 1288-byte slot. Every other build keeps
+// the inline condition as before.
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+#define CTR_GO_OFF_CLEAR(r, onBottom) \
+    ({ bool CtrGameover_offClear(CtrRenderer* renderer, bool below); CtrGameover_offClear((r), (onBottom)); })
+#define CTR_GO_TOP_OFF(r, onBottom, notice) \
+    ({ bool CtrGameover_topOff(CtrRenderer* renderer, bool below, bool noticeShown); \
+       CtrGameover_topOff((r), (onBottom), (notice)); })
+#else
+#define CTR_GO_OFF_CLEAR(r, onBottom) \
+    (CtrScreens_otherOff && !(r)->bottomYielded && (CtrScreens_sharedBacklight || (onBottom)))
+#define CTR_GO_TOP_OFF(r, onBottom, notice) ((onBottom) && CtrScreens_otherOff && !(notice))
 #endif
 
 #endif

@@ -1,10 +1,33 @@
 """Shared size/SHA-256 allowlist check. No game bytes are stored or uploaded."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import tempfile
 
 TABLE = Path(__file__).resolve().parents[2] / "platform/3ds/data_versions.inc"
+
+
+def write_cache(path, cache):
+    """Publish one complete optional cache snapshot, even with concurrent builds."""
+    temporary = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + '.', suffix='.tmp',
+                                         mode='w', encoding='utf-8', delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(cache, stream, indent=2)
+            stream.write('\n')
+        os.replace(temporary, path)
+    except OSError:
+        pass  # Optional cache; the next build hashes again on a miss.
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def load_table():
@@ -58,15 +81,11 @@ def check_folder(game, folder, cache_folder):
                       "It may work; continuing is allowed. If it fails, verify your PC game files and copy data.win again.")
         except OSError as error:
             print(f"WARNING: Could not verify data.win: {path}: {error}. Continuing is allowed.")
-    try:
-        cache_file.parent.mkdir(parents=True, exist_ok=True)
-        cache_file.write_text(json.dumps(cache, indent=2) + "\n", encoding="utf-8")
-    except OSError:
-        pass  # Optional cache; the next build hashes again if it could not be saved.
+    write_cache(cache_file, cache)
 
 
-# datarefuse (playblocker #8, maintainer 11-04: "we shouldnt accept modified game files, it should work with the steam and
-# gog copies"): build.sh's gate for UNDERTALE. A data.win that isn't one of the table's UNDERTALE rows (Steam, its
+# datarefuse (modified game files are refused; the port works with the Steam and
+# GOG copies): build.sh's gate for UNDERTALE. A data.win that isn't one of the table's UNDERTALE rows (Steam, its
 # macOS file, GOG) stops the build. A known one gives its size, which build.sh passes to CMake (CTRPORT_DATA_SIZE):
 # the 3DS build then knows only that row, so the console refuses any other data.win, another known copy included
 # (the RomFS tables, offkill's object numbers among them, are made from this file).
@@ -74,7 +93,7 @@ BUILD_INPUT_REFUSED = 2
 BUILD_INPUT_NO_DATA = 3
 
 
-def build_input(game, data, cache_folder, out=None, err=None):
+def build_input(game, data, cache_folder, out=None, err=None, *, include_path=False):
     """(exit code, size or None) for build.sh: 0 known, 2 refused (message on err), 3 no data folder found."""
     import sys
     out = out or sys.stdout
@@ -104,11 +123,7 @@ def build_input(game, data, cache_folder, out=None, err=None):
               "then build again.", file=err)
         return BUILD_INPUT_REFUSED, None
     cache.update(fresh)
-    try:
-        cache_file.parent.mkdir(parents=True, exist_ok=True)
-        cache_file.write_text(json.dumps(cache, indent=2) + "\n", encoding="utf-8")
-    except OSError:
-        pass  # Optional cache, as in check_folder.
+    write_cache(cache_file, cache)
     if not good:
         print(f"Refusing to build: {path} is not an unmodified Steam or GOG copy of {game.upper()} "
               f"(SHA-256 {digest}).\n"
@@ -120,6 +135,8 @@ def build_input(game, data, cache_folder, out=None, err=None):
     print(f"Data version: {game}/root known (table {revision}, hashed); "
           f"verified build input: {size} bytes; other data.win files are unsupported", file=err)
     print(size, file=out)
+    if include_path:
+        print(path.resolve(), file=out)
     return 0, size
 
 
@@ -129,5 +146,6 @@ if __name__ == "__main__":
     parser.add_argument("--build-input", choices=["undertale"], required=True)
     parser.add_argument("--data")
     parser.add_argument("--cache", required=True)
+    parser.add_argument("--include-path", action="store_true", help="also print the verified input path")
     args = parser.parse_args()
-    raise SystemExit(build_input(args.build_input, args.data, args.cache)[0])
+    raise SystemExit(build_input(args.build_input, args.data, args.cache, include_path=args.include_path)[0])

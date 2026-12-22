@@ -1,5 +1,5 @@
-// Known Windows Steam files used by the builds, measured 2026-10-16, and (revision 2) UNDERTALE's macOS Steam file,
-// measured 2026-10-21: the builder copies its game.ios to the card as data.win.
+// Known Windows Steam files used by the builds, and (revision 2) UNDERTALE's macOS Steam file:
+// the builder copies its game.ios to the card as data.win.
 // names only: sizes and SHA-256 digests; no game content. Increment revision on edits.
 // The 3DS keeps rows added after revision 1 in a table of their own (DATA_VERSIONS_LATE_ONLY, ctr_data_version.c's
 // end), so the revision 1 table keeps its size and place.
@@ -26,7 +26,7 @@ DATA_VERSION("deltarune", "chapter5_windows", 165423612ULL, "370dfd141d2955d5a19
 #if !defined(DATA_VERSIONS_BASE_ONLY) && !defined(DATA_VERSIONS_GOG_ONLY)
 DATA_VERSION("undertale", "root", 62956178ULL, "91a8acf1f40bd7c45d0bdb978de55187e7fb2cd76a1e2cda41c078dd44d3565e")
 #endif
-// Revision 3, measured 2026-10-22: GOG / Humble / Windows 10 store / Collector's Edition / Game Pass PC data.
+// Revision 3: GOG / Humble / Windows 10 store / Collector's Edition / Game Pass PC data.
 // Only GOG store evidence is accepted by the builder for this digest. Its row has its own late slot.
 #if !defined(DATA_VERSIONS_BASE_ONLY) && !defined(DATA_VERSIONS_LATE_ONLY)
 DATA_VERSION("undertale", "root", 62951906ULL, "946c738c6d6182f683431320a0e32470bc3deb50f3e8887e61998df0c4e3abc8")

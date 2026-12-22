@@ -1,4 +1,4 @@
-// spdmemo (change creddodge, both games): a two-entry memo in front of Instance_computeSpeedFromComponents, reached through
+// spdmemo (both games): a two-entry memo in front of Instance_computeSpeedFromComponents, reached through
 // the linker (-Wl,--wrap=Instance_computeSpeedFromComponents in CMakeLists.txt), so the original stays where it is,
 // unchanged, and every caller's branch only changes its target.
 //
@@ -7,11 +7,11 @@
 // take the original (some of them do not depend on the old direction, but they are not worth a cache). "Equal to
 // zero" includes denormals: the main thread runs with FPSCR FZ=1 (docs/3ds-hardware.md, "The
 // main thread's FPSCR is 0x03000010"), so a denormal hspeed takes the original's hspeed == 0 branch. Such pairs (both
-// exponent fields zero) take the original every time and are never stored; r2b's bit-only zero test stored them
+// exponent fields zero) take the original every time and are never stored; a bit-only zero test would store them
 // (tools/analysis/check_spdmemo.py, FZ emulated on the host, catches it). Any other pair the original computed is
 // kept with the direction and speed it wrote; a later call with the same two bit patterns writes those two floats
 // back, the bits the original would write again. The UT credits pinwheel writes ~74 names' hspeed a frame (83 at
-// most) with a few distinct pairs: one entry hits 89.5% of them, two 99.9% (creditlong0 dodger, f3300-3500).
+// most) with a few distinct pairs: one entry hits 89.5% of them, two 99.9%.
 //
 // Code and statics are late (late_reserve.ld: .text_spdmemo and .bss.spdmemo_late, named outside .text.late.* and
 // .bss.late.* so no catch-all takes them first; a name not starting ".bss." would be PROGBITS, not NOBITS).

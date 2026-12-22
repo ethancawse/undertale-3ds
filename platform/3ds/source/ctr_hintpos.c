@@ -1,5 +1,5 @@
-// The first-boot hint ("SELECT: Options") off the game's picture (change hintpos, maintainer 10-26: "the select: options
-// tooltip that appears on the bottom left i believe overlays on top of the deltarune version number").
+// The first-boot hint ("SELECT: Options") off the game's picture: at the bottom left the tooltip would overlay the
+// DELTARUNE version number.
 //
 // argui (ctr_argui.c) shows the hint on the screen without the game when that screen is free (Other screen Off, or
 // Blank on the original 2DS), and for its first ~180 painted frames on the game's screen when it isn't (Stats and
@@ -32,12 +32,31 @@
 #define HINTPOS_RO
 #endif
 
+extern uint8_t CtrScreens_game;                                          // 0: the game on top, 1: on the bottom
+static const char hintposLines[16] HINTPOS_RO = "SELECT:\0Options";
+
+#ifdef ENABLE_WAD16
+// UNDERTALE: the hint draws with its paint's context (ctr_argui_paint.h), whose rgb565 says
+// which pass this is; argui's own rgb565 is no longer the paint's.
+#include "ctr_argui_paint.h"
+void CtrFps_drawText(ArguiPaint* p, int32_t x, int32_t y, const char* s, uint32_t col); // argui's painter (an alias)
+void CtrHint_draw(ArguiPaint* p, int32_t x, int32_t y, const char* s, uint32_t col);
+HINTPOS_CODE void CtrHint_draw(ArguiPaint* p, int32_t x, int32_t y, const char* s, uint32_t col) {
+    if (p->rgb565) {
+        CtrFps_drawText(p, x, y, s, col);
+        return;
+    }
+    if (CtrScreens_game != 0u) {
+        CtrFps_drawText(p, 320 - 2 - 76, y, s, col); // 15 glyphs 5 px apart, the last 6 px wide: 76 px
+        return;
+    }
+    CtrFps_drawText(p, x, y - 12, hintposLines, col);
+    CtrFps_drawText(p, x, y, hintposLines + 8, col);
+}
+#else
 void CtrFps_drawText(int32_t x, int32_t y, const char* s, uint32_t col); // argui's painter (an exact alias)
 extern const bool CtrHint_rgb565;                                        // argui's rgb565 flag (an exact alias)
-extern uint8_t CtrScreens_game;                                          // 0: the game on top, 1: on the bottom
 void CtrHint_draw(int32_t x, int32_t y, const char* s, uint32_t col);
-
-static const char hintposLines[16] HINTPOS_RO = "SELECT:\0Options";
 
 HINTPOS_CODE void CtrHint_draw(int32_t x, int32_t y, const char* s, uint32_t col) {
     if (CtrHint_rgb565) {
@@ -51,3 +70,4 @@ HINTPOS_CODE void CtrHint_draw(int32_t x, int32_t y, const char* s, uint32_t col
     CtrFps_drawText(x, y - 12, hintposLines, col);
     CtrFps_drawText(x, y, hintposLines + 8, col);
 }
+#endif

@@ -1,4 +1,4 @@
-// Rosalina's menu stayed dark after spamming its combo or SELECT (change rosafreeze3, bug 2; maintainer, o3DS XL, 11-04,
+// Rosalina's menu stayed dark after spamming its combo or SELECT (Old 3DS XL,
 // other screen Off): Rosalina opened and answered, but the bottom screen stayed unlit.
 //
 // Rosalina's lock doesn't hold GSP (mask 3: rosalinaThreadLockPredicate returns inside its `mask & 1` branch,
@@ -22,8 +22,8 @@
 //   bottom lit after all.
 // - The watcher's own power-off after the hold, and its power-on if the app lit the bottom meanwhile, come through
 //   CtrRosabl_send (ctr_rosalina.c's svcSendSyncRequest, renamed there): they carry out the app's newest bottom
-//   request instead, so they never undo one (R217c review: the power-on, decided on a dark read made before the app's
-//   newer power-off, landed after it, and the bottom stayed lit). See CtrRosabl_send.
+//   request instead, so they never undo one (otherwise the power-on, decided on a dark read made before the app's
+//   newer power-off, could land after it, and the bottom would stay lit). See CtrRosabl_send.
 // What's left is a power-off sent before the watcher's first poll that sees the combo forming (5 ms or less after it
 // starts to) and still in gsp::Lcd when Rosalina stops the app. One of its buttons alone doesn't start a hold: Down is
 // a game button, and walking down must not light the bottom.
@@ -52,6 +52,7 @@
 
 // The watcher's view of the HID shared memory: the newest entry's index (always 0) and that entry's held buttons, at
 // the word offsets it reads (4 and 10).
+#ifndef CTRPORT_ROSALINA_SIM
 typedef struct {
     u32 head[4];
     u32 index;
@@ -59,18 +60,19 @@ typedef struct {
     u32 held;
 } RosablPad;
 static RosablPad rosablPad ROSABL_BSS;
+#endif
 ROSABL_BSS vu32* CtrRosabl_hid;
 static u32 rosablCombo ROSABL_BSS, rosablAlone ROSABL_BSS;
 static u8 rosablLeft ROSABL_BSS;   // the hold's polls left
 static bool rosablHold ROSABL_BSS; // set by the watcher's thread at each poll, read by the wrap's
 // A held-back power-off: bit 0 set while one is owed; bits 1-31 count every change the app's threads make (each new
-// held-back power-off and each cancel), so the watcher takes exactly the request whose dark mark it saw (R217b).
+// held-back power-off and each cancel), so the watcher takes exactly the request whose dark mark it saw.
 static u32 rosablOwed ROSABL_BSS;
 // The app's newest bottom power request: bit 0 set for a power-off, clear for a power-on; bits 1-31 count every one.
 // Made before the request is sent (held back or not), so it is never older than what gsp::Lcd last did for the app.
 static u32 rosablWant ROSABL_BSS;
 // The watcher's own (only its thread sends through CtrRosabl_send): its sends of the app's request in this poll, and
-// whether that request is still to be sent, at a later poll (R217d review).
+// whether that request is still to be sent, at a later poll.
 static u8 rosablSends ROSABL_BSS;
 static bool rosablRedo ROSABL_BSS;
 #define ROSABL_POLL_SENDS 2
@@ -94,12 +96,12 @@ static inline __attribute__((always_inline)) u32 rosablFilter(u32 held) {
         rosablCombo = combo;
     }
     // A held-back power-off is taken only once the wrap has marked the bottom dark, which it does after
-    // CtrRosabl_powerOff returns; until then the hold goes on (R217 F2: taken before that, the watcher never lit the
-    // bottom, so it never powered it off). The mark comes after the flag, so a poll can see the flag without it.
+    // CtrRosabl_powerOff returns; until then the hold goes on (taken before that, the watcher would never light the
+    // bottom, so never power it off). The mark comes after the flag, so a poll can see the flag without it.
     // Acquire pairs with the flag's release: a mark read after it is that request's or newer, never one cleared before
     // it. Taking it is a compare-exchange on the whole word, so if a power-on cancelled the request and a new one was
     // flagged between this load and the take (its mark not yet made), the take fails and the new one stays owed
-    // (R217b: a plain clear here dropped it, and the bottom stayed lit).
+    // (a plain clear here would drop it, and the bottom would stay lit).
     u32 owedWord = __atomic_load_n(&rosablOwed, __ATOMIC_ACQUIRE);
     bool owed = (owedWord & 1) != 0;
     if (owed && CtrScreens_bottomDark() &&
@@ -111,8 +113,8 @@ static inline __attribute__((always_inline)) u32 rosablFilter(u32 held) {
     }
     u32 part = held & rosablCombo;
     u32 left = rosablLeft;
-    // Forming, a held-back power-off, or any of the combo's buttons still down while the hold lasts (R217 F1: L alone
-    // after the combo let the grace run out and the watcher power the bottom off with L down).
+    // Forming, a held-back power-off, or any of the combo's buttons still down while the hold lasts (otherwise L alone
+    // after the combo would let the grace run out and the watcher power the bottom off with L down).
     if ((part & rosablAlone) != 0 || (part & (part - 1)) != 0 || owed || (left != 0 && part != 0))
         left = ROSABL_GRACE_POLLS + 1;
     if (left != 0) left--;
@@ -123,7 +125,7 @@ static inline __attribute__((always_inline)) u32 rosablFilter(u32 held) {
 
 // Sends the app's newest bottom request on the watcher's gsp::Lcd session, until that request is the same after the
 // send as before it, but at most ROSABL_POLL_SENDS times in one poll: an app that keeps changing it would otherwise
-// keep the watcher from its next poll (R217d review: 8,193 sends in one poll). What's left is sent at the next poll.
+// keep the watcher from its next poll (8,193 sends in one poll without the limit). What's left is sent at the next.
 static ROSABL_CODE Result rosablReconcile(Handle session) {
     u32* cmd = getThreadCommandBuffer();
     Result res = 0;
@@ -205,8 +207,8 @@ ROSABL_CODE Result CtrRosabl_powerOn(u32 screen) {
 // hold or the power-on after that (the app lit the bottom meanwhile, by the dark mark), and each sends the app's newest
 // request instead, again until that request is the same after the send as before it (rosablReconcile: at most two sends
 // a poll, the rest at the next). The app's thread makes a request before sending it, so whichever of the two sends
-// gsp::Lcd does last, the bottom ends as the app's newest request wants (R217c review: the power-on's dark read was
-// older than the app's newer power-off, and the on came after it). A request the app makes later is sent by the app
+// gsp::Lcd does last, the bottom ends as the app's newest request wants (otherwise the power-on's dark read could be
+// older than the app's newer power-off, and the on come after it). A request the app makes later is sent by the app
 // after this. The hold is the watcher thread's own flag; while it lasts the watcher sees the combo forming, and only
 // then lights the bottom.
 Result svcSendSyncRequest(Handle session);
@@ -239,7 +241,7 @@ ROSABL_CODE void CtrRosabl_simMenu(u32 simMs) {
 #endif
 
 // Dimlight observes the existing hold without duplicating combo or grace
-// logic. New code belongs to its own appended section, not this change's slot.
+// logic. New code belongs to its own appended section, not this slot.
 __attribute__((noinline, section(".text.late.dimlight"))) bool CtrDimlight_rosalinaHeld(void) {
     return __atomic_load_n(&rosablHold, __ATOMIC_ACQUIRE);
 }

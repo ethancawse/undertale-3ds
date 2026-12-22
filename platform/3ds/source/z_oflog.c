@@ -1,4 +1,4 @@
-// oflog (first update, change bootmask, review decision 11-07; UNDERTALE only): no handle census on room changes.
+// oflog (UNDERTALE only): no handle census on room changes.
 //
 // main.c logs CtrOpenFiles_log("room", false) on every room change. Where the kernel won't say how many handles the
 // process holds, ctr_open_files.c counts them on Azahar by filling the handle table with copies of the process handle

@@ -29,7 +29,8 @@ static struct {
 static const char divider[] LATE_TEXT = " -------------------------------------";
 static const char heading[] LATE_TEXT = "\x1b[0;0H\x1b[1;36m%s\x1b[0m\x1b[K\n";
 static const char label[] LATE_TEXT = "Legal notices";
-static const char help[] LATE_TEXT = "Licence, no warranty and source.\nRead the bundled third-party notices.";
+static const char help[sizeof("License, no warranty and source.\nRead the bundled third-party notices.")] LATE_TEXT =
+    "Third-party open-source notices.";
 static const char optionValue[] LATE_TEXT = "%s%s %-14s< %s >\x1b[0m\x1b[K\n";
 static const char optionAction[] LATE_TEXT = "%s%s %-14s\x1b[0m\x1b[K\n";
 static const char yellow[] LATE_TEXT = "\x1b[1;33m";
@@ -49,8 +50,8 @@ static const char values[][24] LATE_TEXT = {
     "Wide (800 px)", "Standard", "Bottom screen", "Top screen",
     "Default", "B confirms", "Custom", "On (slower)", "Off",
 };
-// The port's copyright (approved 10-22), after Butterscotch's. CTR_RELEASE_PORT_HOLDER is the name under "3DS port" in
-// docs/release/credits-port.txt (CMakeLists.txt reads it), the one kit file the owner-name rule allows it in. Kept in
+// The port's copyright, after Butterscotch's. CTR_RELEASE_PORT_HOLDER is the name under "3DS port" in
+// docs/release/credits-port.txt (CMakeLists.txt reads it), the one kit file that may contain that name. Kept in
 // the 214 B slot it always had, so nothing after it moves: the Legal page keeps its 11 lines (the licence takes 3 of
 // the 4 it had; the page's Licence row opens the full text).
 #define LEGAL_SUMMARY                                         \
@@ -71,7 +72,7 @@ static const char unofficial[] LATE_TEXT =
     "or Nintendo.";
 static const char summaryFooter[] LATE_TEXT =
     "\x1b[26;0H -------------------------------------\n"
-    " A: licence and third-party notices\n"
+    " A: license and third-party notices\n"
     " B / SELECT: options\x1b[K";
 static const char viewerFooter[] LATE_TEXT =
     "\x1b[26;0H -------------------------------------\n"
@@ -83,8 +84,8 @@ static const char documentPaths[][48] LATE_TEXT = {
 };
 static const char pageHeading[] LATE_TEXT = "\x1b[0;0H\x1b[1;36m%s %lu/%lu\x1b[0m\x1b[K\n";
 static const char unavailable[] LATE_TEXT =
-    "Bundled legal text is unavailable.\n"
-    "Rebuild or reinstall this package.\n"
+    "Bundled legal text unavailable.\n"
+    "Copy the app from the download again.\n"
     "B returns to the legal summary.";
 static const char wrappedLine[] LATE_TEXT = "%.*s\n";
 static const char fileMode[] LATE_TEXT = "rb";
@@ -243,7 +244,7 @@ static LATE_CODE CTR_COLD_OS CtrMenuAction updateLegal(CtrMenu* menu, u32 down) 
     return MENU_ACTION_NONE;
 }
 
-// Retired (screens-port round 3b): these were the CtrMenu_open and CtrMenu_update link wrappers. ctr_screens.c's options
+// Retired: these were the CtrMenu_open and CtrMenu_update link wrappers. ctr_screens.c's options
 // page has those now, and nothing calls these two. They stay, unchanged, so that this file's late code keeps its size
 // and every late function after it its address (the old slot stays filled).
 void CtrLegal_retiredMenuOpen(CtrMenu* menu, PrintConsole* console, const CtrDisplaySettings* settings, CtrDisplayCaps caps);
@@ -288,7 +289,7 @@ LATE_CODE CtrMenuAction CtrLegal_retiredMenuUpdate(CtrMenu* menu, u32 down) {
     return action;
 }
 #endif
-// ===[ The entry points from the options page (screens-port round 3b) ]===
+// ===[ The entry points from the options page ]===
 //
 // In screens' late sections (platform/3ds/late_reserve.ld), after every older late input, so nothing above moves.
 #define LEGAL_ENTRY __attribute__((noinline, section(".text.late.screens")))
@@ -333,7 +334,7 @@ LEGAL_ENTRY void CtrLegal_close(void) {
 // Reuse the original 20 B late slot: every existing instruction and pointer stays fixed.
 _Static_assert(sizeof(CTR_RELEASE_SOURCE_HEADING) <= sizeof(sourceHeading), "Source heading exceeds retained legal heading");
 
-// ===[ legalui (round 20): the Legal notices and Credits pages in the game's own menu font ]===
+// ===[ legalui: the Legal notices and Credits pages in the game's own menu font ]===
 //
 // Drawn like the options page (ctr_optmenu.c): into the menu screen's spare buffer (the menu console's while the menu
 // is open, 320 x 240 RGB565, column-major), which optmenu copies to the shown one each frame while a page here is up.
@@ -357,6 +358,11 @@ _Static_assert(sizeof(CTR_RELEASE_SOURCE_HEADING) <= sizeof(sourceHeading), "Sou
 #define LUI_BSS __attribute__((section(".bss.legalui_late")))
 
 void CtrOptmenu_text(uint16_t* fb, int32_t x, int32_t y, const char* s, uint32_t col);
+#if defined(ENABLE_WAD16) && !defined(ENABLE_WAD17)
+void luiHubLabel(uint16_t* fb, int32_t x, int32_t y, const char* s, uint32_t col) __asm__("luiDrawHubLabel");
+#else
+#define luiHubLabel CtrOptmenu_text
+#endif
 void CtrLegalui_open(CtrMenu* menu, bool credits);
 void CtrLegalui_update(CtrMenu* menu, u32 down);
 static void luiDrawHeard(CtrMenu* menu); // the sound of a press that changed the page, then the draw or read: at the file's end
@@ -391,8 +397,9 @@ static struct {
 } lui LUI_BSS;
 
 // The Legal page's rows (the first two also the reader's titles) and their help lines, NUL-separated (luiNth).
-static const char luiRows[] LUI_RO = "Licence (GNU AGPL v3)\0Third-party notices\0Back";
-static const char luiHelp[] LUI_RO = "Read the licence.\0Read the notices of the code we use.\0Back to the options.";
+static const char luiRows[] LUI_RO = "License (GNU AGPL v3)\0Third-party notices\0Back";
+static const char luiHelp[76] LUI_RO = // Keep the reader's existing help slot.
+    "Read the license.\0Third-party open-source notices.\0Back to the options.";
 static const char luiDocHelp[42] LUI_RO = "Up/Down scroll, Left/Right page, B back"; // 42 bytes: its slot's size
 static const char luiCreditsPath[] LUI_RO = "romfs:/credits.txt";
 static const char luiHeart[] LUI_RO = "\x01";
@@ -486,7 +493,7 @@ static LUI_CODE void luiDrawHub(CtrMenu* menu) {
     uint16_t* fb = luiClear(menu, false);
     for (uint32_t i = 0; i < 3u; i++) {
         int32_t y = 8 + LUI_PITCH * (int32_t) i;
-        CtrOptmenu_text(fb, 24, y, luiNth(luiRows, i), i == lui.row ? LUI_YELLOW : LUI_WHITE);
+        luiHubLabel(fb, 24, y, luiNth(luiRows, i), i == lui.row ? LUI_YELLOW : LUI_WHITE);
         if (i == lui.row) CtrOptmenu_text(fb, 11, y, luiHeart, LUI_RED);
     }
     // Under the rows (Back is the third, as on the options' other pages; a block's 20 px further): the summary, the
@@ -604,10 +611,19 @@ LUI_CODE void CtrLegalui_open(CtrMenu* menu, bool credits) {
     luiDrawHeard(menu);
 }
 
+#if defined(ENABLE_WAD16) && !defined(ENABLE_WAD17)
+static bool luiBlockRight __attribute__((section(".bss_uifix4,\"aw\",%nobits @")));
+static __attribute__((noinline, noipa, section(".text_uifix4"))) u32 luiKeysHeld(void) {
+    return hidKeysHeld() & (luiBlockRight ? ~LUI_NEXT : ~(u32) 0);
+}
+#else
+#define luiKeysHeld hidKeysHeld
+#endif
+
 // Each frame while a page here is up (down is 0 on frames without a press): keys, held Up/Down, the credits' roll.
 LUI_CODE void CtrLegalui_update(CtrMenu* menu, u32 down) {
     if (!legal.active) return;
-    u32 held = hidKeysHeld() | down;
+    u32 held = luiKeysHeld() | down;
     if ((down & KEY_SELECT) || ((down & KEY_B) && lui.view != LUI_DOC)) {
         legal.active = false;
         free(lui.credits);
@@ -673,19 +689,19 @@ _Static_assert(sizeof(CTR_RELEASE_SOURCE_HEADING) + sizeof(CTR_RELEASE_SOURCE_UR
                CTR_RELEASE_BUILD_ID_SIZE <= 126 + 1, "Legal page source and build text would not fit its buffer");
 
 #ifdef __3DS__
-// credfail (change auditfixe, DEEP-11): lui.credits under a global name for z_credfail.c, as an exact alias (no C
+// credfail: lui.credits under a global name for z_credfail.c, as an exact alias (no C
 // added, so nothing above moves or changes).
 _Static_assert(__builtin_offsetof(__typeof__(lui), credits) == 20, "CtrLegalui_credits is lui.credits");
 __asm__(".global CtrLegalui_credits\n.type CtrLegalui_credits,%object\n"
         ".set CtrLegalui_credits,lui+20\n.size CtrLegalui_credits,4\n");
 #endif
 
-// ---- SCOURSOL2-004 (11-04): the update above counts a held Up/Down/Left/Right in lui.held, stopping at 255, and steps
+// ---- The update above counts a held Up/Down/Left/Right in lui.held, stopping at 255, and steps
 // on its even counts past 10; 255 is odd, so after 255 frames (about 4 s) held the repeat stopped. This wrap
 // (callers reach it through -Wl,--wrap=CtrLegalui_update) turns 255 into 11 first, which the update makes 12: the
 // counts run 254 (step), 255, 12 (step), 13, 14 (step)..., so a held key keeps stepping every other frame. Appended
-// code of its own (late_reserve.ld's .text_legalheld) because UT Old's late layout is frozen (RULES 3adf7ac34: the
-// release link's freebytes H1 holes have no pad, so the update itself must not grow).
+// code of its own (late_reserve.ld's .text_legalheld) because UT Old's late layout is frozen (the
+// release link's freebytes holes have no pad, so the update itself must not grow).
 void __real_CtrLegalui_update(CtrMenu* menu, u32 down);
 #if defined(ENABLE_WAD16) && !defined(ENABLE_WAD17)
 void CtrCredroll_update(CtrMenu* menu, u32 down); // z_credclip.c: the update, then the vblank if the page moved (credwait)
@@ -698,8 +714,30 @@ __attribute__((noinline, section(".text_legalheld"))) void __wrap_CtrLegalui_upd
     LUI_UPDATE_NEXT(menu, down);
 }
 
+#if defined(ENABLE_WAD16) && !defined(ENABLE_WAD17)
+#define LUI_HUB_CODE __attribute__((noinline, used, section(".text_uifix4")))
+static const char luiArrow[] __attribute__((section(".rodata_uifix4"))) = ">";
+
+static LUI_HUB_CODE void luiDrawHubLabel(uint16_t* fb, int32_t x, int32_t y, const char* s, uint32_t col) {
+    CtrOptmenu_text(fb, x, y, s, col);
+    if (y < 8 + 2 * LUI_PITCH) CtrOptmenu_text(fb, 208, y, luiArrow, col);
+}
+
+static LUI_HUB_CODE void luiUpdateHubRight(CtrMenu* menu, u32 down) {
+    // A fresh Right press also proves release if the reader was closed in between.
+    if (!(hidKeysHeld() & LUI_NEXT) || (down & LUI_NEXT)) luiBlockRight = false;
+    bool open = lui.view == LUI_HUB && lui.row < 2u && (down & LUI_NEXT);
+    if (open) down = (down & ~LUI_NEXT) | KEY_A;
+    CtrCredroll_update(menu, down);
+    if (open && lui.view == LUI_DOC) {
+        lui.held = 0;
+        luiBlockRight = true;
+    }
+}
+#endif
+
 #ifdef __3DS__
-// ---- CREDCLIP-002 (change creddodge, 11-06): lui under a global name for z_credclip.c, which draws the Credits roll
+// ---- credclip: lui under a global name for z_credclip.c, which draws the Credits roll
 // to the screen's edges, as an exact alias like CtrLegalui_credits above (no C added, so nothing above moves or
 // changes). z_credclip.c's CredrollLui spells the same layout; these pin it.
 _Static_assert(__builtin_offsetof(__typeof__(lui), view) == 0 && sizeof(lui.view) == 1, "CredrollLui.view");
@@ -731,7 +769,7 @@ __attribute__((noinline, section(".text_menuhold"))) bool CtrLegalui_holdMoves(u
     return lui.view == LUI_HUB && lui.row != (key == KEY_DUP ? 0u : 2u);
 }
 
-// Calls retargeted, so that neither function moves or changes size (RULES 3adf7ac34): the sound comes before the page's
+// Calls retargeted, so that neither function moves or changes size: the sound comes before the page's
 // draw and file reads, as it did before it depended on the change.
 void CtrOptmenu_pressLegal(void);
 static void luiDrawCreditsHint(CtrMenu* menu);
@@ -745,9 +783,9 @@ __attribute__((noinline, section(".text_menupress"))) static void luiLoadHeard(v
     luiLoadCredits();
 }
 
-// The Credits page's hint (polish audit assistant 9, assistant: nothing on the page says how to leave it), in the bottom right
-// corner on a black patch of its own. Not a line across the page: the roll runs to the screen's edges (maintainer 11-06,
-// CREDCLIP-002: no band for the names to vanish into), and its centred lines reach this corner only when nearly 42
+// The Credits page's hint (nothing else on the page says how to leave it), in the bottom right
+// corner on a black patch of its own. Not a line across the page: the roll runs to the screen's edges
+// (no band for the names to vanish into), and its centred lines reach this corner only when nearly 42
 // letters wide. Drawn last, with lui.view away from the Credits for the one call so that z_credclip.c's wrap of the
 // painter (UNDERTALE) takes it as any other page's text instead of as a line of the roll.
 #if defined(__3DS__) && defined(__GNUC__)
@@ -799,6 +837,7 @@ __asm__(".pushsection .text.late.noticescroll,\"ax\",%progbits\n"
 #endif
 
 #if defined(ENABLE_WAD16) && !defined(ENABLE_WAD17)
+void luiUpdateWithHubKeys(CtrMenu*, u32) __asm__("luiUpdateHubRight");
 #include "ctr_noticescroll_cache.inc"
 #ifdef __3DS__
 _Static_assert(sizeof(nsDocument) == 60, "noticescroll record cache uses 60 B paid data, no .bss");

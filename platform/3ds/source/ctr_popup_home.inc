@@ -23,6 +23,24 @@ static inline __attribute__((always_inline)) bool popupHomeElevatorOnly(const Ct
     return elevator;
 }
 
+// The actual drawing instance must own one of the two lift-policy slots.
+// The native label spans, not this eligibility test, supply the shown floors.
+PH_CODE unsigned CtrPopupHome_liftFloors(Renderer* renderer, const Instance* actor) {
+    CtrDialoguePolicy* p = (void*) ((uint8_t*) renderer + Popbot_layout[0]);
+    if (actor == nullptr || !actor->instanceId || !actor->active || !actor->visible || actor->destroyed ||
+        !popupHomeElevatorOnly(p)) return 0;
+    int32_t object = actor->objectIndex;
+    if (object < 0 || object >= p->objectCount || !p->redirect[object]) return 0;
+    if (object != p->blockObjects[PH_STATE - 1 - 2] && object != p->blockObjects[PH_STATE - 1 - 3]) return 0;
+    static const char triggerName[] = "trigger";
+    VMContext* vm = renderer->runner->vmContext;
+    ptrdiff_t slot = shgeti(vm->varNameMap, (char*) triggerName);
+    if (slot < 0) return 0;
+    RValue v = IntRValueHashMap_get(&actor->selfVars, vm->varNameMap[slot].value);
+    double trigger = v.type == RVALUE_REAL ? v.real : v.type == RVALUE_INT32 ? v.int32 : -1.0;
+    return trigger == 0.0 ? 11u : trigger == 1.0 ? 31u : trigger == 2.0 ? 63u : 0u;
+}
+
 PH_CODE void CtrPopupHome_anchor(uint8_t* renderer, float unused) {
     CtrDialoguePolicy* p = (void*) (renderer + Popbot_layout[0]);
     // The original pb2Anchor algorithm, byte for byte at the recording
@@ -40,10 +58,18 @@ PH_CODE void CtrPopupHome_anchor(uint8_t* renderer, float unused) {
         return;
     }
     // One extent marker for the floor-list class, including its final/lab
-    // panel. The game's list is y5..80 inclusive at half scale. A bottom
-    // extent of83 gives it the prompt's78-row home allocation, also on a
-    // fresh fit after Options has reset shown. Other popup bounds are kept.
+    // panel, on the dedicated Bottom route. The game's list is y5..80
+    // inclusive at half scale. A bottom extent of83 gives it the prompt's
+    // 78-row home allocation, also on a fresh fit after Options has reset
+    // shown. Other popup bounds are kept.
     if (unused != 0 || p->blockCount > PH_LIMIT || p->redirect == nullptr) return;
+    // Game Bottom with dialogue on the Other screen (the game applied below,
+    // not yielded; the player's text place): the Top fits the list as its
+    // 76-row prompt, and the marker would move a fresh fit after Options
+    // closes. The lease keeps its own target, owner and recording guards.
+    extern bool CtrScreens_onBottom;
+    bool CtrLayout_otherText(void);
+    if (CtrScreens_onBottom && CtrLayout_otherText()) return;
     for (int k = 2; k != 4; ++k) { // PB_ELEV and PB_FINAL in z_popbot2.c
         int object = p->blockObjects[PH_STATE - 1 - k];
         if (object < 0 || object >= p->objectCount || !p->redirect[object]) continue;

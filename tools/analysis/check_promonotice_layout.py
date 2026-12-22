@@ -1,4 +1,4 @@
-"""Prove the complete N12 notice unit: three NOPs, one guarded B and appended code only."""
+"""Prove the complete promo notice patch: three NOPs, one guarded B and appended code only."""
 import argparse
 from pathlib import Path
 import struct

@@ -28,13 +28,13 @@
 // lists for a part set to Crisp get the same verdict each frame; a part set back to Smooth gives its items verdict 0
 // once (not looked at: itemVerdict looks again at the next draw, as for an item never drawn).
 //
-// The other way round, Mettaton EX's "HAPPY BREAKTIME" card, which was hard to read when drawn
-// unsmoothed with Smart smoothing on. Mettaton's turn 12 ("Time for our union-regulated break!",
-// obj_mettattackgen's attack 41) puts obj_happybreaktime in the box: spr_happybreaktime by the default draw, 1:1 in the
-// 640x480 battle view at image_alpha 0.75. It is 120x40 texels, opaque black and white: "HAPPY" in strokes two texels
-// wide, "BREAKTIME" in strokes one texel wide. itemVerdict keeps it sharp twice over (its black backdrop makes the
+// The other way round, Mettaton EX's break card, whose words were hard to read when drawn
+// unsmoothed with Smart smoothing on. Mettaton's turn 12
+// (obj_mettattackgen's attack 41) puts obj_happybreaktime in the box: spr_happybreaktime by the default draw, 1:1 in the
+// 640x480 battle view at image_alpha 0.75. It is 120x40 texels, opaque black and white: its first word in strokes two
+// texels wide, its second in strokes one texel wide. itemVerdict keeps it sharp twice over (its black backdrop makes the
 // 2x2-block count coarse, and it is over SMART_ITEM_MAX), so the 2:1 pick drops every other row and column of
-// BREAKTIME. The rulings (10-24: sprite text with no remake is Smooth) want it averaged: each frame, before the frame's
+// the second. Sprite text with no remake is Smooth, so it is averaged: each frame, before the frame's
 // draws, every frame of the sprite gets the verdict itemVerdict gives a fine item whose texels are all opaque
 // (ITEM_KNOWN | ITEM_FINE | ITEM_CLEAN) with its ink box the whole item, so smartSpriteFine averages it as it does any
 // fine item. No texel is read: the sprite's frames are opaque, checked on UNDERTALE 1.08's data (3,616 black and 1,184
@@ -56,7 +56,7 @@
 #define KRSHARP_MAX 4
 #define KRSHARP_KNOWN 0x80u // ctr_renderer.c's ITEM_KNOWN: looked at, not fine, no phase
 
-uint8_t* Krsharp_verdicts(Renderer* renderer); // ctr_renderer.c's end: smart.itemState, made if not yet
+uint8_t* Menulag_verdicts(Renderer* renderer, uint8_t shown); // retains each group's natural verdict
 uint8_t* Krsharp_ink(Renderer* renderer, int32_t tpagIndex); // ctr_renderer.c's end: the item's smart.itemInk box
 #define KRSHARP_SMOOTH 0xE0u // ITEM_KNOWN | ITEM_FINE | ITEM_CLEAN
 
@@ -79,6 +79,10 @@ static struct {
     uint32_t count;
     int32_t items[KRSHARP_MAX];
     bool logged;
+    uint8_t hidden; // groups excluded from this frame's effective Crisp mask (CtrSmooth_sharp.on stays)
+#ifdef ENABLE_WAD16
+    bool magicLoaded; // Use an existing alignment byte before smoothCount.
+#endif
     uint32_t smoothCount;
     int32_t smooth[KRSHARP_MAX]; // spr_happybreaktime's frames
 } krsharp __attribute__((section(".bss.late.krsharp")));
@@ -111,9 +115,10 @@ KRSHARP_TEXT void __wrap_CtrRenderer_setFrameSkipKeepApp(Renderer* renderer, boo
     if (dataWin == nullptr) return;
     if (krsharp.dataWin != dataWin) krsharpFind(dataWin);
     KrsharpGroups* g = &CtrSmooth_sharp;
-    bool groups = g->dataWin == dataWin && (g->on | g->applied) != 0;
+    uint8_t shown = g->on & (uint8_t) ~krsharp.hidden;
+    bool groups = g->dataWin == dataWin && (shown | g->applied) != 0;
     if ((krsharp.count | krsharp.smoothCount) == 0 && !groups) return;
-    uint8_t* verdicts = Krsharp_verdicts(renderer);
+    uint8_t* verdicts = Menulag_verdicts(renderer, shown);
     if (verdicts == nullptr) return; // out of memory: as before the table is made
     for (uint32_t i = 0; krsharp.count > i; i++) {
         uint8_t* v = &verdicts[krsharp.items[i]];
@@ -136,14 +141,64 @@ KRSHARP_TEXT void __wrap_CtrRenderer_setFrameSkipKeepApp(Renderer* renderer, boo
         verdicts[t] = KRSHARP_SMOOTH;
     }
     if (!groups) return;
-    uint32_t off = (uint32_t) (g->applied & ~g->on);
+    uint32_t off = (uint32_t) (g->applied & ~shown);
     for (uint32_t i = 0; g->count > i; i++) {
         uint32_t bit = 1u << g->group[i];
         uint8_t* v = &verdicts[g->item[i]];
-        if ((g->on & bit) != 0) *v = KRSHARP_KNOWN;
+        if ((shown & bit) != 0) *v = KRSHARP_KNOWN;
         else if ((off & bit) != 0) *v = 0;
     }
-    g->applied = g->on;
+    g->applied = shown;
 }
 
+// Keep the KR, break card and Numbers verdicts in today's frame hook.
+// Magic is scoped to the individual draw because a material can also be
+// submitted by a non-attack owner.
+#ifdef ENABLE_WAD16
+void CtrMagic_frameKeepApp(Renderer* renderer, bool on);
+void CtrMagic_setLegacyCrisp(Renderer* renderer, bool crisp);
+void CtrMagic_setLoaded(bool loaded);
+bool CtrMagic_isLoaded(void);
+bool CtrMagic_tableRefused(Renderer* renderer); // ctr_magic_legacy.inc: tried for this data.win, and no table
+
+__attribute__((noinline, noipa, section(".text_magicrow")))
+void CtrMagic_setLoaded(bool loaded) {
+    krsharp.magicLoaded = loaded;
+}
+
+__attribute__((noinline, noipa, section(".text_magicrow")))
+bool CtrMagic_isLoaded(void) {
+    return krsharp.magicLoaded;
+}
+
+// The Smoothing page's capability bits (bit 1 is the Magic row): Crisp for Magic is available once the sampling
+// table loaded, whatever the DTSM Bones group says. The original reader keeps its pinned slot in .text_optbugs
+// (z_smalltext.c) and still answers Text, Numbers and Soul; ctr_ctrlui.c's one call reaches this through CMake's
+// CtrOptbugs_smoothingCaps=CtrMagic_smoothingCaps, so no late code before the Magic sections moves.
+uint32_t CtrOptbugs_smoothingCaps(void);
+uint32_t CtrMagic_smoothingCaps(void);
+__attribute__((noinline, noipa, section(".text_magicrow")))
+uint32_t CtrMagic_smoothingCaps(void) {
+    uint32_t parts = CtrOptbugs_smoothingCaps() & ~2u;
+    if (CtrMagic_isLoaded()) parts |= 2u;
+    return parts;
+}
+
+// The frame's group verdicts. Without the draw path the frame hook applies only Numbers (bit 2): Magic is per draw.
+// With it, DTSM's Bones group (bit 1, the Magic row) gives joined draws their verdict, but not while DTMA is refused
+// for this data: the Magic row then shows Unavailable and A can't change it, so bones follow the row and go back to
+// Smart's own verdict (dtmabones). The saved choice in CtrSmooth_sharp.on is never changed. Until the
+// first frame tries the table, nothing is hidden, so with both tables loaded every frame is as before.
+__attribute__((noinline, noipa, section(".text_magicrow")))
+void CtrMagic_frameKeepApp(Renderer* renderer, bool on) {
+    uint8_t parts = CtrSmooth_sharp.on;
+#ifndef CTRPORT_DRAWPATH
+    krsharp.hidden = (uint8_t) ~4u;
+#else
+    krsharp.hidden = CtrMagic_tableRefused(renderer) ? 2u : 0u;
+#endif
+    __wrap_CtrRenderer_setFrameSkipKeepApp(renderer, on);
+    CtrMagic_setLegacyCrisp(renderer, (parts & 2u) != 0);
+}
+#endif
 #endif // ENABLE_WAD17

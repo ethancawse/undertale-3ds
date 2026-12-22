@@ -1,4 +1,4 @@
-"""Retained slot fails closed for ambiguous bodies, pools and compiler sections."""
+"""The body graft fails closed for ambiguous bodies, pools and compiler sections."""
 import unittest
 import sys
 from unittest.mock import patch
@@ -24,8 +24,8 @@ class MotionBodyTests(unittest.TestCase):
         self.assertIn('\tb .LPM_3\n.LPM_3:\n', result)
         self.assertNotIn('\t.loc 2 5', result)
         self.assertIn('.set .LVU7, 0', result)
-        self.assertIn('\t.org ' + adapter.SYMBOL + '+248, 0', result)
-        self.assertEqual(receipt['slot_bytes'], 248)
+        self.assertNotRegex(result, r'\.(?:org|space)\b')
+        self.assertEqual(receipt['symbol'], adapter.SYMBOL)
 
     def test_relocated_old_pool_is_rejected(self):
         with self.assertRaisesRegex(AssertionError, 'Non-numeric'):

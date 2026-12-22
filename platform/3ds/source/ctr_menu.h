@@ -34,6 +34,78 @@ typedef struct {
     PrintConsole* console;
 } CtrMenu;
 
+#ifdef ENABLE_WAD16
+struct Renderer;
+#define MF_PENDING_CODE __attribute__((noinline, noipa, used, optimize("Os"), section(".text_midpending")))
+#define MF_MENU_CODE MF_PENDING_CODE __attribute__((no_reorder))
+#define MF_PARENT_CODE __attribute__((noinline, noipa, used, optimize("Os"), section(".text_midparents")))
+
+#define MF_STYLUS_CODE __attribute__((noinline, noipa, used, optimize("Os"), section(".text_splitall_stylus_defer")))
+// MF_SCENE: the credits dodger, a steered scene with no fight; its Game screen change
+// (and every other picture setting, as in the other steered scenes) waits for its end with the pending star.
+enum { MF_OUTSIDE = 0, MF_SCENE = 1, MF_OMEGA = 2, MF_CHOICE, MF_DATE, MF_ENTRY, MF_BATTLE };
+#ifdef CTRPORT_SHOPCENTRE
+enum { MF_SHOP = MF_BATTLE + 1 };
+#endif
+
+// Visible choices. Stylus and FPS size each have three values and use two bits.
+enum {
+    MF_PARTS = 0x0F, MF_SMOOTH_OFF = 1 << 5,
+    MF_DIALOGUE = 1 << 6, MF_LAYOUT = 1 << 7, MF_STYLUS = 3 << 8,
+    MF_FPS_ON = 1 << 10, MF_FPS_SCREEN = 1 << 11, MF_FPS_SIZE = 3 << 12,
+    MF_LOG = 1 << 14, MF_GAME = 1 << 15
+};
+typedef struct {
+    uint8_t phase, ready, changed, deferGameScreen, screenEdited, observedRoom;
+    uint8_t game, screenAtOpen, autoUp, autoDown;
+    struct {
+        int8_t layout, stylus, textFile, textGiven, preset;
+        uint8_t fpsScreen, fpsSize, fpsPref, smoothCustom, smoothParts, smoothTouched, smoothOrig;
+    } render;
+    uint16_t pending;
+    CtrBottomMode bottom;
+    CtrSmoothing smoothing;
+    bool dialogue;
+    CtrMenu* menu;
+    CtrDisplaySettings* display;
+    CtrDisplaySettings atOpen;
+} CtrFightOptions;
+
+static inline bool CtrMidfight_defersStylus(const CtrFightOptions* fight) {
+    // The phases that defer stylus changes occupy one range.
+    return (unsigned) fight->phase - MF_DATE <= MF_BATTLE - MF_DATE;
+}
+
+static inline void CtrMidfight_stylusView(CtrFightOptions* fight, int8_t* applied, bool capture) {
+    int8_t old = *applied;
+    if (!capture && CtrMidfight_defersStylus(fight)) *applied = fight->render.stylus;
+    fight->render.stylus = old;
+}
+
+void CtrMidfight_finishStylus(int8_t mode);
+extern CtrFightOptions CtrMidfight_active;
+void CtrMidfight_beginFrame(struct Renderer*);
+bool CtrMidfight_afterStep(struct Renderer*, bool borrowed);
+void CtrMidfight_roomLoaded(struct Renderer*);
+void CtrMidfight_roomLoadedLogged(struct Renderer*, bool firstRoom);
+void CtrMidfight_open(CtrMenu*, PrintConsole*, CtrDisplaySettings*, CtrDisplayCaps);
+CtrMenuAction CtrMidfight_update(CtrMenu*, u32);
+void CtrMidfight_save(const CtrDisplaySettings*, const CtrDisplaySettings*, const char*, CtrDisplayCaps);
+void CtrMidfight_endSession(struct Renderer*);
+void CtrMidfight_optionsView(CtrFightOptions*, bool);
+void CtrMidfight_screenChoice(CtrFightOptions*, bool);
+void CtrMidfight_finishScreen(uint8_t);
+bool CtrMidfight_splitShown(void);
+void CtrMidfight_markRow(uint16_t*, int32_t, bool);
+unsigned CtrMidfight_fpsRows(void);
+void CtrMidfight_markSubpage(uint16_t*, unsigned);
+void CtrMidfight_dialogueRefused(bool dialogueBottom, CtrMenu* menu);
+void CtrMidfight_syncRefusal(bool dialogueBottom, CtrMenu* openMenu);
+
+// Paint the 320 x 240 packed Options backing, before rows, previews and the final border copy.
+void CtrOptmenu_frame565(uint16_t* fb);
+#endif
+
 // console must cover the whole bottom screen.
 void CtrMenu_open(CtrMenu* menu, PrintConsole* console, const CtrDisplaySettings* settings, CtrDisplayCaps caps);
 // down is this frame's newly pressed keys.
@@ -78,8 +150,8 @@ static inline __attribute__((always_inline)) u32 CtrMenu_fold(u32 down) {
 #define CTR_MENU_FOLD(down) ((down) | (((down) >> 24) & 0xF0u))
 #endif
 
-// Whether the menu's close writes settings.ini. Shots builds' --ini opt_probe=3 (change optplan: console rows on lab
-// consoles, whose settings.ini stays as it was) turns it off: main.c's save and the 3DS page's owed line both ask.
+// Whether the menu's close writes settings.ini. Shots builds' --ini opt_probe=3 (console rows, with the console's
+// settings.ini left as it was) turns it off: main.c's save and the 3DS page's owed line both ask.
 // Every other build: true, as a constant.
 #ifdef CTRPORT_PLAYER_SHOTS
 extern bool CtrOptmenu_probeNoSave;

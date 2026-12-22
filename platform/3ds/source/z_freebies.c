@@ -5,7 +5,7 @@
 // isn't shown) only when the room index changes. UNDERTALE's battles also change scene by restarting the room: the
 // Asriel phases and SAVEs (306:255 -> 256 -> 89/87), Undyne the Undying's transformation (306:91 -> 92) and others
 // set global.battlegroup and restart the battle room (306), so the new group's planned tiles and code loaded in play
-// instead (argutrans and argasrsave: nx_utrans 194-215 ms frames; Asriel SAVE frames with 6 code reads in Step).
+// instead (nx_utrans 194-215 ms frames; Asriel SAVE frames with 6 code reads in Step).
 //
 // Here a restart is handled as main.c handles a room change, at the same point of the frame (right after the frame's
 // CtrRenderer_endFrame, which the hidden frame still calls), when the room plan's scene key changes to another planned
@@ -29,7 +29,7 @@
 // lit battle picture, and the base already loads only the first frame's tiles in that frame (Azahar Old: held 33 + 63
 // ms); the restart's load held it 243 ms (152 ms reading no page whole). Its tiles and code come in play, as before.
 //
-// nopromo (round 12 rev 2, 2026-10-29): with no RAM for packed pages, Draw asks no promotions. A tile load from a
+// nopromo: with no RAM for packed pages, Draw asks no promotions. A tile load from a
 // page's cache file (ctr_textures.c, loadRequestedFrom) first takes the file's size (CtrPack_fileSize, a size request
 // to the card outside the load's logged steps, which waits behind an audio stream's read: nx_opera page 24's second
 // tile, ~45 ms o2ds / ~35 ms o3ds over its read, check, unpack and flush) to ask for the page whole in RAM. On the Old
@@ -104,15 +104,12 @@ FB_TEXT static int32_t fbSub(Runner* runner) {
 
 void CtrLoadmix_boundary(Runner* runner, bool loaded);
 void CtrLoadmix_handleRoomChange(Runner* runner);
-#line 105
 FB_TEXT void __wrap_Runner_handlePendingRoomChange(Runner* runner) {
     int32_t pending = runner->pendingRoom;
     int32_t before = runner->currentRoomIndex;
-#line 108
     CtrLoadmix_handleRoomChange(runner);
     // No change asked (most frames). Any other value (a room, a game restart) leaves fb with the key now.
     if (pending == -1) return;
-#line 111
     int32_t room = runner->currentRoomIndex;
     int32_t sub = fbSub(runner);
     // Another room: main.c's room load takes this key at the end of the frame.

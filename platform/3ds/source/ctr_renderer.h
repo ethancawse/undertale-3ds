@@ -42,6 +42,20 @@ typedef struct {
 // player's shot_<number>.bmp files numbered after the existing shots.
 Renderer* CtrRenderer_create(FileSystem* fileSystem, int32_t appW, int32_t appH, const char* screenshotDir);
 
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+typedef struct CtrRectpcOutline {
+    float authored[4], passed[4], viewOrigin[2];
+    uint32_t color;
+    float alpha;
+} CtrRectpcOutline;
+// The builtin lends these bounds only for its synchronous vtable call, then clears them.
+void CtrRectpc_setOutlineCorners(Renderer* renderer, const CtrRectpcOutline* outline);
+#endif
+
+#ifdef CTRPORT_REND2_LAB
+bool CtrRend2_override(Renderer* renderer, const char* line);
+#endif
+
 // Bracket each main loop iteration. Draw calls made outside the bracket are dropped.
 void CtrRenderer_beginFrame(Renderer* renderer);
 void CtrRenderer_endFrame(Renderer* renderer);
@@ -296,7 +310,7 @@ void CtrRenderer_leaveForExit(Renderer* renderer);
     BONEPULSE_DECLARE                                                                                                                                \
     KGL_DECLARE                                                                                                                                      \
     ABQ_DECLARE
-// UNDERTALE's draw alpha byte (change gpuburst C(i); the stubs are at the end of ctr_renderer.c). PC's runner takes the
+// UNDERTALE's draw alpha byte (the stubs are at the end of ctr_renderer.c). PC's runner takes the
 // byte trunc(float(alpha) * 255) where makeColor rounds, 1 LSB high on about half of all alphas. ABQ(fn) is a stub that
 // hands fn the same arguments with alpha replaced by (k + 0.25) / 255 for that byte k (alpha <= 0, >= 1 or NaN as it
 // came; under 0.55 it stays under 0.55), so makeColor and every other rounding gives k, and each threshold UNDERTALE
@@ -337,7 +351,7 @@ void CtrRenderer_leaveForExit(Renderer* renderer);
 #define ABQ_DECLARE
 #define ABQ_TEXT_REPLAY ctrDrawText
 #endif
-// Bones in one piece (change bonepulse, the end of ctr_renderer.c): the vtable's normal and frame-skip sprite, sprite-part,
+// Bones in one piece (see the end of ctr_renderer.c): the vtable's normal and frame-skip sprite, sprite-part,
 // rectangle and line entries, which move a listed object's pieces as one.
 // UNDERTALE only (ENABLE_WAD16). DELTARUNE declares none of them and its vtable keeps the draws it had (BP_*).
 #if defined(ENABLE_WAD16)
@@ -407,7 +421,7 @@ void CtrSurfaceCensus_install(Renderer* renderer);
 #define UTK_DRAW_SPRITE ctrDrawSprite
 #endif
 
-// Lazy blend and fog state (change knightgpu O9; end of ctr_renderer.c). Which builds get it is one CMake condition
+// Lazy blend and fog state (end of ctr_renderer.c). Which builds get it is one CMake condition
 // (CTRPORT_KNIGHTGPU_LAZY's): DELTARUNE New now. ctrVtable's four state
 // setters become kglL_ ones (KGL_SET) that may hold the change while the open batch stays open, and every other entry
 // that can reach the renderer's state is reached through kglC_ check stubs (KGL_CHK) that first put held changes in,
@@ -437,7 +451,7 @@ void CtrSurfaceCensus_install(Renderer* renderer);
 #define KGL_DECLARE
 #endif
 
-// vtchain (flowerhw 11-03; test builds only, CMake CTRPORT_VTCHAIN_CHECK): each table put in front of the renderer's
+// vtchain (test builds only, CMake CTRPORT_VTCHAIN_CHECK): each table put in front of the renderer's
 // notes itself and the table it went in front of (source/ctr_vtchain.c), which stops the run at once when that chain
 // already holds it: a table copied from one that calls back into it loops (smalltext over the tower decorations' table).
 // Release builds: no tokens at all (the note carries its own semicolon). `who` is a bare name, a number here (late
@@ -451,6 +465,18 @@ void CtrVtchain_note(const void* renderer, const void* outer, const void* under,
 #define CTR_VTCHAIN_NOTE(renderer, outer, under, who) CtrVtchain_note((renderer), (outer), (under), CTR_VTC_##who);
 #else
 #define CTR_VTCHAIN_NOTE(renderer, outer, under, who)
+#endif
+
+// A run's steady draws (ctr_renderer.c, utkEmitSteady) add to the batch utkEmitRun found open. In a test build with the
+// composer (CTRPORT_M0B), the draw path's placement can draw that batch between two draws of a run (a set change), and
+// then the run's next draw is not steady: utkEmitRun's tests again, which need an open batch. CtrM0b_runFlushed
+// (ctr_m0b_fast.inc) counts it and clears steady (a test word keeps it, to show what the check prevents). Elsewhere
+// nothing comes between a run's draws, and the test is the flag alone.
+#if defined(CTRPORT_M0B)
+bool CtrM0b_runFlushed(bool* steady);
+#define CTR_UTK_STEADY(r, steady) ((steady) && ((r)->vertexCount != (r)->batchStart || CtrM0b_runFlushed(&(steady))))
+#else
+#define CTR_UTK_STEADY(r, steady) (steady)
 #endif
 
 // The caps query may reinstall snap hooks. Under the hash, target the table below

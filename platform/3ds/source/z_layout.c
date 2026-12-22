@@ -1,6 +1,6 @@
-// The element layout model (change layout, UNDERTALE): Game, Text and Box places, the presets, the text_place and
-// layout_preset settings keys, and the fixed screen targets (S2). ctr_layout.h has the model;
-// the dual-screen plan, Part E, the design.
+// The element layout model (UNDERTALE): Game, Text and Box places, the presets, the text_place and
+// layout_preset settings keys, and the fixed screen targets. ctr_layout.h has the model.
+//
 //
 // Stage S1 changes nothing on screen. The settings links sit between argui and the screens' settings (ctr_argui.c's
 // three CtrDisplay_* calls are pointed here by name in CMakeLists.txt, the same size): load reads the two keys after
@@ -30,8 +30,18 @@
 
 #include "ctr_display.h"
 #include "ctr_layout.h"
+#ifdef CTRPORT_M0B
+#include "ctr_battlesplit.h"
+#endif
+#ifdef CTRPORT_SHOPCENTRE
+#include "ctr_shopsplit.h"
+#include "ctr_shopcentre_place.h"
+#endif
 #ifndef CTR_LAYOUT_SETTINGS_ONLY
+#include "ctr_battlesplit.h"
 #include "ctr_menu.h"
+#include "ctr_touch_original.h"
+#include "ctr_argui_paint.h"
 #endif
 
 #if defined(CTRPORT_LAYOUT_TEST) && !defined(CTR_LAYOUT_SETTINGS_ONLY)
@@ -45,9 +55,9 @@ static void lyTestLoad(const char* path);
 #define LY_CODE __attribute__((noinline, section(".text_layout")))
 #define LY_CONST __attribute__((section(".rodata_layout_in_text")))
 #define LY_STATE __attribute__((section(".data_layout")))
-// The appended pair (change layout F8, F8b and S3 on dv8d): code changed or added after .text_layout went into dev, in
+// The appended pair: code changed or added after .text_layout was already in place, in
 // sections of their own after paintchg's provider tail (late_reserve.ld), so .text_layout and everything after it
-// keep their addresses. noinline, not noipa (RULES: a noipa callee of old code changes the old caller).
+// keep their addresses. noinline, not noipa (a noipa callee of old code changes the old caller).
 #define LY_CODE2 __attribute__((noinline, section(".text_layout2")))
 #define LY_CONST2 __attribute__((section(".rodata_layout2_in_text")))
 #define LY_STATE2 __attribute__((section(".data_layout2")))
@@ -84,7 +94,7 @@ void CtrLayout_chainSaveEdits(const CtrDisplaySettings* before, const CtrDisplay
 
 typedef struct {
     int8_t fileText; // text_place as settings.ini has it (load, then the last save): -1 none, 0 with the game, 1 other
-    int8_t given;    // a --ini text_place line set the Text place for this run
+    int8_t given;    // the Text place was set for this run: 1 by a --ini text_place line, 2 by the options menu
     int8_t preset;   // the layout_preset label in effect (settings.ini or --ini): -1 none
     uint8_t refused; // S2: the places after the last refused change (lyWantTwo's key, LY_MOVE_REFUSED for a Game screen
                      // change), 0 for none; here, not on the heap, so a refusal needs no allocation
@@ -204,10 +214,19 @@ static LY_CODE LyFile lyRead(const char* path) {
     return f;
 }
 
+#if defined(CTRPORT_PLAYER_SHOTS) && !defined(CTR_LAYOUT_SETTINGS_ONLY)
+void CtrRenderer_vramloanLoad(const char* path);
+bool CtrRenderer_vramloanLine(const char* line);
+#endif
+
 // The screens' load (which sets CtrScreens_game, on top for a test run), then the keys. A text_place line is the Text
 // place; without one, dialogueBottom stays as dialogue_bottom set it, so every setting combination loads as before.
 LY_CODE void CtrLayout_chainLoad(CtrDisplaySettings* settings, const char* path, CtrDisplayCaps caps) {
     __wrap_CtrDisplay_load(settings, path, caps);
+#if defined(CTRPORT_PLAYER_SHOTS) && !defined(CTR_LAYOUT_SETTINGS_ONLY)
+    CtrTouchOriginal_loadOpacity(path);
+    CtrRenderer_vramloanLoad(path);
+#endif
     LyFile f = lyRead(path);
     lyRoot.fileText = f.text;
     lyRoot.given = 0;
@@ -218,8 +237,13 @@ LY_CODE void CtrLayout_chainLoad(CtrDisplaySettings* settings, const char* path,
 }
 
 // --ini text_place=N or layout_preset=N, for this run only (a save never writes them); every other line, game_screen
-// included, goes on to the screens.
+// included, goes on to the screens. The 3DS Options page's Dialogue step sets the Text place with the same line, then
+// marks it the player's (CtrLayout_textChosen: given 2).
 LY_CODE bool CtrLayout_chainOverride(CtrDisplaySettings* settings, const char* line, CtrDisplayCaps caps) {
+#if defined(CTRPORT_PLAYER_SHOTS) && !defined(CTR_LAYOUT_SETTINGS_ONLY)
+    if (CtrTouchOriginal_overrideOpacity(line)) return true;
+    if (CtrRenderer_vramloanLine(line)) return true;
+#endif
     LyFile f = { -1, -1, -1 };
     int32_t kind = lyLine(line, &f);
     if (kind == 0 || kind == LY_GAME || kind == -LY_GAME) return __wrap_CtrDisplay_override(settings, line, caps);
@@ -233,16 +257,27 @@ LY_CODE bool CtrLayout_chainOverride(CtrDisplaySettings* settings, const char* l
     return true;
 }
 
+// The 3DS Options page's Dialogue step (z_battletouch.c's o3Dialogue): the Text place is the player's, for the menu's
+// saves (given 2, which a --ini line's 1 doesn't count as). No file call: a press stays a menu frame (settings writes
+// to the card took 953-1520 ms).
+LY_CODE void CtrLayout_textChosen(void) {
+    lyRoot.given = 2;
+}
+
 // The screens' save (the display's lines and game_screen: the file's own, with what the menu changed), then the keys.
-// text_place is written from the first save in which the menu changed the Text place (the options menu's Dialogue box
-// row, shown only with the game on top: E4's "dialogue_bottom=1 is other only when game_screen=0"), and kept from
-// then on. layout_preset goes with it (or stays, if the file has one). A run's --ini values are never written back.
+// text_place is written from the first save in which the menu changed the Text place, and kept from then on. The bit
+// changed from the menu's open: dialogue_bottom and text_place both its value. A Text place the player chose this run
+// (given 2) is written whole, both lines, even where the open already had it: a refused save's choice, reopened, goes
+// in with the next save, and the file says Other screen where the bit alone wouldn't (a dialogue_bottom = 1 from before
+// text_place reads With the game while the game is below, dsplan E4). layout_preset goes with it (or stays, if the
+// file has one). A run's --ini values are never written back.
 LY_CODE void CtrLayout_chainSaveEdits(const CtrDisplaySettings* before, const CtrDisplaySettings* after, const char* path,
                                       CtrDisplayCaps caps) {
     LyFile f = lyRead(path);
-    __wrap_CtrDisplay_saveEdits(before, after, path, caps);
-    bool changed = before->dialogueBottom != after->dialogueBottom;
-    int32_t text = changed ? (after->dialogueBottom ? 1 : 0) : f.text;
+    CtrDisplaySettings open = *before;
+    if (lyRoot.given == 2) open.dialogueBottom = !after->dialogueBottom; // the screens' save writes a changed bit only
+    __wrap_CtrDisplay_saveEdits(&open, after, path, caps);
+    int32_t text = open.dialogueBottom != after->dialogueBottom ? (after->dialogueBottom ? 1 : 0) : f.text;
     if (0 > text && 0 > f.preset) return;
     // The places as written: game_screen as the screens' save wrote it; without text_place, dialogue_bottom's reading.
     uint8_t game = CtrScreens_gameAtOpen != CtrScreens_game ? CtrScreens_game : (uint8_t) (f.game > 0 ? 1 : 0);
@@ -278,14 +313,14 @@ LY_CODE void CtrLayout_chainSaveEdits(const CtrDisplaySettings* before, const Ct
 // out of a role is unlinked from its screen: nothing is transferred from it, and the consoles or the menu draw there as
 // before.
 //
-// Ownership (who frees a target, and when; c26rev4 F1):
+// Ownership (who frees a target, and when):
 // - Both held targets are layout's until a one-target layout lets one go (lyLetGo: the one in no role is deleted, the
 //   one in a role is the renderer's again) or a new renderer starts (the old one's went with it). Nothing else deletes
 //   a held target.
 // - A split battle borrows the held bottom target (CtrLayout_lendBottom, called where battlesplit made its own) and
 //   gives it back with CtrLayout_returnBottom (where it deleted its own), which deletes only a target layout doesn't
-//   hold. Layout never makes a target for a split: without the held pair the battle stays Original (R10: per-scene
-//   moves never allocate), so there is no third 307,200 B target (F2) and no battlesplit target for layout to adopt.
+//   hold. Layout never makes a target for a split: without the held pair the battle stays Original (per-scene
+//   moves never allocate), so there is no third 307,200 B target and no battlesplit target for layout to adopt.
 // - The renderer's own targets (one-target layouts) stay the renderer's; layout adopts them when it takes the pair.
 //
 // Allocation happens only at a layout change: the options menu's rows change the display, and the next frame's set-up
@@ -300,8 +335,8 @@ LY_CODE void CtrLayout_chainSaveEdits(const CtrDisplaySettings* before, const Ct
 // outside a frame (a setup notice at boot) is handled in CtrLayout_yield8.
 //
 // A battle's automatic move (battlesplit's step 3b: the stylus with an Original battle moves the game to the bottom
-// screen) goes through CtrLayout_moveGame: only with the pair held (F4; Classic keeps the game where it is), and the
-// player's places stay what they chose (CtrLayout_places), so the move is a swap and the pair is kept (F3).
+// screen) goes through CtrLayout_moveGame. The player's places stay what they chose (CtrLayout_places). A held pair
+// swaps roles. Classic uses the renderer's one-target resize.
 
 void CtrGpu_waitIdle(void);
 uint32_t CtrSeam_dropAll(void);
@@ -317,6 +352,8 @@ void CtrLayout_menuRefused(bool dialogueBottom);
 #pragma weak CtrLayout_menuRefused
 void CtrBattlesplit_setSetting(int32_t value);
 #pragma weak CtrBattlesplit_setSetting
+void CtrBattlesplit_refuseLayout(int32_t fallback);
+#pragma weak CtrBattlesplit_refuseLayout
 
 typedef struct LyTargets {
     void* owner;              // the renderer they are for
@@ -343,6 +380,11 @@ static const char lySqueezeLog[] LY_CONST = "Layout test: squeezed: %lu B of sea
 #define LY_TOP_BYTES (240u * LY_TOP_W * 4u)
 #define LY_BOTTOM_BYTES (240u * LY_BOTTOM_W * 4u)
 #define LY_MOVE_REFUSED 0x10u // lyRoot.refused: a Game screen change was refused (lyWantTwo's keys leave this bit clear)
+#ifdef CTRPORT_M0B
+#define LY_SPLIT_PAIR_REFUSED 0x20u
+#else
+#define LY_SPLIT_PAIR_REFUSED 0u
+#endif
 
 // The one release log line, a refused change: 'L' the layout's pair, 'M' a one-target Game screen change, 'H' no heap for
 // the pair's state, 'B' a borrow of the bottom screen (a failed save, a test's end); VRAM free; seam copies given up.
@@ -358,7 +400,6 @@ static const char lyLetGoLog[] LY_CONST = "Layout: one screen target let go (%.0
 static const char lyScanoutLog[] LY_CONST = "Layout: the game's move couldn't be made in place; the held targets are let go\n";
 static const char lyLostLog[] LY_CONST = "Layout: the renderer's %s target isn't a held one (%lu so far)\n";
 static const char lyLentLog[] LY_CONST = "Layout: the held bottom target lent to the split battle\n";
-static const char lyAutoLog[] LY_CONST = "Layout: the battle's move of the game to the bottom screen needs both screen targets held; the game stays on top\n";
 static const char lyTopName[] LY_CONST = "top";
 static const char lyBottomName[] LY_CONST = "bottom";
 static const char lyGameName[] LY_CONST = "game's";
@@ -386,6 +427,15 @@ static LY_CODE bool lyAuto(void) {
 // and a Box on the other screen with the game below want the pair too).
 static void lyWantPlaces18(const CtrDisplaySettings* settings, CtrLayoutPlaces* out);
 static bool lyWantBelow18(void);
+#if defined(ENABLE_WAD16) && defined(__3DS__) && defined(CTRPORT_M0B) && !defined(CTR_LAYOUT_SETTINGS_ONLY)
+static bool lyOmegaWantTwo(void*, uint8_t*);
+static void lyOmegaRefuse(void*, LyTargets*, bool);
+#define LY_WANT_PAIR lyOmegaWantTwo
+#define LY_REFUSE_PAIR lyOmegaRefuse
+#else
+#define LY_WANT_PAIR lyWantTwo
+#define LY_REFUSE_PAIR lyRefuse
+#endif
 static LY_CODE bool lyWantTwo(void* r, uint8_t* key) {
     const CtrDisplaySettings* d = &LY_R(r, display, CtrDisplaySettings);
     if (lyAuto() && lyRoot.settings != nullptr) d = lyRoot.settings;
@@ -452,17 +502,24 @@ static LY_CODE void lyTestRecord(void* r, LyTargets* t, const char* what) {
 // and the menu's own copy of the settings (and its page) follow. No allocation: a failed allocation of LyTargets ends
 // here too. The Box place goes back too, or a split battle would find no bottom target at every frame of the fight.
 static LY_CODE void lyRefuse(void* r, LyTargets* t, bool move) {
+#ifdef CTRPORT_M0B
+    // Keep the original Split request when refusal restores the player's effective Box setting.
+    bool split = !move && CtrBattlesplit_setting != nullptr && CtrBattlesplit_setting() == CTR_BATTLE_LAYOUT_A;
+#endif
     if (t != nullptr) t->refused++;
     if (move) {
         CtrScreens_game = CtrScreens_onBottom ? 1 : 0;
     } else {
         if (lyRoot.settings != nullptr) lyRoot.settings->dialogueBottom = false;
         LY_R(r, display, CtrDisplaySettings).dialogueBottom = false;
-        if (CtrBattlesplit_setSetting != nullptr && lyBox() == CTR_LAYOUT_OTHER) CtrBattlesplit_setSetting(0);
+        if (CtrBattlesplit_refuseLayout != nullptr && lyBox() == CTR_LAYOUT_OTHER) CtrBattlesplit_refuseLayout(0);
     }
     uint8_t key;
     lyWantTwo(r, &key);
     lyRoot.refused = (uint8_t) (key | (move ? LY_MOVE_REFUSED : 0u));
+#ifdef CTRPORT_M0B
+    if (split) lyRoot.refused |= LY_SPLIT_PAIR_REFUSED;
+#endif
     if (CtrLayout_menuRefused != nullptr)
         CtrLayout_menuRefused(lyRoot.settings != nullptr ? lyRoot.settings->dialogueBottom
                                                          : LY_R(r, display, CtrDisplaySettings).dialogueBottom);
@@ -507,7 +564,7 @@ static LY_CODE bool lyTake(void* r, LyTargets* t) {
             dropped = lySqueeze();
             continue;
         }
-        lyRefuse(r, t, false);
+        LY_REFUSE_PAIR(r, t, false);
         logWarn(lyRefusedLog, 'L', (double) vramSpaceFree() / 1024.0, (unsigned long) dropped);
         return false;
     }
@@ -520,13 +577,12 @@ static LY_CODE bool lyTake(void* r, LyTargets* t) {
     return true;
 }
 
-// Lets the pair go: the one in no role is deleted, the renderer's own (its topTarget, its bottomTarget) are its again.
+// Lets the pair go: the one in no role is deleted; a live screen move can finish with the renderer's own targets.
 static LY_CODE void lyLetGo(void* r, LyTargets* t) {
     C3D_RenderTarget* game = LY_R(r, topTarget, C3D_RenderTarget*);
     C3D_RenderTarget* below = LY_R(r, bottomTarget, C3D_RenderTarget*);
     C3D_RenderTarget* held[2] = { t->top, t->bottom };
     t->top = t->bottom = nullptr;
-    t->autoMove = 0;
     for (int32_t i = 0; 2 > i; i++) {
         if (held[i] != game && held[i] != below) C3D_RenderTargetDelete(held[i]);
     }
@@ -564,7 +620,7 @@ static void lyPlace18(void* r, LyTargets* t, bool onBottom);
 static void lyStage18(void* r);
 
 // Before every screen set-up, outside a frame (see the section's comment).
-static LY_CODE void lyStage(void* r) {
+static LY_CODE void lyStage(void* r, CtrTopOffProof* prepared) {
     LyTargets* t = lyRoot.targets;
     C3D_RenderTarget** game = &LY_R(r, topTarget, C3D_RenderTarget*);
     C3D_RenderTarget** below = &LY_R(r, bottomTarget, C3D_RenderTarget*);
@@ -589,16 +645,16 @@ static LY_CODE void lyStage(void* r) {
         *below = nullptr;
     }
     uint8_t key;
-    bool two = lyWantTwo(r, &key);
-    if (lyRoot.refused != 0 && (lyRoot.refused & ~LY_MOVE_REFUSED) != key) lyRoot.refused = 0;
+    bool two = LY_WANT_PAIR(r, &key);
+    if (lyRoot.refused != 0 && (lyRoot.refused & ~(LY_MOVE_REFUSED | LY_SPLIT_PAIR_REFUSED)) != key) lyRoot.refused = 0;
     if (lyHeld(t) && !two) {
         lyLetGo(r, t);
         LY_RECORD(r, t, "let go");
-    } else if (!lyHeld(t) && two && lyRoot.refused != key) {
+    } else if (!lyHeld(t) && two && (lyRoot.refused & ~LY_SPLIT_PAIR_REFUSED) != key) {
         if (t == nullptr) {
             t = calloc(1, sizeof(LyTargets));
             if (t == nullptr) {
-                lyRefuse(r, nullptr, false);
+                LY_REFUSE_PAIR(r, nullptr, false);
                 logWarn(lyRefusedLog, 'H', (double) vramSpaceFree() / 1024.0, 0ul); // 'H': no heap for the state
             } else {
                 lyRoot.targets = t;
@@ -620,7 +676,9 @@ static LY_CODE void lyStage(void* r) {
         C3D_RenderTarget* was1 = *below;
         *game = nullptr;
         *below = nullptr;
-        if (!Layout_renderer.scanoutMove(r, onBottom)) {
+        bool moved = prepared != nullptr && onBottom && t->autoMove != 0
+            ? CtrRenderer_scanoutFpsTop(r, prepared) : Layout_renderer.scanoutMove(r, onBottom);
+        if (!moved) {
             *game = was0;
             *below = was1;
             LY_NOTE(lyScanoutLog);
@@ -643,10 +701,16 @@ static LY_CODE void lyTestOps(Renderer* renderer, LyTargets* t);
 #define LY_TEST_OPS(renderer) ((void) 0)
 #endif
 
-// configureScreens' first call (r0 = the renderer), before fps75Configure and screensConfigureKeepBottom.
-LY_CODE void CtrLayout_preConfigure(void* r) {
+#if defined(ENABLE_WAD16) && defined(__3DS__) && defined(CTRPORT_M0B)
+LY_CODE2 bool CtrLayout_splitPairRefused(void) {
+    return (lyRoot.refused & LY_SPLIT_PAIR_REFUSED) != 0 && !lyHeld(lyRoot.targets);
+}
+#endif
+
+// The configure's first step, with an empty receipt local to that configure.
+LY_CODE void CtrLayout_preConfigure(void* r, CtrTopOffProof* prepared) {
     CtrGsfix_preConfigure(r);
-    lyStage(r);
+    lyStage(r, prepared);
 }
 
 LY_CODE bool CtrLayout_targetsHeld(void) {
@@ -673,19 +737,28 @@ LY_CODE void CtrLayout_returnBottom(struct C3D_RenderTarget_tag* target) {
     C3D_RenderTargetDelete(target);
 }
 
-// battlesplit's move of the game for a stylus Original battle (bsTouchMove's CtrRenderer_bsMoveGame calls). Going below
-// needs the held pair (R10; c26rev4 F4): without it the game stays on top (battlesplit set CtrScreens_game, which is put
-// back: its next frame sees the change and drops the move) and nothing else changes. With it, the move is marked so the
-// player's places stay theirs (CtrLayout_places, lyWantTwo) and the set-up swaps the held targets (F3).
+// Classic may never have requested a pair. Give it the same layout state used
+// for a held pair so the automatic move never becomes the player's Game place.
+static LyTargets lySoloTargets
+#ifdef __3DS__
+    __attribute__((section(".bss_splitall_stylus,\"aw\",%nobits @")))
+#endif
+    ;
+
+// Mark the move before configure so a held pair swaps and a lone target resizes.
 LY_CODE uint32_t CtrLayout_moveGame(Renderer* renderer, bool below, uint32_t saved) {
     LyTargets* t = lyRoot.targets;
-    if (below && !lyHeld(t)) {
-        CtrScreens_game = 0;
-        LY_NOTE(lyAutoLog);
-        return saved;
+    if (below && t == nullptr) {
+        t = &lySoloTargets;
+        lyRoot.targets = t;
     }
     if (t != nullptr) t->autoMove = below ? 1 : 0;
     return CtrRenderer_bsMoveGame(renderer, below, saved);
+}
+
+// The game is below for an automatic move (battlesplit's quick fights); false once a menu pick ended it.
+LY_CODE bool CtrLayout_autoDown(void) {
+    return lyAuto();
 }
 
 LY_CODE const char* CtrLayout_menuNoteFor(int32_t row) {
@@ -698,7 +771,7 @@ LY_CODE const char* CtrLayout_menuNoteFor(int32_t row) {
 }
 
 #if defined(ENABLE_WAD16) && defined(__3DS__)
-// The options menu's side (c26rev4 F6). Its main page is drawn and keyed through battletouch's rows (z_battletouch.c's
+// The options menu's side. Its main page is drawn and keyed through battletouch's rows (z_battletouch.c's
 // obRow, reached through builderx_compile.py's routing of ctr_optmenu.c), whose call for optmenu's own rows comes here
 // (one call retargeted, the same arguments): after a refusal the row that asked shows the note in place of its help
 // line (drawn for the cursor's row) until the places change again. ctr_optmenu.c itself is unchanged: code added there
@@ -732,13 +805,13 @@ LY_CODE void CtrLayout_optRow(const void* menu, uint32_t page, uint32_t i, void*
     if (note != nullptr) r->help = note;
 }
 
-// A refusal while the menu is open: its own copy of the settings (main.c copies it to the game's at each change) gets
-// the revert too, so the row shows what is in effect and the next change doesn't ask again; the page is drawn again.
+// The renderer has chosen a placement it can draw. Refresh an open page and pass
+// the result to the battle draft even when there is no page to redraw.
 LY_CODE void CtrLayout_menuRefused(bool dialogueBottom) {
     CtrMenu* menu = CtrOptbattle_state.menu;
-    if (menu == nullptr || !menu->open) return;
-    menu->settings.dialogueBottom = dialogueBottom;
-    CtrOptbattle_state.dirty = true;
+    if (menu != nullptr && menu->open) CtrOptbattle_state.dirty = true;
+    else menu = nullptr;
+    CtrMidfight_syncRefusal(dialogueBottom, menu);
 }
 #endif
 
@@ -876,14 +949,14 @@ static LY_CODE void lyTestOps(Renderer* renderer, LyTargets* t) {
 
 // A one-target layout's Game screen change to the top screen (the options menu's row, which lends the menu the bottom
 // screen as the game goes up; a test's), before the set-up makes it: the set-up deletes the game's 320x240 target and
-// must make a 400x240 one, and aborts if it can't (c26rev4 F5). (A change to the bottom screen always fits: its target
+// must make a 400x240 one, and aborts if it can't. (A change to the bottom screen always fits: its target
 // is smaller than the one it replaces.) Made sure of here first: the new target made beside the old one (tiles' copies
 // given up, then seam copies) and given back at once, so the set-up's own make fits; if it doesn't fit beside it, the
 // old one is given up and the new one tried in its place (the set-up then makes it there). If it fits neither way, a
 // target of the old size goes back on the bottom screen (where the old one was), the game stays there with the menu on
 // top (the screen it lent the menu taken back, as at the menu's next call) and the menu's Game screen row says so. A
 // borrow's move (game_screen still the bottom; a failed save or a test's end borrows the screen) is made sure of the same
-// way (F8: the set-up aborted there on Old with VRAM fragmented, 736 KB free and no 384,000 B gap); refused, the game
+// way (the set-up aborted there on Old with VRAM fragmented, 736 KB free and no 384,000 B gap); refused, the game
 // stays below, the borrow is held off (CtrLayout_yield8) and no menu note is set: game_screen didn't change.
 static LY_CODE2 void lyGuardMove8(void* r, LyTargets* t) {
     C3D_RenderTarget** game = &LY_R(r, topTarget, C3D_RenderTarget*);
@@ -913,7 +986,7 @@ static LY_CODE2 void lyGuardMove8(void* r, LyTargets* t) {
                 lyRoot2.kept = 1;
                 CtrDimlight_topBacklight(r, false);
             } else {
-                lyRefuse(r, t, true);
+                LY_REFUSE_PAIR(r, t, true);
             }
             logWarn(lyRefusedLog, borrow ? 'B' : 'M', (double) vramSpaceFree() / 1024.0, (unsigned long) dropped);
             return;
@@ -938,7 +1011,7 @@ LY_CODE2 void CtrLayout_yield8(Renderer* renderer, bool yield) {
         CtrDimlight_topBacklight(r, false);
     } else if (lyRoot2.kept) {
         // Given back: a set-up while held asked for Off and keep-lit lit the screen instead, so the cached state (Off)
-        // is wrong. Put it in step without a power call that could fail (c26rev4 F8b F1): the light is On as far as
+        // is wrong. Put it in step without a power call that could fail: the light is On as far as
         // anyone asked; the set-up marked here then powers it off when Off is in force, through dimlight, whose newer
         // request supersedes any queued one and is retried if it fails.
         lyRoot2.kept = 0;
@@ -973,6 +1046,124 @@ LY_CODE2 bool CtrLayout_keepLit(u32 screen) {
     return lyKeepLit18(screen) | (lyRoot2.kept != 0 && screen == GSPLCD_SCREEN_TOP);
 }
 
+static bool originalBottom __attribute__((section(".bss_touchorig,\"aw\",%nobits @")));
+void CtrRenderer_originalTopDark(Renderer* renderer, bool dark);
+
+__attribute__((noinline, optimize("Os"), section(".text_touchorig")))
+bool CtrLayout_originalBottom(const Renderer* renderer) {
+    return originalBottom && CtrScreens_onBottom && !LY_R(renderer, bottomYielded, bool);
+}
+
+__attribute__((noinline, optimize("Os"), section(".text_touchorig")))
+bool CtrLayout_setOriginalBottom(Renderer* renderer, bool encounter, bool borrowed) {
+    const LyTargets* t = lyRoot.targets;
+    bool dark = encounter && CtrScreens_onBottom && !borrowed && !LY_R(renderer, bottomYielded, bool) &&
+                (t == nullptr || t->autoMove == 0);
+    if (originalBottom != dark) {
+        originalBottom = dark;
+        if (!borrowed && CtrScreens_onBottom) CtrRenderer_originalTopDark(renderer, dark);
+    }
+    return dark;
+}
+
+#define OT_LAYOUT_CODE __attribute__((noinline, noipa, optimize("Os"), section(".text_touchorig")))
+
+// The Original pad's dedicated claim can allocate when Classic holds no target.
+OT_LAYOUT_CODE C3D_RenderTarget* CtrLayout_lendOriginalBottom(int width, int height, int colorFmt, int depthFmt) {
+    C3D_RenderTarget* held = CtrLayout_lendBottom(width, height, colorFmt, depthFmt);
+    if (held != nullptr) return held;
+    return C3D_RenderTargetCreate(width, height, colorFmt, depthFmt);
+}
+
+static bool originalPadLive __attribute__((section(".bss_touchorig,\"aw\",%nobits @")));
+static bool originalPadClaimed __attribute__((section(".bss_touchorig,\"aw\",%nobits @")));
+static bool originalPadProof __attribute__((section(".bss_touchorig,\"aw\",%nobits @")));
+static bool originalPadWanted __attribute__((section(".bss_touchorig,\"aw\",%nobits @")));
+static bool originalTwinWanted __attribute__((section(".bss_touchorig,\"aw\",%nobits @")));
+static bool originalPadPrepared __attribute__((section(".bss_touchorig,\"aw\",%nobits @")));
+static bool originalPadReady __attribute__((section(".bss_touchorig,\"aw\",%nobits @")));
+static bool originalPadRefused __attribute__((section(".bss_touchorig,\"aw\",%nobits @")));
+bool CtrRenderer_originalPadCanLoan(const Renderer* renderer);
+bool CtrRenderer_originalMagnifierActive(const Renderer* renderer);
+
+// The field's picture follows the scene or turn and only input follows the SOUL's lock,
+// so the outline no longer waits for `live` (which keeps driving the pad's view, CtrLayout_originalPadView).
+OT_LAYOUT_CODE bool CtrLayout_setOriginalPad(Renderer* renderer, bool claim, bool live, bool outline, bool twin,
+                                             bool proof, bool borrowed) {
+    bool available = !CtrScreens_onBottom && !borrowed && !LY_R(renderer, bottomYielded, bool);
+    originalPadProof = proof && available;
+    originalPadClaimed = claim && available && (!originalPadProof || CtrRenderer_originalPadCanLoan(renderer) ||
+                                                 CtrRenderer_heldBeamFrame(renderer));
+    originalPadLive = live && available;
+    bool pad = originalPadClaimed && outline, twinWanted = originalPadClaimed && twin;
+    bool padChanged = originalPadWanted != pad;
+    bool bottomChanged = (originalPadWanted || originalTwinWanted) != (pad || twinWanted);
+    if (padChanged || bottomChanged) {
+        void CtrBattletouch_tipOriginalCut(bool padChanged, bool bottomChanged);
+        CtrBattletouch_tipOriginalCut(padChanged, bottomChanged);
+    }
+    originalPadWanted = pad;
+    originalTwinWanted = twinWanted;
+    if (!originalPadClaimed) originalPadRefused = false;
+    return originalPadWanted || originalTwinWanted;
+}
+
+// The pad's VRAM refusal latch (CtrLayout_prepareOriginalPad), for the present's outline-only
+// preparation, which must not retry a refused target. In its own late area.
+__attribute__((noinline, noipa, used, optimize("Os"), section(".text_origfield")))
+bool CtrLayout_originalPadRefused(void) {
+    return originalPadRefused;
+}
+
+OT_LAYOUT_CODE bool CtrLayout_originalPadClaim(void) {
+    return originalPadClaimed && !CtrScreens_onBottom;
+}
+
+OT_LAYOUT_CODE bool CtrLayout_originalPadProof(void) {
+    return originalPadProof && !CtrScreens_onBottom;
+}
+
+OT_LAYOUT_CODE bool CtrLayout_originalPad(const Renderer* renderer) {
+    return originalPadWanted && !CtrScreens_onBottom && !LY_R(renderer, bottomYielded, bool);
+}
+
+OT_LAYOUT_CODE bool CtrLayout_originalTwin(const Renderer* renderer) {
+    return originalTwinWanted && !CtrScreens_onBottom && !LY_R(renderer, bottomYielded, bool);
+}
+
+OT_LAYOUT_CODE bool CtrLayout_originalPadView(const Runner* runner) {
+    return originalPadLive && !CtrScreens_onBottom && !LY_R(runner->renderer, bottomYielded, bool);
+}
+
+OT_LAYOUT_CODE bool CtrLayout_prepareOriginalPad(Renderer* renderer) {
+    if (originalPadRefused) return false;
+    int32_t prepared = CtrRenderer_bsPrepare(renderer, true);
+    originalPadPrepared = true;
+    originalPadReady = prepared > 0;
+    if (prepared < 0) {
+        originalPadRefused = true;
+        logWarn(CtrTouchOriginal_padRefusal, (double) vramSpaceFree() / 1024.0);
+    }
+    return originalPadReady;
+}
+
+OT_LAYOUT_CODE void CtrLayout_beginOriginalPad(Renderer* renderer) {
+    if (CtrLayout_originalPadClaim()) {
+        if (!LY_R(renderer, bottomYielded, bool) &&
+            (!originalPadReady || CtrRenderer_originalMagnifierActive(renderer)))
+            CtrLayout_prepareOriginalPad(renderer);
+    } else if (originalPadPrepared) {
+        CtrRenderer_bsPrepare(renderer, false);
+        originalPadPrepared = false;
+        originalPadReady = false;
+    }
+}
+
+OT_LAYOUT_CODE void CtrLayout_resetOriginalPadClaim(void) {
+    originalPadReady = false;
+    originalPadRefused = false;
+}
+
 // ===[ The scene table (S3; dsplan B5, E5) ]===
 // ctr_layout.h has the format; tools/layout/build_scenes.py writes it at build time. Read whole at the first lookup
 // for a data.win (battlesplit's first split battle), checked whole, then kept for the session on the heap (about
@@ -981,7 +1172,7 @@ LY_CODE2 bool CtrLayout_keepLit(u32 screen) {
 uint32_t RoomPlan_fnv1a(const uint8_t* data, size_t size);
 static const char lyTablePath[] LY_CONST2 = "romfs:/layout/undertale.lst";
 static const char lyTableRead[] LY_CONST2 = "rb";
-static const char lyTableLog[] LY_CONST2 = "Layout: no scene table (%d)";
+static const char lyTableLog[] LY_CONST2 = "Layout: no scene table (%d)\n";
 
 // Read whole and checked whole; why it can't be used: 1 no file, 2 its size, 3 its header (format, or made for other
 // data), 4 its checksum, 5 an index out of range.
@@ -1055,20 +1246,20 @@ LY_CODE2 const CtrLayoutEntry* CtrLayout_entries(const CtrLayoutScene* scene) {
     return (const CtrLayoutEntry*) ((const CtrLayoutScene*) (h + 1) + h->sceneCount) + scene->first;
 }
 
-// ===[ The move up (maintainer 11-10; rulings of 11-10) ]===
-// "Every screen should be able to go everywhere": with the player's game on the bottom screen, Battle layout Split
+// ===[ Move the game to the top screen for Split battles ]===
+// With the player's game on the bottom screen, Battle layout Split
 // (shown as "3DS Mode") or Top screen moves the game to the top screen for the battle and back below after it
-// (battlesplit's bsTouchRoom18 calls CtrLayout_moveUp at the room changes). The mirror of battlesplit's step 3b
-// (CtrLayout_moveGame): a swap of the held targets (R10: never an allocation). The pair is held from the moment the
+// (battlesplit's bsTouchRoom18 calls CtrLayout_moveUp at the room changes). The mirror of battlesplit's own move
+// (CtrLayout_moveGame): a swap of the held targets (never an allocation). The pair is held from the moment the
 // player picks either value with the game below (CtrLayout_pick18 asks for a set-up, whose lyWantTwo then wants it) and
-// while the move lasts. lyRoot2.up18's LY_UP_ON marks the move (autoMove stays step 3b's alone), so the player's
+// while the move lasts. lyRoot2.up18's LY_UP_ON marks the move (autoMove stays battlesplit's alone), so the player's
 // places, the Game screen row and settings.ini keep Bottom; the display settings stay the player's (the battle is drawn
-// as with the game on top). Every change to earlier code keeps its size and place (lead 11-10; check_layout --full against dv8r): lyBox,
+// as with the game on top). Every change to earlier code keeps its size and place (check_layout --full): lyBox,
 // lyWantTwo and optRow call lyBoxSetting18, lyWantPlaces18, lyWantBelow18 and lyOptRow18 in place of the calls of
 // CtrBattlesplit_setting, CtrLayout_places, CtrScreens_gameBelow and CtrOptbattle_row (the same calls, other targets).
 // Each calls the function it stands in for, so it takes that call's place in the file's call graph, by which GCC orders
 // a section's functions: no earlier function moves. In layout's AAC input (.aacout.text.layoutup), the slot's suffix.
-// Per frame only CtrLayout_chain18's byte test (LAY-1); the rest: CtrLayout_autoUp at battlesplit's room changes and a
+// Per frame only CtrLayout_chain18's byte test; the rest: CtrLayout_autoUp at battlesplit's room changes and a
 // pick's frame, lyWantPlaces18 and lyWantBelow18 at a set-up, lyBoxSetting18 in lyBox (a set-up, a save, a refusal),
 // lyOptRow18 for each menu row drawn.
 #if defined(ENABLE_WAD16)
@@ -1103,11 +1294,11 @@ static const char lyCarryLog[] LY_CONSTD = "Layout: the move up's carry from the
 #endif
 
 // The move up in force (LY_UP18, CtrLayout_autoUp), and the player's Game place the bottom screen (LY_BELOW18: the game
-// below and not for step 3b, or the move up in force). Data only, written out where they're read: GCC orders a
+// below and not for battlesplit's own move, or the move up in force). Data only, written out where read: GCC orders a
 // section's functions by the call graph, walked from each called function up to its callers, and a call from these
 // stand-ins to a function new here would walk up to lyBox's or lyWantTwo's callers sooner than before and move them.
-// lyRoot2.up18's bits: the move up in force; a look at the next frame's start (LAY-1: CtrLayout_chain18), asked by a
-// Battle layout pick or by the top dialogue's give-back (D); D2 (lead 11-10): which of the two the look is for. A pick
+// lyRoot2.up18's bits: the move up in force; a look at the next frame's start (CtrLayout_chain18), asked by a
+// Battle layout pick or by the top dialogue's give-back; and which of the two the look is for. A pick
 // (LY_UP_PICK) always makes the repick. A give-back makes it only after a move up refused because the dialogue held
 // the top, in this room (LY_UP_WAIT: set at that refusal, cleared at the look and at each room change).
 #define LY_UP_ON 1u
@@ -1195,7 +1386,7 @@ static LY_CODE18 bool lyWantBelow18(void) {
 static LY_CODE18 void lyPlace18(void* r, LyTargets* t, bool onBottom) {
     lyPlace(r, t, onBottom);
     uint8_t key;
-    if (!lyWantTwo(r, &key)) {
+    if (!LY_WANT_PAIR(r, &key)) {
         lyLetGo(r, t);
         LY_RECORD(r, t, "let go");
     }
@@ -1205,7 +1396,7 @@ static LY_CODE18 void lyPlace18(void* r, LyTargets* t, bool onBottom) {
 // yield hook gives a held one (keepBottom); the wrapper's own then finds the game where it wants it.
 static LY_CODE18 void lyStage18(void* r) {
     bool was = lyHeld(lyRoot.targets);
-    lyStage(r);
+    lyStage(r, nullptr);
     if (was && !lyHeld(lyRoot.targets) &&
         (CtrScreens_gameBelow() && !LY_R(r, bottomYielded, bool)) == CtrScreens_onBottom)
         Layout_renderer.keepBottom(r);
@@ -1291,12 +1482,12 @@ LY_CODE18 void CtrLayout_pick18(Renderer* renderer) {
     if (CtrScreens_game == 1 && LY_BELOW18()) LY_R(renderer, displayDirty, bool) = true;
 }
 
-// LAY-1 (c26rev2): a pick inside a battle applies there, not at the next room. The beginFrame chain as linked for
+// A pick inside a battle applies there, not at the next room. The beginFrame chain as linked for
 // UNDERTALE: inputlate's link -> this -> shopsplit's wrap -> battlesplit's chain (its room block, then the frame's
 // split) -> the real beginFrame (CMake points inputlate's call here: the same call, another target). Outside the
 // frame, the GPU's last frame settled by the set-up as at a room's entry: with a pick waiting, battlesplit's
 // CtrBattlesplit_repick18 makes the pick's set-up (the pair taken, or refused: Original back with the row's note) and
-// then the room's decision again in the same room (the move up, the move down, or step 3b's end with Top screen), as
+// then the room's decision again in the same room (the move up, the move down, or the end with Top screen), as
 // its room block makes it at the entry. Per frame: one byte test. The Game screen row stays the player's: a flip during
 // the move ended it (lyUpFlip18), and battlesplit moves nothing with the game where the player put it.
 void CtrRenderer_chainBeginFrameBattlesplit(Renderer* renderer);
@@ -1311,7 +1502,7 @@ LY_CODE18 void CtrLayout_chain18(Renderer* renderer) {
         lyRoot2.up18 = (uint8_t) ((u & LY_UP_PICKED) != 0 ? u & ~(LY_UP_PICKED | LY_UP_PICK | LY_UP_WAIT) : u);
         if ((u & LY_UP_PICKED) != 0 && (u & (LY_UP_PICK | LY_UP_WAIT)) != 0) CtrBattlesplit_repick18(renderer);
     }
-    void CtrBattlesplit_entrySF(Renderer* renderer); // battlesplit's SOUL entry, the chain, Napstablook's way down, soulfly
+    void CtrBattlesplit_entrySF(Renderer* renderer);
     CtrBattlesplit_entrySF(renderer);
 }
 
@@ -1404,9 +1595,33 @@ static LY_CODED bool lyKeepLit18(u32 screen) {
 // spare's cleared sides are written out before the transfer (no dirty line lands on it after) and the lines dropped
 // after it (scanoutMove copies the spare to the other buffer next, by CPU).
 #define LY_CARRY_AT (40u * 240u * 3u)
+// quickcentre: a quick fight's move carries no field frame (ctr_layout.h's CTR_LAYOUT_QUICK_*). KEEP (the
+// move below at the fight's first frame, its SOUL already on the Bottom): the Bottom's own shown picture, which the game's
+// screen keeps until the fight's first frame; BLACK (the move up straight from the fight's room, its fade done below) or
+// a shown picture that is not the whole BGR8 Bottom: black, until the field's first frame, which PC fades in from black.
+// Only this copy: the consoles, the cleared other screen and what scanoutMove paints after the copy stay as they were.
+uint32_t CtrBattlesplit_quickCarryTake(void);
+#pragma weak CtrBattlesplit_quickCarryTake
+u8* CtrPacer_shownFramebuffer(gfxScreen_t screen, gfx3dSide_t side, u16* width, u16* height);
+LY_CODED uint32_t CtrLayout_takeQuickCarry(void) {
+    return CtrBattlesplit_quickCarryTake != nullptr ? CtrBattlesplit_quickCarryTake() : 0u;
+}
+
+LY_CODED void* CtrLayout_quickCarry18(void* out, size_t n, uint32_t quick, bool toBottom) {
+    u16 w = 0, h = 0;
+    const u8* shown = quick == CTR_LAYOUT_QUICK_KEEP && toBottom && gfxGetScreenFormat(GFX_BOTTOM) == GSP_BGR8_OES
+                    ? CtrPacer_shownFramebuffer(GFX_BOTTOM, GFX_LEFT, &w, &h) : nullptr;
+    if (shown == nullptr || (size_t) w * h * 3u != n) return memset(out, 0, n);
+    GSPGPU_InvalidateDataCache(shown, n);
+    return shown == out ? out : memcpy(out, shown, n);
+}
+
 LY_CODED void* CtrLayout_carry18(void* out, const void* in, size_t n) {
     const LyTargets* t = lyRoot.targets;
-    if (lyRoot2.carry18 == 0 || CtrScreens_onBottom || t == nullptr || t->top == nullptr) return memcpy(out, in, n);
+    uint32_t quick = CtrLayout_takeQuickCarry();
+    if (quick != 0) return CtrLayout_quickCarry18(out, n, quick, CtrScreens_onBottom);
+    if (lyRoot2.carry18 == 0 || CtrScreens_onBottom || t == nullptr || t->top == nullptr)
+        return CtrFpscarry_gameCopy(out, in, n);
     lyRoot2.carry18 = 0;
     u8* spare = (u8*) out - LY_CARRY_AT;
     u32 bytes = 240u * LY_TOP_W * 3u;
@@ -1421,9 +1636,9 @@ LY_CODED void* CtrLayout_carry18(void* out, const void* in, size_t n) {
 #if defined(ENABLE_WAD16) && defined(__3DS__)
 // CtrScreens_moveConsoles' copy of the menu console's page to the bottom screen (main.c, UNDERTALE; Loadgame_restoreMenu's
 // arguments and result). With the game below, that page is the top screen's shown buffer. While the top was lent to the
-// FLIGHT, that buffer held the flight's frames, not the page (T1 stops the consoles for the flight, B5). So the move up
+// FLIGHT, that buffer held the flight's frames, not the page (the consoles stop for the flight). So the move up
 // that took the lend gives the bottom screen a blank page: the flight's last frame had shown behind the log lines there
-// until they scrolled over it, and on the whole screen with Other screen Off (Azahar dq66 T3/T3off, 11-10). Every other
+// until they scrolled over it, and on the whole screen with Other screen Off. Every other
 // move copies the page as before.
 void* Loadgame_restoreMenu(void* dst, const void* src, size_t bytes);
 LY_CODED void* CtrLayout_restoreMenu18(void* dst, const void* src, size_t n) {
@@ -1498,8 +1713,8 @@ bool CtrLayout_gameoverRole(Renderer* renderer, bool below) {
     LyTargets* t = lyRoot.targets;
     if (t == nullptr || t->top == nullptr || t->bottom == nullptr || t->owner != renderer) return false;
     if (!below && CtrScreens_onBottom) {
-        // utfade's black is already queued; the standard move carries black,
-        // never a revealed room. Protect both session-owned targets from delete.
+        // utfade queues no black for this change (ctr_frame_pacer.c); the move carries
+        // the last picture, never a revealed room. Protect both session-owned targets.
         LY_R(renderer, topTarget, C3D_RenderTarget*) = nullptr;
         LY_R(renderer, bottomTarget, C3D_RenderTarget*) = nullptr;
         if (!Layout_renderer.scanoutMove(renderer, false)) {
@@ -1509,6 +1724,18 @@ bool CtrLayout_gameoverRole(Renderer* renderer, bool below) {
     }
     goPlace(renderer, t, below);
     return true;
+}
+
+// gosplit (the Split Game Over): the held target of the screen without the game, for game over's words there
+// (ctr_gameoverscreen.inc's CtrGameover_present): the one not in the game's role, the Top only while no flight or
+// dialogue holds it. In the gosplit late area (late_reserve.ld), after every earlier one; nothing here moves.
+__attribute__((noinline, noipa, used, optimize("Os"), section(".text_gosplit")))
+C3D_RenderTarget* CtrLayout_gameoverOther(Renderer* renderer) {
+    const LyTargets* t = lyRoot.targets;
+    if (t == nullptr || t->top == nullptr || t->bottom == nullptr || t->owner != renderer) return nullptr;
+    C3D_RenderTarget* other = CtrScreens_onBottom ? t->top : t->bottom;
+    if (other == LY_R(renderer, topTarget, C3D_RenderTarget*)) return nullptr;
+    return other == t->bottom || CtrLayout_topHolder() == CTR_LAYOUT_TOP_FREE ? other : nullptr;
 }
 #endif
 
@@ -1526,4 +1753,191 @@ bool CtrLayout_dialogueLease(struct Renderer* renderer, struct C3D_RenderTarget_
     }
     return true;
 }
+#endif
+
+#if defined(ENABLE_WAD16) && defined(__3DS__) && !defined(CTR_LAYOUT_SETTINGS_ONLY)
+// The whole-shop owner leases the existing pair. New code only; no
+// temporary write to Game screen, Text/Box settings, or a target's owner.
+#define SM_LAYOUT __attribute__((noinline, optimize("Os"), section(".text_shopmove")))
+extern bool CtrShopmove_active;
+void CtrShopmove_places(const CtrDisplaySettings*, CtrLayoutPlaces*);
+void CtrShopmove_placesBase(const CtrDisplaySettings*, CtrLayoutPlaces*) __asm__("lyWantPlaces18");
+bool CtrLayout_shopLease(Renderer*);
+void CtrLayout_shopDisplay(Renderer*);
+#ifdef CTRPORT_SHOPCENTRE
+static __attribute__((noinline, noipa, section(".text_shopcentre")))
+void lyShopCentrePlaces(const CtrDisplaySettings* settings, CtrLayoutPlaces* out) {
+    CtrShopmove_placesBase(settings, out);
+    if (CtrShopmove_centreOnTop()) {
+        out->game = CTR_LAYOUT_GAME_TOP;
+        out->text = out->box = CTR_LAYOUT_OTHER;
+    }
+}
+#endif
+SM_LAYOUT void CtrShopmove_places(const CtrDisplaySettings* settings, CtrLayoutPlaces* out) {
+#ifdef CTRPORT_SHOPCENTRE
+    lyShopCentrePlaces(settings, out);
+#else
+    CtrShopmove_placesBase(settings, out);
+#endif
+    // Only the allocation question sees these places. Keep the pair through pause.
+    if (CtrShopmove_active) {
+        out->game = CTR_LAYOUT_GAME_BOTTOM;
+        out->text = out->box = CTR_LAYOUT_OTHER;
+    }
+}
+
+// A link-time alias to the existing void clone: its ordinary callers only use
+// the held-pair side effect. Do not make GCC materialize a new bool return.
+void CtrShopmove_takeBase(void*, LyTargets*);
+SM_LAYOUT bool CtrLayout_shopLease(Renderer* renderer) {
+    LyTargets* t = lyRoot.targets;
+    if (lyHeld(t)) return t->owner == renderer;
+    // lyTake adopts only the two standard widths. Never orphan an unexpected
+    // target (Wide is a test-only layout); refuse the temporary lease safely.
+    int32_t width = LY_R(renderer, topW, int32_t);
+    if (width != LY_TOP_W && width != LY_BOTTOM_W) return false;
+    if (t == nullptr) {
+        t = calloc(1, sizeof(*t));
+        if (t == nullptr) return false;
+        lyRoot.targets = t;
+    }
+    // lyTake's ordinary refusal resets Text/Box. A temporary shop lease must
+    // leave those preferences and menu copies alone even on allocation failure.
+    bool text = lyRoot.settings != nullptr && lyRoot.settings->dialogueBottom;
+    bool shown = LY_R(renderer, display, CtrDisplaySettings).dialogueBottom;
+    int32_t box = CtrBattlesplit_setting != nullptr ? CtrBattlesplit_setting() : 0;
+    uint8_t refused = lyRoot.refused;
+    CtrShopmove_takeBase(renderer, t);
+    if (lyHeld(t)) return true;
+    if (lyRoot.settings != nullptr) lyRoot.settings->dialogueBottom = text;
+    LY_R(renderer, display, CtrDisplaySettings).dialogueBottom = shown;
+    if (CtrBattlesplit_setSetting != nullptr) CtrBattlesplit_setSetting(box);
+    lyRoot.refused = refused;
+    CtrLayout_menuRefused(text);
+    return false;
+}
+SM_LAYOUT void CtrLayout_shopDisplay(Renderer* renderer) {
+    void CtrRenderer_setDisplay(Renderer*, const CtrDisplaySettings*);
+    if (lyRoot.settings != nullptr) CtrRenderer_setDisplay(renderer, lyRoot.settings);
+}
+
+#ifdef CTRPORT_M0B
+extern bool CtrOmega_topLease;
+bool CtrLayout_omegaMoveRefused(void);
+void CtrLayout_omegaDisplay(Renderer*, bool);
+// The normal pair keys use 0x80 and the four low bits. This key is independent of saved settings or scanout.
+enum { LY_OMEGA_PAIR_KEY = 0xc0u };
+#define LY_OMEGA_MOVE_REFUSED (LY_OMEGA_PAIR_KEY | LY_SPLIT_PAIR_REFUSED | LY_MOVE_REFUSED)
+#define LY_OMEGA __attribute__((noinline, optimize("Os"), section(".text_omegatop")))
+static LY_OMEGA bool lyOmegaWantTwo(void* r, uint8_t* key) {
+    if (!CtrOmega_topLease) return lyWantTwo(r, key);
+    *key = LY_OMEGA_PAIR_KEY;
+    return lyRoot.refused != LY_OMEGA_MOVE_REFUSED;
+}
+
+static LY_OMEGA void lyOmegaRefuse(void* r, LyTargets* t, bool move) {
+    if (!CtrOmega_topLease) {
+        lyRefuse(r, t, move);
+        return;
+    }
+    if (t != nullptr) t->refused++;
+    // A temporary owner is not allowed to reset the player's Game, Dialogue or Battle row.
+    lyRoot.refused = (uint8_t) (LY_OMEGA_PAIR_KEY | LY_SPLIT_PAIR_REFUSED | (move ? LY_MOVE_REFUSED : 0));
+}
+
+LY_OMEGA bool CtrLayout_omegaMoveRefused(void) {
+    return lyRoot.refused == LY_OMEGA_MOVE_REFUSED;
+}
+
+LY_OMEGA void CtrLayout_omegaDisplay(Renderer* renderer, bool lease) {
+    if (lyRoot.settings == nullptr) return;
+    void CtrRenderer_setDisplay(Renderer*, const CtrDisplaySettings*);
+    LY_R(renderer, displayDirty, bool) = true;
+    if (!lease) {
+        CtrLayout_shopDisplay(renderer);
+        return;
+    }
+    CtrDisplaySettings display = *lyRoot.settings;
+    display.topMode = TOP_MODE_STANDARD;
+    display.stereoMode = STEREO_NORMAL;
+    CtrRenderer_setDisplay(renderer, &display);
+}
+#undef LY_OMEGA
+#endif
+#ifdef CTRPORT_SHOPCENTRE
+__attribute__((noinline, noipa, section(".text_shopcentre")))
+bool CtrLayout_shopCentreSelected(const CtrDisplaySettings* display, CtrShopSelection* out) {
+    CtrLayoutPlaces places;
+    CtrLayout_places(lyRoot.settings != nullptr ? lyRoot.settings : display, &places);
+    const bool gameBottom = places.game == CTR_LAYOUT_GAME_BOTTOM;
+    const bool textOther = places.text == CTR_LAYOUT_OTHER;
+    if (out != nullptr) *out = (CtrShopSelection) {CtrBattlesplit_setting(), gameBottom, textOther};
+    return CtrShopCentre_selected(gameBottom, textOther);
+}
+#endif
+#endif
+
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+#include "ctr_menu.h"
+__attribute__((noinline, section(".text_midfight")))
+void CtrMidfight_screenSettings(CtrFightOptions* m, bool capture) {
+    {
+        __typeof__(lyRoot.fileText) current = lyRoot.fileText;
+        if (!capture) lyRoot.fileText = m->render.textFile;
+        m->render.textFile = current;
+    }
+    {
+        __typeof__(lyRoot.given) current = lyRoot.given;
+        if (!capture) lyRoot.given = m->render.textGiven;
+        m->render.textGiven = current;
+    }
+    {
+        __typeof__(lyRoot.preset) current = lyRoot.preset;
+        if (!capture) lyRoot.preset = m->render.preset;
+        m->render.preset = current;
+    }
+}
+__attribute__((noinline, section(".text_midfight")))
+void CtrMidfight_screenChoice(CtrFightOptions* m, bool capture) {
+    {
+        uint8_t down = lyRoot.targets ? lyRoot.targets->autoMove : 0;
+        uint8_t game = CtrScreens_game, atOpen = CtrScreens_gameAtOpen, up = lyRoot2.up18;
+        if (!capture) {
+            CtrScreens_game = m->game;
+            CtrScreens_gameAtOpen = m->screenAtOpen;
+            lyRoot2.up18 = m->autoUp;
+            if (lyRoot.targets) lyRoot.targets->autoMove = m->autoDown;
+        }
+        if (capture) {
+            m->game = LY_BELOW18() ? 1u : 0u;
+            m->screenAtOpen = m->game;
+            m->autoUp = 0;
+            m->autoDown = 0;
+        } else {
+            m->game = game;
+            m->screenAtOpen = atOpen;
+            m->autoUp = up;
+            m->autoDown = down;
+        }
+    }
+}
+__attribute__((noinline, section(".text_midfight")))
+void CtrMidfight_finishScreen(uint8_t game) {
+    lyRoot2.up18 &= (uint8_t)~(LY_UP_ON | LY_UP_WAIT);
+    // A Bottom pick can match the borrowed screen while changing the player's logical screen from Top.
+    if (lyRoot.targets != nullptr) lyRoot.targets->autoMove = 0;
+    CtrScreens_game = game;
+}
+#endif
+
+#if defined(ENABLE_WAD16) && defined(__3DS__) && !defined(CTR_LAYOUT_SETTINGS_ONLY)
+#define FADE_LAYOUT __attribute__((noinline, noipa, section(".text_stockfade")))
+bool CtrStockFade_statsLog(void);
+FADE_LAYOUT bool CtrStockFade_statsLog(void) {
+    // Consult the player's setting, like main's console handoff. The
+    // renderer's copy can say CONSOLE for both Off and Stats and log.
+    return lyRoot.settings != nullptr && lyRoot.settings->bottomMode == BOTTOM_MODE_CONSOLE;
+}
+#undef FADE_LAYOUT
 #endif

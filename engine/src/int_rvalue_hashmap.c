@@ -5,13 +5,12 @@
 
 #define INITIAL_CAPACITY 8
 
-static void allocEmpty(IntRValueHashMap* map, uint32_t capacity) {
-    // memset 0xFF makes every key int32_t = -1 (the empty sentinel). The value bytes also become 0xFF but are unread for empty slots, so no harm.
-    map->entries = (IntRValueEntry *)safeMalloc(capacity * sizeof(IntRValueEntry));
-    memset(map->entries, 0xFF, capacity * sizeof(IntRValueEntry));
-    map->capacity = capacity;
-    map->mask = capacity - 1;
-    map->count = 0;
+static inline bool nextInsertGrows(const IntRValueHashMap* map) {
+    return (map->count + 1) * 4 > map->capacity * 3;
+}
+
+static inline uint32_t grownCapacity(const IntRValueHashMap* map) {
+    return map->capacity == 0 ? INITIAL_CAPACITY : map->capacity * 2;
 }
 
 // Reinserts an existing entry into a freshly-grown table. Skips the resize check and the count update because the caller already accounts for both.
@@ -24,11 +23,15 @@ static void rawInsert(IntRValueHashMap* map, int32_t key, RValue value) {
     map->entries[idx].value = value;
 }
 
-static void grow(IntRValueHashMap* map) {
+static void growInto(IntRValueHashMap* map, IntRValueEntry* entries, uint32_t capacity) {
     uint32_t oldCapacity = map->capacity;
     IntRValueEntry* oldEntries = map->entries;
-    uint32_t newCapacity = oldCapacity == 0 ? INITIAL_CAPACITY : oldCapacity * 2;
-    allocEmpty(map, newCapacity);
+    // 0xFF sets every key to -1 (the empty sentinel); empty value bytes are never read.
+    memset(entries, 0xFF, capacity * sizeof(IntRValueEntry));
+    map->entries = entries;
+    map->capacity = capacity;
+    map->mask = capacity - 1;
+    map->count = 0;
     if (oldEntries != nullptr) {
         repeat(oldCapacity, i) {
             int32_t k = oldEntries[i].key;
@@ -39,6 +42,15 @@ static void grow(IntRValueHashMap* map) {
         }
         free(oldEntries);
     }
+}
+
+IntRValueHashMapGrowth IntRValueHashMap_tryGrowForKey(IntRValueHashMap* map, int32_t key) {
+    if (!nextInsertGrows(map) || IntRValueHashMap_contains(map, key)) return INT_RVALUE_NO_GROWTH;
+    uint32_t capacity = grownCapacity(map);
+    IntRValueEntry* entries = malloc(capacity * sizeof(IntRValueEntry));
+    if (entries == nullptr) return INT_RVALUE_GROWTH_REFUSED;
+    growInto(map, entries, capacity);
+    return INT_RVALUE_GREW;
 }
 
 void IntRValueHashMap_freeAllValues(IntRValueHashMap* map) {
@@ -63,8 +75,9 @@ RValue* IntRValueHashMap_getOrInsertUndefined(IntRValueHashMap* map, int32_t key
     // added. An insert grows it first when it would pass a load factor of 0.75, so the probe finds an empty slot.
     RValue* present = IntRValueHashMap_findSlot(map, key);
     if (present != nullptr) return present;
-    if ((map->count + 1) * 4 > map->capacity * 3) {
-        grow(map);
+    if (nextInsertGrows(map)) {
+        uint32_t capacity = grownCapacity(map);
+        growInto(map, safeMalloc(capacity * sizeof(IntRValueEntry)), capacity);
     }
 
     uint32_t idx = ((uint32_t) key * 0x9E3779B9u) & map->mask;

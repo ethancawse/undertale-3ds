@@ -41,12 +41,12 @@ typedef struct {
     bool used;
     bool pending; // asked to shed at its thread's next CtrOpenFiles_poll
     // One more as its thread takes a request to shed (under lock) and one
-    // more as it has closed its files, so odd while it sheds (change racefix;
+    // more as it has closed its files, so odd while it sheds (it sits
     // in what was padding, so Keeper keeps its 20 bytes).
     uint8_t seq;
 } Keeper;
 
-// What a request to shed waits for (change racefix): need[i], the seq keeper i
+// What a request to shed waits for: need[i], the seq keeper i
 // reaches once it has finished a shed it took after the request. The table's
 // address comes along so that the late check below doesn't name `keepers`
 // (naming it there reorders this file's statics).
@@ -63,12 +63,12 @@ static int failuresLogged;
 static int limit = DEFAULT_LIMIT;
 static int fakeLimit; // open_files_fake_max: refuse opens past this many, for testing (0: off)
 static Keeper keepers[KEEPERS_MAX];
-static volatile uint32_t sheds; // sheds finished, all caches; unread since change racefix (Keeper.seq), kept so the statics keep their places
+static volatile uint32_t sheds; // sheds finished, all caches; unread (Keeper.seq is used), kept so the statics keep their places
 static devoptab_t tracked;
 static const devoptab_t* real;
 static __thread int quietDepth; // inside CtrOpenFiles_beginCacheOpen
 
-// change racefix (late text): those keepers in `asked` that have finished the shed req->need names for them (seq
+// Late text: those keepers in `asked` that have finished the shed req->need names for them (seq
 // wraps at 256; a request lives 150 ms at most).
 __attribute__((noinline, optimize("Os"), section(".text.racefix_late"))) static unsigned racefixShed(const ShedRequest* req, unsigned asked) {
     unsigned shed = 0;
@@ -145,7 +145,7 @@ static int shedOwn(void) {
     Thread self = threadGetCurrent();
     for (int i = 0; KEEPERS_MAX > i; i++) {
         LightLock_Lock(&lock);
-        // Field copies, not a whole-Keeper copy: seq is stored unlocked by its owner thread (R172b).
+        // Field copies, not a whole-Keeper copy: seq is stored unlocked by its owner thread.
         void (*shed)(void*) = keepers[i].shed;
         void* owner = keepers[i].owner;
         bool run = keepers[i].used && keepers[i].pending && keepers[i].thread == self;
@@ -169,11 +169,6 @@ static int shedOwn(void) {
 // keepers[i].seq reaches once that cache has finished a shed it took after
 // this request (those of this thread before this returns).
 __attribute__((noinline)) static unsigned askToShed(bool own, ShedRequest* req) {
-    // The function keeps its former 244 bytes, so that nothing after it
-    // moves: subsection 1 follows the body and its literal pool, zero-filled.
-#if defined(__3DS__) && defined(NDEBUG) && !defined(__OPTIMIZE_SIZE__) // the optimized Release layout only
-    __asm__(".pushsection .text.askToShed, 1\n.org 244\n.popsection");
-#endif
     Thread self = threadGetCurrent();
     unsigned asked = 0;
     req->keepers = keepers;
@@ -232,7 +227,7 @@ static int openCount(void) {
 // a shed it took after this request, it stops: nothing else it
 // waits for frees an open (it used to sleep out the rest of SHED_WAIT_MS,
 // twice for cacheFile, whose own caches it doesn't ask). A shed that answered
-// another request doesn't count (c26rev r93 F1: counting every shed let a
+// another request doesn't count (counting every shed would let a
 // second shed of one cache stand in for another cache still to close).
 #define RETRY_OPEN(ok, attempt)                                                                   \
     do {                                                                                          \
@@ -259,10 +254,6 @@ static int openCount(void) {
     } while (0)
 
 static int trackedOpen(struct _reent* r, void* fileStruct, const char* path, int flags, int mode) {
-    // Keeps its former 560 bytes (as askToShed).
-#if defined(__3DS__) && defined(NDEBUG) && !defined(__OPTIMIZE_SIZE__) // the optimized Release layout only
-    __asm__(".pushsection .text.trackedOpen, 1\n.org 560\n.popsection");
-#endif
     int fd = attemptOpen(r, fileStruct, path, flags, mode);
     RETRY_OPEN(0 <= fd, fd = attemptOpen(r, fileStruct, path, flags, mode));
     if (0 > fd) {
@@ -288,10 +279,6 @@ static int trackedClose(struct _reent* r, void* fileStruct) {
 }
 
 static DIR_ITER* trackedDirOpen(struct _reent* r, DIR_ITER* dirState, const char* path) {
-    // Keeps its former 576 bytes (as askToShed).
-#if defined(__3DS__) && defined(NDEBUG) && !defined(__OPTIMIZE_SIZE__) // the optimized Release layout only
-    __asm__(".pushsection .text.trackedDirOpen, 1\n.org 576\n.popsection");
-#endif
     DIR_ITER* dir = attemptDirOpen(r, dirState, path);
     RETRY_OPEN(dir != nullptr, dir = attemptDirOpen(r, dirState, path));
     if (dir == nullptr) {
@@ -348,11 +335,6 @@ bool CtrOpenFiles_mayKeep(void) {
 }
 
 int CtrOpenFiles_addKeeper(void (*shed)(void* owner), void (*wake)(void* owner), void* owner) {
-    // Keeps its former 156 bytes (as askToShed): written whole now, seq too,
-    // which came out shorter.
-#if defined(__3DS__) && defined(NDEBUG) && !defined(__OPTIMIZE_SIZE__) // the optimized Release layout only
-    __asm__(".pushsection .text.CtrOpenFiles_addKeeper, 1\n.org 156\n.popsection");
-#endif
     if (real == nullptr) return -1;
     LightLock_Lock(&lock);
     int id = -1;
@@ -362,7 +344,7 @@ int CtrOpenFiles_addKeeper(void (*shed)(void* owner), void (*wake)(void* owner),
         // last had this slot (removed within its 150 ms) then waits it out,
         // as it would for a removed keeper anyway, or stops one wait early
         // if its need was past 128.
-        // Field by field (change creddodge ofpoll): __wrap_CtrOpenFiles_poll reads thread, pending and used without
+        // Field by field: __wrap_CtrOpenFiles_poll reads thread, pending and used without
         // the lock, so those are atomic stores, used last.
         Thread self = threadGetCurrent();
         Keeper* k = &keepers[i];
@@ -451,14 +433,14 @@ void CtrOpenFiles_log(const char* where, bool list) {
 }
 
 
-// change creddodge ofpoll (late text): every CtrOpenFiles_poll (main's each frame, and the loader, tile reader and
+// Every CtrOpenFiles_poll (main's each frame, and the loader, tile reader and
 // audio opener threads') looks at the keepers without the lock first and goes on to shedOwn only when one of the
 // calling thread's keepers is pending. shedOwn took the lock once a keeper, every frame, and on the o2ds the main
-// thread waited 19-22 ms there for an audio thread preempted while holding it (creddodge bfprobe, 11-04). Only
+// thread waited 19-22 ms there for an audio thread preempted while holding it. Only
 // shedOwn clears `pending`, under the lock, after it checks it again, so this check cannot shed early or twice; a
 // flag set after this read is seen at the thread's next poll, as one set just after the poll always was. Every
 // write of the three fields read here is an atomic store (askToShed's request a release store, which this acquire
-// pairs with; the others under the lock), so the unlocked reads race with no plain access (review R172 F1). Reached
+// pairs with; the others under the lock), so the unlocked reads race with no plain access. Reached
 // through --wrap; the real poll is unchanged.
 void __real_CtrOpenFiles_poll(void);
 __attribute__((optimize("Os"), section(".text_ofpoll"))) void __wrap_CtrOpenFiles_poll(void) {

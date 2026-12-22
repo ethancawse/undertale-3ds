@@ -21,15 +21,15 @@ from typing import Iterable
 # ---------------------------------------------------------------------------------------------------------------------
 # names only: official releases. Each row: game, part (the data.win's folder, "root" for the game folder itself), size in bytes,
 # SHA-256, store, version label. Only identifiers, sizes and digests; no game bytes. Measured from
-# purchased Steam copies on 2026-10-16 (the same digests as platform/3ds/data_versions.inc, revision 1).
-# GOG UNDERTALE 1.08 measured from the owner's read-only Windows install on 2026-10-22. The container is shared with
+# purchased Steam copies (the same digests as platform/3ds/data_versions.inc, revision 1).
+# GOG UNDERTALE 1.08 measured from a read-only Windows install. The container is shared with
 # other storefronts. Edition recognition depends only on the measured game files.
 # DELTARUNE Chapter 6 (planned for 2027) is expected to re-patch older chapters: add the new rows, keep the old ones.
 # Chapter audio validation also uses this fixed policy; unknown data is never accepted.
 ALLOW_UNKNOWN_DELTARUNE = False
 DELTARUNE_DEMO_APPID = "1690940"
 # Measured Windows demo (1690940), combined Chapters 1+2, not the retail per-chapter product.
-# The separate game key deliberately keeps these rows inactive until that variant is approved and implemented.
+# The separate game key deliberately keeps these rows inactive until that variant is implemented.
 DELTARUNE_DEMO_ALLOW_LIST = [
     ("deltarune-demo", "root", 89903138, "4de4118ba4ad4243025e61337fe796532751032c0a04d0843d8b35f91ec2c220",
      "steam", "1.10 (Steam build 8272590)"),
@@ -56,7 +56,7 @@ ALLOW_LIST = [
     ("deltarune", "chapter5_windows", 165423612, "370dfd141d2955d5a1960122919b16e4092b52ffbb85fda541bc4680c6b3b85c",
      "steam", "v0.0.253 (Steam build 24484059)"),
 ]
-# The macOS depot's files, in the same row format. Measured from a purchased Steam copy (Mac) on 2026-10-21:
+# The macOS depot's files, in the same row format. Measured from a purchased Steam copy (Mac):
 # the same 1.08 game, a later (2019) build of its data file (platform/3ds/data_versions.inc, revision 2). The label is
 # the key of the macOS record in music-versions.json.
 MACOS_ALLOW_LIST = [

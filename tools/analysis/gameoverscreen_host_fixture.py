@@ -11,6 +11,25 @@ def body(text,name):
     end=text.index('\n}',match.end())+2
     return text[match.start():end]
 
+# quickShift: the encounters' hand-over. quick() is goQuick's enum and declaration as the source writes
+# them, for fixtures that compile goDrawSprite; QUICK_ROOM stands in for its room step where a fixture compiles
+# CtrGameover_pendingRoom without it (test_gameoverscreen_quickshift drives the real one).
+def quick(text):
+    enum=re.search(r'(?m)^enum \{ GQ_[^\n]*\n',text)
+    state=re.search(r'(?ms)^static struct \{\n[^}]*\} goQuick\b[^\n]*\n',text)
+    assert enum and state,'goQuick'
+    # The host's assembler takes no ARM section flags: the declaration without its section.
+    return enum[0]+re.sub(r'(?m)^\} goQuick\b.*$','} goQuick;',state[0])
+
+QUICK_ROOM='static __attribute__((unused)) void goQuickRoom(const Runner* runner,int32_t to){(void)runner;(void)to;}\n'
+
+
+def white_state(text):
+    enum = re.search(r'(?m)^enum \{ GW_[^\n]*\n', text)
+    state = re.search(r'(?ms)^static struct \{\n[^}]*\} goWhite\b[^\n]*\n', text)
+    assert enum and state, 'goWhite'
+    return enum[0] + re.sub(r'(?m)^\} goWhite\b.*$', '} goWhite;', state[0])
+
 PRELUDE=r'''
 #include <stdbool.h>
 #include <stdint.h>
@@ -20,6 +39,9 @@ PRELUDE=r'''
 #include "ctr_display.h"
 #define nullptr NULL
 #define GO_CODE
+#define GO_LATE_CODE
+#define GO_LATE_DATA
+#define GO_SPLIT_DEATH 1 /* the composer's builds (CTRPORT_M0B): the death's move runs */
 #define LATE
 #define SCREENS_LATE
 #define OPT_STATIC static
@@ -32,7 +54,7 @@ typedef struct Renderer Renderer;
 typedef struct Runner {int pendingRoom,currentRoomIndex,frameCount; void* dataWin; Renderer* renderer;} Runner;
 struct Renderer {Runner* runner;};
 typedef struct {Renderer base; bool displayDirty,inFrame,bottomYielded; struct {bool shown;} dlg;} CtrRenderer;
-static struct {void* dw; uint16_t id[8]; int frame; unsigned display,flags;} go;
+static struct {void* dw; uint16_t id[8]; int frame; unsigned display,flags; float dx,dy,shownX,shownY;} go;
 uint8_t CtrScreens_game,CtrScreens_gameAtOpen,CtrOptmenu_onTop;
 bool CtrScreens_gameGiven,CtrScreens_onBottom,CtrScreens_topBacklightOff,CtrSave_failed;
 static struct {bool menuIsOpen;} g;
@@ -43,7 +65,8 @@ static void CtrLayout_display18(Renderer* r,const CtrDisplaySettings* s){(void)r
 static void CtrBattlesplit_gameoverReturn(Renderer* r){(void)r;}
 static void CtrRenderer_bsMoveGame(Renderer* r,bool below,unsigned d){(void)r;(void)below;(void)d;}
 static bool CtrScreens_gameBelow(void){return CtrScreens_game==1 && CtrScreens_gameGiven;}
-static bool CtrLayout_gameoverRole(Renderer* r,bool below){(void)r;displayedBelow=below;return true;}
+static unsigned roleFlags; /* game over's flags as the exit's move saw them (its Bottom hold, GO_KEEP) */
+static bool CtrLayout_gameoverRole(Renderer* r,bool below){(void)r;displayedBelow=below;roleFlags=go.flags;return true;}
 static bool CtrLayout_targetsHeld(void){return true;}
 static void CtrLayout_yield8(Renderer* r,bool y){(void)r;(void)y;}
 static void screensConfigureKeepBottom(CtrRenderer* r){(void)r;physicalMoves++;CtrScreens_onBottom=CtrScreens_gameBelow();}

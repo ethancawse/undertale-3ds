@@ -78,7 +78,6 @@ static void fightpixExactPath(const char* path) __attribute__((noinline, section
 #else
 #define FIGHTPIX_EXACT_PATH CtrPack_setDataWinPath
 #endif
-#line 60
 // Cache files are a few MB at most; anything bigger is not ours.
 #define PACK_MAX_FILE_SIZE (64u * 1024u * 1024u)
 
@@ -94,11 +93,11 @@ static void fightpixExactPath(const char* path) __attribute__((noinline, section
 // A packed page gathered in RAM is written to its file at most this much per
 // write (its pieces, CTR_PACKED_PIECE_BYTES, are usually smaller).
 #define WRITE_PIECE_BYTES (1024u * 1024u)
-// Pages gathered whole are written through a buffer of this size, aligned
-// to this (see writeStaged).
+// Pages gathered whole are written through a buffer of this size, aligned to this (see writeStaged).
+#include "z_memreclaim.h" // MEMRECLAIM_SMALL_STACKS (UNDERTALE Old: the worker's stack below)
 #define WRITE_STAGE_BYTES (256u * 1024u)
 #define WRITE_STAGE_ALIGN 0x1000u
-#define WORKER_STACK_SIZE (64 * 1024)
+#define WORKER_STACK_SIZE (MEMRECLAIM_SMALL_STACKS ? 24 * 1024 : 64 * 1024)
 #define WORKER_PRIORITY 0x3F
 // Pages that didn't fit in RAM are tried again after this long, doubling up
 // to the maximum while they keep not fitting.
@@ -171,6 +170,15 @@ void CtrPack_setDataWinPath(const char* path) {
         name = testName;
     }
     char dir[PACK_PATH_MAX];
+#ifdef CTRPORT_STOREPACK_BOOT
+    extern const char* CtrStorepackBoot_root(void);
+    const char* root = CtrStorepackBoot_root();
+    if (root != nullptr) {
+        memcpy(dataWinPath, path, strlen(path) + 1);
+        snprintf(cacheDir, sizeof(cacheDir), "%s/%s", root, name);
+        return;
+    }
+#endif
     int written = dirLength > 0 ? snprintf(dir, sizeof(dir), "%.*s/%s", dirLength, path, name) : snprintf(dir, sizeof(dir), "%s", name);
     if (0 > written || written >= (int) sizeof(dir)) return;
     memcpy(dataWinPath, path, strlen(path) + 1);
@@ -1233,7 +1241,6 @@ static bool fightpixPackRow(void* user, const CtrPageLayout* layout, int32_t ty,
     __attribute__((noinline, section(".text.fightpix_late")));
 #define packRow fightpixPackRow
 #endif
-#line 1209
 // Writes a page gathered whole to the temporary file: sized first, so the
 // card allocates it in one go, then written a piece at a time, flushed and
 // closed. The caller holds sdWriteLock.
@@ -1571,15 +1578,6 @@ static PackStatus buildPage(WorkerThread* self, uint32_t pageId, uint64_t start)
     return PACK_DONE;
 }
 
-#if defined(__3DS__) && defined(NDEBUG)
-// Retained slot: with the header code in fillHeader, buildPage is 212 B shorter (all four Release targets, GCC
-// 16.1.0); these zero bytes in its own section keep everything after it at main's address. Never executed or
-// referenced (tools/analysis/check_buildpage_tail.py).
-__attribute__((naked, used, section(".text.buildPage"))) static void buildPageTail(void) {
-    __asm__(".space 212");
-}
-#endif
-
 static PackStatus packPage(WorkerThread* self, uint32_t pageId) {
     CtrPackWorker* worker = self->worker;
     FILE* dataWin = self->dataWin;
@@ -1669,10 +1667,6 @@ static PackStatus finishPage(CtrPackWorker* worker, uint32_t page, PackStatus st
 static void workerMain(void* arg) {
     WorkerThread* self = arg;
     CtrPackWorker* worker = self->worker;
-    // Keeps the slot of 1,644 B (change racefix: claimPage, inlined here, now calls racefixTakeHurry).
-#if defined(__3DS__) && defined(NDEBUG) // the Release layout only (texprep builds this file for the PC)
-    __asm__(".pushsection .text.workerMain, 1\n.org 1644\n.popsection");
-#endif
     static const char* const names[WORKER_MAX_THREADS] = { "texture prepare 1", "texture prepare 2", "texture prepare 3" };
     CtrWatchdog_nameThread(names[self - worker->threads]);
     // Pages that don't fit in RAM now may fit once the game frees some, so
@@ -2019,7 +2013,7 @@ int32_t CtrPackWorker_utstallState(CtrPackWorker* worker, uint32_t pageId, uint3
 }
 #endif
 
-// ===[ A finished worker gives back its data.win (change utstall, item 8 step 1b') ]===
+// ===[ A finished worker gives back its data.win ]===
 
 // Late code, the --wrap of CtrPackWorker_poll (CMakeLists.txt), which the game thread calls every frame. Each worker
 // thread opens data.win for itself, and freeWorker closed those only when the worker was stopped, at the chapter's
@@ -2051,7 +2045,7 @@ UTSTALL8B_TEXT bool __wrap_CtrPackWorker_poll(CtrPackWorker* worker, CtrPackResu
     return got;
 }
 
-// ===[ With the cache complete, the background worker stops checking page files one by one (change utstall, step 1c) ]===
+// ===[ With the cache complete, the background worker stops checking page files one by one ]===
 
 // Late code: --wraps of CtrPack_isComplete (the pack screen's call at each chapter start) and
 // CtrPackWorker_setKeepPacked (the game thread's, when packed copies stop fitting in RAM). Until then the background
@@ -2101,7 +2095,7 @@ void __wrap_CtrPackWorker_setKeepPacked(CtrPackWorker* worker, bool keep) {
     if (!keep && !worker->foreground) CtrPackWorker_trustCompleteMarker(worker);
 }
 
-// ===[ change racefix (2026-11-01): the worker's hurry slot and a damaged page the game deletes ]===
+// ===[ The worker's hurry slot and a damaged page the game deletes ]===
 
 #define RACEFIX_PACK_TEXT __attribute__((noinline, section(".text.racefix_late")))
 #define RACEFIX_PACK_SMALL __attribute__((noinline, optimize("Os"), section(".text.racefix_late"))) // cold: once a session
@@ -2121,7 +2115,7 @@ static int32_t racefixTakeHurry(CtrPackWorker* worker) {
 // this session; the next session's worker finds the page missing and packs it. The page is not put back to pending:
 // the worker's results hold one entry per page.
 // The worker decides the marker under its lock but writes it after (finishPage), so the failure alone could land
-// between the two and the marker be written over the deleted page (c26rev r93 F2). The marker's writer and this
+// between the two and the marker be written over the deleted page. The marker's writer and this
 // take the marker turn below: the writer checks for a failure and writes the marker inside its turn, and this sets
 // the failure inside its own, before the caller deletes the page and the marker. Either the marker is written before
 // that delete, or the writer sees the failure and writes nothing.
@@ -2238,7 +2232,7 @@ static bool fightpixPackRow(void* user, const CtrPageLayout* layout, int32_t ty,
 #endif
 
 #if defined(ENABLE_WAD16) && !defined(CTRPORT_TEXPREP_UT_CACHE)
-// ===[ firstboot: the work a first time setup has done and has in hand (review decision 11-08, F2) ]===
+// ===[ firstboot: the work a first time setup has done and has in hand ]===
 
 // For z_loadscreen.c's CtrFirstboot_packRun (UNDERTALE), whose bar never shows more than the work done, the pages
 // being packed now and one average page. Read under the worker's lock, as finishPage and claimPage write it: a page is
@@ -2259,5 +2253,47 @@ void CtrPackWorker_firstbootWork(CtrPackWorker* worker, uint32_t slack, uint64_t
     LightLock_Unlock(&worker->lock);
     *done = finished;
     *inHand = claimed;
+}
+#endif
+
+#ifdef CTRPORT_STORYFILL
+_Static_assert(sizeof(PackHeader) == CTR_PACK_FIXED_HEADER, "the quick table read's fixed header");
+
+// Quick ahead's table read: the header's own checks, as CtrPack_parseHeader makes them, before its table is read. In
+// quick ahead's late area (as everything below), so that no .text moves.
+__attribute__((noinline, section(".text_quickahead"))) size_t CtrPack_headerBytes(const uint8_t* data, size_t size, const CtrPackKey* key, uint32_t blobOffset, uint32_t blobSize) {
+    PackHeader header;
+    if (sizeof(header) > size) return 0;
+    memcpy(&header, data, sizeof(header));
+    if (header.magic != PACK_MAGIC || header.version != PACK_VERSION) return 0;
+    if (header.dataWinSize != key->dataWinSize || header.gameId != key->gameId || header.timestamp != key->timestamp) return 0;
+    if (header.blobOffset != blobOffset || header.blobSize != blobSize) return 0;
+    if (header.payloadSize > PACK_MAX_FILE_SIZE || header.width == 0 || header.height == 0) return 0;
+    CtrPageLayout layout;
+    CtrPack_layoutGrid(&layout, header.width, header.height);
+    if (layout.tileW != header.tileW || layout.tileH != header.tileH || layout.tilesX != header.tilesX || layout.tilesY != header.tilesY) {
+        return 0;
+    }
+    int32_t tileCount = layout.tilesX * layout.tilesY;
+    if (tileCount > CTR_PAGE_MAX_TILES) return 0;
+    size_t tableSize = (size_t) tileCount * sizeof(PackTile);
+    if (tableSize > header.payloadSize) return 0;
+    return sizeof(header) + tableSize;
+}
+
+// Quick ahead's table read, opened through the FS service: the page's cache file (CtrPack_openFile's) as a path in
+// the SD card's archive, for an ASCII path on sdmc:/ that fits; false otherwise (not read). pathFor's format, not a
+// call of it, so that its other callers compile as before.
+__attribute__((noinline, section(".text_quickahead"))) bool CtrPack_quickPath(uint32_t pageId, char* buf, size_t bufSize) {
+    char path[PACK_PATH_MAX + 16];
+    int written = snprintf(path, sizeof(path), "%s/page%03u.%s", cacheDir, (unsigned) pageId, "dtx");
+    if (0 > written || (size_t) written >= sizeof(path)) return false;
+    size_t length = (size_t) written;
+    if (strncmp(path, "sdmc:/", 6) != 0 || length - 5 >= bufSize) return false;
+    for (size_t i = 0; length > i; i++) {
+        if ((unsigned char) path[i] >= 0x80) return false;
+    }
+    memcpy(buf, path + 5, length - 4); // from its "/", with the terminating zero
+    return true;
 }
 #endif

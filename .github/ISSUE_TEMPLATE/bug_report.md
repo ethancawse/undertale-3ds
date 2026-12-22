@@ -1,11 +1,11 @@
 ---
 name: Bug report
-about: Something looks, sounds or plays differently from the PC game, or the build fails
+about: Something looks, sounds or plays differently from the PC game, or doesn't work
 labels: bug
 ---
 
 **Console:** New 3DS / New 2DS / Old 3DS / Old 2DS
-**Build:** version shown by the builder, and .3dsx or .cia
+**Version:** which release, and .3dsx or .cia
 **Where in the game:** chapter or area, and what you were doing
 
 **What happened:**

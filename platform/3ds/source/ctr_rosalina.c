@@ -1,5 +1,5 @@
-// Luma3DS's Rosalina menu with the other screen Off (change rosalina2, maintainer's o3DS report of 2026-10-25: "When I open
-// the Rosalina menu with the bottom display off, it freezes and doesn't appear").
+// Luma3DS's Rosalina menu with the other screen Off: opened with the bottom display off, the menu can freeze and not
+// appear.
 //
 // Rosalina draws its menu on the bottom screen only, by pointing the bottom screen's framebuffer registers at its own
 // buffer, and it never touches a backlight. While the menu is up it has locked every thread of this app and of the
@@ -16,11 +16,10 @@
 // combo's last two buttons go down within about one poll of each other.
 //
 // It acts only while this app has the bottom backlight off (ctr_screens.c's wraps keep that mask; HOME, sleep and the
-// exit light it and clear the mask first), and it starts at the first gspLcdExit after the bottom backlight went off:
-// it never runs for a player who keeps the other screen lit, nor in any test run (they keep the log console on the
-// bottom screen).
+// exit light it and clear the mask first). The first LCD close with a dark bottom can start it.
+// UNDERTALE Old also starts it at the play session, for the CPU-limit logic in z_rosalow.c.
 //
-// Kept small for the late reserve (DELTARUNE Old's is the tightest): release builds log nothing. Test builds only:
+// The production watcher reports an unexpected startup fallback or refusal on UNDERTALE Old. Test builds only:
 // CTRPORT_ROSALINA_PROBE adds a log line per pause the watcher sees (a gap in its 5 ms polling: Rosalina, or sleep),
 // with how long the app was paused, whether the bottom was lit in time, the vblanks counted meanwhile and how soon the
 // game showed a new picture after the resume, for "the menu is quite slow to close". CTRPORT_ROSALINA_SIM (Azahar,
@@ -34,6 +33,28 @@
 
 #include "common.h"
 #include "ctr_log.h"
+#ifdef CTRPORT_ROSAWATCH
+#include "log.h"
+static void CtrRosawatch_start(void);
+#define START_WATCHER CtrRosawatch_start
+// A byte load already zero-extends on ARM. Avoid a redundant bool conversion
+// in the three published startup slots.
+#ifdef __3DS__
+#define WATCH_TRIED(flag) __extension__ ({ \
+    unsigned value; \
+    __asm__ volatile ("ldrb %0, %1" : "=r"(value) : "m"(flag)); \
+    value; \
+})
+#else
+#define WATCH_TRIED(flag) __atomic_load_n((const u8*) &(flag), __ATOMIC_RELAXED)
+#endif
+#else
+#define START_WATCHER rosaStart
+#define WATCH_TRIED(flag) (flag)
+#endif
+#ifdef CTRPORT_THREAD_PROBE
+void CtrThreadProbe_created(void (*entry)(void*), int core, bool created);
+#endif
 
 #if defined(CTRPORT_ROSALINA_SIM) && !defined(CTRPORT_ROSALINA_PROBE)
 #define CTRPORT_ROSALINA_PROBE 1
@@ -41,6 +62,9 @@
 #ifdef CTRPORT_ROSALINA_PROBE
 #include "ctr_frame_pacer.h"
 #include "log.h"
+#endif
+#ifdef CTRPORT_FALLSCAN
+#include "ctr_fallback.h"
 #endif
 
 #if defined(__3DS__) && defined(__GNUC__)
@@ -119,7 +143,7 @@ static ROSA_CODE bool rosaClear(void) {
     u32 regs[5]; // 0x568: buffer A, 0x56C: buffer B, 0x570: format, 0x574, 0x578: which one shows (bit 0)
     u16 w, h; // gfxGetFramebuffer sets both
     CtrLog_beginConsole();
-    if (CtrScreens_bottomDark() && !__atomic_load_n(&CtrArgui_state.menuIsOpen, __ATOMIC_ACQUIRE) &&
+    if (!CtrLog_consoleSealed() && CtrScreens_bottomDark() && !__atomic_load_n(&CtrArgui_state.menuIsOpen, __ATOMIC_ACQUIRE) &&
         R_SUCCEEDED(GSPGPU_ReadHWRegs(0x400568, regs, sizeof(regs)))) {
         u32 shown = (regs[4] & 1) != 0 ? regs[1] : regs[0];
         uintptr_t known = (uintptr_t) gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &w, &h);
@@ -140,7 +164,7 @@ static ROSA_CODE bool rosaClear(void) {
 #define ROSA_TICKS_PER_MS ((u64) SYSCLOCK_ARM11 / 1000)
 u32 C3D_FrameCounter(int id); // citro3d: the vblanks its vblank callback has counted
 // After the resume, the second's vblanks (citro3d's callback: GSP relays them), the game's pictures and the DSP's audio
-// frames (ndsp: about 205 a second) tell which part stopped if the game doesn't come back (change rosafreeze).
+// frames (ndsp: about 205 a second) tell which part stopped if the game doesn't come back.
 static const char rosaPauseText[] ROSA_RO =
     "Rosalina: app paused %lu ms (bottom %s); %lu vblanks counted meanwhile; first new picture %ld ms after the "
     "resume, %lu pictures, %lu vblanks and %lu DSP frames in the next second; lit for the combo %lu times so far "
@@ -202,7 +226,7 @@ static ROSA_CODE void rosaProbe(bool lit, bool dark) {
 // Azahar only. The pause starts ROSA_SIM_AT_MS after the watcher starts and lasts ROSA_SIM_PAUSE_MS. L+Down is held
 // from a second before it until 1.5 s into it (so the watcher lights the bottom before the pause and powers it off as
 // soon as it ends, as after a real close), and again for 0.3 s 4 s after it. Rosalina stops every thread of the app
-// while the GPU, the LCDs and the DSP run on; as near as Azahar gets (change rosafreeze), a thread at the highest
+// while the GPU, the LCDs and the DSP run on; as near as Azahar gets, a thread at the highest
 // application priority spins on each of the app's cores for the whole pause, so that no other thread of the app runs
 // there, citro3d's vblank callbacks and libctru's GSP and ndsp threads included. Azahar's GSP and DSP don't stop.
 #ifndef CTRPORT_ROSALINA_SIM_AT_MS
@@ -241,6 +265,9 @@ static ROSA_CODE void rosaSimPause(void) {
 // forming. When the app lights the bottom itself (dialogue, the options menu), the watcher lets go of it; if the app
 // darkens it again while the combo is still held, the next poll lights it again.
 static ROSA_CODE void rosaMain(void* arg) {
+#ifdef CTRPORT_FALLSCAN
+    if (CtrFallback_currentCore() == 0) CtrFallback_note(CTR_FALLBACK_ROSA_WATCHER_GAMECORE);
+#endif
     (void) arg;
     bool lit = false;
     while (__atomic_load_n(&rosaQuit, __ATOMIC_ACQUIRE) == 0) {
@@ -312,16 +339,22 @@ static ROSA_CODE void rosaStop(void) {
 }
 
 // The watcher, on Luma only, with Luma's configured combo (versions without the 0x101 query use the default). On a
-// system core where it can be made (core 2 on the New models, else core 1, whose time limit the audio thread has
-// raised), else the game's core, where each poll preempts the game for a few microseconds; above the game thread's
-// priority (0x30, which nothing changes while it runs), like the input sampler. SELECT alone counts as forming the
+// system core where it can be made (core 2 on the New models, else core 1, whose time limit the audio thread raises).
+// UNDERTALE Old intercepts the game-core request below and retries system-core creation at session start.
+// SELECT alone counts as forming the
 // combo (it is never a game button), and so does L or R alone when the combo has only two buttons: otherwise the
 // second button would light the screen only within a poll of Rosalina's own.
 static ROSA_CODE void rosaStart(void) {
+#ifdef CTRPORT_ROSAWATCH
+    __atomic_store_n(&rosaTried, true, __ATOMIC_RELAXED);
+#else
     rosaTried = true;
+#endif
     s64 info; // read only after a call that succeeded
 #ifdef CTRPORT_ROSALINA_SIM
+#if !defined(CTRPORT_ROSAWATCH) || defined(CTRPORT_ROSAWATCH_CONTROL)
     rosaSimStart = svcGetSystemTick();
+#endif
 #else
     if (R_FAILED(svcGetSystemInfo(&info, 0x10000, 0))) return; // not Luma3DS: no Rosalina
 #endif
@@ -347,11 +380,11 @@ static ROSA_CODE void rosaStart(void) {
 // that leaves the bottom backlight off starts the watcher.
 ROSA_CODE void __wrap_gspLcdExit(void) {
     __real_gspLcdExit();
-    if (!rosaTried && CtrScreens_bottomDark()) rosaStart();
+    if (!WATCH_TRIED(rosaTried) && CtrScreens_bottomDark()) START_WATCHER();
 }
 #ifdef ENABLE_WAD16
-// R216b4..R216d (change auditfixe2; c26rev6 R240 F1, c26rev2 R216b4 findings 2 and 3, integrate21's zq65 finding).
-// UNDERTALE only, as the whole crash-screen net (ctr_r216_ut.h): DELTARUNE's watcher is as before R216, byte for byte.
+// Stopping the watcher for the crash screen.
+// UNDERTALE only, as the whole crash-screen net (ctr_r216_ut.h): DELTARUNE's watcher is not changed by it.
 // The crash screen stops the watcher before its first paint. Its painter (z_argcrash.c's argcrashPaintGated) lights
 // both screens on a gsp::Lcd session of its own, past ctr_screens.c's wraps, so the bottom's dark mark stays set; a
 // watcher still running then took the lit error screen for a dark bottom: a combo cleared the bottom error and its
@@ -365,30 +398,30 @@ ROSA_CODE void __wrap_gspLcdExit(void) {
 //    neither clears (rosaClear's own check, under the consoles' lock), nor lights, nor chooses to switch off. A full
 //    fence comes before the flag's load, so of the watcher's send-then-look and the stop's flag-then-paint one always
 //    sees the other. What it had already chosen still goes out: a power-off, and rosaMain's re-light after it
-//    (`if (!CtrScreens_bottomDark()) rosaBacklight(0x11)`), which with rosafreeze3's z_rosabl.c is no light: there
+//    (`if (!CtrScreens_bottomDark()) rosaBacklight(0x11)`), which with z_rosabl.c is no light: there
 //    the watcher's sends carry out the app's newest bottom request (CtrRosabl_send), Off when the bottom was set Off,
 //    and the crash screen's light is not a request it has seen. The last part below settles both.
 //  - rosaStart's thread create is CtrRosalina_threadPub (CMakeLists.txt's threadCreate rename), which publishes the
 //    watcher's handle with a release store into rosaWatcher, read only atomically; rosaBorn says a watcher is being
 //    created or exists, set before the create and checked against the stop flag (a full fence each side), so the stop
 //    either sees it or the create sees the flag and makes no thread. rosaThread (the plain store) is now read only by
-//    rosaStop at the exit, as before R216b4.
+//    rosaStop at the exit.
 //  - CtrRosalina_quiet answers whether the watcher is quiet: true with no watcher (none made, or the create refused,
 //    or this is the watcher's own thread), or once its thread has ended (libctru's threadJoin answers 0 then;
 //    0x09401BFE when the 100 ms ran out). False while it is being created or still running past the wait: a clear
 //    already past its check can then still land after the paint. z_argcrash.c's CtrArgcrash_quiet asks the pending
 //    screen's paint (the one-shot screen) again in that case, each frame until the watcher is quiet, so while frames
 //    keep coming one paint follows its end; argcrashEmergency's loop repaints every 30 frames anyway. The departing
-//    screen has no later frame: its painter repaints after further stops itself, for up to a second (R216c,
-//    z_argcrash.c's CtrArgcrash_depart).
-//  - The watcher's last act (R216d): its thread runs CtrRosalina_watchRun, which runs rosaMain and then, if a crash
+//    screen has no later frame: its painter repaints after further stops itself, for up to a second
+//    (z_argcrash.c's CtrArgcrash_depart).
+//  - The watcher's last act: its thread runs CtrRosalina_watchRun, which runs rosaMain and then, if a crash
 //    screen stopped it (rosaCrashStop, set before the stop flag), powers the bottom backlight on, as the crash screen
 //    wants, on a gsp::Lcd session of its own (rosaBacklight's way). Nothing the watcher sends comes after it, so a
 //    pass held past the wait leaves the bottom lit whatever it sent (a clear that landed after the paint still blanks
 //    the bottom's text until the next paint: argcrashEmergency's every 30 frames, or a pending screen's next frame).
 //    It goes to gsp::Lcd as it is, not through z_rosabl.c (whose rename of this file's svcSendSyncRequest the #undef
 //    below drops for it): rosabl sends the app's newest request, and this is that request, the crash screen's, which
-//    is made past the wraps on purpose (R188g F2: not on libctru's gsp::Lcd session, shared with the game thread) and
+//    is made past the wraps on purpose (not on libctru's gsp::Lcd session, shared with the game thread) and
 //    which only the watcher's own thread can send after the watcher's last send. A normal exit (rosaStop) sets no
 //    flag: the watcher ends there as before.
 //  How it is linked, so that no existing function or static of this file moves (GCC orders a file's functions and
@@ -470,8 +503,165 @@ __asm__(".global CtrRosalina_dark\n"
 extern void rosaStartRef(void) __asm__("rosaStart");
 extern bool rosaTriedRef __asm__("rosaTried");
 __attribute__((noinline, noipa, section(".text_rosalow"))) void CtrRosalina_startAll(void) {
+#ifdef CTRPORT_ROSAWATCH
+    if (!WATCH_TRIED(rosaTriedRef)) CtrRosawatch_start();
+#else
     if (!rosaTriedRef) rosaStartRef();
+#endif
 }
+#endif
+
+#ifdef CTRPORT_ROSAWATCH
+// Keep the existing startup slots and the z_rosalow and crash-stop wraps. Only the
+// joinable watcher's fallback is intercepted. Boot accepts a system core only.
+// Session retries happen after the loading screen and the input/audio limit setup.
+#define ROSA_WATCH_CODE __attribute__((noinline, noipa, section(".text_rosawatch")))
+#define ROSA_WATCH_BSS __attribute__((section(".bss_rosawatch,\"aw\",%nobits @")))
+#define ROSA_WATCH_RO __attribute__((section(".rodata_rosawatch")))
+#undef CtrRosalina_threadCreate // the continuation goes through z_rosalow as before
+Thread CtrRosalina_threadCreate(void (*entry)(void*), void* arg, size_t stackBytes, int prio, int core, bool detached);
+void CtrRosawatch_sessionReady(bool started, bool limitReady);
+static u32 watchBusy ROSA_WATCH_BSS, watchSession ROSA_WATCH_BSS;
+static unsigned watchTry ROSA_WATCH_BSS, watchFallbacks ROSA_WATCH_BSS, watchRefusals ROSA_WATCH_BSS;
+static bool watchCoreRefused ROSA_WATCH_BSS;
+static int watchIdlePriority ROSA_WATCH_BSS;
+static const char watchGateText[] ROSA_WATCH_RO =
+    "Rosalina: ROSAWATCH_FALLBACK UNEXPECTED reason=%s game_core=%u refused=%u\n";
+static const char watchStartupInput[] ROSA_WATCH_RO = "input-start";
+static const char watchStartupLimit[] ROSA_WATCH_RO = "resource-limit";
+static const char watchNoPriority[] ROSA_WATCH_RO = "no-lower-priority";
+static const char watchUnpriced[] ROSA_WATCH_RO = "idle-poll-budget-unverified";
+#ifdef CTRPORT_ROSAWATCH_TRY_IDLE
+static const char watchCreateRefused[] ROSA_WATCH_RO = "idle-create";
+static const char watchCreated[] ROSA_WATCH_RO = "idle-create-succeeded";
+#endif
+
+static ROSA_WATCH_CODE void watchFallbackEvent(const char* reason, bool ran) {
+    __atomic_add_fetch(ran ? &watchFallbacks : &watchRefusals, 1, __ATOMIC_RELAXED);
+    logInfo(watchGateText, reason, __atomic_load_n(&watchFallbacks, __ATOMIC_RELAXED),
+            __atomic_load_n(&watchRefusals, __ATOMIC_RELAXED));
+}
+
+static ROSA_WATCH_CODE void watchRunStart(bool inSession) {
+    if (!WATCH_TRIED(rosaTriedRef) ||
+            (inSession && watchCoreRefused && rosaThread == nullptr)) rosaStart();
+    if (inSession) {
+        // Clear retry eligibility only after rosaStart has finished publishing
+        // its handle. The fresh load at the session boundary is the retry point.
+        if (watchCoreRefused && rosaThread == nullptr && !__atomic_load_n(&rosaQuitRef, __ATOMIC_ACQUIRE)) {
+            watchTry = 1;
+            rosaStart();
+            if (watchCoreRefused && rosaThread == nullptr && !__atomic_load_n(&rosaQuitRef, __ATOMIC_ACQUIRE)) {
+                watchTry = 2;
+                rosaStart();
+            }
+        }
+        watchCoreRefused = false;
+        watchTry = 0;
+    }
+}
+
+static ROSA_WATCH_CODE void CtrRosawatch_start(void) {
+    // An LCD close may arrive while thread publication is in flight. The
+    // session request remains pending if that starter already holds the claim.
+    for (;;) {
+        if (__atomic_exchange_n(&watchBusy, 1, __ATOMIC_ACQUIRE)) return;
+        bool inSession = __atomic_exchange_n(&watchSession, 0, __ATOMIC_ACQUIRE) != 0;
+        if (!__atomic_load_n(&rosaQuitRef, __ATOMIC_ACQUIRE)) watchRunStart(inSession);
+        __atomic_store_n(&watchBusy, 0, __ATOMIC_RELEASE);
+        if (!__atomic_load_n(&watchSession, __ATOMIC_ACQUIRE)) return;
+    }
+}
+
+ROSA_WATCH_CODE void CtrRosawatch_sessionReady(bool started, bool limitReady) {
+#ifndef CTRPORT_ROSALINA_SIM
+    s64 info;
+    if (R_FAILED(svcGetSystemInfo(&info, 0x10000, 0))) return;
+#endif
+    if (!started || !limitReady) watchFallbackEvent(started ? watchStartupLimit : watchStartupInput, false);
+    s32 mainPriority = 0;
+    bool hasPriority = R_SUCCEEDED(svcGetThreadPriority(&mainPriority, CUR_THREAD_HANDLE)) &&
+        mainPriority >= 0 && mainPriority < 0x3f;
+    __atomic_store_n(&watchIdlePriority, hasPriority ? mainPriority + 1 : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&watchSession, 1, __ATOMIC_RELEASE);
+    CtrRosawatch_start();
+}
+
+#ifdef CTRPORT_ROSALINA_SIM
+ROSA_WATCH_CODE void CtrRosawatch_simInputReady(void) {
+    if (rosaSimStart == 0) {
+        // The emulator can keep the bottom lit through boot. Exercise the
+        // same startup before marking core 1 available in that case too.
+        CtrRosalina_startAll();
+        rosaSimStart = svcGetSystemTick();
+    }
+    CtrRosalina_startAll();
+    CtrRosawatch_sessionReady(true, true);
+}
+#endif
+
+#ifdef CTRPORT_THREAD_PROBE
+// Keep the probe arms at the same addresses, including the code after the gate.
+static ROSA_WATCH_CODE bool rosaWatchBlockFallback(void) {
+#ifdef CTRPORT_ROSAWATCH_CONTROL
+    return false;
+#else
+    return true;
+#endif
+}
+#endif
+
+ROSA_WATCH_CODE Thread CtrRosawatch_createBody(void (*entry)(void*), void* arg, size_t stackBytes, int prio,
+                                              int core, bool detached) {
+    if (detached) return CtrRosalina_threadCreate(entry, arg, stackBytes, prio, core, detached);
+
+#ifdef CTRPORT_THREAD_PROBE
+    if (core == -2 && rosaWatchBlockFallback()) {
+#else
+    if (core == -2) {
+#endif
+        watchCoreRefused = true;
+#ifdef CTRPORT_ROSAWATCH_TRY_IDLE
+        if (watchTry == 2) {
+            int idlePriority = __atomic_load_n(&watchIdlePriority, __ATOMIC_RELAXED);
+            if (idlePriority) {
+                Thread made = CtrRosalina_threadCreate(entry, arg, stackBytes, idlePriority, core, detached);
+                watchFallbackEvent(made ? watchCreated : watchCreateRefused, made != nullptr);
+                return made;
+            }
+        }
+#endif
+        if (watchTry == 2)
+            watchFallbackEvent(__atomic_load_n(&watchIdlePriority, __ATOMIC_RELAXED) ? watchUnpriced : watchNoPriority,
+                    false);
+#ifdef CTRPORT_THREAD_PROBE
+        CtrThreadProbe_created(entry, core, false);
+#endif
+        return nullptr;
+    }
+#if defined(CTRPORT_ROSALINA_SIM) && !defined(CTRPORT_ROSAWATCH_CONTROL)
+    // Exercise the early refusal even if the emulator starts with a nonzero limit.
+    if ((core == 1 && rosaSimStart == 0)
+#ifdef CTRPORT_ROSAWATCH_TRY_IDLE
+            || core >= 1
+#endif
+    ) {
+#ifdef CTRPORT_THREAD_PROBE
+        CtrThreadProbe_created(entry, core, false);
+#endif
+        return nullptr;
+    }
+#endif
+    // An Old-mode title on New hardware may be refused its first request for
+    // core 2. Try the system core before considering the game's core.
+    if (watchTry != 0 && core == 2) core = 1;
+    return CtrRosalina_threadCreate(entry, arg, stackBytes, prio, core, detached);
+}
+
+// Keep the compiler's ordering of the existing static functions and their data.
+__asm__(".global CtrRosawatch_create\n"
+        ".type CtrRosawatch_create, %function\n"
+        ".set CtrRosawatch_create, CtrRosawatch_createBody\n");
 #endif
 
 #ifdef ENABLE_WAD16
@@ -481,7 +671,11 @@ __attribute__((noinline, noipa, section(".text_rosalow"))) void CtrRosalina_star
 extern void dimlightRosaStart(void) __asm__("rosaStart");
 extern bool dimlightRosaTried __asm__("rosaTried");
 __attribute__((noinline, noipa, section(".text.late.dimlight"))) void CtrDimlight_startWatcher(void) {
+#ifdef CTRPORT_ROSAWATCH
+    if (!WATCH_TRIED(dimlightRosaTried)) CtrRosawatch_start();
+#else
     if (!dimlightRosaTried) dimlightRosaStart();
+#endif
 }
 // The base body is return-value-elided by GCC in release builds. Keep its
 // compiled slot; the retry path needs this separate Result-preserving client.

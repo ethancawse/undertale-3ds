@@ -3,18 +3,16 @@ the selectors in `.late.text`, `.late.rodata`, `.late.data` and `.late.bss` in
 `platform/3ds/late_reserve.ld`, including object selectors and `KEEP(...)` wrappers.
 The registry is for checking only; it never generates or changes product inputs.
 Its `aac_text` and `aac_rodata` lists also record the ordered exact input names
-in `platform/3ds/aacout.cmake`. These retired AAC slots are UNDERTALE-only;
-DELTARUNE retains its decoder. Both model builds use the same ordered lists.
+of UNDERTALE's AAC slots. Those slots belonged to UNDERTALE's frozen link
+(`platform/3ds/aacout.cmake`), now retired, so no build list is compared with
+them now; DELTARUNE retains its decoder.
 
 When appending a late section, add its exact selector to the appropriate JSON list
-and to the linker fragment in merge order. Text appends go before the final repack
-test pair. Keep existing selectors and their order intact. No test tail lists need
-editing: they take slices of this registry through `late_order.inputs()`.
-For an AAC-slot append, update the appropriate `aac_*` registry list and its
-CMake list instead. The GOG test reads these from the same registry too.
-AAC registry lists contain production inputs only. The emitter appends the
-test-only `.aacout.<kind>.aacslot_test` fixture after every production input;
-the fixture does not consume a registry entry or release capacity.
+and to the linker fragment in the same order. Production text appends go before
+the DELTARUNE repack test pair. The UNDERTALE dev-only capture input follows
+that pair. Each game's test code comes after its production inputs.
+For a unit placed through `ctr_place.h`, also add its AAC name to the matching
+`aac_*` registry list (below). AAC registry lists contain production inputs only.
 
 Run `py -3 -I tools/analysis/late_order.py` for the central check, or
 `py -3 -I tools/analysis/test_late_order.py` for the check and negative controls.
@@ -27,30 +25,49 @@ from the registry. The reader's filtered views preserve existing tests' handling
 of object selectors and `KEEP(...)`. New tests should normally use the complete
 selector view. The central check compares every selector without filtering.
 
-Its `devonly` key is the dev-only contract (devdiet, 11-11). UNDERTALE builds
-without the release source URL move labguard (`z_labguard.o`), the pen log's own
-pairs and bsrdev out of late text into dev-only AAC inputs after every production
-input: `aac_text` and `aac_rodata` are aacout.cmake's `aacout_devonly_*` lists,
-`late_removed` the late selectors CMakeLists.txt drops from that build's copy of
-the script (each exactly once in late_reserve.ld), `late_replaced` the one it puts
-back narrowed, and `p51_pad` the placeholder for P5-1 (release-only), whose bytes
-must equal P5-1's two inputs. Release scripts are unchanged. `late_order.py`
-checks all four against CMake; `test_devonly_aac.py` covers the emitter, the link
-check and the budgets, and `check_devonly_aac.py` proves a dev link against its
-release and the previous dev build.
+Its `devonly` key is the frozen link's dev-only contract: the
+dev-only AAC inputs, the late selectors a frozen dev build dropped, and the
+pad. It stays in the registry's schema until the registry is pruned; nothing
+links it since the frozen layout's retirement.
 
-Its `per_model` key lists the units placed through `platform/3ds/source/ctr_place.h`
-(lead ruling 11-14, audit F3-1). `UT_COLD_TEXT(unit)` puts code in the AAC text slot
+Its `per_model` key lists the units placed through
+`platform/3ds/source/ctr_place.h`. `UT_COLD_TEXT(unit)` puts code in the AAC text slot
 as `.aacout.text.<unit>` on UNDERTALE Old (dev and release alike) and in late text as
 `.text_<unit>` on UNDERTALE New and in DELTARUNE. `UT_COLD_RODATA(unit)` puts constants
 in the AAC rodata slot as `.aacout.rodata.<unit>` on both UNDERTALE models and in late
 rodata as `.rodata_<unit>` in DELTARUNE. `UT_COLD_TEXT_CONST(unit)` puts constants in the
-unit's text name instead (the text kind): on UNDERTALE Old, N8a's release-only reclaim
-inputs must stay the AAC rodata slot's last (check_devonly_aac.py), so a unit with
-constants there keeps them in its text input (framelead). For each kind a unit uses, register both
-names: the AAC name in `aac_<kind>` (and aacout.cmake), and exactly one late selector,
+unit's text name instead (the text kind): on UNDERTALE Old, the release-only reclaim
+inputs must stay the AAC rodata slot's last, so a unit with
+constants there keeps them in its text input. For each kind a unit uses, register both
+names: the AAC name in `aac_<kind>`, and exactly one late selector,
 `*(.<kind>_<unit>)` or `KEEP(*(.<kind>_<unit>))`, in that kind's late list (and
 late_reserve.ld). Each model links one name; the other matches nothing there.
 `late_order.py` fails when a name is missing on either side, when a macro use names
 an unregistered unit or kind, when a registered kind has no use, and when a source
 outside the header spells a registered unit's section by hand.
+
+Its `composer_tail` key lists the composer test build's inputs (`build.sh m0b`): the last
+selectors of the text list, under the one comment in late_reserve.ld that starts with
+`COMPOSER TAIL`. Every other build links nothing from them, so the tail takes no address
+there. A unit's new text selector goes ABOVE that comment, never below it:
+`late_order.append_point` gives the place in the list. `late_order.py` fails when the text
+list does not end with the tail, when the comment is missing or repeated, and when anything
+but the tail is below it. `check_layout.py --composer-tail-empty` proves from a
+link map that the tail is empty in that build (an m0b build fails it by design).
+
+Its `release_areas` key lists the release areas, one `.late.text.<name>` output section each
+between the stripfront pools and the two-camera area (`.late.twocam`, the `twocam_area` key);
+its `post_camera_areas` key lists the opt-in areas after the camera's reserved end
+(`__twocam_limit`), in the same form, before `__late_text_end`. A release pads the camera area
+to a fixed size, so a post-camera area moves neither it nor anything before it, and a unit
+that is not in the build leaves its area empty: ld drops it and the link is unchanged. A new
+area appends after the last in both files. `late_order.py` refuses an area section the
+registry does not list, areas out of registry order, and anything else in that run of
+sections. `check_layout.py` reads the same key from the candidate's registry and refuses, on
+the link itself, an unlisted section after `__twocam_limit`, areas out of order, an area that
+starts inside the camera area or reaches `__late_text_limit`, and a fixed camera area that
+moved. A post-camera area's late statics go in its `bss` list; the registry's `bss` list
+must hold, after the camera's `*(.bss_twocam)`, exactly those selectors in area order (then
+the ballast line), so the camera's statics keep their places and an unlisted or reordered
+static after them fails. Every area starts at the location counter (`. :`); a post-camera
+area never takes `ALIGN(4)`, which ld applies even to an empty, dropped section.

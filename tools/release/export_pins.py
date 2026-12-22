@@ -24,7 +24,7 @@ in any text file). It does not see a digest split across literals or computed at
 normalised form (CRLF folding, comment stripping) or over several files at once (an aggregate or directory digest,
 such as the texprep source record), or text with NUL bytes (UTF-16). It checks that the exported digest appears in
 the pinning file, not that the code there accepts it, and files the export drops are outside the comparison. Those
-pins need their own checks (test_texprep_pin.py, the mexdlg walk digests) and the real builds.
+pins need their own checks (the mexdlg walk digests) and the real builds.
 """
 import argparse
 import hashlib
@@ -34,15 +34,16 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_contract import GIT_TIMEOUT_SECONDS
+
 HEX = re.compile(rb'(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])')
-# Identifier approvals are rebound to the cleaned copy's digest by export_scrub; they are not build pins.
-EXEMPT = frozenset({'tools/release/identifier-allowlist.json'})
 
 
 def literals(files):
     found = {}
     for name, data in files.items():
-        if name in EXEMPT or b'\0' in data:
+        if b'\0' in data:
             continue
         for match in set(HEX.findall(data)):
             found.setdefault(match.decode().lower(), set()).add(name)
@@ -125,7 +126,7 @@ def read_tree(tree):
 def resolve_commit(repo, ref):
     """The full name of the commit ref names, or ValueError."""
     run = subprocess.run(['git', '-C', str(repo), 'rev-parse', '--verify', '--quiet', ref + '^{commit}'],
-                         capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
+                         capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT_SECONDS)
     name = run.stdout.strip()
     if run.returncode or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', name):
         raise ValueError('source commit does not resolve in %s: %s' % (repo, ref))
@@ -139,7 +140,7 @@ def read_commit(repo, commit, names):
     can only be compared with a file."""
     request = ''.join('%s:%s\n' % (commit, name) for name in names).encode('utf-8')
     out = subprocess.run(['git', '-C', str(repo), 'cat-file', '--batch'], input=request, capture_output=True,
-                         check=True, timeout=600).stdout
+                         check=True, timeout=GIT_TIMEOUT_SECONDS).stdout
     result, mismatched, pos = {}, [], 0
     for name in names:
         end = out.index(b'\n', pos)

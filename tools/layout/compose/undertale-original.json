@@ -1,0 +1,11 @@
+{
+ "format": 2,
+ "game": "undertale",
+ "scenes": [
+  {
+   "room": "room_fastbattle",
+   "split": false,
+   "compose": {}
+  }
+ ]
+}

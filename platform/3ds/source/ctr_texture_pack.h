@@ -150,7 +150,6 @@ void CtrPack_convertTileRedpix(void* dst, const CtrPageLayout* layout, int32_t t
 // DR is unchanged; the generic PC driver selects the UT wrapper only for UT data.
 #define CtrPack_convertTileRedpix CtrPack_convertTile
 #endif
-#line 146
 
 // ===[ Packed pages ]===
 
@@ -311,7 +310,7 @@ void CtrPackWorker_setKeepPacked(CtrPackWorker* worker, bool keep);
 // Stops the worker, waiting for the page in progress, and frees everything.
 void CtrPackWorker_stop(CtrPackWorker* worker);
 
-// ===[ Packed copies in spare linear memory (change utflowey2, option 4; UNDERTALE Old only) ]===
+// ===[ Packed copies in spare linear memory (UNDERTALE Old only) ]===
 // CMake defines CTRPORT_PKLIN for UNDERTALE o3ds builds only, so every other build compiles the original calls
 // through the CTR_PKLIN_* names below. A packed copy then has two homes under one budget: the heap first (within the
 // game's measured heap share), then linear memory that the room's planned tiles, the 3 MB floor and the texture
@@ -346,6 +345,18 @@ void CtrPack_convertTileFightpix(void* dst, const CtrPageLayout* layout, int32_t
 #else
 #define CTRPORT_FIGHTPIX_KEEP
 #define CtrPack_convertTileFightpix CtrPack_convertTileRedpix
+#endif
+
+#ifdef CTRPORT_STORYFILL
+// Quick ahead's table read (z_btlentry.c's end, through ctr_tile_reader.c's mailbox; UNDERTALE Old): a packed page's
+// fixed header is CTR_PACK_FIXED_HEADER bytes; CtrPack_headerBytes gives, from that header alone (CtrPack_parseHeader's
+// checks of it: magic, version, key, blob, payload bound, grid), the bytes of the header and its tile table together,
+// or 0. CtrPack_parseHeader then checks the two as it always does.
+#define CTR_PACK_FIXED_HEADER 56u
+size_t CtrPack_headerBytes(const uint8_t* data, size_t size, const CtrPackKey* key, uint32_t blobOffset, uint32_t blobSize);
+// The page's cache file as a path in the SD card's archive (its sdmc: dropped), for FSUSER_OpenFileDirectly; false
+// when it is not an ASCII path on sdmc:/ or doesn't fit bufSize.
+bool CtrPack_quickPath(uint32_t pageId, char* buf, size_t bufSize);
 #endif
 
 #endif

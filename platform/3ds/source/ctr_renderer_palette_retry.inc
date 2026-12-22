@@ -32,7 +32,6 @@ void __wrap_CtrTextures_beginFrame(CtrTextureCache* cache, uint32_t frame) {
     // fail at the palette cap or at TexInit, neither of which reaches the
     // old lendBudget failure hook. Inspect empty backoff records after frame
     // maintenance instead, at most one reopening every four renderer frames.
-    __asm__ volatile("@ flowervramg-early-retry");
     if (paletteRetryFailed.cache != cache || frame <= cache->frame) {
         paletteRetryFailed.cache = cache;
         paletteRetryFailed.retryFrom = frame;
@@ -47,7 +46,11 @@ void __wrap_CtrTextures_beginFrame(CtrTextureCache* cache, uint32_t frame) {
     // A renderer recreated at a chapter change starts its cache at frame 0;
     // a loan failure from its predecessor must not reopen the new records.
     if (!retry) paletteRetryFailed.cache = nullptr;
+#ifdef ENABLE_WAD16
+    CtrPerf_beginTextureFrame(cache, frame);
+#else
     __real_CtrTextures_beginFrame(cache, frame);
+#endif
     if (!retry || cache->roomThrashed || frame < paletteRetryFailed.retryFrom) return;
 #endif
     CtrRenderer* r = (CtrRenderer*) ((char*) cache - __builtin_offsetof(CtrRenderer, textures));

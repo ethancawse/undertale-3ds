@@ -7,7 +7,6 @@
 #define AUDPAR_DSP_SECTION ".text.audofix_late"
 #define AUDPAR_BOUNDARY_SECTION ".text.audofix_late"
 #endif
-#line 1
 // Hidden room loads: request on the game thread, apply on the DSP callback.
 // No wait, source walk, vtable replacement or per-voice clock on the requester.
 #define LM_BSS __attribute__((section(".bss.late.loadaudio")))
@@ -18,6 +17,12 @@ const uint32_t CtrLoadmix_songs[2][2]
     __attribute__((aligned(4), section(".rodata.late.loadaudio"))) = {
         {0x7CDAE4A4u, 0x407AC0B1u}, {0x407AC0B1u, 0x14354745u}
     };
+// fadefix: the guesses live in CtrFadefix_songs, appended, so no late constant moves; the two above are no
+// longer read (CtrLoadmix_legacy, read, keeps their input section). Asgore's intro and fight songs, then the Ruins
+// long hall's hand-offs: its tension song to Toriel's, then Toriel's to the Ruins theme of the next room, each opened
+// cold 130-680 ms after its cue on the Old 3DS.
+const uint32_t CtrFadefix_songs[4][2] __attribute__((aligned(4), section(".rodata_fadefix"))) = {
+    {0x7CDAE4A4u, 0x407AC0B1u}, {0x407AC0B1u, 0x14354745u}, {0xC50DF3D1u, 0x4BB394B4u}, {0x4BB394B4u, 0x1EC0FFE0u}};
 extern const struct {
     CtrAudioSystem** target;
     void (*callback)(void*);
@@ -320,11 +325,12 @@ LM_CODE void CtrLoadmix_boundary(Runner* runner, bool loaded) {
 // Keep the freebies wrapper's original single-call extent and function order.
 // The audio object is excluded from earlier generic late-section collectors.
 void __real_Runner_handlePendingRoomChange(Runner* runner);
+void CtrSelectland_roomLoaded(Runner* runner, bool loaded);
 __attribute__((noinline, noipa, optimize("Os"), section(AUDPAR_BOUNDARY_SECTION))) static void audofixBoundary(Runner* runner, bool loaded); void audofixPtRoomCall(Runner* runner, bool loaded) __asm__("audofixPtRoom"); LM_CODE void CtrLoadmix_handleRoomChange(Runner* runner) {
     int32_t pending = runner->pendingRoom;
     audofixPtRoomCall(runner, false); // audofix H1 + play-through (file end: audofixPtRoom)
     __real_Runner_handlePendingRoomChange(runner);
-    if (pending != -1) CtrLoadmix_boundary(runner, true);
+    if (pending != -1) CtrSelectland_roomLoaded(runner, true);
 }
 #endif
 
@@ -336,20 +342,20 @@ LM_CODE void CtrLoadmix_chainEndFrame(Renderer* renderer) {
 }
 
 
-// audofix H1 (review B #5, review C; UNDERTALE: this include is ENABLE_WAD16 only): a load window (a room change until the next frame's boundary) counts
-// the wall time since lm.start as load time, and the mix holds the transport (music and SFX) for what passes a frame.
-// Time the app spent away inside the window counted too: HOME and sleep put the DSP to sleep (DSPHOOK_ONSLEEP; the
-// console log has "APT: putting the DSP to sleep" right after "HOME pressed"), so no frame callback runs until it
-// wakes, and the Rosalina menu stops the app's threads, the DSP callback's among them. After HOME in the frame after a
-// quick room change, sound stayed frozen after the return for about as long as the player was away.
-// Now a gap of more than 4 frames since the DSP's last frame callback (lm.lastTick; one comes every ~5 ms while the
-// DSP is awake, through any load) is time away, not load time, and the window's start moves past it. The first of
-// the two threads to see the gap takes it: the DSP callback before its update (the first callback after waking), or
-// the game thread before a boundary (the close may come while the DSP still sleeps). Taking it moves lm.lastTick to
-// now by compare-and-swap, so only one thread moves the start for one gap; the start moves by compare-and-swap too,
-// so a start the game thread replaced since (a new window) is left alone. Skipped while the game thread publishes
-// (command bit 2) and while the hold is applied: then lmCallback counts the gap as held time, which cancels it, as
-// before. Gaps compare unsigned (c26rev r96 F1: a signed one skipped every gap of 8-16 s and left the goal seconds in debt, so later loads went unheld): the 32-bit tick wraps every 16.02 s, and the goal only ever sees a gap modulo that, so taking the remainder takes it all; only a remainder under 4 frames stays load time (at most 4 frames held). The clock is read here, after lm.lastTick (c26rev r96b: a caller's clock read before a 5 s stop, then this thread's CAS, put a stamp the DSP had just moved forward back by the 5 s, and the close held the sound again for them); a stamp moved since the load fails the CAS.
+// Time away (UNDERTALE: this include is ENABLE_WAD16 only): a load window (a room change until the next frame's
+// boundary) counts the wall time since lm.start as load time, and the mix holds the transport (music and SFX) for
+// what passes a frame. Time the app spends away must not count, or sound stays frozen after the return for about as
+// long as the player was away: HOME and sleep put the DSP to sleep (DSPHOOK_ONSLEEP), so no frame callback runs until
+// it wakes, and the Rosalina menu stops the app's threads, the DSP callback's among them. So a gap of more than 4
+// frames since the DSP's last frame callback (lm.lastTick; one comes every ~5 ms while the DSP is awake, through any
+// load) is time away, and the window's start moves past it. The first of the two threads to see the gap takes it: the
+// DSP callback before its update (the first after waking), or the game thread before a boundary (the close may come
+// while the DSP still sleeps). Both lm.lastTick (to now) and the start move by compare-and-swap, so only one thread
+// takes a gap and a start replaced since (a new window) is left alone. Skipped while the game thread publishes
+// (command bit 2) and while the hold is applied: then lmCallback counts the gap as held time, which cancels it. Gaps
+// compare unsigned (signed would skip gaps of 8-16 s): the 32-bit tick wraps every 16.02 s and the goal sees a gap
+// modulo that, so taking the remainder takes it all; under 4 frames stays load time. The clock is read here, after
+// lm.lastTick: an older read could move a newer stamp back and hold sound again; a stamp moved since fails the CAS.
 #define AUDOFIX_AWAY_TICKS (4u * LM_FRAME_TICKS)
 
 __attribute__((noinline, noipa, optimize("Os"), section(".text.audofix_late"))) static void audofixLeaveOutAway(void) {
@@ -379,7 +385,7 @@ __attribute__((noinline, noipa, optimize("Os"), section(AUDPAR_BOUNDARY_SECTION)
     CtrLoadmix_boundary(runner, loaded);
 }
 
-// ===[ audofix play-through (playtest 11-01 Lost Souls cuts, 11-02 clicks at Hotland's doors) ]===
+// ===[ play-through (no cuts in Lost Souls, no clicks at Hotland's doors) ]===
 // The load hold paused the whole mix for a load's excess over a frame (lmCallback: 10-80 ms at an ordinary door,
 // 220 ms and more at the prebarrier): every sound playing at the door stopped mid-waveform and went on later, a cut in
 // a song and a click in an SFX tail or ambient loop. Now the hold is for new sounds only:
@@ -391,17 +397,17 @@ __attribute__((noinline, noipa, optimize("Os"), section(AUDPAR_BOUNDARY_SECTION)
 //   the PC (the room's Create plays it, then that frame is shown). It is never paused mid-sound, so neither edge is a
 //   cut: a fade would only change its attack from the PC's. When the room asks for another room before its first
 //   frame (close and open at once, the frame not shown), the open keeps the snapshot: it starts at the last close.
-//   This contains asgore30's fresh-song hold (a quiet window whose new song blipped for its credited frame), which it
+//   This covers the fresh-song hold (a quiet window whose new song blipped for its credited frame), which it
 //   replaces.
 // - lmCallback's whole-mix hold never comes: its balance is set to zero each callback, an open window's elapsed time
-//   credited, so its own bookkeeping (and audofix H1's) runs as before and holds nothing. The frame callback (uta's
+//   credited, so its own bookkeeping runs as before and holds nothing. The frame callback (uta's
 //   feeding of cached sounds and tails) is then never frozen, so the playing sounds are fed through the load.
 // The two physical pause writes of the hold (lmPaused for the game's own, the transport for lmCallback's repairs) add
 // the new-sound hold (ptPhysPaused); the DSP callback (ptDspCallback, after lmCallback) unpauses, to the logical
 // state, every channel this rule paused that is no longer held (TryLock: a busy lock retries the next callback).
 // Costs: a song playing at a load runs on through it (by the load's excess over a frame, as on the PC); only a
-// script that waits for a non-looping sound started before a load and polled after it can see that (the waiting-script
-// audit).
+// script that waits for a non-looping sound started before a load and polled after it can see that.
+//
 #ifndef PT_CODE
 #define PT_CODE __attribute__((noinline, noipa, optimize("Os"), section(".text.audofix_feed")))
 #define PT_BSS __attribute__((section(".bss.audofix_late")))
@@ -430,7 +436,7 @@ PT_CODE void ptPhysPaused(int p, bool paused) {
 }
 #ifndef LM_HOST
 __asm__(".set gomMixLink, gomPhysMix\n"); // gomusic: a stream's mix (ctr_audio_system.c's end)
-__asm__(".set audofixPtPaused, " LOADCLASS_PAUSE_LINK "\n"); // loadclass 4c's hold, gomusic's, then ptPhysPaused (ctr_audio_system.c's end)
+__asm__(".set audofixPtPaused, gomPhysPaused\n"); // honor the stream holds, then ptPhysPaused
 #endif
 
 // Game thread, after the boundary: a window opened from none takes the snapshot; a close drops it.

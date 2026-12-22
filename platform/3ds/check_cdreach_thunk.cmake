@@ -1,6 +1,6 @@
 # creddodge tbox: drawTextImpl's string test calls cdReachBox, an assembly thunk (ctr_renderer.c's end) that passes r9
 # on as cdReachBoxLen's text length. C cannot promise r9 holds textLen at that call, so this post-link check proves it
-# on every build that has the thunk, and deletes the ELF otherwise (c26rev r19 F1):
+# on every build that has the thunk, and deletes the ELF otherwise:
 #   1. cdReachBox is exactly `mov r3, r9; b cdReachBoxLen` (8 B);
 #   2. drawTextImpl has exactly one direct call to it (bl cdReachBox) and no other branch to it;
 #   3. the four words after that call are the source's next use of textLen, (float) textLen * reach->advance, read from

@@ -23,7 +23,7 @@
 //   runner's passes left them (Instance_computeSpeedFromComponents), with direction0 for the direction it keeps when
 //   both are 0.
 //
-// Nothing in UNDERTALE 1.08 can tell (a scan of every event and observer): the
+// Nothing in UNDERTALE 1.08 can tell (scratch/sw/scan.py, the results file lists every event and observer): the
 // pixel's events are exactly Create, Outside Room and Animation End; no collision event names it; the only code that
 // looks at its instances is instance_exists(obj_whtpxlgrav) (answered here), and the only with (all) is in
 // obj_vsflowey_heartdefeated's Create. Anything that could see the instances turns the swarm into runner instances
@@ -53,7 +53,7 @@
 // - Anything that can't be placed is counted and logged ("UNPROVEN"); none can happen in UNDERTALE 1.08.
 // - The draw list gets span entries for runs of strips at their depth (Utsw_merge, Utsw_span), drawn as their
 //   instances' draw_self would draw them.
-// A scan of the code: the only code that looks at the strips' instances is instance_exists(obj_blkpxltall) in
+// scratch/sw/scan3.py: the only code that looks at the strips' instances is instance_exists(obj_blkpxltall) in
 // obj_vaporized's Step (object 158, before the strips' turn). Nothing reads a strip's id or user event 0. Only
 // obj_vsflowey_heart's Step runs after the strips' turn, and making obj_vsflowey_heartdefeated materializes first.
 //
@@ -64,7 +64,7 @@
 // - The pixel: by the object's name, its exact event list, and its three code entries by their bytecode
 //   (Utkill_codeIs, functions by name).
 // - The strips: by obj_blkpxltall's fields and exact event list, and its three entries and obj_vaporized's Alarm 0
-//   by their digests (swCanon; a host script computes the same digests from data.win).
+//   by their digests (swCanon; scratch/sw/canon.py computes the same digests from data.win).
 // - A strip mismatch leaves the strips runner instances. A pixel mismatch, the off-switch file
 //   (sdmc:/3ds/undertale-3ds/utswarm-off) or anything unexpected leaves everything a runner instance.
 // The file is looked for once, at the first frame end, and never in a dust maker's Draw, which often runs while a
@@ -207,7 +207,7 @@ static Instance* swBuild(Runner* runner, const UtswPixel* p) {
     inst->y = p->y;
     inst->xprevious = p->xprevious;
     inst->yprevious = p->yprevious;
-    inst->imageIndex = p->imageIndex;
+    inst->imageIndex = p->imageIndex; if (p->wideXscale != 0) inst->imageXscale = (float) p->wideXscale; // origdust: blk.image_xscale
     inst->outsideRoom = p->outsideRoom;
     if (swCreatorVar >= 0) {
         // Instance_setSelfVar with a real (RValue_makeIndependent returns a real as it is)
@@ -685,7 +685,7 @@ static bool swFuncIs(VMContext* ctx, uint32_t index, const char* name) {
 
 // swCanon: FNV-1a 64 over a code entry's instructions (as the VM runs them, operands patched): each instruction word,
 // then a call's function by its name, a variable operand by its type bits and its name, a Push.s by its text (each
-// name or text with its NUL), any other operand bytes as they are. Sizes as gmlaot.Instr's. A host script
+// name or text with its NUL), any other operand bytes as they are. Sizes as gmlaot.Instr's. scratch/sw/canon.py
 // gives the same digest from data.win. False when the entry isn't exactly wordCount words long or doesn't read
 // straight through.
 static uint64_t swFnv(uint64_t h, const void* p, size_t n) SW_COLD;
@@ -760,7 +760,7 @@ static int32_t swEventDigest(DataWin* dw, const ObjectEvent* ev, uint32_t subtyp
 // that makes them:
 //     Create: makes one dust pixel where the strip is and keeps its id (dt).
 //     Step: destroys the strip once that pixel no longer exists.
-//     User event 0: copies the strip's horizontal scale to its pixel (nothing calls it).
+//     User event 0: copies the strip's horizontal scale to its pixel (nothing calls it: scratch/sw/scan3.py).
 // No parent or children, not solid or persistent, no physics; a sprite of one subimage (image_index stays 0) and no
 // Draw event (drawn as draw_self). Null when they can go in the swarm (swStripObject, swVapObject and swDtVar set).
 static const char* swStripBind(VMContext* ctx) SW_COLD;
@@ -1072,7 +1072,7 @@ static bool swCreate(VMContext* ctx, RValue* args) {
     p->gravity = m->gravity;
     p->gravityDirection = m->gravityDirection;
     p->imageIndex = m->imageIndex; // as Instance_create left it: the Create and the draws don't touch swMake's
-    p->outsideRoom = m->outsideRoom;
+    p->outsideRoom = m->outsideRoom; p->wideXscale = 0;
     p->xprevious = m->xprevious;
     p->yprevious = m->yprevious;
     p->xstart = m->xstart;
@@ -1253,8 +1253,8 @@ static bool swOutside(Runner* runner, const UtswPixel* p, int32_t roomWidth, int
 static bool swOutside(Runner* runner, const UtswPixel* p, int32_t roomWidth, int32_t roomHeight) {
     Instance* inst = swDraw;
     inst->x = p->x;
-    inst->y = p->y;
-    InstanceBBox bbox = Collision_computeBBox(runner, inst); // swDraw stays at angle zero: the PC box is identical; preserve this raw path's layout.
+    inst->y = p->y; inst->imageXscale = p->wideXscale != 0 ? (float) p->wideXscale : 1.0f; // origdust: a wide pixel's stretch
+    InstanceBBox bbox = Collision_computeBBox(runner, inst); inst->imageXscale = 1.0f; // swDraw stays at angle zero: the PC box is identical; preserve this raw path's layout.
     if (bbox.valid) return (0 >= bbox.right || bbox.left > roomWidth || 0 >= bbox.bottom || bbox.top > roomHeight);
     return (0 > inst->x || inst->x > roomWidth || 0 > inst->y || inst->y > roomHeight);
 }
@@ -1277,7 +1277,7 @@ static void swStopped(UtswPixel* p, float h0, float v0) {
 // Utdust_insideRoom's way with its sums (the instance's mask or sprite, angle and scales are swDraw's, the same for
 // every pixel): inside then, or else the full test.
 void Utsw_motion(Runner* runner) {
-    swStripSteps(runner);
+    swStripSteps(runner); if (swDraw != nullptr) swDraw->imageXscale = 1.0f; // origdust: a span's last wide pixel left its stretch there
     swAfterStep = true;
     if (swCount() == 0) {
         if (swAny() && (runner->pendingRoom != -1 || runner->shouldExit)) swMaterialize(runner, WHY_PENDING);
@@ -1294,7 +1294,7 @@ void Utsw_motion(Runner* runner) {
     DataWin* dataWin = runner->dataWin;
     int32_t sprIdx = (d->maskIndex >= 0) ? d->maskIndex : d->spriteIndex;
     bool fast = !(0 > sprIdx || (uint32_t) sprIdx >= dataWin->sprt.count) && (0.0001 >= GMLReal_fabs(d->imageAngle));
-    GMLReal kL = 0.0, kR = 0.0, kT = 0.0, kB = 0.0;
+    GMLReal kL = 0.0, kR = 0.0, kT = 0.0, kB = 0.0, bL = 0.0, bR = 0.0;
     if (fast) {
         Sprite* spr = &dataWin->sprt.sprites[sprIdx];
         GMLReal marginL = (spr->bboxMode == 1) ? 0.0 : (GMLReal) spr->marginLeft;
@@ -1303,8 +1303,8 @@ void Utsw_motion(Runner* runner) {
         GMLReal marginB = (spr->bboxMode == 1) ? (GMLReal) spr->height : (GMLReal) (spr->marginBottom + 1);
         GMLReal originX = (GMLReal) spr->originX;
         GMLReal originY = (GMLReal) spr->originY;
-        kL = d->imageXscale * (marginL - originX);
-        kR = d->imageXscale * (marginR - originX);
+        kL = d->imageXscale * (bL = marginL - originX); // origdust: bL and bR times a wide pixel's own stretch below
+        kR = d->imageXscale * (bR = marginR - originX);
         kT = d->imageYscale * (marginT - originY);
         kB = d->imageYscale * (marginB - originY);
     }
@@ -1334,7 +1334,7 @@ void Utsw_motion(Runner* runner) {
         }
         bool inside = false;
         if (fast) {
-            GMLReal left = p->x + kL, right = p->x + kR, top = p->y + kT, bottom = p->y + kB;
+            GMLReal wx = (GMLReal) (float) p->wideXscale, left = p->x + (wx != 0.0 ? wx * bL : kL), right = p->x + (wx != 0.0 ? wx * bR : kR), top = p->y + kT, bottom = p->y + kB;
             if (left > right) { GMLReal tmp = left; left = right; right = tmp; }
             if (top > bottom) { GMLReal tmp = top; top = bottom; bottom = tmp; }
             // Each test fails for a NaN, which then goes the full way too.
@@ -1546,7 +1546,7 @@ void Utsw_stateHashEndFrame(Runner* runner) {
     arrfree(built);
 }
 
-// For z_utring.c's part creates (change flowend r39): what a call of fn (a funcCallCache entry of instance_create) with
+// For z_utring.c's part creates: what a call of fn (a funcCallCache entry of instance_create) with
 // object target as its third argument runs: fn itself, or for this file's wrapper the engine's instance_create when
 // swInstanceCreate would only call it (no late bind for the arm strip, not the strip object, no materialize for the
 // heart), else nullptr. Placed with z_utring.c's code (late_reserve.ld), after everything that existed.
@@ -1558,6 +1558,83 @@ void* Utsw_plainCreate(void* fn, int32_t target) {
                         (swAny() && (target == swHeart || target == SW_UNKNOWN))))
         return nullptr;
     return (void*) swOrigCreate;
+}
+
+// origdust: the dust maker's wide branch (z_utkill_vapor.c), each run of a row one stretched pixel.
+// Utsw_wideReady: whether the swarm can take count wide pixels of object in this Draw, room made for all of them first
+// (so none can fail half way), bound now if this is its first dust. Utsw_createWide: one of them, with its stretch; its
+// id. Appended late code (late_reserve.ld's origdust).
+#define SW_DUST __attribute__((noinline, section(".text_origdust")))
+bool Utsw_wideReady(VMContext* ctx, int32_t object, int32_t count) SW_DUST;
+bool Utsw_wideReady(VMContext* ctx, int32_t object, int32_t count) {
+    if (object != swArmPixel) return false;
+    if (swState == 0) swBindLate(ctx->runner);
+    if (swState <= 0 || object != swObject || !swCanCreate(ctx)) return false;
+    while (swCap - swEnd < count)
+        if (!swRoom()) return false;
+    return true;
+}
+uint32_t Utsw_createWide(VMContext* ctx, RValue* args, uint8_t xscale) SW_DUST;
+uint32_t Utsw_createWide(VMContext* ctx, RValue* args, uint8_t xscale) {
+    require(swCreate(ctx, args)); // Utsw_wideReady held and made the room
+    swPx[swEnd - 1].wideXscale = xscale;
+    return swPx[swEnd - 1].id;
+}
+
+// origdust: a Draw pass's births GameMaker 1.4 leaves behind its cursor. A dust maker's Draw makes its pixels while the
+// pass is on; runner.c's drawbirthResume then puts each new instance in front of its depth's entries and draws it this
+// pass only if that is ahead of the cursor, and in a list with no tile and no drawn particle system (its saved
+// successor) not when it is right at the cursor either. The swarm's spans, merged again there, have no such case: a
+// pixel at the cursor would be drawn in the frame it was made (G28: a maker at depth 50 with the pixels' depth,
+// 20, right after it). Utsw_drawBirths, after the maker's Draw (z_utkill_vapor.c's wrap of Utkill_vaporDraw), finds that
+// case as drawbirthResume will see it and keeps those pixels out of this pass's draws (Utsw_shown, runner.c's
+// utswDrawSpan): they are the newest of their span. Anything else (no resume that keeps the list, a runner birth in the
+// same Draw, the maker not in the list) leaves the swarm as it was. Appended late code (late_reserve.ld's origdust).
+// The pass is the frame's and the view's: Runner_drawViews draws the room once per enabled view (Runner_draw, each after
+// setting viewCurrent; with views off, once as view 0) and frameCount does not move between them, so births a maker
+// left behind its cursor in one view's pass are drawn in the next view's, as GameMaker's next pass draws them.
+static struct {
+    int32_t frame, view;
+    uint32_t from, to; // ids
+} swHide __attribute__((section(".bss_origdust,\"aw\",%nobits @")));
+void Utsw_drawBirths(Runner* runner, const Instance* maker, uint32_t firstId) SW_DUST;
+void Utsw_drawBirths(Runner* runner, const Instance* maker, uint32_t firstId) {
+    Room* room = runner->currentRoom;
+    if (swState <= 0 || swCount() == 0 || swPx[swEnd - 1].id < firstId || !runner->drawableListStructureDirty || room == nullptr) return;
+    const Drawable* list = runner->cachedDrawables;
+    int32_t n = (int32_t) arrlen(list), cursor = -1;
+    uint32_t tiles = 0, parts = 0;
+    for (int32_t j = 0; n > j; j++) {
+        if (list[j].type == DRAWABLE_TILE) tiles++;
+        else if (list[j].type == DRAWABLE_PARTICLE_SYSTEM) parts++;
+        else if (list[j].type == DRAWABLE_INSTANCE && list[j].instance == maker && !UTSW_IS_SPAN(&list[j])) cursor = j + 1;
+    }
+    if (cursor < 0 || tiles != 0 || parts != 0 || room->tileCount != 0) return;
+    ParticleSystem* pool = runner->particleSystemPool;
+    for (int32_t p = 0; (int32_t) arrlen(pool) > p; p++)
+        if (pool[p].used && pool[p].automaticDraw) return;
+    Instance** live = runner->instances;
+    for (int32_t k = 0; (int32_t) arrlen(live) > k; k++)
+        if (live[k] == nullptr || live[k]->drawRank == -1) return;
+    Drawable b;
+    memset(&b, 0, sizeof b);
+    b.type = DRAWABLE_INSTANCE;
+    b.depth = runner->dataWin->objt.objects[swObject].depth;
+    b.order = INT32_MIN;
+    b.objectIndex = swObject;
+    int32_t at = 0;
+    while (n > at && 0 > swCompareDrawables(&list[at], &b)) at++;
+    if (at != cursor) return;
+    if (swHide.frame != runner->frameCount || swHide.view != runner->viewCurrent || swHide.to != firstId) swHide.from = firstId;
+    swHide.frame = runner->frameCount;
+    swHide.view = runner->viewCurrent;
+    swHide.to = runner->nextInstanceId;
+}
+int32_t Utsw_shown(Runner* runner, const UtswPixel* p, int32_t n) SW_DUST;
+int32_t Utsw_shown(Runner* runner, const UtswPixel* p, int32_t n) {
+    if (swHide.frame != runner->frameCount || swHide.view != runner->viewCurrent) return n;
+    while (n > 0 && p[n - 1].id >= swHide.from && swHide.to > p[n - 1].id) n--;
+    return n;
 }
 
 #endif

@@ -6,18 +6,24 @@
 //   RoomPlanHeader
 //   sceneCount x { RoomPlanScene, tileCount x uint32 tile, tileCount x uint8 bucket (padded to 4),
 //                  codeCount x uint16 code entry (padded to 4) }
+//   doorCount x RoomPlanDoor (sorted by room), uint32 doorCount (the file's last word)
 //
 // A tile is rooms.dtm's entry (ctr_textures.c): late (bit 31) | page << 8 | tile, the tile numbered row by row in the
 // page's grid of power-of-two tiles of at most ROOMPLAN_TILE_MAX texels a side (CtrPack_layoutGrid). Its bucket is
 // the frame of first use after the room change (0-254, 255 later). A scene is a room (sub ROOMPLAN_NO_SUB) or, for
 // battle rooms, a room and a battle group. Code entries: those first run after the room change, in first-use order
-// (phase 2: read back at the room change where the bytecode lives on file).
+// (phase 2: read back at the room change where the bytecode lives on file). A door edge (version 3;
+// build_plan.py door_edges): in room `room`, while an instance of the door object `object` has alarm[alarm] running
+// (above 0), that Alarm event changes the room to dest if the test holds: ROOMPLAN_DOOR_ALWAYS, or vm.h's compare kind
+// `test` (1 <, 2 <=, 3 ==, 4 !=, 5 >=, 6 >) of `element` of the global array kept under `var` (the VM's key: the VARI
+// entry's id), an integer, with value. Door ahead (z_btlentry.c uaDoorDest) reads them.
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #define ROOMPLAN_MAGIC 0x50525444u // "DTRP"
-#define ROOMPLAN_VERSION 1u
+#define ROOMPLAN_VERSION 3u        // 2 is the source plan's (z_utold_tile_assets.c), under the same magic
 #define ROOMPLAN_TILE_MAX 256u     // CTR_TILE_MAX the plan was made for
 #define ROOMPLAN_GRID_VERSION 1u   // the tile grid rule (CtrPack_layoutGrid: the smallest power of two >= 8, at most the max)
 #define ROOMPLAN_TILES_MAX 512u    // ROOM_TILES_MAX: rooms.dtm keeps no more per room
@@ -49,8 +55,34 @@ typedef struct {
     uint32_t tileBytes;    // the tiles' texture memory at most (4 bytes a texel), for capping without walking them
 } RoomPlanScene;
 
+typedef struct {
+    uint16_t room;
+    uint16_t object;
+    uint16_t dest;
+    uint8_t alarm;         // below ROOMPLAN_DOOR_ALARMS
+    uint8_t test;          // below ROOMPLAN_DOOR_TESTS
+    int32_t var;
+    uint16_t element;      // below ROOMPLAN_DOOR_ELEMENTS
+    int16_t value;
+} RoomPlanDoor;
+
+#define ROOMPLAN_DOOR_ALWAYS 0u
+#define ROOMPLAN_DOOR_TESTS 7u        // ROOMPLAN_DOOR_ALWAYS and vm.h's six compare kinds
+#define ROOMPLAN_DOOR_ALARMS 12u      // GML_ALARM_COUNT
+#define ROOMPLAN_DOOR_ELEMENTS 32000u // a one-dimensional array's (gml_array.h GML_LEGACY_ARRAY_STRIDE)
+
 _Static_assert(sizeof(RoomPlanHeader) == 96, "plan header layout");
 _Static_assert(sizeof(RoomPlanScene) == 12, "plan scene layout");
+_Static_assert(sizeof(RoomPlanDoor) == 16, "plan door layout");
+
+// A checked plan's first door edge, and their count.
+static inline __attribute__((always_inline)) const uint8_t* RoomPlan_doors(const uint8_t* data, uint32_t* count) {
+    uint32_t body;
+    memcpy(&body, data + offsetof(RoomPlanHeader, bodySize), sizeof(body));
+    const uint8_t* end = data + sizeof(RoomPlanHeader) + body - sizeof(*count);
+    memcpy(count, end, sizeof(*count));
+    return end - (size_t) *count * sizeof(RoomPlanDoor);
+}
 
 static inline __attribute__((always_inline)) size_t RoomPlan_sceneSize(const RoomPlanScene* scene) {
     return sizeof(RoomPlanScene) + (size_t) scene->tileCount * 4 + (((size_t) scene->tileCount + 3) & ~(size_t) 3)

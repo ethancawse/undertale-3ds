@@ -96,6 +96,7 @@ const UtkillCall Utkill_pixelCreateCalls[4] = {
     { 5, "random" }, { 13, "action_set_gravity" }, { 18, "random" }, { 22, "action_set_hspeed" },
 };
 
+#if !defined(ENABLE_VM_TRACING) && !defined(CTRPORT_AOT_STRESS)
 // Whether making an instance of the object runs only that Create: no parent (so nothing inherited), no PreCreate, and
 // one Create event of one code action that is exactly it.
 static bool ukvPixelPure(DataWin* dw, int32_t objectIndex) UKV_LATE;
@@ -110,12 +111,16 @@ static bool ukvPixelPure(DataWin* dw, int32_t objectIndex) {
     if (a->kind != 7 || a->exeType != 2 || a->who != -1 || a->relative || a->isNot) return false;
     return Utkill_codeIs(dw, a->codeId, Utkill_pixelCreateWords, 24, Utkill_pixelCreateCalls, 4);
 }
+#endif
 
 // A dust pixel's instance_create: through the swarm where there is one (z_utkill_swarm.c), which makes the pixel
 // itself or calls the builtin as ukvCallDrop does.
 #if defined(UTSW_ON)
 void Utsw_createDrop(VMContext* ctx, int32_t funcIndex, RValue* args, int32_t argCount);
 #define UKV_CREATE_DROP Utsw_createDrop
+// origdust: the wide branch's stretched pixels as swarm records (z_utkill_swarm.c, wideXscale).
+bool Utsw_wideReady(VMContext* ctx, int32_t object, int32_t count);
+uint32_t Utsw_createWide(VMContext* ctx, RValue* args, uint8_t xscale);
 #else
 #define UKV_CREATE_DROP ukvCallDrop
 #endif
@@ -144,7 +149,6 @@ static inline __attribute__((always_inline)) RValue ukvInt(int32_t v, uint8_t gm
 
 #define ukvSlot UtFlames_slot // z_utflames.c's IntRValueHashMap_findSlot copy: one for every UNDERTALE late file
 RValue* ukvSlot(Instance* inst, int32_t varID); // (freebytes: each file had its own byte-identical 108 B copy)
-#line 149
 
 // A store of a popped value (AOT_STORE after its coercion) into a slot that owns nothing (a precondition), of a number
 // or a static string: storeStackValueIntoSlot's plain copy.
@@ -190,6 +194,39 @@ static int32_t ukvAsciiLength(const char* s) {
     }
     return n;
 }
+
+#if defined(UTSW_ON)
+// origdust: the wide branch's pixel object, the PushI.i16 at 0x2DC of the running Draw's bytecode (gmlaot's shape
+// passes it as "wild"), once a data.win; -1 when the running code isn't the shape's (its 0x3E4 PushI isn't O_PIXEL).
+// Appended late code and state (late_reserve.ld's origdust).
+#if defined(__arm__) && defined(__3DS__)
+#define UKV_DUST __attribute__((noinline, section(".text_origdust")))
+#define UKV_DUST_BSS __attribute__((section(".bss_origdust,\"aw\",%nobits @")))
+#else
+#define UKV_DUST __attribute__((noinline))
+#define UKV_DUST_BSS
+#endif
+static int32_t ukvWideObject UKV_DUST_BSS;
+static DataWin* ukvWideFor UKV_DUST_BSS;
+static int32_t ukvWideObjectOf(VMContext* ctx, int32_t pixel) UKV_DUST;
+static int32_t ukvWideObjectOf(VMContext* ctx, int32_t pixel) {
+    if (ukvWideFor == ctx->dataWin) return ukvWideObject;
+    ukvWideFor = ctx->dataWin;
+    ukvWideObject = -1;
+    DataWin* dw = ctx->dataWin;
+    int32_t id = ctx->currentCodeIndex;
+    if (0 > id || (uint32_t) id >= dw->code.count) return -1;
+    CodeEntry* code = &dw->code.entries[id];
+    const uint8_t* bytes = DataWin_codeBytes(dw, code);
+    if (bytes == nullptr || code->offset != 0 || code->length < 0x3E8) return -1;
+    uint32_t wide, narrow;
+    memcpy(&wide, bytes + 0x2DC, 4);
+    memcpy(&narrow, bytes + 0x3E4, 4);
+    if ((wide >> 16) != 0x840Fu || (narrow >> 16) != 0x840Fu || (int32_t) (int16_t) (narrow & 0xFFFF) != pixel) return -1;
+    ukvWideObject = (int16_t) (wide & 0xFFFF);
+    return ukvWideObject;
+}
+#endif
 #endif
 
 // The dust maker's Draw (ops: the 15 variables' IDs in first-use order, the 7 functions, the dust pixel's object, the
@@ -268,6 +305,9 @@ RValue Utkill_vaporDraw(VMContext* ctx, uint32_t k, AotFn generated, const int32
     const char* data = nullptr;
     int32_t start = 0, length = 0, rows = 0, end = 0;
     bool finish = false, pixels = false;
+    int32_t pixelRuns = 0, wideObj = -1; // origdust: the pixel characters this call reads; the wide object
+    bool tinyRun = false, wantWide = false, wide = false;
+    RValue* pBlk = nullptr;
     if (reading) {
         pWw = ukvSlot(inst, ops[V_WW]);
         pMychar = ukvSlot(inst, ops[V_MYCHAR]);
@@ -299,7 +339,7 @@ RValue Utkill_vaporDraw(VMContext* ctx, uint32_t k, AotFn generated, const int32
             for (;;) {
                 if (at >= length) return generated(ctx);
                 uint8_t c = (uint8_t) data[at++];
-                if (c >= 39 && c <= 82) pixels = true;
+                if (c >= 39 && c <= 82) { pixels = true; pixelRuns++; if (c < 41) tinyRun = true; }
                 if (c == '}') break;
                 if (c == '~') { finish = true; break; }
             }
@@ -315,12 +355,30 @@ RValue Utkill_vaporDraw(VMContext* ctx, uint32_t k, AotFn generated, const int32
             if (pWd->type != RVALUE_UNDEFINED && vmCmpNumbers(pWd, &k120, CMP_GT) == 1) {
                 RValue* pSpec = ukvSlot(inst, ops[V_SPEC]);
                 if (pSpec == nullptr || !vmIsPlainNumber(pSpec->type)) return generated(ctx);
-                if (vmCmpNumbers(pSpec, &kZero, CMP_EQ) == 1) return generated(ctx);
+                if (vmCmpNumbers(pSpec, &kZero, CMP_EQ) == 1) {
+#if defined(UTSW_ON)
+                    // origdust: each run one stretched pixel (image_xscale = the run, 1 to 42), the swarm's.
+                    pBlk = ukvSlot(inst, ops[V_BLK]);
+                    if (tinyRun || pBlk == nullptr || pBlk->ownsReference) return generated(ctx);
+                    wideObj = ukvWideObjectOf(ctx, ops[O_PIXEL]);
+                    if (0 > wideObj) return generated(ctx);
+                    wantWide = true;
+#else
+                    return generated(ctx);
+#endif
+                }
             }
         }
         if (!finish || rows > 1) {
             if (!vmIsPlainNumber(pMyvapor->type)) return generated(ctx);
         }
+#if defined(UTSW_ON)
+        // Last: the swarm takes them all or none (it makes the room for all first), and nothing above changed anything.
+        if (wantWide) {
+            if (!Utsw_wideReady(ctx, wideObj, pixelRuns)) return generated(ctx);
+            wide = true;
+        }
+#endif
     }
 
     // The drawn part's flag, height, top on the screen and top in the sprite, from the row counter.
@@ -377,6 +435,7 @@ RValue Utkill_vaporDraw(VMContext* ctx, uint32_t k, AotFn generated, const int32
     int32_t at = start;
     int32_t lastCount = -1; // iterations of the last for loop started, -1: none
     uint8_t lastChar = 0;
+    uint32_t lastWide = 0; // origdust: the last wide pixel's id (blk), 0 none
     for (int32_t row = 0; row < rows; row++) {
         GMLReal ww = 0.0;
         for (;;) {
@@ -387,7 +446,29 @@ RValue Utkill_vaporDraw(VMContext* ctx, uint32_t k, AotFn generated, const int32
                 lastCount = n > 0 ? n : 0;
                 for (int32_t j = 0; j < n; j++) { ww += 2.0; UKV_OPAQUE(ww); }
             }
-            if (c >= 39 && c <= 82) {
+            if (c >= 39 && c <= 82 && wide) {
+#if defined(UTSW_ON)
+                // origdust: blk = instance_create(x + ww, y + line * 2, the wide object); blk.image_xscale = the
+                // run; with (blk) event_user(0), which the pixel object has no event for; ww += the run * 2.
+                int32_t n = c - 40;
+                RValue a[3];
+                a[0] = ukvReal((GMLReal) inst->x, GML_TYPE_VARIABLE);
+                RValue w = ukvReal(ww, GML_TYPE_VARIABLE);
+                vmArithNumbers(&a[0], &w, VM_ARITH_ADD, GML_TYPE_VARIABLE);
+                UKV_OPAQUE(a[0]);
+                a[1] = ukvReal((GMLReal) inst->y, GML_TYPE_VARIABLE);
+                RValue t = line;
+                t.gmlStackType = GML_TYPE_VARIABLE;
+                vmArithNumbers(&t, &kTwo, VM_ARITH_MUL, GML_TYPE_VARIABLE);
+                UKV_OPAQUE(t);
+                vmArithNumbers(&a[1], &t, VM_ARITH_ADD, GML_TYPE_VARIABLE);
+                UKV_OPAQUE(a[1]);
+                a[2] = ukvInt(wideObj, GML_TYPE_VARIABLE);
+                lastWide = Utsw_createWide(ctx, a, (uint8_t) n);
+                ww += 2.0 * (GMLReal) n;
+                UKV_OPAQUE(ww);
+#endif
+            } else if (c >= 39 && c <= 82) {
                 int32_t n = c - 40;
                 lastCount = n > 0 ? n : 0;
                 for (int32_t j = 0; j < n; j++) {
@@ -428,6 +509,7 @@ RValue Utkill_vaporDraw(VMContext* ctx, uint32_t k, AotFn generated, const int32
         ukvStore(pI, lastCount == 0 ? ukvReal(0.0, GML_TYPE_DOUBLE) : ukvReal((GMLReal) lastCount, GML_TYPE_VARIABLE));
     }
     ukvStore(pWw, ukvReal(0.0, GML_TYPE_DOUBLE));
+    if (lastWide != 0) ukvStore(pBlk, ukvReal((GMLReal) lastWide, GML_TYPE_VARIABLE)); // origdust: instance_create's result
     {
         RValue ch = RValue_makeString(RValue_asciiStrings[lastChar]);
         ch.gmlStackType = GML_TYPE_VARIABLE;
@@ -511,5 +593,47 @@ RValue Utkill_pixelCreate(VMContext* ctx, uint32_t k, AotFn generated, const int
     return aotx_scriptFallthroughReturnValue(ctx);
 #endif
 }
+
+#if defined(UTSW_ON) && defined(__arm__) && defined(__3DS__)
+// origdust: the generated code's calls of the dust maker's native Draw (a --wrap of Utkill_vaporDraw, CMakeLists.txt),
+// then the births that Draw leaves behind the pass's cursor (z_utkill_swarm.c's Utsw_drawBirths), whichever way it made
+// them. A testpage lab build also reads the forced refusal (a file origdust-refuse in the game folder: each wide batch
+// draws at most one pixel, so the runs' fallback draws the rest) and logs its counts when a wide maker is done.
+void Utsw_drawBirths(Runner* runner, const Instance* maker, uint32_t firstId);
+RValue __real_Utkill_vaporDraw(VMContext* ctx, uint32_t k, AotFn generated, const int32_t* ops);
+RValue __wrap_Utkill_vaporDraw(VMContext* ctx, uint32_t k, AotFn generated, const int32_t* ops) UKV_DUST;
+#ifdef CTRPORT_ORIGDUST_LAB
+#include <stdio.h>
+extern uint32_t CtrUtk_wideStats[5], CtrBattlesplit_plainRefused;
+extern bool CtrUtk_wideRefuse;
+static int8_t ukvRefuse UKV_DUST_BSS; // 0 not looked at, 1 none, 2 on
+#endif
+RValue __wrap_Utkill_vaporDraw(VMContext* ctx, uint32_t k, AotFn generated, const int32_t* ops) {
+    Runner* runner = ctx->runner;
+    const Instance* maker = (const Instance*) ctx->currentInstance;
+    uint32_t firstId = runner->nextInstanceId;
+#ifdef CTRPORT_ORIGDUST_LAB
+    if (ukvRefuse == 0) {
+        FILE* f = fopen("sdmc:/3ds/undertale-3ds/origdust-refuse", "rb");
+        ukvRefuse = f == nullptr ? 1 : 2;
+        if (f != nullptr) fclose(f);
+        CtrUtk_wideRefuse = ukvRefuse == 2;
+        logInfo("origdust lab: forced refusal %d\n", (int) ukvRefuse);
+    }
+    bool done = maker != nullptr && maker->objectIndex != STRUCT_OBJECT_INDEX && !maker->active;
+#endif
+    RValue r = __real_Utkill_vaporDraw(ctx, k, generated, ops);
+    Utsw_drawBirths(runner, maker, firstId);
+#ifdef CTRPORT_ORIGDUST_LAB
+    if (!done && maker != nullptr && !maker->active) {
+        logInfo("origdust lab: maker done at frame %d: wide batch calls %u, drawn %u, by utkEmitRun %u, stopped for boxedge %u, "
+                "short %u; spans not plain Original %u; refusal %d\n", (int) runner->frameCount, (unsigned) CtrUtk_wideStats[0],
+                (unsigned) CtrUtk_wideStats[1], (unsigned) CtrUtk_wideStats[2], (unsigned) CtrUtk_wideStats[3],
+                (unsigned) CtrUtk_wideStats[4], (unsigned) CtrBattlesplit_plainRefused, (int) ukvRefuse);
+    }
+#endif
+    return r;
+}
+#endif
 
 #endif

@@ -3,7 +3,7 @@
 #
 # usage: platform/3ds/build.sh [undertale|deltarune] [n3ds|o3ds] [Release|RelWithDebInfo|Debug|MinSizeRel] [profile] [heap]
 #                              [aot|aot=chapters|aot=single|aot=off|aot=<dir>] [data=<game folder>] [aot-stress] [memcap=<KB>]
-#                              [openh264=off] [reachgate] [shots] [roomplan=off] [roomplan-rec] [smalltext|smalltext=off]
+#                              [openh264=off] [reachgate] [shots] [roomplan=off] [roomplan-rec] [smalltext|smalltext=off] [publish|publish-twin]
 #                              [cia80] (DR Old installed CIA only, +8 MiB linear; separate directory)
 #                              [slotdiag] (per-room dynamic-slot/heap counters, separate build directory)
 #                              [recordfail=<n>] (force surface-record growth failure after n ops; diagnostic build directory)
@@ -24,9 +24,15 @@
 #                              of the sound feeder or the pack fails; separate directory)
 #                              [audio-convert] (private DSP-ADPCM objects and SD indexes; runtime adapter selection pending)
 #                              [surfcensus] (logs how every game surface is made, bound and drawn out; separate build directory)
+#                              [scissorcensus] (logs each empty scissor z_scissorwrap.c repairs, at the 1st, 2nd, 4th, ...;
+#                              test only, separate build directory, never a release)
+#                              [stackpeak] (UNDERTALE Old: logs each thread's stack high-water mark at each room load and
+#                              at the thread's end, full stack sizes, source/z_memreclaim.c; test only, never a release)
+#                              [textfit] (UNDERTALE: logs the other-screen text fit and the dialogue draws left on the game
+#                              screen, diag/ctr_textfit.inc; separate build directory, never a release)
 #                              [vramcensus] (per-bank VRAM free and largest gap at the bench's own samples, diag/
 #                              ctr_vram_census.c; separate build directory, never a release)
-#                              [offdraw] (change offdraw: instance census and offdraw.txt kill/hash-skip experiments; separate build directory)
+#                              [offdraw] (instance census and offdraw.txt kill/hash-skip experiments; separate build directory)
 #                              [halfcensus] (logs the largest scale each texture item is drawn at in one room; test only,
 #                              separate build directory)
 #                              [pklindiag] (UNDERTALE o3ds: logs a linear free-block census and the linear copies' accounting at
@@ -38,33 +44,38 @@
 #                              the fallback if the full set can't fit); point: no filter (test); balanced[N]: box, only the
 #                              frames undertale-balanced[N].txt lists (comparison); separate build directory, own SD cache folder)
 #                              [natsurf6wide] (native-scale surfaces with lossy draw classes too; candidate, separate build directory)
-#                              [knightnew-history|knightnew-history=off] (Knight GPU-1: trims the Knight afterimage spill
+#                              [knightnew-history|knightnew-history=off] (Knight GPU: trims the Knight afterimage spill
 #                              copies' unused columns; ON by default in DELTARUNE New, a no-op in other builds; "=off" builds
 #                              without it in its own build directory)
-#                              [gpukick=off|gpukick|gpukick=multi|gpukick=multi-force] (DELTARUNE New, change pacer: hand
+#                              [gpukick=off|gpukick|gpukick=multi|gpukick=multi-force] (DELTARUNE New, pacer: hand
 #                              the GPU the commands recorded so far while the frame still records. Default multi with
-#                              the rev3 gate: only after 3 frames in a row whose main + GPU passed the slot while each
-#                              fit it; off = the control without it; gpukick (single prefix) is gone since KM rev 5; multi-force =
+#                              a gate: only after 3 frames in a row whose main + GPU passed the slot while each
+#                              fit it; off = the control without it; gpukick (single prefix) is gone; multi-force =
 #                              every frame, Azahar identity diagnostic only; a no-op in other builds)
-#                              [gpukick-trace] (DELTARUNE New, KM rev 5: the per-frame KT trace between bench windows,
-#                              for console row builds; off by default and in release)
-#                              [knightgpu-texenv=off] (knightgpu T1, cheaper blend and fog switches: ON in DELTARUNE
-#                              New, a no-op elsewhere; "=off" builds O9 alone in its own build directory, the forced-off
+#                              [gpukick-trace] (DELTARUNE New: the per-frame KT trace between bench windows,
+#                              for console builds; off by default and in release)
+#                              [knightgpu-texenv=off] (knightgpu, cheaper blend and fog switches: ON in DELTARUNE
+#                              New, a no-op elsewhere; "=off" builds without it in its own build directory, the forced-off
 #                              control)
-#                              [knightgpu-compact=off|force] (knightgpu A, VRAM compaction for hot spilled surfaces: ON in
+#                              [knightgpu-compact=off|force] (knightgpu, VRAM compaction for hot spilled surfaces: ON in
 #                              DELTARUNE New, a no-op elsewhere; "=off" builds without it and "=force" the forced control
 #                              (moves every few frames; tests only), each in its own build directory)
 #                              [knightgpu-dspe=on|scalar|off] (knightgpu dspe, typed regions' draw_surface_part_ext with
 #                              real arguments and a draw session: ON in DELTARUNE New, OFF elsewhere ("=on" and "=scalar"
 #                              are for DELTARUNE New only; "=scalar" without the session); "=off" and "=scalar" share the
 #                              ON build's directories)
-#                              [layout=<audited absolute linker-script path>]
+#                              [plain-s] (UNDERTALE: the plain speed link, its only link; every UNDERTALE build is a
+#                              Release configuration linked plain-S, with or without the word)
+#                              [dr-safety] (DELTARUNE Old Release with source URL: build without the hot-address pad
+#                              while layout checks are paused; separate build directory)
 #                              [inputperiod=<0|8|16>] [inputstall=<ms>] (input sampler diagnostics; separate build directory)
-#                              [spikerec] (spike recorder for playtests: every frame that misses its slot, written to
+#                              [spikerec] (playtest spike recorder: every frame that misses its slot, written to
 #                              spikes.txt at room changes; source/z_spikerec.c; separate build directory, never a release)
-#                              [homeaudioprobe|homeaudioauto|homeaudiofake] (UNDERTALE, when the sound and the picture stop on HOME: real
-#                              presses, or the emulator's own timed jumps; diag/ctr_homeaudio_probe.c; never a release)
-#                              [freewins] (main-loop segment timers and off switches, change freewins; source/z_freewins.c;
+#                              [fallscan] (fallback and thread census for test/play builds; separate build directory)
+#                              [paneltrace] (UNDERTALE drawpath lab only: both LCDs' submitted and selected pages)
+#                              [fightgal] (UNDERTALE gallery on playtest's camera recipe, `m0b drawpath play playtest
+#                              twocam` (lever1 on Old by default); source/z_fightgal.c; separate build directory, never a release)
+#                              [freewins] (main-loop segment timers and off switches; source/z_freewins.c;
 #                              separate build directory, never a release)
 #                              [bfprobe] (main-thread waits in a sweep, [bfprobe] log lines; ctr_benchmark.c's end;
 #                              separate build directory, never a release)
@@ -74,42 +85,74 @@
 #                              separate build directory, never a release)
 #                              [asgprobe] (UNDERTALE test only: ARM11 counters and per-frame drawSprite ticks, source/ctr_asgprobe.c;
 #                              asgframes.txt / asgtime.txt / asgdump.txt in the game folder; separate build directory, never a release)
+#                              [utashadow] (UNDERTALE lab only: compare each Smart-fine draw plan with the full path)
 #                              [frametrace] (every frame of a bench window: phases, pacer, GPU waits, SD calls, decodes,
 #                              tile loads, written to frametrace.txt after the window; source/z_frametrace.c;
 #                              separate build directory, never a release)
 #                              [flowdiag] (UNDERTALE: every draw-time tile load and floor guard decision with free
-#                              linear and heap memory and plan membership; source/z_flowdiag.c; change flowstream round 3;
+#                              linear and heap memory and plan membership; source/z_flowdiag.c;
 #                              separate build directory, never a release)
 #                              [titandiag] (per-frame Step/Draw/other split and the costliest events of slow bench frames,
 #                              in log.txt as [td] lines; source/z_titandiag.c; separate build directory, never a release)
 #                              [exittrail] (the exit's steps after the last log line, each in labboot.txt with its thread;
 #                              source/z_exittrail.c; o2DS kernel panic diagnosis, separate build directory, never a release)
 #                              [ballast] (UNDERTALE: --ini ballast_* keys hold the second-screen features' heap, linear,
-#                              CPU and GPU budget; source/z_ballast.c, dsplan B10.2; separate build directory, test builds
+#                              CPU and GPU budget; source/z_ballast.c; separate build directory, test builds
 #                              only, never a release)
+#                              [savefail] (UNDERTALE: --ini savefail_at=F[,G] shows a test warning at frame F (and G)
+#                              without failing a save. --ini savefail_ack=K dismisses only test warnings after K frames.
+#                              source/z_savewarn.c; separate build directory, test builds only, never a release, not with ballast)
 #                              [stalecarry] (UNDERTALE: the screen-move line's carry fields and the death flash watch,
 #                              battle_probe 32; source/z_stalecarry.c; separate build directory, diagnostic builds only,
 #                              never a release)
+#                              [substrcursorstats] (UNDERTALE: snapshot hit, miss and over-cap counts, separate
+#                              diagnostic build directory)
 #                              [nowriterfront|writerfront-fallback|writerfront-count] (UNDERTALE Old: the dialogue writer's
-#                              hand front off, every Draw through its fallback, or front/fallback counts in the log;
+#                              native front off, every Draw through its fallback, or front/fallback counts in the log;
 #                              source/z_writerfront.c; separate build directories, test builds only)
+#                              [stripfront|stripfront-fallback|stripfront-count|nostripfront] (UNDERTALE Old, writerfront
+#                              builds: Asriel's strips Draw in native code, every Draw through its fallback after the
+#                              checks, or the fall details in the log; source/z_stripfront.c; separate build directories).
+#                              ON by default with drawpath (backend 2's lab and playtest builds);
+#                              nostripfront is their control arm
+#                              [noasgstep|asgstep-fallback|asgstep-mutant] (UNDERTALE: Asgore's fire bullets' Step
+#                              fast path off, every bullet through the stock event, or the hash check's deliberate
+#                              mutant; engine/src/z_asgstep.c; separate build directories, test builds only)
+#                              [nog95burst] (UNDERTALE Old camera play builds: the G95 Draw's bullet births in the
+#                              interpreter, the stock control arm; engine/src/z_g95burst.inc; separate build
+#                              directory, test builds only)
+#                              [hgskip] (LAB ONLY, UNDERTALE Old stripfront + drawpath builds: Hyper Goner's strips
+#                              under the proven black cover are not drawn when the ini asks, compose_m0b_hgskip = 1;
+#                              diag/ctr_hgskip.inc; separate build directory)
+#                              [hgskipdiag] (hgskip with the lab's measurement: compose_m0b_hgskip = 2 counts only,
+#                              the counts' report, the late/mixed checks, compose_m0b_hgskip_lab's trace, why diag
+#                              and mutants; separate build directory)
 #                              [towerprof] (tower draws' CPU per frame as [tprof] lines; source/vine_new_retain.inc;
-#                              test builds only, change flowerhw)
+#                              test builds only)
 #                              [towerforce1|towerforce2] (tower strips without coverage, and with every cut 7d draw
-#                              refused as well; same pictures; test builds only, change flowerhw)
-#                              [nol2] [ppforce] (DELTARUNE New: flowerhw L2 off (the control), and the phase plan's
+#                              refused as well; same pictures; test builds only)
+#                              [nol2] [ppforce] (DELTARUNE New: the phase plan's L2 off (the control), and the plan's
 #                              eviction forced, with L2's counts as "Phase plan L2:" lines; source/z_phaseplan.c;
-#                              separate build directories, test builds only, change flowerhw)
+#                              separate build directories, test builds only)
 #                              [typed|typed=off|typed=all|typed=<list>] [typed-stats] [typed-stress=<n>]
 #                              [late-numeric=<entry>|late-numeric=off] (UNDERTALE lava copy on by default)
 #
 # Arguments may come in any order; the defaults are undertale, n3ds and Release. Output goes to
-# build/3ds-<game>-<target>/: <game>-3ds-<target>.3dsx and <game>-3ds-<target>.cia.
+# build/3ds-<game>-<target>/: <game>-3ds-<target>.3dsx and <game>-3ds-<target>.cia. CTRPORT_RELEASE_SOURCE_URL
+# adds -release to the selected directory name unless the recipe already uses -publish.
 # "reachgate" compiles in the reach-mode identity gate, configured by the words in the game
 # folder's statehash.txt, and builds into build/3ds-<game>-<target>-reachgate/; never a Release build.
 # "shots" keeps the player's L+SELECT screenshot combo for debug and development (release builds have it off),
 # and builds into build/3ds-<game>-<target>-shots/. Test screenshots (--autoshot, bench shots) work in
 # every build.
+# "publish" is the published prebuilt download's build (UNDERTALE only, with CTRPORT_RELEASE_SOURCE_URL, which CMake
+# requires): the release composer, play table and two cameras (m0b drawpath play twocam, plus lever1 on Old; the one
+# block after the argument loop sets them), linked plain-S (plain-s), with the same code as publish-twin. The two RomFS
+# bench catalogs are empty because the scene scripts are private and the source archive must rebuild the download's
+# RomFS.
+# It builds into build/3ds-<game>-<target>-publish/, so the lab twin (the same recipe without publish) stays beside it.
+# For a release source ZIP, use the words and URL in generated/<store>-<model>/rebuild.json with rebuild=<store>-<model>.
+# "storepackboot" is an Old UNDERTALE lab-only build with a verified RomFS sound pack and isolated startup state.
 # "rosaprobe" logs each pause and backlight switch of the Rosalina watcher (source/ctr_rosalina.c), for hardware
 # test kits, and builds into build/3ds-<game>-<target>-rosaprobe/.
 # "rosalow=arm" and "rosalow=script" (UNDERTALE Old, tests only; source/z_rosalow.c): the combo lowering's arm byte, which
@@ -117,10 +160,73 @@
 # build/3ds-<game>-<target>-rosalow<word>/.
 # "utfadeprobe" (UNDERTALE, tests only) writes the game screen's picture during each room change's load to the game
 # folder (source/z_utfade.c), and builds into build/3ds-<game>-<target>-utfadeprobe/; never a Release build.
+# "roomstall" (UNDERTALE, tests only) times each room payload read and the log file's writes,
+# with two run-time switches (--ini roomstall_cache=N, --ini roomstall_flush=S; source/z_roomstall.c), and builds into
+# build/3ds-<game>-<target>-roomstall/; never a Release build.
+# "bootfast" (UNDERTALE, tests only) puts the boot-time levers behind one run-time switch
+# (--ini bootfast=MASK; source/z_bootfast.c), and builds into build/3ds-<game>-<target>-bootfast/; never a Release build.
 # "bsplace" (UNDERTALE, tests only): L switches the split battle's preset A between the box centred with the whole
 # bottom (b) and the box centred with the HP line and buttons left at the bottom (c) (source/z_battlesplit.c), and
 # builds into build/3ds-<game>-<target>-bsplace/; never a Release build.
-# "labcrash" (UNDERTALE, tests only; 11-11, devdiet): labguard's own fault injection, --labguard-crash=<kind> and
+# "drawbase" (UNDERTALE, measurement only): add the legacy Split entries and enable bsplace.
+# "drawbasepmu" (UNDERTALE Old, measurement only): per-frame Step, Draw, present, GPU and scanout with drawbase.
+# "stepbench" (Old UNDERTALE with drawbasepmu): --ini step_exact=0 or 1 and a Step span for turn 12.
+# The composer pack continues to use the stock spec, and the build and legacy table have separate output paths.
+# "benchentry" (UNDERTALE m0b, measurement only): the composer's pack also takes the bench's battle entries
+# (tools/layout/compose-lab/undertale-entrybench.json: the rooms where the bench makes the battler, which the game's own
+# code never does); a release pack never has them.
+# "benchadopt" (Old UNDERTALE, measurement only, never a release): the room bench's [bench-adopt/v1] lines, each
+# counted LCD adoption and each visit's flip snapshot, logged at exit; check_release --binary
+# refuses a binary holding the tag.
+# "m0b" (UNDERTALE): the composer beside the split battle's route (the M0b adapter, diag/ctr_m0b.inc), and
+# its pack made from the scene specs for the player's data (romfs:/layout/undertale.cpk). The build draws as before
+# until a run asks: --ini compose_m0b=1 compares the two, =2 draws the composer's answer where it is the route's place;
+# =3 and =4 are timing arms whose pictures are no evidence (the modes are listed in the adapter's head). Builds into
+# build/3ds-<game>-<target>-m0b/. With CTRPORT_RELEASE_SOURCE_URL it builds in
+# release form: the adapter's log lines are numbered and carry no text (diag/ctr_t1_log.h; tools/compose/t1_codes.py
+# decodes a log). "m0bdual" (a test build, never a release) is m0b with the VM's event marker kept as well and every
+# read of a draw's site compared with it (engine/src/z_composeevent.h): the check of the rule that reads the site
+# with nothing in the VM. Builds into build/3ds-<game>-<target>-m0b-dual/.
+# "drawpath" (UNDERTALE): m0b plus the draw path, the place-a-piece interface's backend 2
+# (source/ctr_drawpath.inc at ctr_renderer.c's end), which draws every composed piece where the composer places it.
+# The build draws as before until a run asks: --ini compose_m0b=9 --ini compose_m0b_backend=2. Builds into
+# build/3ds-<game>-<target>-m0b-drawpath/. A release may give it.
+# "rend2timing" uses the Old release renderer adapters in the UNDERTALE Old drawpath/frametrace lab directory.
+# "lever1" (UNDERTALE Old, with drawpath; a release may give it): turned
+# fine runs and the stars (diag/ctr_lever1.inc and ctr_lever1_stars.inc at ctr_renderer.c's end, CMake's
+# CTRPORT_LEVER1). The draw path's UNDERTALE Old lab builds carry it by default, as they
+# carry the strips front; "nolever1" is the control. Armed with no compose_m0b_fastrow line; a fastrow line arms it
+# with bit 1048576 (the stars with 2097152 too) and disarms it without. Builds into build/3ds-<game>-o3ds-m0b-drawpath-lever1[...]/.
+# "flushcut" (lab only, never a release): one binary for the whole-heap flush A/B. --ini flushcut=N
+# (diag/ctr_flushcut.c): bit 0 flushes each command list by range and drops C3D_FrameEnd's whole-heap flush, bit 1
+# skips the frame-end LCD register read, N / 256 sets the core-1 time limit; GSP calls are timed either way. A console
+# row carries the arm in compose_m0b_fastrow (bit 536870912 = 3, bit 1073741824 = limit 30%). With flushcut=0 (or no
+# key) the build draws and flushes as without the word. UNDERTALE with drawpath (lever1 too). Builds into [...]-flushcut/.
+# "listflush" (release form of flushcut's bit 0, off by default pending hardware verification): each GPU command
+# list flushed by range, C3D_FrameEnd's whole-heap flush gone (CMake's CTRPORT_LISTFLUSH). Not
+# with flushcut, nor with DELTARUNE New's GPU kick. Builds into [...]-listflush/.
+# presentpub is no word: every drawpath build has it (CMake's CTRPORT_DRAWPATH; the
+# composed route's bottom in libctru's spare page, source/ctr_presentpub.h). The word `presentpub` is refused with that
+# note; presentpub = 0 (an --ini or settings.ini line) keeps the stock single page in the same package.
+# "twocam" (UNDERTALE; the two-camera Split): drawpath plus the composed frame drawn through its
+# camera set. In a lab build only when an --ini or settings.ini line says compose_twocam = 1 (the same binary without
+# it draws as drawpath: the A/B); builds into build/3ds-<game>-<target>-m0b-drawpath-twocam/. In release form (with
+# CTRPORT_RELEASE_SOURCE_URL, and always in publish and publish-twin) the cameras are on as built and read no
+# compose_twocam line (diag/ctr_m0b.inc, CTRPORT_M0B_T1).
+# "playtest" (with m0b; tests only) adds the declared Split play changes (engine/src/play/play_change.c) and their
+# table for the player's data (aot_play.c: tools/aot/prepare.py --compose, tools/aot/playchange.py), and the adapter
+# asks the engine before each Step for the play the fight's composed interval was admitted with (diag/ctr_m0b.inc,
+# m0bPlayStep): a scene made for a play change composes in compose_m0b = 9, and only then do its Steps run it. "playtest=<folder>" takes the compose declarations from that
+# folder for both the pack and the table (a declaration not yet in tools/layout/compose). Needs aot. Builds into
+# build/3ds-<game>-<target>-m0b-play/; never a release.
+# "play" (with m0b drawpath) builds the play table and admission without the controls of "playtest". "play=<folder>"
+# uses that folder for both the composer pack and the table. Builds into build/3ds-<game>-<target>-m0b-drawpath-playtable/.
+# The measured Old composer witnesses need another 7,940 B of late RX on Steam and 4,900 B on GOG in the current layout.
+# "drawcheck" (UNDERTALE, tests only): every GPU command list is recorded for the draw check
+# (diag/ctr_drawcheck.c; drawcheck.txt in the game folder names the frames; tools/drawcheck/ reads drawcheck.bin).
+# Nothing drawn changes. Goes with any other word (m0b, drawpath); builds into build/3ds-<game>-<target>[...]-drawcheck/.
+# Its scene table is the shipping one (undertale-scenes.json carries groups 69-75 and 94).
+# "labcrash" (UNDERTALE, tests only): labguard's own fault injection, --labguard-crash=<kind> and
 # --lab-crash stall-<step> (source/z_labguard.c's LG_CRASHTEST), for labguard's console tests; the plain dev build has
 # neither. Builds into build/3ds-<game>-<target>-labcrash/; never a Release build (no labguard there).
 # "bubblecheck" (UNDERTALE, with smalltext) logs every Crisp line, any font, that comes closer to its bubble's or the
@@ -167,7 +273,7 @@
 # from the player's data. For UNDERTALE the loops of the code entries listed in tools/aot/selection/typed-undertale.txt
 # run as typed C code, or those of typed-undertale-<target>.txt where that file exists (UNDERTALE Old: the credits
 # bullets' Draw, creddodge lever 2). "typed=<list>" takes any other list. "typed=off" builds without them, generating into
-# build/aot-<game>-<target>[-chapters]-tyoff/ and building into build/3ds-<game>-<target>[-single]-tyoff/. With
+# build/aot-<game>-<target>[-chapters]-tyoff/ inside its CMake tree. With
 # "aot=<dir>" they are off unless "typed" is given (the directory then needs prepare.py --typed's aot_typed.c), and that
 # build goes into -aot-ty/. "typed-stats" also counts each region's entries, guard failures, hand-overs and exits for
 # the log (-tystats); "typed-stress=<n>" fails one region entry in n and hands over at one block in n (-tystress<n>).
@@ -183,6 +289,7 @@
 # On Windows, run it from the devkitPro MSYS2 shell, or from any shell as:
 #   C:/devkitPro/msys2/usr/bin/bash.exe --login -c "cd <repo> && platform/3ds/build.sh"
 set -euo pipefail
+shopt -s inherit_errexit
 
 flowcode=OFF
 flowcode_plan=
@@ -206,12 +313,30 @@ adpcmpack=     # ON, OFF, or empty: the default (ON in UNDERTALE Old, OFF elsewh
 adpcmfault=0   # TEST ONLY: 1 tail, 2 seam, 3 pool, 4 ring (the allocation that fails)
 audio_convert=OFF
 surfcensus=OFF
+scissorcensus=OFF
+stackpeak=OFF
+textfit=OFF
 vramcensus=OFF
 offdraw=OFF
 halfcensus=OFF
+m0b=OFF
+m0rec=OFF    # m0rec: a logical recorder in the m0b lab build
+m0bdual=OFF
+drawpath=OFF
+rend2timing=OFF
+lever1=OFF   # lever1: turned fine runs and the stars (CTRPORT_LEVER1), with drawpath (its default there)
+lever1_word= # a lever1 word was given (nolever1 too): no draw path default
+flushcut=OFF # flushcut: the whole-heap flush A/B and GSP timing (CTRPORT_FLUSHCUT), lab only
+listflush=OFF # listflush: per-list flush instead of the whole-heap flush (CTRPORT_LISTFLUSH), the product form
+twocam=OFF
+playtest=OFF
+play=OFF
+play_dir=   # compose declarations for both the pack and play table
+shoptest=OFF    # title for the shop playtest package
+drawcheck=OFF
 pklindiag=OFF
 pklinstress=OFF
-halfart=        # point, box or balanced: the half-resolution art prototype (change flowhalf)
+halfart=        # point, box or balanced: the half-resolution art prototype
 natsurf6wide=OFF
 cia80=OFF
 knightnew_history=   # ON, OFF, or empty: the default (ON in DELTARUNE New, no effect elsewhere)
@@ -236,7 +361,7 @@ memcap=        # KB, empty: all the system grants
 openh264=ON
 typed_census=OFF
 typed_framelog=OFF
-spdcount=OFF  # spdcount (change creddodge, test word): per-frame [spd] counts of the speed/direction memo
+spdcount=OFF  # spdcount (test word): per-frame [spd] counts of the speed/direction memo
 typed=         # typed AOT regions: ON, OFF, or empty: ON where "aot" generates the code
 typed_list=    # their selection list or "all"; empty: all for DELTARUNE, tools/aot/selection/typed-undertale.txt
 typed_stats=OFF
@@ -246,10 +371,21 @@ aot_region=
 openh264_skip= # set when the openh264 build failed
 reachgate=OFF
 shots=OFF
+publish=OFF
+publish_twin=OFF
+rebuild_arm=
+storepackboot=OFF
 rosaprobe=OFF
 rosalow=
 utfadeprobe=OFF
+roomstall=OFF
+bootfast=OFF
 bsplace=OFF
+drawbase=OFF
+benchentry=OFF
+benchadopt=OFF
+drawbasepmu=OFF
+stepbench=OFF
 labcrash=OFF
 bubblecheck=OFF
 touchtest=OFF
@@ -257,7 +393,8 @@ touchqueue=OFF
 nametrace=OFF
 roomplan=ON
 roomplan_rec=OFF
-phase_layout= # opt-in audited linker script, empty: standard toolchain layout
+plain_s=OFF
+dr_safety=OFF
 input_period=16
 input_stall=0
 pacer_observe=OFF
@@ -265,28 +402,46 @@ pacer_rule=OFF
 pacer_csv_diag=OFF
 record_fail_after= # empty: no allocation injection
 spikerec=OFF
-homeaudioprobe=OFF
+fallscan=OFF
+fightgal=OFF
+paneltrace=OFF
 freewins=OFF
-uttc_mode=     # uttc (change uthunt T1, test words): empty, OFF (uttc=off) or FORCE (uttc-force)
-dprank_mode=   # dprank (change uthunt, test words): empty, OFF (dprank=off: always the scan) or DIAG (dprank-diag)
-testpage=OFF   # testpage: one more 4 KiB page of UNDERTALE late code (measurement builds only, never a release)
+uttc_mode=     # uttc (test words): empty, OFF (uttc=off) or FORCE (uttc-force)
+dprank_mode=   # dprank (test words): empty, OFF (dprank=off: always the scan) or DIAG (dprank-diag)
 bfprobe=OFF
 dimlightdiag=OFF
 arenalog=OFF
 frametrace=OFF
 asgprobe=OFF
+utashadow=OFF
 flowdiag=OFF
 titandiag=OFF
 exittrail=OFF
 ballast=OFF
+savefail=OFF
 stalecarry=OFF
+substrcursorstats=OFF
 writerfront=ON
+stripfront=OFF
+stripfront_word= # a stripfront word was given (nostripfront too): no draw path default
+asgstep=ON
+g95burst=ON
+hgskip=OFF
 repack_test= # test builds: a folder of <data.win folder>/ repack files for the RomFS (ctr_repack.inc)
 repack_plans=OFF # repackplans: with repacktest, the plans leave out the tiles repack remaps (measured option A)
 towerprof=OFF
 towerforce=0
 ppl2=ON
 ppforce=OFF
+# The build's words as its receipt records them (CTRPORT_BUILD_RECEIPT, at the end): every argument but the game,
+# the target, the configuration and the ones that name a folder (aot=, data=), in the order given, joined with "+".
+receipt_words=()
+for arg in "$@"; do
+    case "$arg" in
+        undertale|deltarune|n3ds|o3ds|Release|RelWithDebInfo|Debug|MinSizeRel|aot=*|data=*) ;;
+        *) receipt_words+=("$arg") ;;
+    esac
+done
 for arg in "$@"; do
     case "$arg" in
         undertale|deltarune) game=$arg ;;
@@ -320,9 +475,29 @@ for arg in "$@"; do
         adpcmfault=ring) adpcmfault=4 ;;
         audio-convert) audio_convert=ON ;;
         surfcensus) surfcensus=ON ;;
+        scissorcensus) scissorcensus=ON ;;
+        stackpeak) stackpeak=ON ;;
+        textfit) textfit=ON ;;
         vramcensus) vramcensus=ON ;;
         offdraw) offdraw=ON ;;
         halfcensus) halfcensus=ON ;;
+        m0b) m0b=ON ;;
+        m0rec) m0b=ON; m0rec=ON ;;
+        m0bdual) m0b=ON; m0bdual=ON ;;
+        drawpath) m0b=ON; drawpath=ON ;;
+        rend2timing) rend2timing=ON ;;
+        lever1) lever1=ON; lever1_word=1 ;;
+        nolever1) lever1=OFF; lever1_word=1 ;;
+        flushcut) flushcut=ON ;;
+        listflush) listflush=ON ;;
+        presentpub) echo "presentpub is part of every drawpath build (give drawpath; presentpub = 0 in --ini keeps the stock bottom page)" >&2; exit 2 ;;
+        twocam) m0b=ON; drawpath=ON; twocam=ON ;;
+        playtest) playtest=ON ;;
+        playtest=*) playtest=ON; play_dir=${arg#playtest=} ;;
+        play) play=ON ;;
+        play=*) play=ON; play_dir=${arg#play=} ;;
+        shoptest) shoptest=ON ;;
+        drawcheck) drawcheck=ON ;;
         pklindiag) pklindiag=ON ;;
         pklinstress) pklinstress=ON ;;
         halfart) halfart=box ;;
@@ -359,10 +534,22 @@ for arg in "$@"; do
         openh264=off) openh264=OFF ;;
         reachgate) reachgate=ON ;;
         shots) shots=ON ;;
+        publish) publish=ON ;;
+        publish-twin) publish_twin=ON ;;
+        rebuild=) echo "ERROR: rebuild requires a store-model arm" >&2; exit 2 ;;
+        rebuild=*) rebuild_arm=${arg#rebuild=} ;;
+        storepackboot) storepackboot=ON ;;
         rosaprobe) rosaprobe=ON ;;
         rosalow=*) rosalow=${arg#rosalow=} ;;
         utfadeprobe) utfadeprobe=ON ;;
+        roomstall) roomstall=ON ;;
+        bootfast) bootfast=ON ;;
         bsplace) bsplace=ON ;;
+        drawbase) drawbase=ON; bsplace=ON ;;
+        benchentry) benchentry=ON ;;
+        benchadopt) benchadopt=ON ;;
+        drawbasepmu) drawbasepmu=ON ;;
+        stepbench) stepbench=ON ;;
         labcrash) labcrash=ON ;;
         bubblecheck) bubblecheck=ON ;;
         touchtest) touchtest=ON ;;
@@ -375,17 +562,17 @@ for arg in "$@"; do
         roomplan-rec) roomplan_rec=ON ;;
         smalltext) smalltext=ON ;;
         smalltext=off) smalltext=OFF ;;
-        layout=*) phase_layout=${arg#layout=} ;;
+        plain-s) plain_s=ON ;;
+        dr-safety) dr_safety=ON ;;
         inputperiod=*) input_period=${arg#inputperiod=} ;;
         inputstall=*) input_stall=${arg#inputstall=} ;;
         spikerec) spikerec=ON ;;
-        homeaudioprobe) homeaudioprobe=ON ;;
-        homeaudioauto) homeaudioprobe=AUTO ;;
-        homeaudiofake) homeaudioprobe=FAKE ;;
+        fallscan) fallscan=ON ;;
+        fightgal) fightgal=ON; m0b=ON; drawpath=ON; play=ON; playtest=ON; twocam=ON ;;
+        paneltrace) paneltrace=ON ;;
         freewins) freewins=ON ;;
         uttc=off) uttc_mode=OFF ;;
         uttc-force) uttc_mode=FORCE ;;
-        testpage) testpage=ON ;;
         dprank=off) dprank_mode=OFF ;;
         dprank-diag) dprank_mode=DIAG ;;
         bfprobe) bfprobe=ON ;;
@@ -393,14 +580,27 @@ for arg in "$@"; do
         arenalog) arenalog=ON ;;
         frametrace) frametrace=ON ;;
         asgprobe) asgprobe=ON ;;
+        utashadow) utashadow=ON ;;
         flowdiag) flowdiag=ON ;;
         titandiag) titandiag=ON ;;
         exittrail) exittrail=ON ;;
         ballast) ballast=ON ;;
+        savefail) savefail=ON ;;
         stalecarry) stalecarry=ON ;;
+        substrcursorstats) substrcursorstats=ON ;;
         nowriterfront) writerfront=OFF ;;
         writerfront-fallback) writerfront=FALLBACK ;;
         writerfront-count) writerfront=COUNT ;;
+        stripfront) stripfront=ON; stripfront_word=1 ;;
+        stripfront-fallback) stripfront=FALLBACK; stripfront_word=1 ;;
+        stripfront-count) stripfront=COUNT; stripfront_word=1 ;;
+        nostripfront) stripfront=OFF; stripfront_word=1 ;;
+        noasgstep) asgstep=OFF ;;
+        asgstep-fallback) asgstep=FALLBACK ;;
+        asgstep-mutant) asgstep=MUTANT ;;
+        nog95burst) g95burst=OFF ;;
+        hgskip) [ "$hgskip" = DIAG ] || hgskip=ON ;;
+        hgskipdiag) hgskip=DIAG ;;
         towerprof) towerprof=ON ;;
         towerforce1) towerforce=1 ;;
         towerforce2) towerforce=2 ;;
@@ -420,11 +620,33 @@ for arg in "$@"; do
         repackplans) repack_plans=ON ;;
         *)
             echo "unknown argument '$arg'" >&2
-            echo "usage: $0 [undertale|deltarune] [n3ds|o3ds] [Release|RelWithDebInfo|Debug|MinSizeRel] [profile] [heap] [aot|aot=chapters|aot=single|aot=off|aot=<dir>] [data=<game folder>] [aot-stress] [memcap=<KB>] [openh264=off] [reachgate] [shots] [layout=<script>] [typed|typed=off|typed=all|typed=<list>] [typed-stats] [typed-stress=<n>]" >&2
+            echo "usage: $0 [undertale|deltarune] [n3ds|o3ds] [Release|RelWithDebInfo|Debug|MinSizeRel] [profile] [heap] [aot|aot=chapters|aot=single|aot=off|aot=<dir>] [data=<game folder>] [aot-stress] [memcap=<KB>] [openh264=off] [reachgate] [shots] [plain-s] [typed|typed=off|typed=all|typed=<list>] [typed-stats] [typed-stress=<n>]" >&2
             exit 2
             ;;
     esac
 done
+# publish and publish-twin: UNDERTALE's composed release recipe, the two cameras on both models, lever1 on Old only,
+# linked plain-S.
+if [ "$game" = undertale ] && { [ "$publish" = ON ] || [ "$publish_twin" = ON ]; }; then
+    m0b=ON
+    drawpath=ON
+    play=ON
+    twocam=ON
+    plain_s=ON
+    if [ "$target" = o3ds ]; then lever1=ON; fi
+fi
+# UNDERTALE links plain-S only (AGENTS.md): every UNDERTALE build (lab, playtest, touchtest and release
+# alike) is a Release configuration linked plain-S. DELTARUNE keeps its late-reserve link.
+if [ "$game" = undertale ]; then
+    if [ "$config" != Release ]; then
+        echo "ERROR: UNDERTALE links plain-S only, a Release configuration (this is $config)" >&2
+        exit 2
+    fi
+    plain_s=ON
+elif [ "$plain_s" = ON ]; then
+    echo 'ERROR: plain-s is the UNDERTALE link' >&2
+    exit 2
+fi
 if [ "$loadaudio_control" = ON ] && { [ "$pcmhash" != ON ] || [ "$game" != undertale ]; }; then
     echo "loadaudio-control requires undertale pcmhash (diagnostic only)" >&2
     exit 2
@@ -481,6 +703,20 @@ if [ "$game" = undertale ] && [ "$aot_mode" = single ] && [ "$typed" = ON ] && [
     late_numeric_suffix=-lnumoff
 fi
 
+if [ "$fightgal" = ON ] && { [ "$game" != undertale ] || [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; }; then
+    echo "ERROR: fightgal is an UNDERTALE gallery build, never a release" >&2
+    exit 2
+fi
+if [ "$paneltrace" = ON ] && { [ "$game" != undertale ] || [ "$drawpath" != ON ] ||
+     [ "$publish" = ON ] || [ "$publish_twin" = ON ] || [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; }; then
+    echo "ERROR: paneltrace requires an UNDERTALE drawpath lab build, never a release" >&2
+    exit 2
+fi
+if [ "$fallscan" = ON ] && [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; then
+    echo "ERROR: fallscan is a diagnostic build and never a release (CTRPORT_RELEASE_SOURCE_URL)" >&2
+    exit 2
+fi
+
 : "${DEVKITPRO:?DEVKITPRO is not set; install devkitPro and the 3ds-dev group}"
 if [ -f /etc/profile.d/devkit-env.sh ]; then
     source /etc/profile.d/devkit-env.sh
@@ -488,7 +724,23 @@ fi
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
+rebuild_identity=
+if [ -n "$rebuild_arm" ]; then
+    if [ "$publish" != ON ] || [[ ! "$rebuild_arm" =~ ^(steam|gog)-$target$ ]] ||
+        [ -e "$repo/.git" ] || [ -L "$repo/.git" ]; then
+        echo "ERROR: rebuild=<store>-$target requires publish from an extracted source archive" >&2
+        exit 2
+    fi
+    rebuild_identity="$repo/generated/$rebuild_arm/rebuild.json"
+    if [ ! -f "$rebuild_identity" ]; then
+        echo "ERROR: source archive has no publish rebuild identity for $rebuild_arm" >&2
+        exit 2
+    fi
+fi
 build="$repo/build/3ds-$game-$target"
+if [ "$game" = undertale ] && [ "${CTRPORT_MUSAHEAD_CONTROL:-0}" = 1 ]; then
+    build="$build-musahead-control"
+fi
 if [ "$input_period" != 16 ] || [ "$input_stall" != 0 ]; then
     build="$build-inputlate-p${input_period}-s${input_stall}"
 fi
@@ -499,9 +751,6 @@ elif [ "$pacer_observe" = ON ]; then
 fi
 if [ -n "$record_fail_after" ]; then
     build="$build-recordfail$record_fail_after"
-fi
-if [ -n "$phase_layout" ]; then
-    build="$build-phase-layout"
 fi
 if [ "$pacer_csv_diag" = ON ]; then
     build="$build-pacer-csv-diag"
@@ -570,7 +819,7 @@ fi
 if [ "$adpcmmusic" = ON ]; then
     build="$build-adpcmmusic"
 fi
-# The UNDERTALE sound-effect pack (ctr_adpcm_pack.inc; the builder writes adpcm-sfx.dtsp beside data.win) is part of
+# The UNDERTALE sound-effect pack (ctr_adpcm_pack.inc) is part of
 # UNDERTALE Old builds unless "adpcmpack=off" or an ADPCM prototype word (adpcmprobe/adpcmsfx/adpcmmusic, which own
 # the audio factory wrapper) is given; "adpcmpack" adds it to UNDERTALE New. Only a non-default choice names the
 # build directory (-adpcmpack, -noadpcmpack).
@@ -606,11 +855,128 @@ fi
 if [ "$vramcensus" = ON ]; then
     build="$build-vramcensus"
 fi
+if [ "$scissorcensus" = ON ]; then
+    if [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; then
+        echo "ERROR: scissorcensus is a test build: never a release (CTRPORT_RELEASE_SOURCE_URL)" >&2
+        exit 2
+    fi
+    build="$build-scissorcensus"
+fi
+if [ "$stackpeak" = ON ]; then
+    if [ "$game" != undertale ] || [ "$target" != o3ds ] || [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; then
+        echo "ERROR: stackpeak is an UNDERTALE o3ds test build: never a release (CTRPORT_RELEASE_SOURCE_URL)" >&2
+        exit 2
+    fi
+    build="$build-stackpeak"
+fi
+if [ "$textfit" = ON ]; then
+    if [ "$game" != undertale ] || [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; then
+        echo "ERROR: textfit is an UNDERTALE test build: never a release (CTRPORT_RELEASE_SOURCE_URL)" >&2
+        exit 2
+    fi
+    build="$build-textfit"
+fi
 if [ "$offdraw" = ON ]; then
     build="$build-offdraw"
 fi
 if [ "$halfcensus" = ON ]; then
     build="$build-halfcensus"
+fi
+# UNDERTALE Old draw path lab and playtest builds carry lever1 by default
+# (nolever1 is the control), as they carry the strips front. A release takes no default: since the
+# release-layout reset its recipe names lever1 itself (rcjoin r15). Not a profile build: "profile" compiles the renderer's timing
+# (CTRPORT_RENDER_TIMING), which takes the runner's plain runs out (runner.h, UTK_PLAIN_RUNS) that lever1 needs.
+if [ -z "$lever1_word" ] && [ "$drawpath" = ON ] && [ "$game" = undertale ] && [ "$target" = o3ds ] && [ "$profile" != ON ] &&
+   [ -z "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; then
+    lever1=ON
+fi
+if [ "$m0b" = ON ]; then
+    if [ "$game" != undertale ]; then
+        echo "ERROR: m0b is an UNDERTALE build" >&2
+        exit 1
+    fi
+    # A release may build the composed route (m0b, drawpath, lever1, stripfront), and
+    # with drawpath presentpub's page (its ship form). Its test words stay lab only: the recorder and the
+    # dual marker.
+    if [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ] && { [ "$m0rec" = ON ] || [ "$m0bdual" = ON ]; }; then
+        echo "ERROR: m0rec and m0bdual are m0b test builds: never a release (CTRPORT_RELEASE_SOURCE_URL)" >&2
+        exit 1
+    fi
+    if [ ! -f "$repo/engine/src/compose/compose.c" ]; then
+        echo "m0b needs the composer sources (engine/src/compose), which this source tree does not have" >&2
+        exit 1
+    fi
+    build="$build-m0b"
+    if [ "$m0rec" = ON ]; then build="$build-rec"; fi
+    if [ "$m0bdual" = ON ]; then build="$build-dual"; fi
+    if [ "$drawpath" = ON ]; then build="$build-drawpath"; fi
+    if [ "$lever1" = ON ]; then build="$build-lever1"; fi
+    if [ "$twocam" = ON ]; then build="$build-twocam"; fi
+fi
+if [ "$lever1" = ON ] && { [ "$game" != undertale ] || [ "$target" != o3ds ] || [ "$drawpath" != ON ]; }; then
+    echo "ERROR: lever1 is an UNDERTALE Old word with drawpath" >&2
+    exit 2
+fi
+if [ "$rend2timing" = ON ] && { [ "$game" != undertale ] || [ "$target" != o3ds ] || [ "$drawpath" != ON ] ||
+    [ "$frametrace" != ON ] || [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; }; then
+    echo "ERROR: rend2timing requires UNDERTALE Old with drawpath and frametrace, without a release source URL" >&2
+    exit 2
+fi
+if [ "$lever1" = ON ] && [ "$profile" = ON ]; then
+    echo "ERROR: lever1 needs the runner's plain runs, which profile's renderer timing (CTRPORT_RENDER_TIMING) leaves out: give one of the two" >&2
+    exit 2
+fi
+if [ "$flushcut" = ON ]; then
+    if [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; then
+        echo "ERROR: flushcut is a lab measurement build: never a release (CTRPORT_RELEASE_SOURCE_URL)" >&2
+        exit 2
+    fi
+    if [ "$game" != undertale ] || [ "$drawpath" != ON ]; then
+        echo "ERROR: flushcut is UNDERTALE with drawpath (its key's links)" >&2
+        exit 2
+    fi
+    build="$build-flushcut"
+fi
+if [ "$listflush" = ON ]; then
+    if [ "$flushcut" = ON ]; then
+        echo "ERROR: listflush and flushcut (its lab form) are the same change: give one" >&2
+        exit 2
+    fi
+    if [ "$game" = deltarune ] && [ "$target" = n3ds ] && [ "$gpu_kick" = ON ]; then
+        echo "ERROR: listflush can't go with DELTARUNE New's GPU kick: give gpukick=off" >&2
+        exit 2
+    fi
+    build="$build-listflush"
+fi
+if [ "$shoptest" = ON ] && [ "$playtest" != ON ]; then
+    echo "ERROR: shoptest requires playtest" >&2
+    exit 2
+fi
+if [ "$play" = ON ] || [ "$playtest" = ON ]; then
+    if [ "$m0b" != ON ] || { [ "$aot_mode" != single ] && [ "$aot_mode" != auto ]; }; then
+        echo "ERROR: Split play changes need m0b and generated AOT (no aot=off or aot=<dir>)" >&2
+        exit 1
+    fi
+    if [ "$play" = ON ] && [ "$drawpath" != ON ]; then
+        echo "ERROR: play needs drawpath" >&2
+        exit 1
+    fi
+    if [ -n "$play_dir" ]; then
+        if ! ls "$play_dir"/undertale-*.json > /dev/null 2>&1; then
+            echo "ERROR: $play_dir has no compose declarations (undertale-*.json)" >&2
+            exit 1
+        fi
+        play_dir=$(cd "$play_dir" && pwd)
+    fi
+    if [ "$play" = ON ]; then build="$build-playtable"; fi
+    if [ "$playtest" = ON ]; then build="$build-play"; fi
+fi
+if [ "$drawcheck" = ON ]; then
+    if [ "$game" != undertale ] || [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; then
+        echo "ERROR: drawcheck is an UNDERTALE test build: never a release (CTRPORT_RELEASE_SOURCE_URL)" >&2
+        exit 2
+    fi
+    build="$build-drawcheck"
 fi
 if [ "$pklindiag" = ON ]; then
     build="$build-pklindiag"
@@ -679,12 +1045,61 @@ fi
 if [ "$bsplace" = ON ]; then
     build="$build-bsplace"
 fi
+if [ "$drawbase" = ON ]; then
+    if [ "$game" != undertale ] || [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; then
+        echo "ERROR: drawbase is an UNDERTALE measurement build, never a release" >&2
+        exit 2
+    fi
+    build="$build-drawbase"
+fi
+if [ "$benchentry" = ON ]; then
+    if [ "$game" != undertale ] || [ "$m0b" != ON ] || [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; then
+        echo "ERROR: benchentry is an UNDERTALE m0b measurement build, never a release" >&2
+        exit 2
+    fi
+    build="$build-benchentry"
+fi
+if [ "$benchadopt" = ON ]; then
+    if [ "$game" != undertale ] || [ "$target" != o3ds ] || [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; then
+        echo "ERROR: benchadopt is an Old UNDERTALE measurement build, never a release" >&2
+        exit 2
+    fi
+    build="$build-benchadopt"
+fi
+if [ "$drawbasepmu" = ON ]; then
+    if [ "$drawbase" != ON ] || [ "$target" != o3ds ]; then
+        echo "ERROR: drawbasepmu requires the UNDERTALE Old drawbase measurement build" >&2
+        exit 2
+    fi
+    build="$build-drawbasepmu"
+fi
+if [ "$stepbench" = ON ]; then
+    if [ "$drawbasepmu" != ON ]; then
+        echo "ERROR: stepbench requires drawbasepmu" >&2
+        exit 2
+    fi
+    build="$build-stepbench"
+fi
 if [ "$labcrash" = ON ]; then
     if [ "$game" != undertale ] || [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ] || [ "$exittrail" = ON ]; then
         echo "ERROR: labcrash is an UNDERTALE test build: never a release (CTRPORT_RELEASE_SOURCE_URL) or with exittrail" >&2
         exit 2
     fi
     build="$build-labcrash"
+fi
+if [ "$roomstall" = ON ]; then
+    if [ "$game" != undertale ] || [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; then
+        echo "ERROR: roomstall is an UNDERTALE test build: never a release (CTRPORT_RELEASE_SOURCE_URL)" >&2
+        exit 2
+    fi
+    build="$build-roomstall"
+fi
+if [ "$bootfast" = ON ]; then
+    if [ "$game" != undertale ] || [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; then
+        echo "ERROR: bootfast is an UNDERTALE test build: never a release (CTRPORT_RELEASE_SOURCE_URL)" >&2
+        exit 2
+    fi
+    build="$build-bootfast"
 fi
 if [ "$bubblecheck" = ON ]; then
     build="$build-bubblecheck"
@@ -707,8 +1122,14 @@ fi
 if [ "$spikerec" = ON ]; then
     build="$build-spikerec"
 fi
-if [ "$homeaudioprobe" != OFF ]; then
-    build="$build-homeaudio$homeaudioprobe"
+if [ "$fallscan" = ON ]; then
+    build="$build-fallscan"
+fi
+if [ "$fightgal" = ON ]; then
+    build="$build-fightgal"
+fi
+if [ "$paneltrace" = ON ]; then
+    build="$build-paneltrace"
 fi
 if [ "$freewins" = ON ]; then
     build="$build-freewins"
@@ -717,9 +1138,6 @@ if [ "$uttc_mode" = OFF ]; then
     build="$build-nouttc"
 elif [ "$uttc_mode" = FORCE ]; then
     build="$build-uttcforce"
-fi
-if [ "$testpage" = ON ]; then
-    build="$build-testpage"
 fi
 if [ "$dprank_mode" = OFF ]; then
     build="$build-nodprank"
@@ -742,6 +1160,9 @@ fi
 if [ "$asgprobe" = ON ]; then
     build="$build-asgprobe"
 fi
+if [ "$utashadow" = ON ]; then
+    build="$build-utashadow"
+fi
 if [ "$frametrace" = ON ]; then
     build="$build-frametrace"
 fi
@@ -758,12 +1179,26 @@ if [ "$ballast" = ON ]; then
     fi
     build="$build-ballast"
 fi
+if [ "$savefail" = ON ]; then
+    if [ "$game" != undertale ] || [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ] || [ "$ballast" = ON ]; then
+        echo "ERROR: savefail is an UNDERTALE test build: never a release (CTRPORT_RELEASE_SOURCE_URL) or with ballast" >&2
+        exit 2
+    fi
+    build="$build-savefail"
+fi
 if [ "$stalecarry" = ON ]; then
-    if [ "$game" != undertale ] || [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ] || [ "$homeaudioprobe" != OFF ]; then
-        echo "ERROR: stalecarry is an UNDERTALE diagnostic build: never a release (CTRPORT_RELEASE_SOURCE_URL) or with the HOME audio probe" >&2
+    if [ "$game" != undertale ] || [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; then
+        echo "ERROR: stalecarry is an UNDERTALE diagnostic build: never a release (CTRPORT_RELEASE_SOURCE_URL)" >&2
         exit 2
     fi
     build="$build-stalecarry"
+fi
+if [ "$substrcursorstats" = ON ]; then
+    if [ "$game" != undertale ] || [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; then
+        echo "ERROR: substrcursorstats requires an UNDERTALE diagnostic build" >&2
+        exit 2
+    fi
+    build="$build-substrcursorstats"
 fi
 if [ "$flowdiag" = ON ]; then
     build="$build-flowdiag"
@@ -773,8 +1208,52 @@ case "$writerfront" in
     FALLBACK) build="$build-writerfront-fallback" ;;
     COUNT) build="$build-writerfront-count" ;;
 esac
+# The draw path's UNDERTALE Old builds (backend 2: the lab composite, the playtest, and a release that gives
+# drawpath) carry the strips front by default (nostripfront is the control).
+# Release and default builds without drawpath do not. The front draws only with
+# compose_m0b_fastrow bit 524288 (ctr_m0b.inc m0bStripfrontArm); without it the build draws as with nostripfront.
+if [ -z "$stripfront_word" ] && [ "$drawpath" = ON ] && [ "$game" = undertale ] && [ "$target" = o3ds ] &&
+   [ "$writerfront" != OFF ]; then
+    stripfront=ON
+fi
+if [ "$stripfront" != OFF ]; then
+    if [ "$game" != undertale ] || [ "$target" != o3ds ] || [ "$writerfront" = OFF ]; then
+        echo "ERROR: stripfront is UNDERTALE Old's, in a writerfront build" >&2
+        exit 2
+    fi
+    case "$stripfront" in
+        ON) build="$build-stripfront" ;;
+        FALLBACK) build="$build-stripfront-fallback" ;;
+        COUNT) build="$build-stripfront-count" ;;
+    esac
+fi
+if [ "$asgstep" != ON ]; then
+    if [ "$game" != undertale ] || [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; then
+        echo "ERROR: noasgstep, asgstep-fallback and asgstep-mutant are UNDERTALE test builds: never a release (CTRPORT_RELEASE_SOURCE_URL)" >&2
+        exit 2
+    fi
+    case "$asgstep" in
+        OFF) build="$build-noasgstep" ;;
+        FALLBACK) build="$build-asgstep-fallback" ;;
+        MUTANT) build="$build-asgstep-mutant" ;;
+    esac
+fi
+if [ "$g95burst" != ON ]; then
+    if [ "$game" != undertale ] || [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; then
+        echo "ERROR: nog95burst is an UNDERTALE test build: never a release (CTRPORT_RELEASE_SOURCE_URL)" >&2
+        exit 2
+    fi
+    build="$build-nog95burst"
+fi
 if [ "$towerprof" = ON ]; then
     build="$build-towerprof"
+fi
+if [ "$hgskip" != OFF ]; then
+    if [ "$stripfront" != ON ] || [ "$drawpath" != ON ] || [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; then
+        echo "ERROR: hgskip/hgskipdiag are lab words of UNDERTALE Old stripfront + drawpath builds: never a release (CTRPORT_RELEASE_SOURCE_URL)" >&2
+        exit 2
+    fi
+    if [ "$hgskip" = DIAG ]; then build="$build-hgskipdiag"; else build="$build-hgskip"; fi
 fi
 if [ "$towerforce" != 0 ]; then
     build="$build-towerforce$towerforce"
@@ -784,6 +1263,19 @@ if [ "$ppl2" = OFF ]; then
 fi
 if [ "$ppforce" = ON ]; then
     build="$build-ppforce"
+fi
+if [ "$publish" = ON ]; then
+    build="$repo/build/3ds-$game-$target-publish"
+elif [ "$publish_twin" = ON ]; then
+    build="$repo/build/3ds-$game-$target-publish-twin"
+fi
+if [ "$storepackboot" = ON ]; then
+    if [ "$game" != undertale ] || [ "$target" != o3ds ] || [ "$publish" = ON ] ||
+       [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ] || [ "${CTRPORT_PLAYER_BUILD:-}" = 1 ]; then
+        echo "ERROR: storepackboot is an Old UNDERTALE lab build only" >&2
+        exit 2
+    fi
+    build="$build-storepackboot"
 fi
 chapters=
 if [ "$aot_mode" = chapters ]; then
@@ -801,7 +1293,200 @@ elif [ "$aot_mode" = single ]; then
 fi
 if [ "$aot_mode" = auto ]; then
     build="$build$typed_suffix$late_numeric_suffix"
+elif [ "$aot_mode" = dir ]; then
+    build="$build-aot$typed_suffix"
+    if [ "$aot_stress" = ON ]; then
+        build="$build-stress"
+    fi
 fi
+
+# Select the CMake tree before preparing any of its inputs. Publish already has its own public path.
+release_source_url=${CTRPORT_RELEASE_SOURCE_URL:-}
+if [ "$publish" = ON ]; then
+    if [ -z "$release_source_url" ]; then
+        echo 'ERROR: publish requires CTRPORT_RELEASE_SOURCE_URL' >&2
+        exit 2
+    fi
+elif [ -n "$release_source_url" ]; then
+    build="$build-release"
+fi
+# The paused arm must still link and package. A hot pad can abort the link on address drift alone.
+dr_link=()
+if [ "$dr_safety" = ON ]; then
+    if [ "$game" != deltarune ] || [ "$target" != o3ds ] || [ "$config" != Release ] ||
+       [ -z "$release_source_url" ] || [ "$publish" = ON ] || [ "$publish_twin" = ON ]; then
+        echo 'ERROR: dr-safety requires a DELTARUNE Old Release with source URL and no publish' >&2
+        exit 2
+    fi
+    build="$build-dr-safety"
+    dr_link=(-DCTRPORT_HOTPIN:BOOL=OFF)
+fi
+link_only=${CTRPORT_LINK_ONLY:-0}
+if [ "$link_only" = 1 ] && { [ -n "$release_source_url" ] || [ "$publish_twin" = ON ] ||
+   [ "${CTRPORT_PLAYER_BUILD:-0}" = 1 ] || [ "${CTRPORT_BUILD_RECEIPT:-0}" = 1 ]; }; then
+    echo 'ERROR: link-only builds cannot produce releases, player packages or package receipts' >&2
+    exit 2
+fi
+
+# Keep long lab recipes within a 240-character object path budget, including compiler temporaries.
+# The worker opts in and still checks the configured object paths. Local scripts use the original names.
+build_name=${build##*/}
+build_name_limit=72
+if [ "${CTRPORT_LEGION_BUILD:-0}" = 1 ] && [ -z "$release_source_url" ] &&
+   [ "${#build_name}" -gt "$build_name_limit" ]; then
+    if command -v sha256sum > /dev/null; then
+        build_name_hash=$(printf '%s' "$build_name" | sha256sum)
+    else
+        build_name_hash=$(printf '%s' "$build_name" | shasum -a 256)
+    fi
+    # Leave room for the separator and 12 hex digits of the full name's digest.
+    short_name="${build_name:0:build_name_limit-13}-${build_name_hash:0:12}"
+    printf 'Build directory shortened: %s -> %s\n' "$build_name" "$short_name"
+    build="${build%/*}/$short_name"
+fi
+
+# Two invocations of the same recipe can still select the same directory (e.g. data= or build type).
+# Only the contender that removes the exact dead owner's marker may remove the lock directory.
+# An ownerless directory (an old script or interrupted acquisition) must be left alone.
+source "$here/python.sh"
+release_windows_profile_env
+release_find_python
+build_lock=$build/.building
+build_lock_refuse() {
+    printf 'ERROR: cannot acquire %s: %s\n' "$build_lock" "$1" >&2
+    exit 2
+}
+mkdir -p "$build"
+build_owner=$$
+if [[ "$OSTYPE" == msys* || "$OSTYPE" == cygwin* ]]; then
+    # MSYS PIDs do not span devkitPro and Git Bash. Record the native PID.
+    build_owner=$(< "/proc/$$/winpid")
+fi
+build_owner_gone() {
+    local probe
+    if [[ "$OSTYPE" == msys* || "$OSTYPE" == cygwin* ]]; then
+        "${python[@]}" -X utf8 -I -c '
+import ctypes as c
+from ctypes import wintypes as w
+import sys
+
+k = c.WinDLL("kernel32", use_last_error=True)
+k.OpenProcess.argtypes = (w.DWORD, w.BOOL, w.DWORD)
+k.OpenProcess.restype = w.HANDLE
+h = k.OpenProcess(0x00100000, False, int(sys.argv[1]))  # SYNCHRONIZE
+if h:
+    gone = k.WaitForSingleObject(w.HANDLE(h), 0) == 0  # WAIT_OBJECT_0
+    k.CloseHandle(w.HANDLE(h))
+else:
+    gone = c.get_last_error() == 87  # ERROR_INVALID_PARAMETER: no such PID
+sys.exit(not gone)
+' "$1"
+    else
+        # Permission errors do not prove absence.
+        ! probe=$(LC_ALL=C kill -0 -- "$1" 2>&1) && [[ $probe == *': No such process' ]]
+    fi
+}
+if ! mkdir -- "$build_lock" 2>/dev/null; then
+    markers=("$build_lock"/owner.*)
+    if [ "${#markers[@]}" != 1 ] || [ ! -d "${markers[0]}" ] ||
+       [[ ! ${markers[0]##*/} =~ ^owner\.([1-9][0-9]{0,9})\.[[:alnum:]]{8}$ ]]; then
+        build_lock_refuse 'no valid recorded owner; check the directory before removing it'
+    fi
+    owner=${BASH_REMATCH[1]}
+    build_owner_gone "$owner" || build_lock_refuse "recorded owner PID $owner is live or cannot be checked"
+    rmdir -- "${markers[0]}" || build_lock_refuse 'owner changed during stale-lock recovery'
+    rmdir -- "$build_lock"
+    mkdir -- "$build_lock" || build_lock_refuse 'another build acquired the directory'
+    printf 'Reclaimed %s from dead owner PID %s\n' "$build_lock" "$owner"
+fi
+build_pid=
+build_owner_marker=
+finish_build() {
+    local status=$?
+    # Finalization must finish even after a second cancellation or a cleanup I/O error.
+    trap '' INT TERM HUP
+    set +e
+    # Fail closed: a run that does not finish (make, a generator, a check or a signal) leaves no package or receipt in
+    # its directory, so nothing takes an earlier run's .3dsx or .cia for this one's (as a script that copies one
+    # beside a failed make would). The next run's make writes them again.
+    if [ "$status" != 0 ]; then
+        if rm -f -- "$build"/*.3dsx "$build"/*.cia "$build"/*.3dsx.receipt.json "$build"/*.cia.receipt.json; then
+            echo "ERROR: exit $status, no package left in $build" >&2
+        else
+            echo "ERROR: exit $status, package cleanup failed in $build" >&2
+        fi
+    fi
+    if [ -n "$build_pid" ]; then
+        "${local_build_slot[@]}" release "$build_pid" ||
+            echo 'Local build slot cleanup deferred until the shell exits.' >&2
+    fi
+    if [ -n "$build_owner_marker" ]; then rmdir -- "$build_owner_marker"; fi
+    rmdir -- "$build_lock"
+    exit "$status"
+}
+trap finish_build EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+build_owner_marker=$(mktemp -d "$build_lock/owner.$build_owner.XXXXXXXX")
+
+# Release or development build: CTRPORT_RELEASE_SOURCE_URL set or not. CMake keeps the URL in the build directory's
+# cache, so a directory configured once as a release stayed a release when a later run left the variable unset: that
+# "development" build was the release, byte for byte. The cache never decides the kind. A
+# directory configured as the other kind is refused (never silently rebuilt either way: a release run that lost its
+# variable must not quietly become a development build), and the URL is always passed, empty for development.
+if [ -e "$build/CMakeCache.txt" ]; then
+    # The cache's kind comes only from one plain CTRPORT_RELEASE_SOURCE_URL:TYPE= entry (an empty value is
+    # development). A cache that is unreadable, holds NUL bytes, or has no such entry, two of them or another
+    # spelling of the key is refused, never taken as development: a damaged release cache must not become a
+    # development build either.
+    release_cache=$build/CMakeCache.txt
+    cache_entries=
+    cache_bad=
+    if [ ! -f "$release_cache" ] || [ ! -r "$release_cache" ]; then
+        cache_bad="it cannot be read"
+    elif [ "$(tr -d '\000' < "$release_cache" | wc -c)" -ne "$(wc -c < "$release_cache")" ]; then
+        cache_bad="it holds NUL bytes"
+    elif ! cache_entries=$(LC_ALL=C grep -a -E '^[[:space:]]*"?CTRPORT_RELEASE_SOURCE_URL"?[[:space:]]*(:[^=]*)?=' "$release_cache"); then
+        cache_bad="it has no CTRPORT_RELEASE_SOURCE_URL entry"
+    elif [ "$(printf '%s\n' "$cache_entries" | wc -l)" -ne 1 ]; then
+        cache_bad="it has more than one CTRPORT_RELEASE_SOURCE_URL entry"
+    elif ! printf '%s\n' "$cache_entries" | LC_ALL=C grep -q -E '^CTRPORT_RELEASE_SOURCE_URL:[A-Z]+='; then
+        cache_bad="its CTRPORT_RELEASE_SOURCE_URL entry is not spelled CTRPORT_RELEASE_SOURCE_URL:TYPE="
+    fi
+    if [ -n "$cache_bad" ]; then
+        echo "ERROR: $build's CMakeCache.txt does not say whether it is a release or development build: $cache_bad." >&2
+        echo "Delete $build and build again." >&2
+        exit 2
+    fi
+    cached_release_url=${cache_entries#*=}
+    cached_release_url=${cached_release_url%$'\r'}
+    release_kind=development
+    if [ -n "$release_source_url" ]; then release_kind=release; fi
+    cached_kind=development
+    if [ -n "$cached_release_url" ]; then cached_kind=release; fi
+    if [ "$release_kind" != "$cached_kind" ]; then
+        echo "ERROR: $build holds a $cached_kind build${cached_release_url:+ ($cached_release_url)}, but this is a $release_kind build (CTRPORT_RELEASE_SOURCE_URL ${release_source_url:-unset})." >&2
+        echo "Build the other kind in a fresh directory: delete $build, or set CTRPORT_RELEASE_SOURCE_URL to match it." >&2
+        exit 2
+    fi
+    # The link: a directory configured for the other link (a pre-switch frozen tree under a now plain-S name, or the
+    # reverse) is refused, never relinked or reused as this one. A cache with no CTRPORT_PLAIN_S predates plain-S: frozen.
+    cached_plain_s=$(LC_ALL=C sed -n 's/^CTRPORT_PLAIN_S:BOOL=\(ON\|OFF\)\r\{0,1\}$/\1/p' "$release_cache")
+    if [ -z "$cached_plain_s" ] && LC_ALL=C grep -a -q -E '^[[:space:]]*"?CTRPORT_PLAIN_S"?[[:space:]]*(:[^=]*)?=' "$release_cache"; then
+        echo "ERROR: $build's CMakeCache.txt has a CTRPORT_PLAIN_S entry that is not CTRPORT_PLAIN_S:BOOL=ON or OFF." >&2
+        echo "Delete $build and build again." >&2
+        exit 2
+    fi
+    if [ "${cached_plain_s:-OFF}" != "$plain_s" ]; then
+        echo "ERROR: $build holds a CTRPORT_PLAIN_S=${cached_plain_s:-OFF} link, but this build is CTRPORT_PLAIN_S=$plain_s." >&2
+        echo "Build the other link in a fresh directory: delete $build." >&2
+        exit 2
+    fi
+fi
+release_source=(-DCTRPORT_RELEASE_SOURCE_URL="$release_source_url")
+
+inputs="$build/inputs"
 # A native path for Python on Windows (the py launcher is a Windows program); a no-op elsewhere.
 native_path() {
     if command -v cygpath > /dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi
@@ -816,9 +1501,6 @@ aot_warn() {
         echo
     } >&2
 }
-source "$here/python.sh"
-release_windows_profile_env
-release_find_python
 # Keep native support and generated event bindings in agreement. Other targets
 # retain their original generated code and native image.
 if [ "$game" = deltarune ] && [ "$target" = n3ds ] &&
@@ -828,20 +1510,76 @@ else
     export CTRPORT_WEIRDSHD_PINWHEEL=0
 fi
 python_executable=$(release_python_executable)
-# datarefuse (playblocker #8): UNDERTALE builds only from an unmodified Steam or GOG data.win; the console supports
-# only that file and warns about any other (CTRPORT_DATA_SIZE, CMakeLists.txt). Anything else stops here with the
+publish_home=
+# The published download shows the release HOME label (v<VERSION>, release publisher), and so does its lab twin,
+# which must equal it byte for byte up to the RomFS (smdh.cmake RELEASE_LABEL). Every other build keeps its source label.
+smdh_release_label=OFF
+if [ "$publish" = ON ] || [ "$publish_twin" = ON ]; then
+    smdh_release_label=ON
+    if { [ "$publish" = ON ] && [ "$publish_twin" = ON ]; } ||
+        [ "$game" != undertale ] || [ -z "${CTRPORT_RELEASE_SOURCE_URL:-}" ] ||
+        [ "$roomplan" != ON ] || [ "$smalltext" = OFF ] || [ "$aot_mode" != auto ]; then
+        echo "ERROR: publish and publish-twin require UNDERTALE release, AOT, room plans and Crisp" >&2
+        exit 2
+    fi
+    data_dir=${data_dir:-${CTRPORT_UNDERTALE_DATA:-}}
+    if [ -z "$data_dir" ] || [ ! -f "$data_dir/data.win" ] || [ -z "${python:-}" ]; then
+        echo "ERROR: publish needs Python and an explicit verified Windows game folder" >&2
+        exit 2
+    fi
+    publish_checker=$(native_path "$repo/tools/release/prebuilt_download.py")
+    publish_args=("$target" --game-data "$(native_path "$data_dir")" --build "$(native_path "$build")")
+    if [ "$publish" = ON ]; then
+        publish_args+=("--source-url=$CTRPORT_RELEASE_SOURCE_URL" "--build-word=$config")
+        for word in "${receipt_words[@]}"; do
+            [[ "$word" == rebuild=* ]] && continue
+            publish_args+=("--build-word=$word")
+        done
+    fi
+    if [ -n "$rebuild_arm" ]; then publish_args+=(--rebuild-arm "$rebuild_arm"); fi
+    "${python[@]}" -X utf8 -I "$publish_checker" stage-home "${publish_args[@]}"
+    publish_home=$build/publish-home
+fi
+archive_rebuild=
+if [ -n "$rebuild_identity" ]; then archive_rebuild=$(native_path "$rebuild_identity"); fi
+generator_failed() {
+    echo "$1" >&2
+    if [ "$publish" = ON ] || [ "$publish_twin" = ON ]; then exit 1; fi
+}
+# datarefuse (playblocker #8): UNDERTALE builds only from an unmodified Steam or GOG data.win. The console stops
+# for the opposite Windows store and warns for unknown files. Other build inputs stop here with the
 # reason; no data folder found (exit 3) leaves the size empty, as before.
 data_size=
+publish_sfx_pack=
+touch_original_table=OFF
 if [ "$game" = undertale ]; then
-    input_args=(--build-input undertale --cache "$(native_path "$repo/build/data-versions-$game")")
+    input_args=(--build-input undertale --include-path --cache "$(native_path "$repo/build/data-versions-$game")")
     if [ -n "$data_dir" ]; then input_args+=(--data "$(native_path "$data_dir")"); fi
+    # The Old publish and lab twin must differ in only the two bench catalogs.
+    if [ "$target" = o3ds ] && { [ "$publish" = ON ] || [ "$publish_twin" = ON ] || [ "$storepackboot" = ON ] ||
+        { [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ] && [ "${CTRPORT_PLAYER_BUILD:-}" != 1 ] && [ "$adpcmpack" = ON ]; }; }; then
+        publish_sfx_pack="$build/publish-sfx/adpcm-sfx.dtsp"
+    fi
     set +e
-    data_size=$("${python[@]}" -X utf8 -I "$(native_path "$repo/tools/aot/data_versions.py")" "${input_args[@]}")
+    verified_input=$("${python[@]}" -X utf8 -I "$(native_path "$repo/tools/aot/data_versions.py")" "${input_args[@]}")
     rc=$?
     set -e
-    data_size=$(printf '%s' "$data_size" | tr -d '\r')
+    verified_input=${verified_input//$'\r'/}
     if [ "$rc" = 3 ]; then data_size=
     elif [ "$rc" != 0 ]; then exit "$rc"
+    else
+        data_size=${verified_input%%$'\n'*}
+        "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/aot/touch_original.py")" \
+            "${verified_input#*$'\n'}" "$(native_path "$build/touch-original/draws.inc")"
+        touch_original_table=ON
+    fi
+    if [ -n "$publish_sfx_pack" ]; then
+        if [ "$rc" != 0 ] || [ "$adpcmpack" != ON ]; then
+            echo "ERROR: the Old UNDERTALE RomFS sound pack requires verified game data and adpcmpack" >&2
+            exit 2
+        fi
+        "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/audio/sfxpack.py")" \
+            --data-win "${verified_input#*$'\n'}" --out "$(native_path "$publish_sfx_pack")" --require-known
     fi
     # hitcheck: UT omits the PC region specialization. FUNC covers every GM1.4
     # builtin call, including interpreted code; stop if future data needs it.
@@ -854,6 +1592,20 @@ if [ "$game" = undertale ]; then
     if [ "$rc" = 0 ]; then :
     elif [ "$rc" != 3 ]; then exit "$rc";
     fi
+fi
+# The shared cache of derived tables (tools/aot/derived_cache.py: the AOT code and the font and item tables), beside the
+# compile cache: a table made from the same game data by the same generator code in another tree is taken from it. A
+# release build always runs these generators.
+# Use source imports in both producers and their Python worker processes. -B alone still reads old bytecode.
+derived_python=(-I -B -X "pycache_prefix=$(native_path "$repo/build/.derived-pycache-$BASHPID-$RANDOM-$RANDOM")")
+if [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; then
+    derived_cache_args=(--cache-off "release build")
+elif [ "${CTRPORT_CCACHE:-1}" = 0 ]; then
+    derived_cache_args=(--cache-off "CTRPORT_CCACHE=0")
+elif [ -n "${CTRPORT_CCACHE_DIR:-}" ]; then
+    derived_cache_args=(--cache-dir "$(native_path "${CTRPORT_CCACHE_DIR%/}-derived")")
+else
+    derived_cache_args=(--cache-off "CTRPORT_CCACHE_DIR unset")
 fi
 # prepare.py checks the same version table before using even an up-to-date AOT
 # result. Check non-AOT/custom-code builds too, without generating anything.
@@ -868,7 +1620,8 @@ if [ "$aot_mode" != auto ] && [ -n "${python:-}" ]; then
 fi
 if [ "$aot_mode" = auto ]; then
     echo "AOT: using ${python[*]} ($(command -v "${python[0]}"))"
-    gen="$repo/build/aot-$game-$target${chapters:+-chapters}$typed_suffix$late_numeric_suffix"
+    # Keep CMake's build/aot-... object paths stable for the layout gate's qualified object inventory.
+    gen="$build/build/aot-$game-$target${chapters:+-chapters}$typed_suffix$late_numeric_suffix"
     # knightgpu dspe: tools/aot/typed.py's draw_surface_part_ext calls (DELTARUNE New); prepare.py's fingerprint counts it.
     case "$knightgpu_dspe" in
         SESSION) export CTRPORT_AOT_DSPE=session ;;
@@ -890,7 +1643,12 @@ if [ "$aot_mode" = auto ]; then
         fi
         rc=0
     fi
-    prep_args=(--game "$game" --target "$target" --out "$(native_path "$gen")" ${chapters:+--chapters})
+    prep_args=(--game "$game" --target "$target" --out "$(native_path "$gen")" ${chapters:+--chapters} "${derived_cache_args[@]}")
+    # playtest: the play table beside the code (DIR/aot_play.c), from the compose declarations the pack is made from.
+    if [ "$play" = ON ] || [ "$playtest" = ON ]; then
+        prep_args+=(--compose)
+        if [ -n "$play_dir" ]; then prep_args+=(--compose-dir "$(native_path "$play_dir")"); fi
+    fi
     if [ -n "$late_numeric_entry" ]; then prep_args+=(--late-numeric "$late_numeric_entry"); fi
     if [ "$typed" = ON ]; then
         if [ "$typed_list" = all ]; then prep_args+=(--typed all); else prep_args+=(--typed "$(native_path "$typed_list")"); fi
@@ -899,11 +1657,18 @@ if [ "$aot_mode" = auto ]; then
         prep_args+=(--data "$(native_path "$data_dir")")
     fi
     set +e
-    "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/aot/prepare.py")" "${prep_args[@]}"
+    CTRPORT_ARCHIVE_REBUILD="$archive_rebuild" \
+        "${python[@]}" -X utf8 "${derived_python[@]}" "$(native_path "$repo/tools/aot/prepare.py")" "${prep_args[@]}"
     rc=$?
     set -e
     if [ "$rc" = 0 ]; then
         aot_dir=$gen
+        if [ "$play" = ON ] || [ "$playtest" = ON ]; then
+            if [ ! -s "$gen/aot_play.c" ]; then
+                echo "ERROR: tools/aot/prepare.py --compose made no play table ($gen/aot_play.c)" >&2
+                exit 1
+            fi
+        fi
     elif [ "$rc" = 3 ]; then
         GAME=$(printf '%s' "$game" | tr '[:lower:]' '[:upper:]')
         aot_skip="no $GAME game data found (pass data=<game folder>, or set \$CTRPORT_${GAME}_DATA)"
@@ -918,10 +1683,6 @@ if [ "$aot_mode" = auto ]; then
     fi
 elif [ "$aot_mode" = dir ]; then
     aot_dir=$(cd "$aot_dir" && pwd)
-    build="$build-aot$typed_suffix"
-    if [ "$aot_stress" = ON ]; then
-        build="$build-stress"
-    fi
 elif [ "$aot_stress" = ON ]; then
     echo "aot-stress needs aot=<dir>" >&2
     exit 2
@@ -941,18 +1702,27 @@ if [ "$game" = undertale ]; then
         echo "Battle grid: Python and the player's UNDERTALE data are required" >&2
         exit 3
     fi
-    grid="$repo/build/pixgrid-undertale/pixgrid_runs.inc"
+    grid="$inputs/pixgrid/pixgrid_runs.inc"
     grid_args=(--out "$(native_path "$grid")")
     if [ -n "$data_dir" ]; then grid_args+=(--data "$(native_path "$data_dir")"); fi
     "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/aot/pixgrid.py")" "${grid_args[@]}"
     pixgrid_runs=$grid
-    prompt_args=(--out "$(native_path "$repo/build/pixgrid-undertale")")
+    prompt_args=(--out "$(native_path "$inputs/pixgrid")")
     if [ -n "$data_dir" ]; then prompt_args+=(--data "$(native_path "$data_dir")"); fi
     "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/aot/btnprompt_build.py")" "${prompt_args[@]}"
     # UNDERTALE Old's covered-star key (tools/aot/dskip.py; the no-key values when the data isn't a checked version).
-    skip_args=(--out "$(native_path "$repo/build/pixgrid-undertale/dskip_key.inc")")
+    skip_args=(--out "$(native_path "$inputs/pixgrid/dskip_key.inc")")
     if [ -n "$data_dir" ]; then skip_args+=(--data "$(native_path "$data_dir")"); fi
     "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/aot/dskip.py")" "${skip_args[@]}"
+    # UNDERTALE Old's border-self objects for the border run (tools/aot/borderrun.py; an empty list when the data
+    # isn't a checked version).
+    run_args=(--out "$(native_path "$inputs/pixgrid/borderrun_objects.inc")")
+    if [ -n "$data_dir" ]; then run_args+=(--data "$(native_path "$data_dir")"); fi
+    "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/aot/borderrun.py")" "${run_args[@]}"
+    # The Ruins Froggit's 3DS Mode hint (tools/aot/froghint.py; rows that never match when the data isn't a known version).
+    frog_args=(--out "$(native_path "$inputs/pixgrid/froghint_guards.inc")")
+    if [ -n "$data_dir" ]; then frog_args+=(--data "$(native_path "$data_dir")"); fi
+    "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/aot/froghint.py")" "${frog_args[@]}"
 fi
 
 # The loading screens' art (z_loadscreen.c), cut from the player's own files (tools/aot/loadscreen_art.py) into the
@@ -960,44 +1730,42 @@ fi
 # the loading screen is a bar alone.
 loadscreen_art=
 if [ -n "${python:-}" ]; then
-    art="$repo/build/loadscreen-$game/loadscreen.bin"
+    art="$inputs/loadscreen/loadscreen.bin"
     art_args=(--out "$(native_path "$art")" --game "$game")
     if [ -n "$data_dir" ]; then art_args+=(--data "$(native_path "$data_dir")"); fi
-    "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/aot/loadscreen_art.py")" "${art_args[@]}" || true
+    "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/aot/loadscreen_art.py")" "${art_args[@]}" ||
+        generator_failed "loadscreen: setup lettering generator failed"
     if [ -f "$art" ]; then loadscreen_art=$art; fi
 fi
 
 # Frame is withdrawn from 1.0: no private area art or SAVE metadata is derived.
 
-# Approved Crisp battle art, generated from verified game files only (never committed). Release kits intentionally
-# omit the derivation script and its numpy/Pillow dependencies, and build with the base art. Where the script is here
-# (this repository), the shipping game needs the art: if its tools don't import (the message names the import and the
-# user site-packages Python looked in) or the derivation fails, the build stops (release_missing_derivation;
-# CTRPORT_DERIVATION_OPTIONAL=1 lets a tools-only build go on with the base art). Publish the path only after
-# successful generation, so a partial failure cannot package stale art.
+# Crisp battle art (DELTARUNE's chapters; UNDERTALE's buttons, hudart), generated from verified game files
+# only (never committed). The shipping game needs it: if the script's tools (numpy, Pillow) don't import (the message
+# names the import and the user site-packages Python looked in) or the derivation fails, the build stops
+# (release_missing_derivation; CTRPORT_DERIVATION_OPTIONAL=1 lets a tools-only build go on with the base art).
+# Publish the path only after successful generation, so a partial failure cannot package stale art.
 crispart_dir=
-if [ "$game" = deltarune ] && [ -f "$repo/tools/analysis/crispart_pack.py" ]; then
-    crispart_why=
-    if [ -z "${python:-}" ]; then
-        crispart_why="no Python"
-    elif ! crispart_check=$("${python[@]}" -X utf8 -I "$(native_path "$repo/tools/analysis/crispart_pack.py")" --check-tools 2>&1); then
-        crispart_why="tools/analysis/crispart_pack.py can't import its tools ($(printf '%s\n' "$crispart_check" | tr -d '\r' | tail -n 1))"
+crispart_why=
+if [ -z "${python:-}" ]; then
+    crispart_why="no Python"
+elif ! crispart_check=$("${python[@]}" -X utf8 -I "$(native_path "$repo/tools/analysis/crispart_pack.py")" --check-tools 2>&1); then
+    crispart_why="tools/analysis/crispart_pack.py can't import its tools ($(printf '%s\n' "$crispart_check" | tr -d '\r' | tail -n 1))"
+else
+    crispart_out="$inputs/crispart"
+    crispart_args=(--game "$game" --out "$(native_path "$crispart_out")")
+    if [ -n "$data_dir" ]; then crispart_args+=(--data "$(native_path "$data_dir")"); fi
+    if "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/analysis/crispart_pack.py")" "${crispart_args[@]}"; then
+        crispart_dir=$crispart_out
     else
-        crispart_out="$repo/build/crispart-deltarune"
-        crispart_args=(--out "$(native_path "$crispart_out")")
-        if [ -n "$data_dir" ]; then crispart_args+=(--data "$(native_path "$data_dir")"); fi
-        if "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/analysis/crispart_pack.py")" "${crispart_args[@]}"; then
-            crispart_dir=$crispart_out
-        else
-            crispart_why="tools/analysis/crispart_pack.py failed (its output is above)"
-        fi
-    fi
-    if [ -n "$crispart_why" ]; then
-        release_missing_derivation "Crisp art" "$crispart_why" || exit 3
+        crispart_why="tools/analysis/crispart_pack.py failed (its output is above)"
     fi
 fi
+if [ -n "$crispart_why" ]; then
+    release_missing_derivation "Crisp art" "$crispart_why" || exit 3
+fi
 
-# The half-resolution art prototype (halfart=point|box|balanced, change flowhalf; tools/analysis/halfart_pack.py): the
+# The half-resolution art prototype (halfart=point|box|balanced; tools/analysis/halfart_pack.py): the
 # sprites listed in tools/analysis/halfart/<game>.txt (balanced: the frames <game>-balanced.txt lists, box filter) at half resolution, in romfs:/halfart/<game>.dthr, and the room plan
 # below made for their new places. The lists hold hashes of the sprite names, matched against this data.win. The
 # .pages file beside the patch holds the patched pages for the release builder's texture preparation on the PC
@@ -1014,7 +1782,7 @@ if [ -n "$halfart" ]; then
         echo "halfart=$halfart needs tools/analysis/halfart_pack.py (not in this source tree)" >&2
         exit 2
     fi
-    ha_dir="$repo/build/halfart-$game"
+    ha_dir="$inputs/halfart"
     ha_list=$repo/tools/analysis/halfart/$game.txt
     ha_filter=$halfart
     case $halfart in balanced*) ha_list=$repo/tools/analysis/halfart/$game-$halfart.txt; ha_filter=box ;; esac
@@ -1030,17 +1798,22 @@ fi
 # The room plan: exit 3 means no game data or no record made for it.
 roomplan_file=
 roomplan_dir=
+musahead_file=
 if [ "$roomplan" = ON ] && [ -n "${python:-}" ]; then
-    plan_out="$repo/build/roomplan-$game/$game.dtp"
+    plan_out="$inputs/roomplan/$game.dtp"
     if [ "$game" = deltarune ]; then
-        plan_out="$repo/build/roomplan-$game"
+        plan_out="$inputs/roomplan"
         rm -f "$plan_out"/*.dtp
     fi
-    if [ -n "$halfart_remap" ]; then plan_out="$repo/build/roomplan-$game/$game-halfart$halfart.dtp"; fi
+    if [ -n "$halfart_remap" ]; then plan_out="$inputs/roomplan/$game-halfart$halfart.dtp"; fi
     # UNDERTALE New's plan has no boot rooms rule (build_plan.py BOOT_AHEAD_MODELS), so it gets a file of its own.
     if [ "$game" = undertale ] && [ "$target" = n3ds ]; then plan_out="${plan_out%.dtp}-n3ds.dtp"; fi
     plan_args=(--game "$game" --out "$(native_path "$plan_out")")
     if [ "$game" = undertale ]; then plan_args+=(--model "$target"); fi
+    if [ "$game" = undertale ] && [ "${CTRPORT_MUSAHEAD_CONTROL:-0}" != 1 ]; then
+        musahead_out="${plan_out%.dtp}-musahead_generated.h"
+        plan_args+=(--battle-music-out "$(native_path "$musahead_out")")
+    fi
     if [ -n "$data_dir" ]; then plan_args+=(--data "$(native_path "$data_dir")"); fi
     if [ -n "$halfart_remap" ]; then plan_args+=(--halfart "$(native_path "$halfart_remap")"); fi
     set +e
@@ -1054,7 +1827,7 @@ if [ "$roomplan" = ON ] && [ -n "${python:-}" ]; then
             track_args=(--out "$(native_path "$plan_out")")
             if [ -n "$data_dir" ]; then track_args+=(--data "$(native_path "$data_dir")"); fi
             # repacktest + repackplans: the tracks leave out the tiles repack draws from new tiles in its rooms
-            # (build_tracks.py). Without repackplans they stay as today (repacka: identity-exact, 10-28).
+            # (build_tracks.py). Without repackplans they stay as they are (repacka: identity-exact).
             if [ -n "$repack_test" ] && [ "$repack_plans" = ON ]; then track_args+=(--repack "$(native_path "$repack_test")"); fi
             set +e
             "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/roomplan/build_tracks.py")" "${track_args[@]}"
@@ -1083,8 +1856,9 @@ if [ "$roomplan" = ON ] && [ -n "${python:-}" ]; then
         fi
     elif [ "$rc" = 0 ]; then
         roomplan_file=$plan_out  # CMake (msys) takes the POSIX path
+        musahead_file=${musahead_out:-}
     elif [ "$rc" = 3 ]; then
-        echo "Room plan: none for this game data; building without one" >&2
+        generator_failed "Room plan: none for this game data; building without one"
     else
         echo "Room plan: tools/roomplan/build_plan.py failed (exit $rc); roomplan=off builds without one" >&2
         exit "$rc"
@@ -1094,11 +1868,11 @@ fi
 # The phase plan (phaseplan; tools/roomplan/build_phases.py): a long room's tiles in phases, from the committed phase
 # records (tools/roomplan/phases/) resolved against the game data, one table per data.win with a record, in
 # romfs:/roomplan/phases.dtph. Exit 3: no game data or no record for it; the build goes on without one. "roomplan=off"
-# leaves it out too. DELTARUNE only (review decision, 2026-10-25). A file per target: a room's record may be for one model
+# leaves it out too. DELTARUNE only. A file per target: a room's record may be for one model
 # only (build_phases.py --model).
 phaseplan_file=
 if [ "$game" = deltarune ] && [ "$roomplan" = ON ] && [ -n "${python:-}" ]; then
-    phase_out="$repo/build/roomplan-$game/phases-$target.dtph"
+    phase_out="$inputs/roomplan/phases-$target.dtph"
     phase_args=(--game "$game" --model "$target" --out "$(native_path "$phase_out")")
     if [ -n "$data_dir" ]; then phase_args+=(--data "$(native_path "$data_dir")"); fi
     # repacktest + repackplans: the phases leave out the tiles repack draws from new tiles in its rooms
@@ -1123,11 +1897,11 @@ fi
 # it; the build goes on without one. "roomplan=off" leaves it out too.
 sfxplan_file=
 if [ "$roomplan" = ON ] && [ "$game" = undertale ] && [ -n "${python:-}" ]; then
-    sfx_out="$repo/build/roomplan-$game/$game-sfx.dtp"
+    sfx_out="$inputs/roomplan/$game-sfx.dtp"
     sfx_args=()
-    # UNDERTALE Old also gets the record's stream scenes (change omegaflowey L2), in a file of its own.
+    # UNDERTALE Old also gets the record's stream scenes, in a file of its own.
     if [ "$target" = o3ds ]; then
-        sfx_out="$repo/build/roomplan-$game/$game-sfx-o3ds.dtp"
+        sfx_out="$inputs/roomplan/$game-sfx-o3ds.dtp"
         sfx_args=(--streams)
     fi
     sfx_args+=(--out "$(native_path "$sfx_out")")
@@ -1139,44 +1913,147 @@ if [ "$roomplan" = ON ] && [ "$game" = undertale ] && [ -n "${python:-}" ]; then
     if [ "$rc" = 0 ]; then
         sfxplan_file=$sfx_out
     elif [ "$rc" = 3 ]; then
-        echo "Sound plan: none for this game data; building without one" >&2
+        generator_failed "Sound plan: none for this game data; building without one"
     else
         echo "Sound plan: tools/roomplan/build_sfxplan.py failed (exit $rc); roomplan=off builds without one" >&2
         exit "$rc"
     fi
 fi
 
-# The scene table (UNDERTALE, change layout S3; tools/layout/build_scenes.py): the committed names-only spec
+# UNDERTALE's game-step audio lengths, derived by the builder from the player's data.
+audio_lengths_file=
+if [ "$game" = undertale ] && [ -n "${python:-}" ] && [ -n "$data_size" ]; then
+    audio_lengths_file="$inputs/audio-lengths/undertale.asl"
+    audio_lengths_args=(--out "$(native_path "$audio_lengths_file")")
+    if [ -n "$data_dir" ]; then audio_lengths_args+=(--data "$(native_path "$data_dir")"); fi
+    "${python[@]}" -X utf8 -B -I "$(native_path "$repo/tools/audio/build_lengths.py")" "${audio_lengths_args[@]}"
+fi
+
+# Resolve the required UNDERTALE Magic sampling table. It and the scene tables below (the UNDERTALE layout files
+# build.sh derives from the player's data) are private to this CMake tree, as is the composer pack below.
+layout_kind=lab
+if [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; then layout_kind=release; fi
+layout_dir="$build/layout/$layout_kind"
+magic_table_file=
+magic_arrows_file=
+if [ "$game" = undertale ] && [ -n "${python:-}" ]; then
+    magic_out="$layout_dir/$game.dtma"
+    arrows_out="$layout_dir/$game.dtua"
+    magic_args=(--spec "$(native_path "$repo/tools/layout/undertale-magic.json")"
+                --out "$(native_path "$magic_out")"
+                --arrows-out "$(native_path "$arrows_out")")
+    if [ -n "$data_dir" ]; then magic_args+=(--data "$(native_path "$data_dir")"); fi
+    set +e
+    "${python[@]}" -X utf8 -B -I "$(native_path "$repo/tools/layout/build_magic.py")" "${magic_args[@]}"
+    rc=$?
+    set -e
+    if [ "$rc" = 0 ]; then
+        magic_table_file=$magic_out
+        magic_arrows_file=$arrows_out
+    else
+        echo "Magic: tools/layout/build_magic.py failed (exit $rc)" >&2
+        exit "$rc"
+    fi
+elif [ "$game" = undertale ]; then
+    echo "Magic: Python is required to build the UNDERTALE sampling table" >&2
+    exit 1
+fi
+
+# The scene table (UNDERTALE; tools/layout/build_scenes.py): the committed names-only spec
 # (tools/layout/undertale-scenes.json) resolved against the player's data.win, as romfs:/layout/undertale.lst. Exit 3:
 # no game data, or an every-room name this data.win lacks; the build goes on without (every battle Original).
 layout_scenes_file=
+compose_pack_file=
 if [ "$game" = undertale ] && [ -n "${python:-}" ]; then
-    scenes_out="$repo/build/layout-$game/$game.lst"
-    scenes_args=(--out "$(native_path "$scenes_out")")
+    scenes_out="$layout_dir/$game.lst"
+    scenes_args=()
+    if [ "$drawbase" = ON ]; then
+        scenes_out="$layout_dir/$game-drawbase.lst"
+        scenes_args+=(--extra-legacy-scenes "$(native_path "$repo/tools/layout/undertale-drawbase-scenes.json")")
+    fi
+    scenes_args+=(--out "$(native_path "$scenes_out")")
+    # m0b: make this build's composer pack from the same spec and data (romfs:/layout/undertale.cpk).
+    compose_pack_kind=lab
+    if [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; then compose_pack_kind=release; fi
+    compose_pack_out="$build/compose/$compose_pack_kind/$game.cpk"
+    if [ "$m0b" = ON ]; then rm -f "$compose_pack_out"; scenes_args+=(--compose-out "$(native_path "$compose_pack_out")"); fi
+    if [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ] && [ "$m0b" = ON ]; then scenes_args+=(--release-pack); fi
+    if [ "$publish" = ON ]; then
+        scenes_args+=(--pack-cache-off "public publish build")
+    elif [ -n "${CTRPORT_RELEASE_SOURCE_URL:-}" ]; then
+        # Candidate/gate callers opt in with a private, trusted writer directory.
+        if [ "${CTRPORT_RELEASE_PACK_CACHE_COLD:-0}" != 0 ]; then
+            scenes_args+=(--pack-cache-off "cold release build")
+        elif [ "$m0b" = ON ] && [ "$drawbase" = OFF ] && [ "$benchentry" = OFF ] && [ -z "$play_dir" ] &&
+            [ "${CTRPORT_PLAYER_BUILD:-0}" != 1 ] && [ -n "${CTRPORT_RELEASE_PACK_CACHE_DIR:-}" ]; then
+            scenes_args+=(--pack-cache-release --pack-cache-dir "$(native_path "$CTRPORT_RELEASE_PACK_CACHE_DIR")")
+        else
+            scenes_args+=(--pack-cache-off "release build")
+        fi
+    elif [ "$m0b" = ON ]; then
+        if [ "${CTRPORT_CCACHE:-1}" = 0 ]; then
+            scenes_args+=(--pack-cache-off "CTRPORT_CCACHE=0")
+        elif [ -n "${CTRPORT_CCACHE_DIR:-}" ]; then
+            scenes_args+=(--pack-cache-dir "$(native_path "${CTRPORT_CCACHE_DIR%/}-pack")")
+        else
+            scenes_args+=(--pack-cache-off "CTRPORT_CCACHE_DIR unset")
+        fi
+    fi
+    if [ -n "$play_dir" ]; then scenes_args+=(--compose-dir "$(native_path "$play_dir")"); fi
+    if [ "$benchentry" = ON ]; then scenes_args+=(--extra-compose-scenes "$(native_path "$repo/tools/layout/compose-lab/undertale-entrybench.json")"); fi
     if [ -n "$data_dir" ]; then scenes_args+=(--data "$(native_path "$data_dir")"); fi
     set +e
-    "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/layout/build_scenes.py")" "${scenes_args[@]}"
+    (TIMEFORMAT='Composer scene step: %3R s wall'
+     time CTRPORT_ARCHIVE_REBUILD="$archive_rebuild" \
+         "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/layout/build_scenes.py")" "${scenes_args[@]}")
     rc=$?
     set -e
     if [ "$rc" = 0 ]; then
         layout_scenes_file=$scenes_out
+        if [ "$m0b" = ON ] && [ -s "$compose_pack_out" ]; then compose_pack_file=$compose_pack_out; fi
     elif [ "$rc" = 3 ]; then
-        echo "Scene table: none for this game data; building without one (every battle Original)" >&2
+        generator_failed "Scene table: none for this game data; building without one (every battle Original)"
     else
         echo "Scene table: tools/layout/build_scenes.py failed (exit $rc)" >&2
         exit "$rc"
     fi
 fi
+if [ "$drawbase" = ON ] && [ -z "$layout_scenes_file" ]; then
+    echo "ERROR: drawbase needs the resolved G255/G256 legacy scene table" >&2
+    exit 2
+fi
+if [ "$drawcheck" = ON ] && [ "$game" = undertale ] && [ -z "$layout_scenes_file" ]; then
+    echo "ERROR: drawcheck needs the resolved scene table with the release line's rows" >&2
+    exit 2
+fi
+
+shopcentre_args=()
+if [ "$play" = ON ] || [ "$playtest" = ON ]; then
+    shopcentre_sites="$build/generated/ctr_shopcentre_sites.inc"
+    shopcentre_data=${data_dir:-${CTRPORT_UNDERTALE_DATA:-}}
+    if [ -z "$shopcentre_data" ] || [ ! -f "$shopcentre_data/data.win" ]; then
+        echo 'Shop placement: play and playtest need data=<Undertale folder> or CTRPORT_UNDERTALE_DATA' >&2
+        exit 2
+    fi
+    "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/layout/build_shopcentre.py")" \
+        --data "$(native_path "$shopcentre_data/data.win")" --out "$(native_path "$shopcentre_sites")"
+    shopcentre_args=(-DCTRPORT_SHOPCENTRE_SITES="$shopcentre_sites")
+fi
+
+# lever1 is an UNDERTALE word (refused above for DELTARUNE), and DELTARUNE's configure never reads it: passing it there
+# raises CMake's unused-variable warning.
+lever1_args=()
+if [ "$game" = undertale ]; then lever1_args=(-DCTRPORT_LEVER1="$lever1"); fi
 
 if [ "$audio_convert" = ON ]; then
     if [ -z "$data_dir" ] || [ -z "${python:-}" ]; then
         echo "audio-convert needs the player's data folder and the builder's Python" >&2
         exit 2
     fi
-    audio_out="$repo/build/audio-adpcm-$game"
+    audio_out="$inputs/audio-adpcm"
     "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/audio/prepare.py")" \
         --data "$(native_path "$data_dir")" --out "$(native_path "$audio_out")"
-    audio_sd_out="$repo/build/audio-sd-$game/audio-adpcm"
+    audio_sd_out="$inputs/audio-sd/audio-adpcm"
     "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/audio/stage.py")" \
         --data "$(native_path "$data_dir")" --prepared "$(native_path "$audio_out")" \
         --out "$(native_path "$audio_sd_out")"
@@ -1220,6 +2097,7 @@ fi
 # CTRPORT_CCACHE=0. Shared by every worktree of the repository, in <main checkout>/scratch/ccache unless
 # $CTRPORT_CCACHE_DIR says otherwise. Reuse the already qualified interpreter.
 launcher=
+cache_note=
 if [ "${CTRPORT_CCACHE:-1}" != 0 ]; then
     cc_python=$("${python[@]}" -X utf8 -c 'import sys; print(sys.executable)' | tr -d '\r')
     if command -v cygpath > /dev/null 2>&1; then cc_python=$(cygpath -u "$cc_python"); fi
@@ -1236,72 +2114,38 @@ if [ "${CTRPORT_CCACHE:-1}" != 0 ]; then
                 if [ "${common##*/}" = .git ]; then main_checkout=${common%/.git}; fi
             fi
             cache_dir="$main_checkout/scratch/ccache"
+            # Said, never silent, before the build and again after it: a build of a source export
+            # lands here when CTRPORT_CCACHE_DIR was lost on the way, and then every compile misses. Git Bash drops
+            # environment variables when it starts devkitPro's Bash; the development launcher forwards them.
+            # The launcher stays outside the release source inputs, so it is not referenced by path here.
+            # Release input discovery treats named scripts as dependencies.
+            if [ "$main_checkout" = "$repo" ] && [ ! -d "$repo/.git" ]; then
+                cache_note="compile cache: CTRPORT_CCACHE_DIR is unset and this tree is not a git checkout, so it uses a local cache in $(native_path "$cache_dir"), empty on the first build. For a shared cache, set CTRPORT_CCACHE_DIR in the devkitPro shell before invoking this script."
+                echo "$cache_note" >&2
+            fi
         fi
         mkdir -p "$cache_dir"
         launcher="$cc_python;-X;utf8;-I;-S;$(native_path "$repo/tools/buildcache/compile_cache.py");--cache-dir=$(native_path "$cache_dir")"
         export CTRPORT_CCACHE_LOG="$(native_path "$build")/compile_cache.log"
     else
-        echo "compile cache: no Python 3.8 or later found (tried python3, python and py -3); building uncached" >&2
+        echo "compile cache: no Python 3.11 or later found (tried python3, python and py -3); building uncached" >&2
     fi
 fi
 
 # The launcher dispatcher (platform/3ds/launch_dispatch.cmake) runs each compile's whole launcher chain in one
 # Python process; CTRPORT_LAUNCH_DISPATCH=OFF starts every launcher as its own process, as before. Set on every
 # configure, so an OFF build never sticks. Its log times each compile (summary printed after the build).
-# ON by default for UNDERTALE, where its identity is proven (docs/building-cia.md); DELTARUNE keeps the chain until then.
-if [ "$game" = undertale ]; then launch_dispatch=${CTRPORT_LAUNCH_DISPATCH:-ON}; else launch_dispatch=${CTRPORT_LAUNCH_DISPATCH:-OFF}; fi
+# ON by default for both games, where its identity is proven (docs/building-cia.md).
+launch_dispatch=${CTRPORT_LAUNCH_DISPATCH:-ON}
 export CTRPORT_LAUNCH_DISPATCH_LOG="$(native_path "$build")/launch_dispatch.log"
 
 # CTRPORT_FILE_PREFIX_MAP=OFF builds with the checkout's absolute paths (CMakeLists.txt); unset keeps the build
 # directory's setting, ON by default.
 prefix_map=()
 if [ -n "${CTRPORT_FILE_PREFIX_MAP:-}" ]; then prefix_map=(-DCTRPORT_FILE_PREFIX_MAP="$CTRPORT_FILE_PREFIX_MAP"); fi
-# Release or development build: CTRPORT_RELEASE_SOURCE_URL set or not. CMake keeps the URL in the build directory's
-# cache, so a directory configured once as a release stayed a release when a later run left the variable unset: that
-# "development" build was the release, byte for byte (battlesplit2, 11-14). The cache never decides the kind. A
-# directory configured as the other kind is refused (never silently rebuilt either way: a release run that lost its
-# variable must not quietly become a development build), and the URL is always passed, empty for development.
-release_source_url=${CTRPORT_RELEASE_SOURCE_URL:-}
-if [ -e "$build/CMakeCache.txt" ]; then
-    # The cache's kind comes only from one plain CTRPORT_RELEASE_SOURCE_URL:TYPE= entry (an empty value is
-    # development). A cache that is unreadable, holds NUL bytes, or has no such entry, two of them or another
-    # spelling of the key is refused, never taken as development: a damaged release cache must not become a
-    # development build either (c26rev8 RK-1).
-    release_cache=$build/CMakeCache.txt
-    cache_entries=
-    cache_bad=
-    if [ ! -f "$release_cache" ] || [ ! -r "$release_cache" ]; then
-        cache_bad="it cannot be read"
-    elif [ "$(tr -d '\000' < "$release_cache" | wc -c)" -ne "$(wc -c < "$release_cache")" ]; then
-        cache_bad="it holds NUL bytes"
-    elif ! cache_entries=$(LC_ALL=C grep -a -E '^[[:space:]]*"?CTRPORT_RELEASE_SOURCE_URL"?[[:space:]]*(:[^=]*)?=' "$release_cache"); then
-        cache_bad="it has no CTRPORT_RELEASE_SOURCE_URL entry"
-    elif [ "$(printf '%s\n' "$cache_entries" | wc -l)" -ne 1 ]; then
-        cache_bad="it has more than one CTRPORT_RELEASE_SOURCE_URL entry"
-    elif ! printf '%s\n' "$cache_entries" | LC_ALL=C grep -q -E '^CTRPORT_RELEASE_SOURCE_URL:[A-Z]+='; then
-        cache_bad="its CTRPORT_RELEASE_SOURCE_URL entry is not spelled CTRPORT_RELEASE_SOURCE_URL:TYPE="
-    fi
-    if [ -n "$cache_bad" ]; then
-        echo "ERROR: $build's CMakeCache.txt does not say whether it is a release or development build: $cache_bad." >&2
-        echo "Delete $build and build again." >&2
-        exit 2
-    fi
-    cached_release_url=${cache_entries#*=}
-    cached_release_url=${cached_release_url%$'\r'}
-    release_kind=development
-    if [ -n "$release_source_url" ]; then release_kind=release; fi
-    cached_kind=development
-    if [ -n "$cached_release_url" ]; then cached_kind=release; fi
-    if [ "$release_kind" != "$cached_kind" ]; then
-        echo "ERROR: $build holds a $cached_kind build${cached_release_url:+ ($cached_release_url)}, but this is a $release_kind build (CTRPORT_RELEASE_SOURCE_URL ${release_source_url:-unset})." >&2
-        echo "Build the other kind in a fresh directory: delete $build, or set CTRPORT_RELEASE_SOURCE_URL to match it." >&2
-        exit 2
-    fi
-fi
-release_source=(-DCTRPORT_RELEASE_SOURCE_URL="$release_source_url")
 # The builder's archive step (tools/release/builder/arwrap.py, set by the builder only): ar and ranlib run in a private
-# folder and the finished archive is moved into place (11-17 playtester: ar could not create its temporary file beside
-# one archive). The archive bytes are the same; unset, CMake's own rules apply.
+# folder and the finished archive is moved into place (ar can fail to create its temporary file beside
+# an archive). The archive bytes are the same; unset, CMake's own rules apply.
 archive_rules=()
 if [ -n "${CTRPORT_ARCHIVE_WRAPPER:-}" ]; then
     archive_step="\"$python_executable\" -X utf8 -I \"$(native_path "$CTRPORT_ARCHIVE_WRAPPER")\""
@@ -1323,7 +2167,7 @@ if [ "$flowcode" = ON ]; then
         echo "flowcode=lazy requires normal DELTARUNE New (no recorder)" >&2; exit 2
     fi
     if [ -z "$flowcode_plan" ]; then
-        flowcode_plan="$repo/build/roomplan-deltarune/chapter5-flowcode.bin"
+        flowcode_plan="$inputs/roomplan/chapter5-flowcode.bin"
         flowcode_args=(--record "$(native_path "$repo/tools/roomplan/records/deltarune-steam-0.0.253-chapter5.json")" --record "$(native_path "$repo/tools/roomplan/flowcode-records/chapter5-flowery.json")" --record "$(native_path "$repo/tools/roomplan/flowcode-records/chapter5-dr44.json")" --out "$(native_path "$flowcode_plan")")
         if [ -n "$data_dir" ]; then flowcode_args+=(--data "$(native_path "$data_dir")"); fi
         "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/roomplan/build_flowcode.py")" "${flowcode_args[@]}"
@@ -1334,13 +2178,69 @@ if [ "$flowcode" = ON ]; then
     if [ ! -f "$flowcode_plan" ]; then echo "Flowcode plan not found: $flowcode_plan" >&2; exit 2; fi
 fi
 
+ut_probe_cmake=()
+if [ "$game" = undertale ]; then
+    ut_probe_cmake=(-DCTRPORT_UTFADE_PROBE="$utfadeprobe" -DCTRPORT_BS_PLACESWITCH="$bsplace")
+fi
+
+# Worktrees discover the local checkout through Git; the local launcher supplies it for detached source exports.
+# The local checkout's helper takes precedence over this tree's copy. Public kits have no local state.
+build_jobs=
+if [[ "$OSTYPE" == msys* || "$OSTYPE" == cygwin* ]]; then
+    local_build_root=${CTRBUILD_LOCAL_ROOT:-}
+    if [ -z "$local_build_root" ] && [ -e "$repo/.git" ]; then
+        if build_common=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+            git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
+            build_common=${build_common%$'\r'}
+            workspace=${build_common%/*}
+        fi
+    fi
+    local_paths="${local_build_root:-${workspace:-$repo}}/platform/3ds/local-build.paths"
+    if [ ! -f "$local_paths" ]; then
+        local_paths="$here/local-build.paths"
+    fi
+    if [ -f "$local_paths" ]; then
+        read -r slot_helper_rel slot_state_rel < "$local_paths"
+        if [ -z "$local_build_root" ] && [ -n "${workspace:-}" ] && [ -f "$workspace/$slot_state_rel/build-slots.txt" ]; then
+            local_build_root=$workspace
+        fi
+    fi
+    if [ -n "$local_build_root" ] && [ -f "$local_paths" ]; then
+        slot_helper="$local_build_root/$slot_helper_rel"
+        if [ ! -f "$slot_helper" ]; then slot_helper="$repo/$slot_helper_rel"; fi
+        echo "Local build slot helper: $(native_path "$slot_helper") sha256 $(sha256sum < "$slot_helper" | cut -c1-64)"
+        # $$ names an MSYS PID. The Python launcher can introduce a different
+        # native parent, so read the build shell's WINPID explicitly.
+        win_pid=$(ps -p "$$" | awk 'NR == 2 { print $4 }')
+        if [[ ! "$win_pid" =~ ^[1-9][0-9]*$ ]]; then
+            echo 'ERROR: cannot determine the Windows build shell PID' >&2
+            exit 2
+        fi
+        local_build_slot=("${python[@]}" -X utf8 -I -B "$(native_path "$slot_helper")"
+                          "$(native_path "$local_build_root/$slot_state_rel")")
+        build_pid=$win_pid
+        build_jobs=$(CTRBUILD_SLOT_OUTPUT="$(native_path "$build")" "${local_build_slot[@]}" acquire "$build_pid")
+        if [[ ! "$build_jobs" =~ ^[1-9][0-9]*$ ]]; then
+            echo 'ERROR: local build admission returned an invalid job count' >&2
+            exit 2
+        fi
+        echo "Local build acquired a configure/build slot (-j$build_jobs) from $(native_path "$slot_helper")."
+    else
+        echo 'Local build admission: off (no local build ledger: a public copy, a remote build, or an export without CTRBUILD_LOCAL_ROOT) [EXPECTED]'
+    fi
+fi
+
 cmake -S "$here" -B "$build" -G "Unix Makefiles" \
     -DCMAKE_INTERMEDIATE_DIR_STRATEGY=FULL \
     ${prefix_map[@]+"${prefix_map[@]}"} \
-    ${release_source[@]+"${release_source[@]}"} \
+    ${release_source[@]+"${release_source[@]}"} -DCTRPORT_PUBLISH="$publish" -DCTRPORT_PUBLISH_HOME="$publish_home" \
+    -DCTRPORT_REBUILD_IDENTITY="$rebuild_identity" -DCTRPORT_SMDH_RELEASE_LABEL="$smdh_release_label" \
+    -DCTRPORT_PUBLISH_SFX_PACK="$publish_sfx_pack" \
+    -DCTRPORT_STOREPACK_BOOT="$storepackboot" \
     ${archive_rules[@]+"${archive_rules[@]}"} \
     -DCTRPORT_PYTHON_EXECUTABLE="$python_executable" \
     -DCMAKE_C_COMPILER_LAUNCHER="$launcher" \
+    -DCTRPORT_COMPILE_CACHE_LAUNCHER="$launcher" \
     -DCTRPORT_LAUNCH_DISPATCH="$launch_dispatch" \
     -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/3DS.cmake" \
     -DCMAKE_BUILD_TYPE="$config" \
@@ -1348,6 +2248,7 @@ cmake -S "$here" -B "$build" -G "Unix Makefiles" \
     -DCTRPORT_GAME="$game" \
     -DCTRPORT_GOG_COMPAT="$gog_compat" \
     -DCTRPORT_DATA_SIZE="$data_size" \
+    -DCTRPORT_TOUCH_ORIGINAL_TABLE:BOOL="$touch_original_table" \
     -DCTRPORT_TARGET="$target" \
     -DCTRPORT_PROFILE="$profile" \
     -DCTRPORT_DEBUG_RECORD_FAIL_AFTER="$record_fail_after" \
@@ -1364,9 +2265,19 @@ cmake -S "$here" -B "$build" -G "Unix Makefiles" \
     -DCTRPORT_ADPCM_TEST_UNKNOWN_MTIME="$adpcmtestmtime" \
     -DCTRPORT_ADPCM_SFXPACK="$adpcmpack" \
     -DCTRPORT_ADPCM_FAULT="$adpcmfault" \
-    -DCTRPORT_SURFACE_CENSUS="$surfcensus" -DCTRPORT_VRAM_CENSUS="$vramcensus" \
+    -DCTRPORT_SURFACE_CENSUS="$surfcensus" -DCTRPORT_VRAM_CENSUS="$vramcensus" -DCTRPORT_SCISSOR_CENSUS="$scissorcensus" \
+    -DCTRPORT_STACKPEAK="$stackpeak" \
+    -DCTRPORT_TEXTFIT_LOG="$textfit" \
     -DCTRPORT_OFFDRAW="$offdraw" \
     -DCTRPORT_HALF_CENSUS="$halfcensus" -DCTRPORT_HALFART_FILE="$halfart_file" \
+    -DCTRPORT_M0B="$m0b" -DCTRPORT_M0REC="$m0rec" -DCTRPORT_M0B_DUAL="$m0bdual" -DCTRPORT_M0B_PACK_FILE="$compose_pack_file" \
+    -DCTRPORT_DRAWPATH="$drawpath" -DCTRPORT_TWOCAM="$twocam" \
+    -DCTRPORT_REND2_TIMING="$rend2timing" \
+    "${lever1_args[@]}" \
+    -DCTRPORT_FLUSHCUT="$flushcut" \
+    -DCTRPORT_LISTFLUSH="$listflush" \
+    -DCTRPORT_PLAY="$play" -DCTRPORT_PLAY_TEST="$playtest" -DCTRPORT_SMDH_SHOP_TEST="$shoptest" "${shopcentre_args[@]}" \
+    -DCTRPORT_DRAWCHECK="$drawcheck" \
     -DCTRPORT_PKLIN_DIAG="$pklindiag" -DCTRPORT_PKLIN_STRESS="$pklinstress" \
     -DCTRPORT_NATSURF6_WIDE="$natsurf6wide" \
     -DCTRPORT_KNIGHTNEW_HISTORY="$knightnew_history" \
@@ -1380,23 +2291,37 @@ cmake -S "$here" -B "$build" -G "Unix Makefiles" \
     -DCTRPORT_MEMORY_CAP_KB="$memcap" \
     -DCTRPORT_DR_OLD_CIA80_TILES="$cia80" \
     -DCTRPORT_AOT_DIR="$aot_dir" \
+    -DCTRPORT_MAGIC_TABLE_FILE="$magic_table_file" \
+    -DCTRPORT_MAGIC_ARROWS_FILE="$magic_arrows_file" \
     -DCTRPORT_PIXGRID_RUNS="$pixgrid_runs" \
     -DCTRPORT_LOADSCREEN_ART="$loadscreen_art" \
     -DCTRPORT_CRISPART_DIR="$crispart_dir" \
     -DCTRPORT_AOT_STRESS="$aot_stress" \
     -DCTRPORT_VIDEO_OPENH264="$openh264" \
     -DCTRPORT_REACH_GATE="$reachgate" \
-    -DCTRPORT_PLAYER_SHOTS="$shots" -DCTRPORT_ROSALINA_PROBE="$rosaprobe" -DCTRPORT_ROSALOW_TEST="$rosalow" -DCTRPORT_UTFADE_PROBE="$utfadeprobe" -DCTRPORT_BS_PLACESWITCH="$bsplace" -DCTRPORT_LABCRASH="$labcrash" -DCTRPORT_BUBBLE_CHECK="$bubblecheck" -DCTRPORT_TOUCH_TEST="$touchtest" \
+    -DCTRPORT_PLAYER_SHOTS="$shots" -DCTRPORT_ROSALINA_PROBE="$rosaprobe" -DCTRPORT_ROSALOW_TEST="$rosalow" \
+    ${ut_probe_cmake[@]+"${ut_probe_cmake[@]}"} \
+    -DCTRPORT_LABCRASH="$labcrash" -DCTRPORT_BUBBLE_CHECK="$bubblecheck" -DCTRPORT_TOUCH_TEST="$touchtest" \
+    -DCTRPORT_ROOMSTALL="$roomstall" \
+    -DCTRPORT_BOOTFAST="$bootfast" \
     -DCTRPORT_TOUCH_QUEUE="$touchqueue" \
     -DCTRPORT_TOUCH_NAME_TRACE="$nametrace" \
     -DCTRPORT_PACER_OBSERVE="$pacer_observe" -DCTRPORT_PACER_R2R3A="$pacer_rule" \
     -DCTRPORT_PACER_CSV_DIAG="$pacer_csv_diag" \
     -DCTRPORT_ROOMPLAN_FILE="$roomplan_file" -DCTRPORT_SFXPLAN_FILE="$sfxplan_file" -DCTRPORT_LAYOUT_SCENES_FILE="$layout_scenes_file" -DCTRPORT_PHASEPLAN_FILE="$phaseplan_file" -DCTRPORT_ROOMPLAN_DIR="$roomplan_dir" -DCTRPORT_ROOMPLAN_RECORDER="$roomplan_rec" \
-    -DCTRPORT_PHASE_LAYOUT="$phase_layout" \
-    -DCTRPORT_HOMEAUDIO_PROBE="$homeaudioprobe" -DCTRPORT_SPIKEREC="$spikerec" -DCTRPORT_TITANDIAG="$titandiag" -DCTRPORT_FREEWINS="$freewins" \
-    -DCTRPORT_UTTC_MODE="$uttc_mode" -DCTRPORT_DPRANK_MODE="$dprank_mode" -DCTRPORT_TEST_LATE_PAGE="$testpage" \
-    -DCTRPORT_BENCHFIX_PROBE="$bfprobe" -DCTRPORT_PACER_ARENA_LOG="$arenalog" -DCTRPORT_FRAMETRACE="$frametrace" -DCTRPORT_ASG_PROBE="$asgprobe" -DCTRPORT_FLOWSTREAM_DIAG="$flowdiag" \
-    -DCTRPORT_EXITTRAIL="$exittrail" -DCTRPORT_BALLAST="$ballast" -DCTRPORT_STALECARRY_PROBE="$stalecarry" -DCTRPORT_WRITERFRONT_MODE="$writerfront" \
+    -DCTRPORT_MUSAHEAD_FILE="$musahead_file" \
+    -DCTRPORT_AUDHANDLE_LENGTHS_FILE="$audio_lengths_file" \
+    -DCTRPORT_PLAIN_S="$plain_s" \
+    "${dr_link[@]}" \
+    -DCTRPORT_SPIKEREC="$spikerec" -DCTRPORT_TITANDIAG="$titandiag" -DCTRPORT_FREEWINS="$freewins" \
+    -DCTRPORT_FALLSCAN="$fallscan" -DCTRPORT_FIGHTGAL="$fightgal" \
+    -DCTRPORT_PANEL_TRACE="$paneltrace" \
+    -DCTRPORT_UTTC_MODE="$uttc_mode" -DCTRPORT_DPRANK_MODE="$dprank_mode" \
+    -DCTRPORT_BENCHFIX_PROBE="$bfprobe" -DCTRPORT_PACER_ARENA_LOG="$arenalog" -DCTRPORT_FRAMETRACE="$frametrace" -DCTRPORT_ASG_PROBE="$asgprobe" -DCTRPORT_FLOWSTREAM_DIAG="$flowdiag" -DCTRPORT_DRAWBASE_PMU="$drawbasepmu" -DCTRPORT_STEP_BENCH="$stepbench" \
+    -DCTRPORT_BENCH_ADOPT="$benchadopt" \
+    -DCTRPORT_UTA_SHADOW="$utashadow" \
+    -DCTRPORT_EXITTRAIL="$exittrail" -DCTRPORT_BALLAST="$ballast" -DCTRPORT_SAVEWARN_TEST="$savefail" -DCTRPORT_STALECARRY_PROBE="$stalecarry" -DCTRPORT_WRITERFRONT_MODE="$writerfront" -DCTRPORT_STRIPFRONT_MODE="$stripfront" -DCTRPORT_ASGSTEP_MODE="$asgstep" -DCTRPORT_G95BURST_MODE="$g95burst" -DCTRPORT_HGSKIP_MODE="$hgskip" \
+    -DCTRPORT_SUBSTRCURSOR_STATS="$substrcursorstats" \
     -DCTRPORT_DIMLIGHT_DIAG="$dimlightdiag" \
     -DCTRPORT_FLOWERHW_TPROF="$towerprof" -DCTRPORT_FLOWERHW_FORCE="$towerforce" \
     -DCTRPORT_FLOWERHW_L2="$ppl2" -DCTRPORT_FLOWERHW_PPFORCE="$ppforce" \
@@ -1413,9 +2338,9 @@ fi
 # romfs/fonts/<data.win folder>.dtfv and .dtiv. Without game data or Python the console analyses them itself, as before.
 if [ -n "${python:-}" ]; then
     echo "Builder phase: Preparing graphics"
-    font_args=(--game "$game" --target "$target" --romfs "$(native_path "$build/romfs")")
+    font_args=(--game "$game" --target "$target" --romfs "$(native_path "$build/romfs")" "${derived_cache_args[@]}")
     if [ -n "$data_dir" ]; then font_args+=(--data "$(native_path "$data_dir")"); fi
-    "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/aot/fontverdict.py")" "${font_args[@]}" || {
+    "${python[@]}" -X utf8 "${derived_python[@]}" "$(native_path "$repo/tools/aot/fontverdict.py")" "${font_args[@]}" || {
         echo "Could not prepare graphics. Check the build log." >&2
         exit 1
     }
@@ -1427,7 +2352,7 @@ if [ -n "${python:-}" ]; then
     credits_args=(--game "$game" --romfs "$(native_path "$build/romfs")")
     if [ -n "$data_dir" ]; then credits_args+=(--data "$(native_path "$data_dir")"); fi
     "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/aot/credits.py")" "${credits_args[@]}" ||
-        echo "credits: tools/aot/credits.py failed; the Credits page is empty in this build" >&2
+        generator_failed "credits: tools/aot/credits.py failed"
 fi
 # Crisp text's glyph pack (source/z_smalltext.c): the derived native glyphs of the player's fonts
 # (tools/aot/stpack.py, plain Python, so the release builder makes it too; byte-identical to the numpy reference
@@ -1447,7 +2372,7 @@ if [ "$smalltext" = ON ] && [ -n "${python:-}" ]; then
     if [ -n "$data_dir" ]; then st_args+=(--data "$(native_path "$data_dir")"); fi
     st_before=$( (cat "$build/romfs/fonts/"*.dts[tmb] 2>/dev/null || true) | cksum)
     "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/aot/stpack.py")" "${st_args[@]}" ||
-        echo "smalltext: tools/aot/stpack.py failed; Crisp text has no glyphs in this build" >&2
+        generator_failed "smalltext: tools/aot/stpack.py failed"
     if [ "$st_before" != "$( (cat "$build/romfs/fonts/"*.dts[tmb] 2>/dev/null || true) | cksum)" ]; then
         touch "$build/romfs/bench_scenes.txt"
     fi
@@ -1462,7 +2387,7 @@ if [ "$game" = undertale ] && [ -n "${python:-}" ]; then
     offkill_args=(--game "$game" --romfs "$(native_path "$build/romfs")")
     if [ -n "$data_dir" ]; then offkill_args+=(--data "$(native_path "$data_dir")"); fi
     "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/aot/offkill.py")" "${offkill_args[@]}" ||
-        echo "offkill: tools/aot/offkill.py failed; no early destroy in this build" >&2
+        generator_failed "offkill: tools/aot/offkill.py failed"
 fi
 # The dialogue script's case table (source/z_textcase.c, UNDERTALE Old only): its switch's constants sorted, with each
 # case's address, from the player's data (tools/aot/textcase.py), in romfs/textcase.bin. Without game data or Python
@@ -1471,22 +2396,63 @@ if [ "$game" = undertale ] && [ "$target" = o3ds ] && [ -n "${python:-}" ]; then
     textcase_args=(--game "$game" --romfs "$(native_path "$build/romfs")")
     if [ -n "$data_dir" ]; then textcase_args+=(--data "$(native_path "$data_dir")"); fi
     "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/aot/textcase.py")" "${textcase_args[@]}" ||
-        echo "textcase: tools/aot/textcase.py failed; no case table in this build" >&2
+        generator_failed "textcase: tools/aot/textcase.py failed"
 fi
+# A milestone link-only arm needs the same configuration and slot, but no 3DSX or CIA.
+if [ "$link_only" = 1 ]; then
+    # A reused build directory may still contain packages from the previous link.
+    rm -f "$build"/*.3dsx "$build"/*.cia
+    echo "Builder phase: Linking"
+    cmake --build "$build" -j "${build_jobs:-$(nproc)}" --target ctrport
+    echo "LINK ONLY PASS $build"
+    exit 0
+fi
+
 # Every RomFS producer has finished. Repackage both formats even when a file was removed or was
 # generated after CMake configured (fonts, chapter selection and room plans).
 cmake -E touch "$build/romfs-content.stamp"
 echo "Builder phase: Compiling"
-cmake --build "$build" -j "$(nproc)"
-cmake --build "$build" --target cia
+cmake --build "$build" -j "${build_jobs:-$(nproc)}" --target ctrport_packages
+if [ "$publish" = ON ]; then
+    "${python[@]}" -X utf8 -I "$publish_checker" verify-build "${publish_args[@]}" \
+        --tools "$(native_path "$DEVKITPRO/tools/bin")"
+fi
 if [ -n "$launcher" ]; then
     "$cc_python" -X utf8 -I -S "$(native_path "$repo/tools/buildcache/compile_cache.py")" --summary "$(native_path "$build")/compile_cache.log"
+    # Again after the totals, so the private cache isn't lost in the build output.
+    if [ -n "$cache_note" ]; then echo "$cache_note" >&2; fi
 fi
 if [ -s "$build/launch_dispatch.log" ]; then
     "${python[@]}" -X utf8 -I -S "$(native_path "$repo/tools/buildcache/launch_dispatch.py")" --summary "$(native_path "$build")/launch_dispatch.log"
 fi
 
 package_stem=$(<"$build/package-stem.txt")
+# The build receipt: with CTRPORT_BUILD_RECEIPT=1, tools/release/build_receipt.py (standard
+# library only) writes <package>.receipt.json beside each package for downstream verification, here
+# while this invocation still holds the build directory. It binds the bytes
+# (sha256) to the source commit, whether the tree was clean, the words, and the digest of every file of generated/,
+# romfs/ and the AOT folder. A drawcheck twin also sets CTRPORT_BUILD_RECEIPT_PACKAGE=steam/old (the package it
+# mirrors). A requested receipt that cannot be written stops the build: a release without one cannot be graded, and
+# that must not pass unseen.
+if [ "${CTRPORT_BUILD_RECEIPT:-}" = 1 ]; then
+    receipt_fail() { echo "ERROR: build receipt: $*" >&2; exit 1; }
+    [ -n "${python:-}" ] || receipt_fail "no Python found"
+    [ -n "$aot_dir" ] && [ -z "$aot_skip" ] || receipt_fail "no AOT folder (${aot_skip:-not an aot build}): the receipt needs its inputs"
+    receipt_join=$(IFS=+; printf '%s' "${receipt_words[*]}")
+    for receipt_pkg in "$build/$package_stem.3dsx" "$build/$package_stem.cia"; do
+        [ -f "$receipt_pkg" ] || continue
+        receipt_args=("$(native_path "$receipt_pkg")" --build-dir "$(native_path "$build")"
+                      --aot "$(native_path "$aot_dir")" --tree "$(native_path "$repo")" --words "$receipt_join")
+        if [ -n "${CTRPORT_BUILD_RECEIPT_PACKAGE:-}" ]; then
+            receipt_args+=(--package "$CTRPORT_BUILD_RECEIPT_PACKAGE")
+        fi
+        if [ -n "$musahead_file" ]; then
+            receipt_args+=(--battle-music "$(native_path "$musahead_file.json")")
+        fi
+        "${python[@]}" -X utf8 -I "$(native_path "$repo/tools/release/build_receipt.py")" "${receipt_args[@]}" ||
+            receipt_fail "tools/release/build_receipt.py failed for $receipt_pkg"
+    done
+fi
 echo "built $build/$package_stem.3dsx${aot_dir:+ (with AOT from $aot_dir)}${aot_skip:+ (WITHOUT AOT)}"
 if [ -f "$build/$package_stem.cia" ]; then
     echo "built $build/$package_stem.cia"

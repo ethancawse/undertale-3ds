@@ -1,0 +1,1055 @@
+{
+ "format": 2,
+ "game": "undertale",
+ "scenes": [
+  {
+   "room": "room_battle",
+   "group": 60,
+   "split": true,
+   "band": 125,
+   "lift": 0,
+   "mode": 7,
+   "entries": [
+    "by_call:OBJ_WRITER",
+    "cover:obj_flasher",
+    "by_call:obj_meteorshine",
+    "by_call:obj_skyorb",
+    "by_call:obj_skymoon",
+    "by_call:obj_sunmoon",
+    "by_call:obj_meteorbullet",
+    "by_call:obj_sunbullet"
+   ],
+   "compose": {
+    "replaces_mode": 7,
+    "probes": [
+     {
+      "name": "mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "my",
+      "global": "myfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "box_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "box_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "box_top",
+        "box_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "mn",
+         "==",
+         2
+        ]
+       }
+      }
+     },
+     {
+      "name": "cmd_committed",
+      "global_latch": {
+       "set_any": {
+        "myfight": "positive"
+       },
+       "set_rise": {
+        "mnfight": [
+         0,
+         1
+        ]
+       },
+       "clear_all": {
+        "myfight": 0,
+        "mnfight": 0
+       }
+      },
+      "sample": "after_step"
+     },
+     {
+      "name": "kk_alive",
+      "count": [
+       "obj_finalknight"
+      ]
+     },
+     {
+      "name": "kk_alarm6",
+      "object": "obj_finalknight",
+      "anchor": "alarm",
+      "index": 6
+     },
+     {
+      "name": "orb_pick",
+      "latch": {
+       "set": [
+        {
+         "from": [
+          "kk_alarm6",
+          ">",
+          0
+         ],
+         "to": [
+          "kk_alarm6",
+          "<=",
+          0
+         ],
+         "if": {
+          "all": [
+           [
+            {
+             "var": "asleep",
+             "object": "obj_finalknight"
+            },
+            "==",
+            0
+           ],
+           {
+            "not": {
+             "all": [
+              [
+               {
+                "var": "mycommand",
+                "object": "obj_finalknight"
+               },
+               ">",
+               75
+              ],
+              {
+               "any": [
+                {
+                 "all": [
+                  {
+                   "global": "monster",
+                   "index": 0
+                  },
+                  {
+                   "not": {
+                    "global": "monster",
+                    "index": 1
+                   }
+                  },
+                  {
+                   "not": {
+                    "global": "monster",
+                    "index": 2
+                   }
+                  }
+                 ]
+                },
+                {
+                 "all": [
+                  {
+                   "global": "monster",
+                   "index": 1
+                  },
+                  {
+                   "not": {
+                    "global": "monster",
+                    "index": 0
+                   }
+                  },
+                  {
+                   "not": {
+                    "global": "monster",
+                    "index": 2
+                   }
+                  }
+                 ]
+                },
+                {
+                 "all": [
+                  {
+                   "global": "monster",
+                   "index": 2
+                  },
+                  {
+                   "not": {
+                    "global": "monster",
+                    "index": 0
+                   }
+                  },
+                  {
+                   "not": {
+                    "global": "monster",
+                    "index": 1
+                   }
+                  }
+                 ]
+                }
+               ]
+              }
+             ]
+            }
+           }
+          ]
+         }
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "orb_setup",
+      "count": [
+       "obj_skyorb",
+       "obj_skymoon",
+       "obj_sunmoon"
+      ]
+     },
+     "kk_orb_sun",
+     {
+      "name": "kk_turn_done",
+      "latch": {
+       "set": [
+        {
+         "when": [
+          "mn",
+          "==",
+          3
+         ],
+         "if": "cmd_committed"
+        },
+        {
+         "when": "!kk_alive",
+         "if": "cmd_committed"
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "cmd_options_open",
+      "test": {
+       "all": [
+        [
+         "my",
+         "==",
+         0
+        ],
+        [
+         "mn",
+         "==",
+         0
+        ]
+       ]
+      }
+     },
+     {
+      "name": "lborder_x",
+      "object": "obj_lborder",
+      "anchor": "x",
+      "sample": "after_draw"
+     },
+     {
+      "name": "mn_end",
+      "global": "mnfight",
+      "sample": "after_draw"
+     },
+     {
+      "name": "cmd_options_open_next",
+      "test": {
+       "all": [
+        [
+         "mn_end",
+         "==",
+         3
+        ],
+        [
+         "lborder_x",
+         "==",
+         32
+        ]
+       ]
+      },
+      "sample": "after_draw"
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    },
+    "follow": {
+     "id": "UT.G60.glide",
+     "catch_up": true,
+     "planes": [
+      "arena"
+     ],
+     "landed": "native_bottom",
+     "hinge": "console"
+    },
+    "resolvers": [
+     {
+      "id": "UT.G60G68.damage-writer",
+      "objects": [
+       "obj_dmgwriter"
+      ],
+      "kind": "fixed",
+      "place": "band"
+     },
+     {
+      "id": "UT.G60G68.sky-whole",
+      "objects": [
+       "obj_skyorb",
+       "obj_skymoon",
+       "obj_sunmoon",
+       "obj_meteorbullet"
+      ],
+      "kind": "fixed",
+      "place": "arena",
+      "phase": [
+       "box_descent",
+       "box_landed",
+       "box_return"
+      ]
+     },
+     {
+      "id": "UT.G60G68.sky-shine",
+      "objects": [
+       "obj_meteorshine"
+      ],
+      "kind": "fixed",
+      "place": [
+       {
+        "place": "band",
+        "rows": [
+         null,
+         "lift"
+        ]
+       },
+       {
+        "place": "arena",
+        "rows": [
+         "lift",
+         null
+        ]
+       }
+      ],
+      "phase": [
+       "box_descent",
+       "box_landed",
+       "box_return"
+      ]
+     },
+     {
+      "id": "UT.G60G68.sun-turn-end",
+      "objects": [
+       "obj_sunbullet"
+      ],
+      "kind": "fixed",
+      "place": "arena",
+      "phase": [
+       "box_return",
+       "sun_end"
+      ],
+      "class": "hazard",
+      "hazard_top": "column",
+      "case": "UT.G60G68.sun-riser",
+      "ruling": "Declared change a771d891095715be"
+     },
+     {
+      "id": "UT.G60G68.sun-linger",
+      "objects": [
+       "obj_sunbullet"
+      ],
+      "kind": "fixed",
+      "place": "arena",
+      "phase": [
+       "box_descent",
+       "box_landed",
+       "sun_turn",
+       "sun_attack"
+      ],
+      "class": "hazard",
+      "hazard_top": "column",
+      "linger": "to_panel_edge",
+      "linger_most": 40,
+      "linger_law": {
+       "turn": -2,
+       "speed": 0.1,
+       "scale": 0.025
+      },
+      "case": "UT.G60G68.sun-riser",
+      "ruling": "Declared change 1b79c638b5784c11"
+     }
+    ],
+    "phases": {
+     "choose": {
+      "id": "UT.G60.phase.choose",
+      "until": "cmd_committed",
+      "place": "rest"
+     },
+     "box_descent": {
+      "id": "UT.G60.phase.box-descent",
+      "start": [
+       "cmd_committed",
+       "orb_pick",
+       {
+        "not": "kk_orb_sun"
+       }
+      ],
+      "alt_start": {
+       "every_turn": {
+        "id": "UT.G60.drop-every-turn",
+        "start": [
+         "cmd_committed",
+         "kk_alive"
+        ]
+       }
+      },
+      "else": "rest",
+      "to": "landed",
+      "frames": 9,
+      "done_before": "orb_setup",
+      "sync": [
+       "arena"
+      ]
+     },
+     "box_landed": {
+      "after": "box_descent",
+      "until": "kk_turn_done"
+     },
+     "box_return": {
+      "id": "UT.G60.phase.box-return",
+      "after": "box_landed",
+      "hold": {
+       "id": "UT.G60G68.return-wait",
+       "before": "cmd_options_open_next",
+       "engage": "unfinished"
+      },
+      "to": "rest",
+      "frames": 9,
+      "done_before": "cmd_options_open",
+      "sync": [
+       "arena"
+      ],
+      "curve": "edge_monotonic",
+      "edge": "box_top",
+      "overlaps": "the game's own box resize (box-only phases end before the options appear, not before the box widens)"
+     },
+     "sun_turn": {
+      "id": "UT.G60.phase.sun-turn",
+      "start": [
+       "cmd_committed",
+       "orb_pick",
+       "kk_orb_sun"
+      ],
+      "to": "rest",
+      "frames": 1
+     },
+     "sun_attack": {
+      "after": "sun_turn",
+      "until": "kk_turn_done"
+     },
+     "sun_end": {
+      "id": "UT.G60.phase.sun-end",
+      "after": "sun_attack",
+      "to": "rest",
+      "frames": 9
+     }
+    }
+   }
+  },
+  {
+   "room": "room_battle",
+   "group": 68,
+   "split": true,
+   "band": 140,
+   "lift": 0,
+   "mode": 7,
+   "entries": [
+    "by_call:OBJ_WRITER",
+    "cover:obj_flasher",
+    "by_call:obj_meteorshine",
+    "by_call:obj_skyorb",
+    "by_call:obj_skymoon",
+    "by_call:obj_sunmoon",
+    "by_call:obj_meteorbullet",
+    "by_call:obj_sunbullet",
+    "by_call:obj_dustcloud"
+   ],
+   "compose": {
+    "replaces_mode": 7,
+    "probes": [
+     {
+      "name": "mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "my",
+      "global": "myfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "box_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "box_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "box_top",
+        "box_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 40,
+         "while": {
+          "not": [
+           "mn",
+           "in",
+           [
+            0,
+            3
+           ]
+          ]
+         }
+        },
+        "falls_whole_while": [
+         "mn",
+         "==",
+         2
+        ]
+       }
+      }
+     },
+     {
+      "name": "cmd_committed",
+      "global_latch": {
+       "set_any": {
+        "myfight": "positive"
+       },
+       "set_rise": {
+        "mnfight": [
+         0,
+         1
+        ]
+       },
+       "clear_all": {
+        "myfight": 0,
+        "mnfight": 0
+       }
+      },
+      "sample": "after_step"
+     },
+     {
+      "name": "kk_alive",
+      "count": [
+       "obj_finalknight"
+      ]
+     },
+     {
+      "name": "kk_alarm6",
+      "object": "obj_finalknight",
+      "anchor": "alarm",
+      "index": 6
+     },
+     {
+      "name": "orb_pick",
+      "latch": {
+       "set": [
+        {
+         "from": [
+          "kk_alarm6",
+          ">",
+          0
+         ],
+         "to": [
+          "kk_alarm6",
+          "<=",
+          0
+         ],
+         "if": {
+          "all": [
+           [
+            {
+             "var": "asleep",
+             "object": "obj_finalknight"
+            },
+            "==",
+            0
+           ],
+           {
+            "not": {
+             "all": [
+              [
+               {
+                "var": "mycommand",
+                "object": "obj_finalknight"
+               },
+               ">",
+               75
+              ],
+              {
+               "any": [
+                {
+                 "all": [
+                  {
+                   "global": "monster",
+                   "index": 0
+                  },
+                  {
+                   "not": {
+                    "global": "monster",
+                    "index": 1
+                   }
+                  },
+                  {
+                   "not": {
+                    "global": "monster",
+                    "index": 2
+                   }
+                  }
+                 ]
+                },
+                {
+                 "all": [
+                  {
+                   "global": "monster",
+                   "index": 1
+                  },
+                  {
+                   "not": {
+                    "global": "monster",
+                    "index": 0
+                   }
+                  },
+                  {
+                   "not": {
+                    "global": "monster",
+                    "index": 2
+                   }
+                  }
+                 ]
+                },
+                {
+                 "all": [
+                  {
+                   "global": "monster",
+                   "index": 2
+                  },
+                  {
+                   "not": {
+                    "global": "monster",
+                    "index": 0
+                   }
+                  },
+                  {
+                   "not": {
+                    "global": "monster",
+                    "index": 1
+                   }
+                  }
+                 ]
+                }
+               ]
+              }
+             ]
+            }
+           }
+          ]
+         }
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "orb_setup",
+      "count": [
+       "obj_skyorb",
+       "obj_skymoon",
+       "obj_sunmoon"
+      ]
+     },
+     "kk_orb_sun",
+     {
+      "name": "kk_turn_done",
+      "latch": {
+       "set": [
+        {
+         "when": [
+          "mn",
+          "==",
+          3
+         ],
+         "if": "cmd_committed"
+        },
+        {
+         "when": "!kk_alive",
+         "if": "cmd_committed"
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "cmd_options_open",
+      "test": {
+       "all": [
+        [
+         "my",
+         "==",
+         0
+        ],
+        [
+         "mn",
+         "==",
+         0
+        ]
+       ]
+      }
+     },
+     {
+      "name": "lborder_x",
+      "object": "obj_lborder",
+      "anchor": "x",
+      "sample": "after_draw"
+     },
+     {
+      "name": "mn_end",
+      "global": "mnfight",
+      "sample": "after_draw"
+     },
+     {
+      "name": "cmd_options_open_next",
+      "test": {
+       "all": [
+        [
+         "mn_end",
+         "==",
+         3
+        ],
+        [
+         "lborder_x",
+         "==",
+         32
+        ]
+       ]
+      },
+      "sample": "after_draw"
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    },
+    "follow": {
+     "id": "UT.G68.glide",
+     "catch_up": true,
+     "planes": [
+      "arena"
+     ],
+     "landed": "native_bottom",
+     "hinge": "console"
+    },
+    "resolvers": [
+     {
+      "id": "UT.G60G68.damage-writer",
+      "objects": [
+       "obj_dmgwriter"
+      ],
+      "kind": "fixed",
+      "place": "band"
+     },
+     {
+      "id": "UT.G60G68.sky-whole",
+      "objects": [
+       "obj_skyorb",
+       "obj_skymoon",
+       "obj_sunmoon",
+       "obj_meteorbullet"
+      ],
+      "kind": "fixed",
+      "place": "arena",
+      "phase": [
+       "box_descent",
+       "box_landed",
+       "box_return"
+      ]
+     },
+     {
+      "id": "UT.G60G68.sky-shine",
+      "objects": [
+       "obj_meteorshine"
+      ],
+      "kind": "fixed",
+      "place": [
+       {
+        "place": "band",
+        "rows": [
+         null,
+         "lift"
+        ]
+       },
+       {
+        "place": "arena",
+        "rows": [
+         "lift",
+         null
+        ]
+       }
+      ],
+      "phase": [
+       "box_descent",
+       "box_landed",
+       "box_return"
+      ]
+     },
+     {
+      "id": "UT.G60G68.sun-turn-end",
+      "objects": [
+       "obj_sunbullet"
+      ],
+      "kind": "fixed",
+      "place": "arena",
+      "phase": [
+       "box_return",
+       "sun_end"
+      ],
+      "class": "hazard",
+      "hazard_top": "column",
+      "case": "UT.G60G68.sun-riser",
+      "ruling": "Declared change a771d891095715be"
+     },
+     {
+      "id": "UT.G60G68.sun-linger",
+      "objects": [
+       "obj_sunbullet"
+      ],
+      "kind": "fixed",
+      "place": "arena",
+      "phase": [
+       "box_descent",
+       "box_landed",
+       "sun_turn",
+       "sun_attack"
+      ],
+      "class": "hazard",
+      "hazard_top": "column",
+      "linger": "to_panel_edge",
+      "linger_most": 40,
+      "linger_law": {
+       "turn": -2,
+       "speed": 0.1,
+       "scale": 0.025
+      },
+      "case": "UT.G60G68.sun-riser",
+      "ruling": "Declared change 1b79c638b5784c11"
+     }
+    ],
+    "phases": {
+     "choose": {
+      "id": "UT.G68.phase.choose",
+      "until": "cmd_committed",
+      "place": "rest"
+     },
+     "box_descent": {
+      "id": "UT.G68.phase.box-descent",
+      "start": [
+       "cmd_committed",
+       "orb_pick",
+       {
+        "not": "kk_orb_sun"
+       }
+      ],
+      "alt_start": {
+       "every_turn": {
+        "id": "UT.G68.drop-every-turn",
+        "start": [
+         "cmd_committed",
+         "kk_alive"
+        ]
+       }
+      },
+      "else": "rest",
+      "to": "landed",
+      "frames": 9,
+      "done_before": "orb_setup",
+      "sync": [
+       "arena"
+      ]
+     },
+     "box_landed": {
+      "after": "box_descent",
+      "until": "kk_turn_done"
+     },
+     "box_return": {
+      "id": "UT.G68.phase.box-return",
+      "after": "box_landed",
+      "hold": {
+       "id": "UT.G60G68.return-wait",
+       "before": "cmd_options_open_next",
+       "engage": "unfinished"
+      },
+      "to": "rest",
+      "frames": 9,
+      "done_before": "cmd_options_open",
+      "sync": [
+       "arena"
+      ],
+      "curve": "edge_monotonic",
+      "edge": "box_top",
+      "overlaps": "the game's own box resize (box-only phases end before the options appear, not before the box widens)"
+     },
+     "sun_turn": {
+      "id": "UT.G68.phase.sun-turn",
+      "start": [
+       "cmd_committed",
+       "orb_pick",
+       "kk_orb_sun"
+      ],
+      "to": "rest",
+      "frames": 1
+     },
+     "sun_attack": {
+      "after": "sun_turn",
+      "until": "kk_turn_done"
+     },
+     "sun_end": {
+      "id": "UT.G68.phase.sun-end",
+      "after": "sun_attack",
+      "to": "rest",
+      "frames": 9
+     }
+    }
+   }
+  }
+ ]
+}

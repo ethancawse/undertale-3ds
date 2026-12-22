@@ -99,7 +99,7 @@ def scalar_surface(em):
 
 
 def titan_loops(em):
-    """True for DELTARUNE (WAD17) code generated for n3ds (titancpu round 11): regions may also call the builtins of
+    """True for DELTARUNE (WAD17) code generated for n3ds (titancpu): regions may also call the builtins of
     TITAN_EFFECTS and read a[i][j] (Push.v [arraypushaf] of a cached self, other or global variable, then Break
     pushaf) through their non-materializing fast paths. Every other build is generated as before."""
     return em.dw.wad == 17 and getattr(G, "TARGET", None) == "n3ds"
@@ -1310,7 +1310,7 @@ class Gen:
 # the interpreter can see apart from the result. So wherever its code would hand over, the region hands over at the
 # outermost inlined Call instead, with the caller's stack before it, and the interpreter makes the call from there.
 # At entry the region checks that the call goes where the generator looked (funcCallCache: no builtin of the name,
-# the code entry inlined, no forward or native version), which is what aotCallScript's direct path checks.
+# the code entry inlined, no forward or C builtin), which is what aotCallScript's direct path checks.
 
 def callee_function(dw, name):
     key = (id(dw), name)
@@ -1757,7 +1757,7 @@ ALL = "all"   # gmlaot.py --typed all: every code entry the run compiles is a ca
 
 
 # Per-entry options of a typed list line (load_selection): (folder, code entry) -> {"spans": [(lo, hi)] or None,
-# "compact": bool, "pad": int}.
+# "compact": bool}.
 OPTIONS = {}
 
 
@@ -1773,11 +1773,7 @@ def load_selection(path):
                 at its target (gmlaot.py Emitter.gen). Exact either way: the region runs nothing before its guards.
                 compact=LO-HI (repeatable): only the regions inside these ranges. Keep the generated code of a region
                 whose guards fail often (a variable a first run creates: its slot pointer is null), since the
-                interpreter is slower than it;
-      pad=N     N bytes of padding in the generated function's own section (gmlaot.py), so that a compact function
-                keeps the size it had without the option and nothing linked after it moves;
-      ropad=N   N bytes of constants put after the function's own (gmlaot.py, with pad=N), for the switch tables a
-                compact function no longer has, so that the file's later constants keep their offsets."""
+                interpreter is slower than it."""
     OPTIONS.clear()
     if path == ALL:
         return ALL
@@ -1787,7 +1783,7 @@ def load_selection(path):
         if len(f) >= 2:
             out.add((f[0], f[1]))
             if len(f) > 2:
-                opt = {"spans": None, "compact": None, "pad": 0, "ropad": 0}
+                opt = {"spans": None, "compact": None}
                 for o in f[2:]:
                     m = re.fullmatch(r"([0-9A-Fa-f]+)-([0-9A-Fa-f]+)", o)
                     if m:
@@ -1797,10 +1793,6 @@ def load_selection(path):
                     elif re.fullmatch(r"compact=([0-9A-Fa-f]+)-([0-9A-Fa-f]+)", o):
                         lo, hi = o[8:].split("-")
                         opt["compact"] = (opt["compact"] or []) + [(int(lo, 16), int(hi, 16))]
-                    elif re.fullmatch(r"pad=\d+", o) and int(o[4:]) % 4 == 0:
-                        opt["pad"] = int(o[4:])
-                    elif re.fullmatch(r"ropad=\d+", o) and int(o[6:]) % 2 == 0:
-                        opt["ropad"] = int(o[6:])
                     else:
                         raise SystemExit("%s: unknown typed list option %r" % (path, o))
                 OPTIONS[(f[0], f[1])] = opt

@@ -5,7 +5,7 @@
 InstanceBBox Hitcheck_collisionBBox(Runner*, Instance*);
 bool Hitcheck_instancesOverlapPrecise(Runner*, Instance*, Instance*, InstanceBBox, InstanceBBox);
 void Hitcheck_freeRunner(Runner*);
-
+int32_t Hitcheck_skipTargets(Runner*, Instance* self, Instance* const* targets, int32_t idx, int32_t count);
 
 
 #if defined(__3DS__) && defined(CTRPORT_HITCHECK_ROUTED)

@@ -403,7 +403,7 @@ AS_CODE static void adInit(AudioSystem* audio, DataWin* dw, FileSystem* fs) {
     adSfx.pool = linearAlloc(AS_POOL_BYTES);
     adSfx.attempted = __real_calloc(ca->soundCount ? ca->soundCount : 1, 1);
     if (!adSfx.pool || !adSfx.attempted) { adCleanup(); return; }
-    adSfx.worker = threadCreate(adWorker, NULL, 32 * 1024, ca->threadPriority < 0x3f ? ca->threadPriority + 1 : 0x3f,
+    adSfx.worker = threadCreate(adWorker, NULL, MEMRECLAIM_SMALL_STACKS ? 16 * 1024 : 32 * 1024, ca->threadPriority < 0x3f ? ca->threadPriority + 1 : 0x3f,
                                 ca->threadCore == 0 ? -2 : ca->threadCore, false);
     if (!adSfx.worker) { adCleanup(); return; }
     adSfx.lastMemoryCache = UINT32_MAX;

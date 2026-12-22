@@ -1,4 +1,4 @@
-// heldslow (change scanout, logaudit G1, 2026-11-08; UNDERTALE only): the held-image record's state, shared by the
+// heldslow (UNDERTALE only): the held-image record's state, shared by the
 // pacer's appended code (ctr_frame_pacer.c, which keeps it) and its printing (z_heldslow.c).
 #pragma once
 
@@ -16,6 +16,9 @@ typedef struct {
     uint32_t fromVblank;
     uint16_t vblanks, planned;
     uint32_t ms;
+#ifdef CTRPORT_PLAY_TEST_BOOT
+    uint32_t replacementSeq;
+#endif
 } CtrHeldRecord;
 
 // The records kept since the last take (at most CTR_HELD_RECORDS), copied out under the pacer's lock; *more is how
@@ -27,6 +30,36 @@ uint32_t CtrHeldslow_takeHeld(CtrHeldRecord* out, uint32_t* more);
 // not measured) the whole, then before the step, the step, the draw, audio and the room change, present and the end.
 #define CTR_SLOW_RECORDS 16
 #define CTR_SLOW_UNKNOWN 0xFFFFu
+
+#ifdef CTRPORT_PLAY_TEST_BOOT
+typedef enum {
+    CTR_HELD_BOTTOM_NONE,
+    CTR_HELD_BOTTOM_READY,
+    CTR_HELD_BOTTOM_WAITED,
+} CtrHeldBottom;
+
+typedef struct {
+    uint16_t step, draw, gpu, presentWait; // tenths of a millisecond
+    uint8_t bottom; // CtrHeldBottom
+} CtrHeldTiming;
+
+typedef struct {
+    uint32_t seq; // 0 when no timed game transfer was bound to this queue
+    CtrHeldTiming timing;
+} CtrHeldTimingSlot;
+
+// Five seconds at 30 fps fit here. Older lookups fail the exact sequence check.
+#define CTR_HELD_TIMING_SLOTS 256u
+typedef struct {
+    CtrHeldTimingSlot active;
+    CtrHeldTimingSlot slots[CTR_HELD_TIMING_SLOTS];
+} CtrHeldTimingQueue;
+
+void CtrHeldslow_playWork(double stepMs, double drawMs);
+CtrHeldTimingQueue* CtrHeldslow_playQueue(void);
+void CtrHeldslow_playSubmission(void);
+bool CtrGpu_heldTiming(uint32_t seq, CtrHeldTiming* timing);
+#endif
 
 typedef struct {
     uint32_t frame;

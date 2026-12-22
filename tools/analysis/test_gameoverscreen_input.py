@@ -1,8 +1,8 @@
-"""Game-over N keeps the frame's input take (battletouch's game-over tap, 11-14 ruling 1).
+"""Game-over N keeps the frame's input take (battletouch's game-over tap).
 
 While N holds the screens (GO_ACTIVE) its display link returned without calling the rest of the display chain, so
 inputlate's link, the frame's only CtrInput_take (and so battletouch's take wrap, the only route to btViewT's
-game-over Z) never ran: on N5 (8d1d598bc) a tap on the game-over text did nothing. This compiles N's own
+game-over Z) never ran: a tap on the game-over text did nothing. This compiles N's own
 CtrGameover_display, inputlate's own link (z_inputlate.c) and the renderer's own setDisplay (ctr_renderer.c) on the
 host, with spies for the take, the delivery and CtrLayout_display18. Host only: no 3DS compile, no SD, no GPU.
 """

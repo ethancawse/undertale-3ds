@@ -1,9 +1,7 @@
-"""Compile the qualified UT forward-motion body inside its original 248 B slot.
+"""Compile the qualified UT forward-motion body in place of the ordinary one.
 
 Compile the ordinary instance TU unchanged, then graft a separately compiled C
-body into exactly one function. No per-frame late call, TU graph change, or data
-movement. Overflow fails at assembly; the independent whole-ELF verifier checks
-all existing functions, data and the retained tail against an explicit base.
+body into exactly one function: no per-frame late call and no TU graph change.
 """
 import hashlib
 import json
@@ -16,7 +14,6 @@ from parity_motion_verify import Elf, normalized_body
 
 MARKER = '--parity-motion-compiler'
 SYMBOL = 'Instance_computeComponentsFromSpeed'
-SLOT = 248
 BODY = Path(__file__).resolve().parents[2] / 'engine/src/parity_motion_body.inc'
 
 
@@ -32,26 +29,23 @@ def function(text):
 def rewrite(original, compiled):
     old, new = function(original), function(compiled)
     # An old relocation in a discarded pool could change linker reachability.
-    # The frozen forward helper has numeric pool words only; fail closed.
+    # The old forward helper has numeric pool words only; fail closed.
     words = re.findall(r'(?m)^\s*\.word\s+([^\n@]+)', old[0])
     assert words and all(re.fullmatch(r'[+-]?\d+\s*', word) for word in words), 'Non-numeric old pool'
     labels = re.findall(r'(?m)^(\.L[\w.]+):[^\n]*$', old[0])
     assert len(labels) == len(set(labels)), 'Duplicate old motion labels'
     views = sorted(set(re.findall(r'\bview\s+(\.LVU\w+)', old[0])))
     # Do not borrow this tiny TU's DWARF file table. Its code/local labels are
-    # namespaced; original debug-only labels remain in the unreachable tail.
+    # namespaced; original debug-only labels remain after its last word.
     lines = [line for line in new[0].splitlines()[1:]
              if not re.match(r'\s*\.(?:loc|file|size)\b', line)]
     body = re.sub(r'\.L([\w.]+)', r'.LPM_\1', '\n'.join(lines)) + '\n'
     replacement = SYMBOL + ':\n' + body
     replacement += ''.join(label + ':\n' for label in labels)
     replacement += ''.join('.set ' + view + ', 0\n' for view in views)
-    # Unlike negative .space (which GAS can merely warn about), moving .org
-    # backwards is an assembly error if the replacement outgrows this slot.
-    replacement += '\t.org ' + SYMBOL + '+' + str(SLOT) + ', 0\n'
     replacement += '\t.size ' + SYMBOL + ', .-' + SYMBOL
     patched = original[:old.start()] + replacement + original[old.end():]
-    receipt = dict(symbol=SYMBOL, slot_bytes=SLOT,
+    receipt = dict(symbol=SYMBOL,
                    original_body_sha256=hashlib.sha256(old[0].encode()).hexdigest(),
                    replacement_body_sha256=hashlib.sha256(new[0].encode()).hexdigest(),
                    original_debug_labels_retained=len(labels), no_late_call=True)
@@ -59,7 +53,7 @@ def rewrite(original, compiled):
 
 
 def run(command):
-    return subprocess.run(command, stdin=subprocess.DEVNULL, timeout=1800).returncode
+    return subprocess.run(command, stdin=subprocess.DEVNULL, timeout=14400).returncode
 
 
 def main(args):
@@ -113,7 +107,7 @@ def main(args):
                    original_sha256=hashlib.sha256(before.encode()).hexdigest(),
                    patched_sha256=hashlib.sha256(text.encode()).hexdigest())
     output.with_name('pm.json').write_text(json.dumps(receipt, indent=2)+'\n', encoding='utf-8')
-    print('PARITY retained motion body: ' + json.dumps(receipt), flush=True)
+    print('PARITY motion body: ' + json.dumps(receipt), flush=True)
     return status
 
 

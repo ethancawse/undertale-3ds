@@ -3,7 +3,7 @@
 // UTA_RAW_ADD drops (and counts) a raw wave buffer that would carry one. Game thread, as every change to the metas.
 // How a decoded piece leaves the CPU's data cache. DSP_FlushDataCache asks the dsp service (a sysmodule on the system
 // core) to make the same process cache flush for us: an IPC round trip that waits behind core 1, about 2 ms a piece
-// on o3ds in busy scenes, paid in the ndsp callback and the play call (cand25 Old 3DS rows). The direct SVC has the
+// on o3ds in busy scenes, paid in the ndsp callback and the play call (measured on Old 3DS). The direct SVC has the
 // same meaning without the trip. CIA exheaders grant it (cia/*.rsf); under the Homebrew Launcher only Luma3DS
 // (answering system info 0x10000) opens it, as for the renderer's kernelFlushAllowed. Elsewhere it would end the
 // process, so the service stays the fallback, also after any SVC failure.

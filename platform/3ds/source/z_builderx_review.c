@@ -61,9 +61,16 @@ void Bx_menuRowOriginal(const CtrMenu* menu, uint32_t index, BxMenuRow* row);
 CtrMenuAction Bx_menuActivateOriginal(CtrMenu* menu, uint32_t index, int32_t direction);
 void Bx_menuRow(const CtrMenu* menu, uint32_t index, BxMenuRow* row);
 CtrMenuAction Bx_menuActivate(CtrMenu* menu, uint32_t index, int32_t direction);
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+void CtrOptmenu_debugSummary(const CtrMenu* menu, uint32_t index, BxMenuRow* row);
+#endif
 
 BX_REVIEW CTR_COLD_OS void Bx_menuRow(const CtrMenu* menu, uint32_t index, BxMenuRow* row) {
+#if defined(ENABLE_WAD16) && defined(__3DS__)
+    CtrOptmenu_debugSummary(menu, index, row);
+#else
     Bx_menuRowOriginal(menu, index, row);
+#endif
     if (index == BX_MENU_DEBUG) row->dis = !CtrBuilderx_hasBenchScenes();
 }
 

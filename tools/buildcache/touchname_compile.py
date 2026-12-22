@@ -57,8 +57,32 @@ def qualify(source, allocated, edges, syms):
     return selected
 
 
+def route_steered(data):
+    # Restrict this route to two unconditional ARM calls made by take2.
+    allocated, edges, bounds = inventory(data)
+    routes = {'btReadCh': 'btReadScene', 'btSoulCh': 'btSoulScene'}
+    known = symbols(data)
+    section = '.text_battletouch2'
+    lo, size, info, _, caller_section = known['Battletouch_take2']
+    assert caller_section == section and info & 15 == 2
+    for new in routes.values():
+        assert known[new][2] & 15 == 2 and known[new][4] == '.text_splitall_steered', new
+    slots = [edge for edge in edges if edge[0] == section and lo <= edge[1] < lo + size and edge[3] in routes]
+    assert len(slots) == 2 and {edge[3] for edge in slots} == routes.keys(), ('unqualified steered calls', slots)
+    for _, offset, kind, name in slots:
+        assert kind == 28 and struct.unpack_from('<I', allocated[section][-1], offset)[0] == 0xebfffffe, name
+    rewritten = {edge: routes[edge[3]] for edge in slots}
+    result = bytearray(data)
+    inventory(result, rewritten)
+    new_allocated, new_edges, new_bounds = inventory(result)
+    assert new_allocated == allocated and new_bounds == bounds and symbols(result) == known
+    assert new_edges == sorted((*edge[:3], rewritten.get(edge, edge[3])) for edge in edges)
+    return result, slots
+
+
+
 def run(args):
-    return subprocess.run(args, stdin=subprocess.DEVNULL, timeout=1800).returncode
+    return subprocess.run(args, stdin=subprocess.DEVNULL, timeout=14400).returncode
 
 
 def main(args):
@@ -93,6 +117,11 @@ def main(args):
     receipt = dict(source=source, before_sha256=hashlib.sha256(before).hexdigest(),
         after_sha256=hashlib.sha256(after).hexdigest(), routes=selected,
         allocated_bytes_changed=0)
+    if source == 'z_battletouch.c' and '-DCTRPORT_STEERED_SCENE_ROUTE' in command:
+        steered, steered_slots = route_steered(after)
+        output.write_bytes(steered)
+        receipt['steered_calls'] = steered_slots
+        receipt['after_sha256'] = hashlib.sha256(steered).hexdigest()
     output.with_suffix('.touchname.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
     print('Naming object continuation: ' + json.dumps(receipt), flush=True)
     return 0

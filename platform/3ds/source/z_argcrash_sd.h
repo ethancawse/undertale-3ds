@@ -1,5 +1,5 @@
-// UTSCOURD-001 (change auditfixe2): included by z_argcrash.c on a line that was blank, so no line of that file moves
-// (__LINE__ is in its constants) and the change stays append-only (RULES 3adf7ac34). It names the two calls that file
+// Included by z_argcrash.c on a line that was blank, so no line of that file moves
+// (__LINE__ is in its constants) and the change stays append-only. It names the two calls that file
 // redirects; the code is at z_argcrash.c's end.
 //
 // UNDERTALE: the friendly crash screen tells an SD card read stop (the overlay reader's or the data.win check's)

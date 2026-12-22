@@ -59,6 +59,7 @@ DLGTOP_CODE void CtrDlgtop_refresh(CtrRenderer* r, bool duringRegistration) {
     r->dlg.armed = r->dlg.policy.redirectCount > 0 && canRecord &&
         (duringRegistration ? __real_CtrDialogue_allowed(&r->dlg.policy, r->base.runner) :
                               CtrDialogue_allowed(&r->dlg.policy, r->base.runner));
+    if (duringRegistration && r->dlg.armed) CtrDlgtop_popupOnly((Renderer*) r, true);
 }
 
 DLGTOP_CODE static void dlgtopShown(CtrRenderer* r, C3D_RenderTarget* target, bool shown) {
@@ -196,8 +197,8 @@ DLGTOP_CODE void CtrDlgtop_present(CtrRenderer* r, const CtrSurface* app, C3D_Te
     // Reassert before every transfer and redraw from this frame's recorder;
     // no cached pixels or setup-preserved shown flag are required.
     gfxSetDoubleBuffering(GFX_TOP, true);
-    if (!target->linked || target->screen != GFX_TOP || target->transferFlags != BOTTOM_TRANSFER_FLAGS)
-        C3D_RenderTargetSetOutput(target, GFX_TOP, GFX_LEFT, BOTTOM_TRANSFER_FLAGS);
+    if (!target->linked || target->screen != GFX_TOP || target->transferFlags != RGB565_TRANSFER_FLAGS)
+        C3D_RenderTargetSetOutput(target, GFX_TOP, GFX_LEFT, RGB565_TRANSFER_FLAGS);
     dlgtopReplay(r, target, app->width, app->height);
 }
 
@@ -213,8 +214,8 @@ DLGTOP_CODE void CtrDlgtop_end(Renderer* renderer) {
         if (target != nullptr && (r->dlg.shown || r->magnifier.blankSent == 0) &&
             (!r->dlg.armed || arrlen(r->dlg.rec.ops) == 0)) {
             gfxSetDoubleBuffering(GFX_TOP, true);
-            if (!target->linked || target->screen != GFX_TOP || target->transferFlags != BOTTOM_TRANSFER_FLAGS)
-                C3D_RenderTargetSetOutput(target, GFX_TOP, GFX_LEFT, BOTTOM_TRANSFER_FLAGS);
+            if (!target->linked || target->screen != GFX_TOP || target->transferFlags != RGB565_TRANSFER_FLAGS)
+                C3D_RenderTargetSetOutput(target, GFX_TOP, GFX_LEFT, RGB565_TRANSFER_FLAGS);
             dlgtopShown(r, target, false);
         }
     }

@@ -1,11 +1,11 @@
-// leavekeep (change credfix, charter rev 1 item 1, 2026-10-27): a lab leave ends the process without unmapping the heap.
+// leavekeep: a lab leave ends the process without unmapping the heap.
 //
 // Why: the lab's crash, hang and fallback leaves (ctr_lab.c leave/standAside/fallbackMain) leave audio, the GPU and
 // every other thread running on purpose, then end through CtrExitFiles_labExit > _exit > __ctru_exit > __appExit >
 // __libctru_exit. libctru's __libctru_exit frees the linear heap and the application heap (svcControlMemory
 // MEMOP_FREE) before svcExitProcess, and threadCreate put every thread's stack on that heap. The NDSP thread wakes on
 // the DSP's next interrupt, its first stack write faults, and Luma3DS shows its crash screen instead of the lab host
-// coming back (n3DS dump 17, 2026-10-27 05:26: ndspiReadChnState's push, FAR = sp - 40; docs/3ds-hardware.md, "A lab
+// coming back (New 3DS: ndspiReadChnState's push, FAR = sp - 40; docs/3ds-hardware.md, "A lab
 // crash report ends on Luma's crash screen when NDSP is running"). ctr_exit_files.c's filesRecover is the same.
 //
 // What it does: those two callers end through CtrLeavekeep_exit, which marks the exit and calls _exit as before, so
@@ -15,17 +15,17 @@
 // __system_retAddr is NULL), svcControlMemory's MEMOP_FREE calls are skipped. The kernel frees the process's memory
 // when it ends the process, threads included. Every other exit, and every other memory call, is untouched.
 //
-// The lab crash test after NDSP starts (exittrail test builds only, CTRPORT_EXITTRAIL; not in release since 10-27, for
+// The lab crash test after NDSP starts (exittrail test builds only, CTRPORT_EXITTRAIL; not in release, for
 // UNDERTALE Old's late room): --lab-crash KIND --ini labcrash_after=SECONDS (1-600) fires the crash test
 // SECONDS after the start, on a thread of its own, while the game runs with audio up, instead of before NDSP starts
 // (main.c's --lab-crash call comes before audio). KIND is data, prefetch, undef, break or abort; thread and hang keep
 // their own timing. labcrash_after=-SECONDS does the same but leaves with the heap freed, as before this fix (the
 // control arm of the console test). The log shows main.c's "Lab: crashing on purpose" line and the arguments only.
 //
-// exitonce (2026-10-27): one thread runs the exit. ctr_exit_files.c's filesGuard ends the process itself when the
+// exitonce: one thread runs the exit. ctr_exit_files.c's filesGuard ends the process itself when the
 // exit's file batch stalls (filesRecover > _exit), and the main thread can still come unstuck and return from main
-// into newlib's exit > _exit. On the o2DS both then ran __appExit at once (credfix-p2-et2-o2-dodge1/2, exit trail
-// 2026-10-27 11:20: fsExit, hidExit and aptExit twice, from the guard and from main): the lab host never started and
+// into newlib's exit > _exit. On the o2DS both then ran __appExit at once (fsExit, hidExit and aptExit twice, from
+// the guard and from main): the lab host never started and
 // the console fell back to the Homebrew Launcher. Now the first thread into _exit owns it; any other thread that
 // reaches _exit sleeps there until the owner's svcExitProcess ends it, and the heap stays mapped to the end (its
 // stack is on it). If the owner has not ended the process 15 s later, the waiting thread ends it with
@@ -34,7 +34,7 @@
 // CtrLab_aimHost(true)): it skips newlib's atexit handlers, where the lab's onExit normally does that. And on the main
 // loop's first CtrLab_poll it points hb:ldr at the lab host with "--after died" (CtrLab_aimHost(false)), which
 // CtrLab_start meant to do but z_argcrash.c's wrap dropped, so a process that ends any other way still goes back to
-// the lab host. (The o2DS et3 row, 2026-10-27 11:48, fell back to the Homebrew Launcher after a filesRecover exit: the
+// the lab host. (An o2DS fell back to the Homebrew Launcher after a filesRecover exit: the
 // exit's file batch stat()ed 139 files in a 1,189-file game folder for 34 s. The lab host now keeps game folders
 // small instead: platform/3ds/labhost/labhost.c, "Game folder upkeep".)
 #include <3ds.h>
@@ -42,10 +42,14 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "ctr_exit.h"
 #include "ctr_exit_files.h"
 #include "ctr_lab.h"
 #include "ctr_launch_args.h"
 #include "ctr_wrap_chain.h"
+#ifdef CTRPORT_THREAD_PROBE
+void CtrThreadProbe_created(void (*entry)(void*), int core, bool created);
+#endif
 
 #define LK_CODE __attribute__((noinline, section(".text.leavekeep_late")))
 #define LK_RO __attribute__((section(".rodata.leavekeep_in_text")))
@@ -60,14 +64,13 @@ extern void (*__system_retAddr)(void);
 #define LK_NEXT_CONTROL __real_svcControlMemory
 #endif
 Result LK_NEXT_CONTROL(u32* addr_out, u32 addr0, u32 addr1, u32 size, MemOp op, MemPerm perm);
-// exitpanic (2026-10-30): what leavekeep's test passes on goes through the exit-wide keep below first, then on to
+// exitpanic: what leavekeep's test passes on goes through the exit-wide keep below first, then on to
 // LK_NEXT_CONTROL. (Not a macro rename of __real_svcControlMemory: in DELTARUNE LK_NEXT_CONTROL is that name.)
 Result CtrSvcControlMemory_exitpanic(u32* addr_out, u32 addr0, u32 addr1, u32 size, MemOp op, MemPerm perm);
 Result __wrap_svcControlMemory(u32* addr_out, u32 addr0, u32 addr1, u32 size, MemOp op, MemPerm perm);
 #ifndef ENABLE_WAD16
 #define CtrAptTrace_exit __real__exit
 #endif
-#line 67
 void CtrAptTrace_exit(int status) __attribute__((noreturn));
 void CTR_EXIT_ONCE(int status) __attribute__((noreturn));
 
@@ -89,6 +92,7 @@ static LK_CODE u32 lkSelf(void) {
 }
 
 LK_CODE __attribute__((noreturn)) void CtrLeavekeep_exit(int status) {
+    CtrExit_keepDeadlineExit();
     CtrLab_aimHost(true);
     if (!LK_OLD_EXIT) __atomic_store_n(&lkKeepHeap, lkSelf(), __ATOMIC_RELEASE);
     _exit(status);
@@ -118,7 +122,7 @@ LK_CODE void CtrLeavekeep_state(u32* out) {
     out[5] = lkFrees[1];
 }
 #define LK_COUNT_FREE(i) if ((op & MEMOP_OP_MASK) == MEMOP_FREE) lkFrees[i]++
-// usstop's provoke test 6: rev 2's mark (542eaccb4), the control arm for c26rev r10 F1.
+// usstop's provoke test 6: the earlier mark, kept as the control arm.
 LK_CODE void CtrLeavekeep_rev2Keep(void) {
     __atomic_store_n(&lkKeepHeap, lkSelf(), __ATOMIC_RELEASE);
 }
@@ -126,13 +130,13 @@ LK_CODE void CtrLeavekeep_rev2Keep(void) {
 #define LK_COUNT_FREE(i)
 #endif
 #ifdef ENABLE_WAD16
-// usstop (UNDERTALE; ctr_audio_system.c's end, rev 3): called only from the exit's own aptExit and svcExitProcess.
+// usstop (UNDERTALE; ctr_audio_system.c's end): called only from the exit's own aptExit and svcExitProcess.
 // On the thread that owns the exit (lkOwner), with want (a sound copy still under way when shutdownAudio's wait ran
 // out) or when the exit is already a keep exit (lkKeepHeap = this thread: filesRecover, a lab leave), the exit keeps
-// the heap: the owner counts itself into lkEntered, so __wrap_svcControlMemory's "a second thread is in the exit"
+// the heap: lkOwner counts itself into lkEntered, so __wrap_svcControlMemory's "a second thread is in the exit"
 // test skips libctru's MEMOP_FREE calls (with no return address, as for every keep). lkEntered only grows, so no
-// other thread can take the keep back (rev 2 overwrote lkKeepHeap: c26rev r10 F1). Returns whether the exit keeps
-// the heap; on any other thread, false and nothing changes. (Rev 5: on a keep with no loader address, the caller
+// other thread can take the keep back (overwriting lkKeepHeap would allow that). Returns whether the exit keeps
+// the heap; on any other thread, false and nothing changes. (On a keep with no loader address, the caller
 // also sets ctr_audio_system.c's veto, which skips the frees even if a return address turns up after this.)
 // Its section is named outside .text.*: late_reserve.ld takes z_leavekeep.o's .text.* in leavekeep's place.
 __attribute__((noinline, section(".usstop_keep_text"))) bool CtrLeavekeep_ownerKeep(bool want) {
@@ -154,7 +158,7 @@ LK_CODE Result __wrap_svcControlMemory(u32* addr_out, u32 addr0, u32 addr1, u32 
     return CtrSvcControlMemory_exitpanic(addr_out, addr0, addr1, size, op, perm);
 }
 
-// exitpanic (2026-10-30; docs/3ds-hardware.md, "Freeing the heap at exit under a running thread panics the kernel"):
+// exitpanic (docs/3ds-hardware.md, "Freeing the heap at exit under a running thread panics the kernel"):
 // once a thread owns the exit (CTR_EXIT_ONCE), every heap free is skipped when the loader gave no return address, so
 // no thread of ours, and no kernel call made for one (an FS read into the heap, a wait), is left on unmapped memory.
 // libctru's __libctru_exit frees the linear heap and the heap, then calls __system_retAddr if set, then
@@ -168,13 +172,21 @@ LK_CODE Result __wrap_svcControlMemory(u32* addr_out, u32 addr0, u32 addr1, u32 
 // aptExit). Every call before the exit, and every exit to a loader's own address, is untouched. Its code and record
 // are named outside .text.* and .bss.* (this file's catch-alls) and placed last (late_reserve.ld), so no existing
 // address moves; leavekeep's wrap changes only its call target.
-// 0 before the first call, then 1: the loader gave no return address, 2: it gave one. Nobits spelled out, as
+// 0 before the first call, then 1 if the loader gave no return address, or the address itself. Nobits spelled out, as
 // z_smalltext.c's BC_BSS ('@' starts an assembler comment, ending GCC's own flags).
-static u32 lkLoader __attribute__((section(".bss_exitpanic_late,\"aw\",%nobits @")));
+static uintptr_t lkLoader __attribute__((section(".bss_exitpanic_late,\"aw\",%nobits @")));
 __attribute__((noinline, section(".exitpanic_text"))) Result CtrSvcControlMemory_exitpanic(u32* addr_out, u32 addr0,
         u32 addr1, u32 size, MemOp op, MemPerm perm) {
-    u32 loader = lkLoader;
-    if (loader == 0) lkLoader = loader = 1u + (__system_retAddr != NULL);
+    uintptr_t loader = lkLoader;
+    if (loader == 0) lkLoader = loader = __system_retAddr == NULL ? 1u : (uintptr_t) __system_retAddr;
+    if ((op & MEMOP_OP_MASK) == MEMOP_FREE &&
+        __atomic_load_n(&CtrExit_started, __ATOMIC_ACQUIRE) >= CTR_EXIT_ERROR_SCREEN) {
+#ifdef CTRPORT_EXITTRAIL
+        lkFrees[0]++;
+        lkFrees[1]--;
+#endif
+        return 0;
+    }
     if ((op & MEMOP_OP_MASK) == MEMOP_FREE && loader == 1u && !LK_OLD_EXIT &&
         __atomic_load_n(&lkOwner, __ATOMIC_ACQUIRE) != 0) {
 #ifdef CTRPORT_EXITTRAIL
@@ -186,14 +198,47 @@ __attribute__((noinline, section(".exitpanic_text"))) Result CtrSvcControlMemory
     return LK_NEXT_CONTROL(addr_out, addr0, addr1, size, op, perm);
 }
 
+#ifdef CTRPORT_EXITTRAIL
+static LK_CODE void loaderSentinel(void) {
+    static const char fail[] = "usstop: FAIL: simulated loader callback entered";
+    svcOutputDebugString(fail, sizeof(fail) - 1);
+    Handle none;
+    svcOpenThread(&none, CUR_PROCESS_HANDLE, 0xFFFFFFF0u);
+}
+
+LK_CODE bool CtrExitTrail_useLoaderSentinel(void) {
+    if (lkLoader != 1u || __system_retAddr != NULL) return false;
+    lkLoader = (uintptr_t)loaderSentinel;
+    __system_retAddr = loaderSentinel;
+    return true;
+}
+#endif
+
+// sdmcInit pulls archive_dev.o. Keep this reference weak so it does not pull that SDK object earlier.
+Result __real_archiveUnmountAll(void) __attribute__((weak));
+Result __wrap_archiveUnmountAll(void);
+__attribute__((noipa, section(".text_exitsafe_exit"))) Result __wrap_archiveUnmountAll(void) {
+    if (__atomic_load_n(&CtrExit_started, __ATOMIC_ACQUIRE) < CTR_EXIT_ERROR_SCREEN) return __real_archiveUnmountAll();
+    // __appExit calls this before aptExit. Unmounting sends synchronous IPC to the same FS service as a stalled read.
+    // The kernel closes the handles at process death. Preserve an APT close callback if APT already replaced the loader.
+    if (lkLoader == (uintptr_t) __system_retAddr) __system_retAddr = NULL;
+    return 0;
+}
+
 // The Rosalina watcher's thread create (ctr_rosalina.c's threadCreate calls, renamed by CMakeLists.txt). A core-1 ask
 // before the app's CPU time limit is set fails in the kernel (E0A01839), and that refused create looks to keep one
-// thread count past the process's end (change exitpanic, census rows 10-30). Answer it as the kernel would, without
-// asking: NULL, after which the watcher tries -2 as before. Every other ask goes on unchanged. Last in the late text.
+// thread count past the process's end. Answer it as the kernel would, without
+// asking: NULL. UNDERTALE Old handles the follow-up request in CtrRosawatch_createBody. Every other ask goes on
+// unchanged. Last in the late text.
 __attribute__((noinline, section(".exitpanic_rosa_text"))) Thread CtrRosalina_threadCreate(ThreadFunc entrypoint,
         void* arg, size_t stack_size, int prio, int core_id, bool detached) {
     u32 limit = 0;
-    if (core_id == 1 && (R_FAILED(APT_GetAppCpuTimeLimit(&limit)) || limit == 0)) return NULL;
+    if (core_id == 1 && (R_FAILED(APT_GetAppCpuTimeLimit(&limit)) || limit == 0)) {
+#ifdef CTRPORT_THREAD_PROBE
+        CtrThreadProbe_created(entrypoint, core_id, false);
+#endif
+        return NULL;
+    }
     return threadCreate(entrypoint, arg, stack_size, prio, core_id, detached);
 }
 

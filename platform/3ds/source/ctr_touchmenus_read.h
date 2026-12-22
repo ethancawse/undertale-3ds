@@ -31,6 +31,12 @@ typedef struct {
     bool named;
 } TmReader;
 
+typedef struct {
+    uint32_t open[2]; // Native elevator owners, even when the displayed target is unready.
+    uint32_t epoch;
+    uint8_t floors, selected; // selected is the dedicated floor slot + 1, or zero.
+} TmLift;
+
 extern bool CtrScreens_onBottom;
 extern const uint32_t Popbot_layout[7];
 
@@ -92,62 +98,89 @@ TM_READ_FN bool Tm_exists(Runner* runner, int32_t object) {
     return false;
 }
 
-TM_READ_FN bool Tm_view(Runner* runner, int32_t object, GMLCamera* camera, CtrBottomView* view) {
-    if (CtrScreens_onBottom && CtrTouchUi_textOther()) return false;
+// Keep the legacy view ABI for To_view (overworld and naming). The floor-list
+// reader additionally needs to distinguish Game Bottom from dedicated text.
+enum { TM_VIEW_NONE, TM_VIEW_GAME, TM_VIEW_TEXT };
+TM_READ_FN int Tm_viewKind(Runner* runner, int32_t object, GMLCamera* camera, CtrBottomView* view) {
+    if (CtrScreens_onBottom && CtrTouchUi_textOther()) return TM_VIEW_NONE;
     if (CtrLayout_bottomView(runner, view))
-        return view->roomPerPx > 0 && view->roomPerPx <= 640;
+        return view->roomPerPx > 0 && view->roomPerPx <= 640 ? TM_VIEW_GAME : TM_VIEW_NONE;
     if (CtrScreens_onBottom || runner->renderer == NULL || !CtrRenderer_dialogueShown(runner->renderer)
-        || !CtrRenderer_getDisplay(runner->renderer).dialogueBottom) return false;
+        || !CtrRenderer_getDisplay(runner->renderer).dialogueBottom) return TM_VIEW_NONE;
     const CtrDialoguePolicy* policy = (const CtrDialoguePolicy*)
         ((const uint8_t*) runner->renderer + Popbot_layout[0]);
     // Same reserved-slot boundary as the popup recorder, accounting for its
     // pointer-sized saved renderer entry. Do not call its mutating policy wrap.
     int limit = CTR_DIALOGUE_BLOCK_OBJECTS - 14 - (int) (sizeof(void*) / sizeof(int32_t));
     if (policy->blockCount < 0 || policy->blockCount > limit || policy->redirect == NULL
-        || object < 0 || object >= policy->objectCount || !policy->redirect[object]) return false;
+        || object < 0 || object >= policy->objectCount || !policy->redirect[object]) return TM_VIEW_NONE;
     for (int i = 0; i < policy->blockCount; ++i)
-        if (Tm_exists(runner, policy->blockObjects[i])) return false;
+        if (Tm_exists(runner, policy->blockObjects[i])) return TM_VIEW_NONE;
     if (runner->views[0].portX || runner->views[0].portY
-        || runner->views[0].portWidth != 640 || runner->views[0].portHeight != 480) return false;
-    // Popup anchors preserve the whole native view: unlike dialogue there is
-    // no side-dependent crop or vertical centering to reconstruct.
+        || runner->views[0].portWidth != 640 || runner->views[0].portHeight != 480) return TM_VIEW_NONE;
     *view = (CtrBottomView) {camera->viewX, camera->viewY, 1};
-    return true;
+    return TM_VIEW_TEXT;
 }
 
-// Prototype reader, currently unbound. It writes only caller-owned outputs and
-// its lookup cache. No Draw, script, builtin, RNG, HID or game-variable writes.
-TM_READ_FN bool Tm_read(Runner* runner, TmReader* state, TuMenu* menu, CtrBottomView* view) {
+TM_READ_FN bool Tm_view(Runner* runner, int32_t object, GMLCamera* camera, CtrBottomView* view) {
+    return Tm_viewKind(runner, object, camera, view) != TM_VIEW_NONE;
+}
+
+// Reports native popup occupancy and floor-list lifetime even without a valid target.
+TM_READ_FN bool Tm_read(Runner* runner, TmReader* state, TuMenu* menu, CtrBottomView* view,
+                        bool* occupied, TmLift* lift) {
     if (runner == NULL || runner->dataWin == NULL || runner->instancesByObject == NULL) return false;
     if (state->data != runner->dataWin) Tm_resolve(state, runner->dataWin);
-    if (!state->named || Tm_exists(runner, state->object[TM_BATTLE])
-        || !runner->viewsEnabled || !runner->views[0].enabled) return false;
-    GMLCamera* camera = Runner_getCameraForView(runner, 0);
-    if (camera == NULL || camera->viewWidth != 320 || camera->viewHeight != 240
-        || !(camera->viewX >= -32768 && camera->viewX <= 32458)
-        || !(camera->viewY >= -32768 && camera->viewY <= 32571)) return false;
+    if (!state->named || Tm_exists(runner, state->object[TM_BATTLE])) return false;
     Instance* owner = NULL;
     int family = -1;
+    bool competing = false;
     for (int k = 0; k < TM_FAMILIES; ++k) {
         Instance* instance = Tm_only(runner, state->object[k]);
         if (instance == NULL || !instance->visible) continue;
         int buffer = Tm_value(instance, state->variable[TM_BUFFER]);
-        if (buffer == INT32_MIN) continue;
-        if (k == TM_STORAGE ? buffer < 6 :
-            (buffer > 0 || Tm_value(instance, state->variable[TM_CON]) != 2
-             || Tm_exists(runner, state->object[TM_WRITER]))) continue;
-        if (owner != NULL) return false;
+        if (k == TM_STORAGE) {
+            if (buffer < 3) continue;
+        } else {
+            if (Tm_value(instance, state->variable[TM_CON]) != 2) continue;
+            if (k == TM_ELEVATOR || k == TM_FINAL) lift->open[k - TM_ELEVATOR] = instance->instanceId;
+            if (Tm_exists(runner, state->object[TM_WRITER])) continue;
+        }
+        *occupied = true;
+        if (k == TM_STORAGE ? buffer < 6 : (buffer == INT32_MIN || buffer > 0)) continue;
+        competing |= owner != NULL;
         owner = instance; family = k;
     }
-    if (owner == NULL || !Tm_view(runner, state->object[family], camera, view)) return false;
-    int x = (int) camera->viewX, y = (int) camera->viewY;
+    if (owner == NULL || competing || !runner->viewsEnabled || !runner->views[0].enabled) return false;
+    GMLCamera* camera = Runner_getCameraForView(runner, 0);
+    if (camera == NULL || camera->viewWidth != 320 || camera->viewHeight != 240
+        || !(camera->viewX >= -32768 && camera->viewX <= 32458)
+        || !(camera->viewY >= -32768 && camera->viewY <= 32571)) return false;
+    int32_t object = state->object[family];
+    bool floor = family == TM_ELEVATOR || family == TM_FINAL;
+    int kind = floor ? Tm_viewKind(runner, object, camera, view)
+                     : (Tm_view(runner, object, camera, view) ? TM_VIEW_GAME : TM_VIEW_NONE);
+    if (kind == TM_VIEW_NONE) return false;
+    bool text = kind == TM_VIEW_TEXT;
+    if (text) lift->selected = family - TM_ELEVATOR + 1;
+    // A displayed floor list is in camera-local pixels, not integer room coordinates.
+    int x = text ? 0 : (int) camera->viewX, y = text ? 0 : (int) camera->viewY;
     if (family == TM_STORAGE)
         return Tm_storage(menu, owner->instanceId, Tm_value(owner, state->variable[TM_COLUMN]),
             Tm_value(owner, state->variable[TM_C0Y]), Tm_value(owner, state->variable[TM_C1Y]), x, y);
     int trigger = family == TM_TAPES ? 2 : Tm_value(owner, state->variable[TM_TRIGGER]);
     if (trigger < 0 || trigger > 2) return false;
-    return Tm_panel(menu, owner->instanceId, Tm_value(owner, state->variable[TM_HX]),
-        Tm_value(owner, state->variable[TM_HY]), trigger == 0 ? 11u : trigger == 1 ? 31u : 63u, x, y);
+    uint32_t floors = trigger == 0 ? 11u : trigger == 1 ? 31u : 63u;
+    if (!Tm_panel(menu, owner->instanceId, Tm_value(owner, state->variable[TM_HX]),
+                  Tm_value(owner, state->variable[TM_HY]), floors, x, y)) return false;
+    if (text) {
+        float ox, oy;
+        lift->epoch = CtrLift_shown(object, owner->instanceId, floors, &ox, &oy);
+        if (!lift->epoch) return false;
+        lift->floors = floors;
+        *view = (CtrBottomView) {-ox, -oy, 1};
+    }
+    return true;
 }
 #endif
 #endif

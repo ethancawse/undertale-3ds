@@ -8,6 +8,14 @@
 
 #include "common.h"
 
+#ifdef __3DS__
+#define EXIT_TEXT __attribute__((noinline, section(".text_tracesend")))
+#define EXIT_RODATA __attribute__((section(".rodata_tracesend")))
+#else
+#define EXIT_TEXT
+#define EXIT_RODATA
+#endif
+
 typedef struct {
     char* path;
     char name[CTR_LINK_FILES_NAME_MAX];
@@ -18,12 +26,12 @@ typedef struct {
 
 static bool enabled;
 static uint32_t capBytes;
-static LinkFile* list; // in the order noted
 static int count;
+static LinkFile* list; // in the order noted
+static int lost;      // notes past CTR_LINK_FILES_MAX, or with no memory for them
 static int capacity;
-static int lost;       // notes past CTR_LINK_FILES_MAX, or with no memory for them
-static bool prepared;  // CtrLinkFiles_prepare ran and CtrLinkFiles_send hasn't yet
-static volatile uint32_t progress;
+static bool prepared; // CtrLinkFiles_prepare ran and CtrLinkFiles_send hasn't yet
+static uint32_t progress;
 static volatile bool sending;
 
 void CtrLinkFiles_enable(uint32_t cap) {
@@ -118,7 +126,7 @@ static void reportf(void (*report)(void*, bool, const char*), void* ctx, bool wa
     report(ctx, warning, line);
 }
 
-int CtrLinkFiles_prepare(void (*report)(void* ctx, bool warning, const char* line), void* ctx) {
+EXIT_TEXT int CtrLinkFiles_prepare(void (*report)(void* ctx, bool warning, const char* line), void* ctx) {
     if (!enabled || prepared) return 0;
     prepared = true;
     for (int i = 0; count > i; i++) {
@@ -168,7 +176,7 @@ bool CtrLinkFiles_pending(void) {
 }
 
 uint32_t CtrLinkFiles_progress(void) {
-    return progress;
+    return __atomic_load_n(&progress, __ATOMIC_RELAXED);
 }
 
 bool CtrLinkFiles_sending(void) {
@@ -196,43 +204,58 @@ static bool sendText(const CtrLinkFilesSink* sink, const char* format, ...) {
 
 #define DATA_PREFIX "[link] data "
 
+static size_t readPlanned(FILE* f, uint8_t* raw, uint32_t left) {
+    return fread(raw, 1, left < CTR_LINK_FILES_CHUNK ? left : CTR_LINK_FILES_CHUNK, f);
+}
+
+static void advanceProgress(size_t n) {
+    // One writer, sampled by the exit guard and log shutdown.
+    __atomic_store_n(&progress, CtrLinkFiles_progress() + (uint32_t) n, __ATOMIC_RELAXED);
+}
+
+static const char snapshotLine[] EXIT_RODATA =
+    "[link] file snapshot %s %lu: grew after planning; data beyond this prefix stays on the SD card\n";
 // Sends one file: begin, data and end lines, or a skipped line. Returns false when the connection is gone. *sentBytes
-// is what went, -1 when it was skipped.
-static bool sendOne(const CtrLinkFilesSink* sink, const LinkFile* file, uint8_t* raw, char* line, long* sentBytes) {
+// is what went, -1 when it was skipped or did not arrive whole.
+static inline bool sendOne(const CtrLinkFilesSink* sink, const LinkFile* file, uint8_t* raw, char* line, long* sentBytes) {
     *sentBytes = -1;
     FILE* f = fopen(file->path, "rb");
     if (f == nullptr) return sendText(sink, "[link] file skipped %s: it could not be opened\n", file->name);
     // First the CRC for the header, then the data; the end line carries what was actually sent.
-    uint32_t size = 0, crc = 0;
+    uint32_t size = 0, crc = 0, planned = file->size;
     size_t n;
-    while ((n = fread(raw, 1, CTR_LINK_FILES_CHUNK, f)) > 0) {
+    while (size < planned && (n = readPlanned(f, raw, planned - size)) > 0) {
+        advanceProgress(n);
         crc = CtrLinkFiles_crc32(crc, raw, n);
         size += (uint32_t) n;
     }
-    if (ferror(f) || size > file->size || fseek(f, 0, SEEK_SET) != 0) {
+    // Probe one byte beyond the plan so a growing file's prefix is visible to the receiver.
+    bool grew = size == planned && fread(raw, 1, 1, f) != 0;
+    if (size != planned || ferror(f) || fseek(f, 0, SEEK_SET) != 0) {
         fclose(f);
-        return sendText(sink, "[link] file skipped %s: it could not be read, or grew after the run (%lu bytes, %lu expected)\n",
-                        file->name, (unsigned long) size, (unsigned long) file->size);
+        return sendText(sink, "[link] file skipped %s: planned prefix could not be read (%lu bytes read, %lu planned on disk)\n",
+                        file->name, (unsigned long) size, (unsigned long) planned);
     }
-    bool up = sendText(sink, "[link] file begin %s %lu %08lx\n", file->name, (unsigned long) size, (unsigned long) crc);
+    bool up = !grew || sendText(sink, snapshotLine, file->name, (unsigned long) planned);
+    if (up) up = sendText(sink, "[link] file begin %s %lu %08lx\n", file->name, (unsigned long) planned, (unsigned long) crc);
     uint32_t sentSize = 0, sentCrc = 0;
     memcpy(line, DATA_PREFIX, sizeof(DATA_PREFIX) - 1);
-    while (up && (n = fread(raw, 1, CTR_LINK_FILES_CHUNK, f)) > 0) {
+    while (up && sentSize < planned && (n = readPlanned(f, raw, planned - sentSize)) > 0) {
         sentCrc = CtrLinkFiles_crc32(sentCrc, raw, n);
         sentSize += (uint32_t) n;
         size_t length = sizeof(DATA_PREFIX) - 1;
         length += CtrLinkFiles_base64(line + length, raw, n);
         line[length++] = '\n';
         up = sink->send(sink->ctx, line, length);
-        progress += (uint32_t) n;
+        if (up) advanceProgress(n);
     }
     fclose(f);
     if (!up) return false;
-    *sentBytes = (long) sentSize;
+    if (sentSize == planned && sentCrc == crc) *sentBytes = (long) sentSize;
     return sendText(sink, "[link] file end %s %lu %08lx\n", file->name, (unsigned long) sentSize, (unsigned long) sentCrc);
 }
 
-bool CtrLinkFiles_send(const CtrLinkFilesSink* sink) {
+EXIT_TEXT bool CtrLinkFiles_send(const CtrLinkFilesSink* sink) {
     if (!CtrLinkFiles_pending()) {
         prepared = false;
         return true;
@@ -285,7 +308,7 @@ void CtrLinkFiles_reset(void) {
     count = capacity = lost = 0;
     enabled = prepared = sending = false;
     capBytes = 0;
-    progress = 0;
+    __atomic_store_n(&progress, 0, __ATOMIC_RELAXED);
 }
 
 // zlib's CRC-32 half a byte at a time: a 64-byte table instead of 1 KB.

@@ -1,0 +1,236 @@
+{
+ "format": 2,
+ "game": "undertale",
+ "scenes": [
+  {
+   "room": "room_battle",
+   "group": 45,
+   "compose": {
+    "play": "UT.G45.flight",
+    "replaces_mode": 2,
+    "top_row": 54,
+    "line": 125,
+    "probes": [
+     {
+      "name": "box_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "box_bottom",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "box_lift",
+      "rows": {
+       "centre": [
+        "box_top",
+        "box_bottom"
+       ],
+       "against": "view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 120,
+       "missing": {
+        "last": 40
+       }
+      }
+     },
+     {
+      "name": "boss_home",
+      "object": "obj_maddummy",
+      "anchor": "ystart",
+      "sample": "after_step"
+     },
+     {
+      "name": "home_rows",
+      "rows": {
+       "row": "boss_home",
+       "against": "view",
+       "less": -99.5,
+       "least": -240,
+       "under": -240,
+       "most": 240,
+       "missing": 140
+      }
+     },
+     {
+      "name": "grid_y",
+      "object": "obj_battlebg",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "grid_rows",
+      "rows": {
+       "row": "grid_y",
+       "against": "view",
+       "less": 0.5,
+       "least": -240,
+       "under": 0,
+       "most": 240,
+       "missing": 0
+      }
+     },
+     {
+      "name": "hud_y",
+      "object": "obj_hpname",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "hud_rows",
+      "rows": {
+       "row": "hud_y",
+       "against": "view",
+       "less": 200.5,
+       "least": -240,
+       "under": 0,
+       "most": 240,
+       "missing": 0
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "box_lift"
+     }
+    },
+    "planes": {
+     "dummy": {
+      "panel": "top",
+      "dy": {
+       "rows": "home_rows",
+       "plus": 194
+      }
+     },
+     "grid": {
+      "panel": "top",
+      "dy": {
+       "rows": "grid_rows",
+       "plus": 54
+      }
+     },
+     "hud_view": {
+      "panel": "bottom",
+      "dy": {
+       "rows": "hud_rows",
+       "plus": 0
+      }
+     }
+    },
+    "classes": [
+     {
+      "objects": [
+       "blt_dummyshot",
+       "blt_dummymissle",
+       "blt_crybullet2"
+      ],
+      "class": "hazard",
+      "top_copy": "stream",
+      "case": "UT.G45.hinge",
+      "ruling": "Declared change e4604585324bdba0"
+     }
+    ],
+    "resolvers": [
+     {
+      "id": "UT.G45.dummy",
+      "event": "any",
+      "objects": [
+       "obj_maddummy",
+       "obj_maddum_drawer"
+      ],
+      "kind": "fixed",
+      "place": "dummy",
+      "class": "actor",
+      "case": "UT.G45.centre"
+     },
+     {
+      "id": "UT.G45.speech",
+      "event": "any",
+      "objects": [
+       "obj_blconsm",
+       "obj_blconwdflowey",
+       "obj_dmgwriter"
+      ],
+      "kind": "fixed",
+      "place": "dummy",
+      "class": "actor",
+      "case": "UT.G45.attached"
+     },
+     {
+      "id": "UT.G45.writer",
+      "objects": [
+       "obj_base_writer"
+      ],
+      "call": "text",
+      "kind": "call_bounds",
+      "at": "line",
+      "then": "arena",
+      "else": "dummy",
+      "unknown": "arena",
+      "class": "actor",
+      "case": "UT.G45.attached"
+     },
+     {
+      "id": "UT.G45.tear-flash",
+      "objects": [
+       "blt_gen"
+      ],
+      "created_by": "blt_crybullet2",
+      "event": "any",
+      "kind": "fixed",
+      "place": "arena",
+      "class": "hazard",
+      "top_copy": "stream",
+      "case": "UT.G45.hinge",
+      "ruling": "Declared change a44fef116d29ba0f"
+     },
+     {
+      "id": "UT.G45.knife",
+      "objects": [
+       "blt_dummyknife"
+      ],
+      "kind": "fixed",
+      "place": "arena",
+      "class": "hazard",
+      "top_copy": "stream",
+      "case": "UT.G45.knife",
+      "ruling": "Declared change 7f91362380cd9148"
+     },
+     {
+      "id": "UT.G45.hud",
+      "event": "any",
+      "objects": [
+       "obj_battlecontroller",
+       "obj_hpname",
+       "obj_heart",
+       "obj_purpleheart",
+       "obj_heart_pl",
+       "obj_btparent"
+      ],
+      "kind": "call_bounds",
+      "at": "seam",
+      "then": "hud_view",
+      "else": "next",
+      "unknown": "hud_view"
+     },
+     {
+      "id": "UT.G45.grid",
+      "objects": [
+       "obj_battlebg"
+      ],
+      "kind": "fixed",
+      "place": "grid",
+      "case": "UT.G45.grid-centred"
+     }
+    ]
+   }
+  }
+ ]
+}

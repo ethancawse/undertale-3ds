@@ -1,15 +1,22 @@
 #include "ctr_input.h"
+#include "silentaudit.h"
 
 #include <3ds.h>
 #include <stdlib.h>
 #include <string.h>
 #include "log.h"
+#ifdef CTRPORT_FALLSCAN
+#include "ctr_fallback.h"
+#endif
 #include "ctr_watchdog.h"
 #include "ctr_input_schedule.h"
 
 #define INPUT_LATE __attribute__((noinline, section(".text.late.inputlate")))
 #define INPUT_BSS __attribute__((section(".bss.late.inputlate")))
 #define INPUT_RO __attribute__((section(".rodata.inputlate_in_text")))
+#define INPUT_AUDIT_CODE __attribute__((noipa, section(".text_inputaudit")))
+#define INPUT_AUDIT_RO __attribute__((section(".rodata_inputaudit")))
+#define INPUT_AUDIT_BSS __attribute__((section(".bss_inputaudit,\"aw\",%nobits @")))
 
 #ifndef CTRPORT_INPUTLATE_PERIOD_MS
 #define CTRPORT_INPUTLATE_PERIOD_MS 16
@@ -24,6 +31,17 @@ static const char inputText1[] INPUT_RO = "Input: system core time limit %lu%% (
 static const char inputText2[] INPUT_RO = "Input: HID ring sampler core %d priority 0x%lX, %u ms drains, %u bytes stack; forced stall %u ms\n";
 static const char handoverText[] INPUT_RO = "Input: %s at %llu ms, backoff %lu ms, %lu history overruns, %lu retry misses; worker stays core %d\n";
 static const char fallbackText[] INPUT_RO = "main takeover";
+static const char ageTakeoverText[] INPUT_AUDIT_RO = "Input: INPUT_AGE_TAKEOVER UNEXPECTED at %llu ms\n";
+static const char lossTakeoverText[] INPUT_AUDIT_RO = "Input: INPUT_HISTORY_TAKEOVER UNEXPECTED at %llu ms\n";
+static const char lossText[] INPUT_AUDIT_RO = "Input: INPUT_HISTORY_OVERRUN UNEXPECTED at %llu ms, %lu history overruns\n";
+static const char pauseText[] INPUT_AUDIT_RO = "Input: INPUT_APP_PAUSE EXPECTED at %llu ms, neither reader ran for %lu ms\n";
+static const char inputGateText[] INPUT_AUDIT_RO =
+    "Input: %lu age takeovers; max PAD advances between either-reader drains %lu (lower bound on overrun); %lu unobserved ring resets; PAD history gate %s\n";
+static const char padNearMissText[] INPUT_AUDIT_RO =
+    "Input: INPUT_PAD_HISTORY NEAR-MISS, %lu advances in an eight-slot ring\n";
+static const char inputGatePass[] INPUT_AUDIT_RO = "PASS";
+static const char inputGateFail[] INPUT_AUDIT_RO = "FAIL";
+static const char inputGateUnverified[] INPUT_AUDIT_RO = "UNVERIFIED";
 static const char retryText[] INPUT_RO = "worker return";
 static const char rejectText[] INPUT_RO = "worker retry deferred";
 #if CTRPORT_INPUTLATE_STALL_MS
@@ -48,6 +66,8 @@ static CtrInputLatch latch INPUT_BSS;
 static CtrPadCursor cursor INPUT_BSS;
 static CtrInputStats published INPUT_BSS;
 static u32 publishedEpoch INPUT_BSS;
+// Late helpers refer to the existing link name so GCC leaves its BSS slot in place.
+extern u32 publishedEpochRef __asm__("publishedEpoch");
 static bool suppressWakeExtras INPUT_BSS;
 static CtrInputStallTap lastTaken INPUT_BSS; // same 12 B slot; main's delivery history
 static CtrInputStats lastStats INPUT_BSS;
@@ -55,6 +75,8 @@ static u32 handoffMisses INPUT_BSS;
 static int initialCore INPUT_BSS;
 static u64 startedTicks INPUT_BSS;
 static CtrInputSchedule schedule INPUT_BSS;
+static u64 lastReaderMs INPUT_AUDIT_BSS, lastLossLogMs INPUT_AUDIT_BSS;
+static bool readerSeen INPUT_AUDIT_BSS, pauseReset INPUT_AUDIT_BSS;
 // Dedicated registers-only sleep save area; sharing o2crash's would race its
 // guard thread. This sampler's heap stack must also survive exceptional exit.
 __attribute__((used, section(".bss.late.inputlate"))) u32 CtrInput_sleepSave[2];
@@ -96,8 +118,19 @@ static INPUT_LATE bool readRing(PadRing* ring) {
 
 // Called under handoff, by either the sampler or the frame consumer. A snapshot
 // can become stale while waiting for the lock; never replay it backwards.
-static INPUT_LATE bool drain(const PadRing* ring, u32 currentEpoch) {
-    bool wake = publishedEpoch != currentEpoch;
+static u32 noteReader(u64 nowMs, u32 currentEpoch, bool sleeping);
+
+static INPUT_AUDIT_CODE unsigned advanceCursor(CtrInputStats* stats, CtrPadCursor* at, const PadRing* ring) {
+    CtrPadAdvance advance = CtrPadCursor_advance(at, ring->tick, ring->previousTick, ring->index);
+    if (advance.publications > stats->maxPadAdvances) stats->maxPadAdvances = advance.publications;
+    if (advance.overrun) ++stats->overruns;
+    return advance.count;
+}
+
+static INPUT_LATE void drain(const PadRing* ring, u32 currentEpoch) {
+    bool paused = pauseReset;
+    bool wake = publishedEpoch != currentEpoch || paused;
+    pauseReset = false;
     if (wake) {
         cursor.ready = false;
         latch.raw = latch.extras = 0;
@@ -108,25 +141,66 @@ static INPUT_LATE bool drain(const PadRing* ring, u32 currentEpoch) {
         publishedEpoch = currentEpoch;
     }
     if (cursor.ready && (ring->tick < cursor.tick ||
-            (ring->tick == cursor.tick && ring->index < cursor.index))) return false;
+            (ring->tick == cursor.tick && ring->index < cursor.index))) return;
     bool first = !cursor.ready;
-    CtrPadAdvance advance = CtrPadCursor_advance(&cursor, ring->tick, ring->previousTick, ring->index);
+    unsigned count = advanceCursor(&published, &cursor, ring);
     if (first) {
-        if (wake && currentEpoch != 0) latch.ignoredKeys |= CtrInputLate_keys(&latch.map, ring->buttons[ring->index]);
-        advance.count = 1;
+        if ((wake && currentEpoch != 0) || paused)
+            latch.ignoredKeys |= CtrInputLate_keys(&latch.map, ring->buttons[ring->index]);
+        count = 1;
     }
-    if (advance.overrun) published.overruns++;
-    for (unsigned n = advance.count; n > 0; --n) {
+    for (unsigned n = count; n > 0; --n) {
         CtrInputLatch_sample(&latch, ring->buttons[(ring->index + 9 - n) & 7]);
         published.samples++;
     }
-    return advance.overrun;
 }
 
 static INPUT_LATE void reportHandover(int event, u64 nowMs, const CtrInputSchedule* state, u32 overruns) {
+#ifdef CTRPORT_FALLSCAN
+    if (event == 0) CtrFallback_note(CTR_FALLBACK_INPUT_TAKEOVER);
+#endif
     logInfo(handoverText, event == 1 ? retryText : event == 2 ? rejectText : fallbackText, (unsigned long long) nowMs,
             (unsigned long) (event == 1 ? 0 : state->nextMs - nowMs), (unsigned long) overruns,
             (unsigned long) state->retryMisses, initialCore);
+}
+
+static INPUT_AUDIT_CODE void reportInputEvent(int event, bool lost, u64 nowMs,
+        const CtrInputSchedule* state, u32 overruns, u32 pauseMs) {
+    if (pauseMs) logInfo(pauseText, (unsigned long long) nowMs, (unsigned long) pauseMs);
+    // Main-only mode has no handover event to edge-trigger the diagnostic.
+    if (lost && (published.core >= 0 || !lastLossLogMs || nowMs - lastLossLogMs >= 1000)) {
+        if (published.core < 0) lastLossLogMs = nowMs;
+        logInfo(lossText, (unsigned long long) nowMs, (unsigned long) overruns);
+    }
+    if (event < 0) return;
+    reportHandover(event, nowMs, state, overruns);
+    if (event == 0)
+        logInfo(state->takeoverLostHistory ? lossTakeoverText : ageTakeoverText, (unsigned long long) nowMs);
+}
+
+static INPUT_AUDIT_CODE void finishInput(CtrInputStats* stats, u64 origin, bool* hooked, aptHookCookie* cookie) {
+    stats->elapsedTicks = svcGetSystemTick() - origin;
+    if (*hooked) { aptUnhook(cookie); *hooked = false; }
+    readerSeen = pauseReset = false;
+    lastLossLogMs = 0;
+}
+
+// Called only from the normal session teardown, after the bounded sampler join.
+INPUT_AUDIT_CODE void CtrInput_getCleanStats(CtrInputStats* stats) {
+    CtrInput_getStats(stats);
+    if (stats->elapsedTicks == 0) return;
+    unsigned long advances = stats->maxPadAdvances;
+    const char* grade = advances > 8 ? inputGateFail : stats->padHistoryResets ? inputGateUnverified : inputGatePass;
+    logInfo(inputGateText, (unsigned long) stats->ageTakeovers, advances,
+            (unsigned long) stats->padHistoryResets, grade);
+    if (advances == 7 || advances == 8) logInfo(padNearMissText, advances);
+}
+
+static INPUT_AUDIT_CODE bool checkSchedule(
+        CtrInputStats* stats, CtrInputSchedule* state, u64 nowMs) {
+    bool takeover = CtrInputSchedule_check(state, nowMs, stats->overruns);
+    if (takeover && !state->takeoverLostHistory) ++stats->ageTakeovers;
+    return takeover;
 }
 
 static INPUT_LATE void publishSchedule(void) {
@@ -178,13 +252,14 @@ static INPUT_LATE void sampler(void* arg) {
         int event = -1;
         CtrInputSchedule snapshot;
         LightLock_Lock(&handoff);
+        u32 pauseMs = noteReader(nowMs, currentEpoch, sleeping);
         if (sleeping || changedEpoch) {
             schedule.workerMs = nowMs;
             schedule.mainReads = schedule.retrying = false;
             schedule.delayMs = 1000;
             schedule.seenOverruns = published.overruns;
         }
-        if (!sleeping && CtrInputSchedule_check(&schedule, nowMs, published.overruns)) event = 0;
+        u32 overrunsBeforeDrain = published.overruns;
         // A stale snapshot cannot acknowledge a hand-back or replay old edges.
         bool current = valid && (!cursor.ready || ring.tick > cursor.tick ||
                 (ring.tick == cursor.tick && ring.index >= cursor.index));
@@ -193,17 +268,21 @@ static INPUT_LATE void sampler(void* arg) {
             lastDrain = begin;
             published.drains++;
             drain(&ring, currentEpoch);
-            if (CtrInputSchedule_check(&schedule, nowMs, published.overruns)) event = 0;
+            if (checkSchedule(&published, &schedule, nowMs)) event = 0;
             else if (CtrInputSchedule_ack(&schedule, nowMs, true)) event = 1;
-        } else if (!sleeping && CtrInputSchedule_due(&schedule, nowMs)) {
-            ++published.retries;
-            if (CtrInputSchedule_reject(&schedule, nowMs)) event = 2;
+        } else if (!sleeping) {
+            if (checkSchedule(&published, &schedule, nowMs)) event = 0;
+            if (CtrInputSchedule_due(&schedule, nowMs)) {
+                ++published.retries;
+                if (CtrInputSchedule_reject(&schedule, nowMs)) event = 2;
+            }
         }
         publishSchedule();
         snapshot = schedule;
         u32 overruns = published.overruns;
         LightLock_Unlock(&handoff);
-        if (event >= 0) reportHandover(event, nowMs, &snapshot, overruns);
+        if (event >= 0 || overruns != overrunsBeforeDrain || pauseMs)
+            reportInputEvent(event, overruns != overrunsBeforeDrain, nowMs, &snapshot, overruns, pauseMs);
         u64 waitMs = snapshot.mainReads && snapshot.nextMs > nowMs ? snapshot.nextMs - nowMs : CTRPORT_INPUTLATE_PERIOD_MS;
         if (waitMs > CTRPORT_INPUTLATE_PERIOD_MS) waitMs = CTRPORT_INPUTLATE_PERIOD_MS; // stop/join remains bounded at 250 ms
         CtrInput_guardSleep(waitMs * 1000000LL);
@@ -247,7 +326,7 @@ INPUT_LATE bool CtrInput_start(bool isNew3ds, const CtrInputMap* map) {
     startedTicks = svcGetSystemTick();
     schedule = (CtrInputSchedule) {.recovery = initialCore == 1 && CTRPORT_INPUTLATE_PERIOD_MS != 0, .delayMs = 1000};
     if (CTRPORT_INPUTLATE_PERIOD_MS != 0 && initialCore >= 1)
-        worker = threadCreate(sampler, NULL, INPUT_STACK_BYTES, priority, initialCore, false);
+        __atomic_store_n(&worker, threadCreate(sampler, NULL, INPUT_STACK_BYTES, priority, initialCore, false), __ATOMIC_RELAXED);
     // Allocation or time-cap failure leaves main's frame reader in charge.
     // Never create a background worker on the game's CPU-bound Core 0.
     if (worker == NULL) { schedule.recovery = false; published.core = -1; }
@@ -273,25 +352,24 @@ INPUT_LATE void CtrInput_stop(void) {
             R_FAILED(result)
 #endif
         ) {
-#line 269
             return; // don't free a live thread, or hang exceptional exit forever
         }
         threadFree(worker);
-        worker = NULL;
+        __atomic_store_n(&worker, NULL, __ATOMIC_RELAXED);
     }
-    published.elapsedTicks = svcGetSystemTick() - startedTicks;
-    if (inputHooked) { aptUnhook(&inputCookie); inputHooked = false; }
+    finishInput(&published, startedTicks, &inputHooked, &inputCookie);
 }
 
 INPUT_LATE void CtrInput_getStats(CtrInputStats* stats) {
-    // Exit diagnostics must not wait on a possibly faulted producer. After a
-    // successful join there are no writers; otherwise take a best-effort lock.
-    if (worker != NULL && LightLock_TryLock(&handoff) != 0) {
+    // A recovery thread can finish joining the sampler while we copy stats.
+    // Remember the lock decision and keep fault diagnostics nonblocking.
+    const bool lockStats = __atomic_load_n(&worker, __ATOMIC_RELAXED) != NULL;
+    if (lockStats && LightLock_TryLock(&handoff) != 0) {
         *stats = (CtrInputStats) {.core = -1};
         return;
     }
     *stats = published;
-    if (worker != NULL) LightLock_Unlock(&handoff);
+    if (lockStats) LightLock_Unlock(&handoff);
 }
 
 // handover: raw latch adapter keeps existing helpers specialized for &latch;
@@ -307,6 +385,43 @@ static CtrInputEdges CtrInputStallTap_latchFrame(CtrInputStallTap* state,
     return CtrInputStallTap_frame(state, input, nowMs, live);
 }
 
+#ifdef SA_ENABLED
+static __attribute__((noipa, section(".text_silentaudit_input"))) void saSampleFallback(u32 held, bool reset) {
+    // Keep GCC's shared input anchor in release order. drain originally
+    // referenced the epoch before the cursor. This operand emits no load.
+    __asm__ volatile ("" : : "m"(publishedEpoch) : "memory");
+    Sa_inputReplacement(reset, cursor.ready, published.samples);
+    cursor.ready = false;
+    CtrInputLatch_sample(&latch, held);
+}
+#endif
+
+enum { FRAME_INPUT_LOSS = 1, FRAME_INPUT_TAKEOVER = 2 };
+
+static INPUT_AUDIT_CODE u32 takeHistory(const PadRing* ring, u32 currentEpoch,
+        bool sleeping, bool reset, u32 held, u64 nowMs, u32* pauseMs) {
+    *pauseMs = noteReader(nowMs, currentEpoch, sleeping);
+    bool lost = false;
+    if (ring != NULL) {
+        u32 beforeOverruns = published.overruns;
+        drain(ring, currentEpoch);
+        lost = published.overruns != beforeOverruns;
+        ++published.mainDrains;
+    } else if (!sleeping) {
+        if (currentEpoch == publishedEpochRef && cursor.ready && !pauseReset) ++published.padHistoryResets;
+#ifdef SA_ENABLED
+        saSampleFallback(held, reset);
+#else
+        cursor.ready = false; // fallback supersedes the unconsumed history
+        CtrInputLatch_sample(&latch, held);
+#endif
+    }
+    // Frame reads never wait for worker health, retry deadlines or an ack.
+    // Both readers share one cursor, so a hand-back cannot replay a press.
+    bool takeover = !sleeping && (!reset || lost) && checkSchedule(&published, &schedule, nowMs);
+    return (lost ? FRAME_INPUT_LOSS : 0) | (takeover ? FRAME_INPUT_TAKEOVER : 0);
+}
+
 INPUT_LATE CtrInputEdges CtrInput_take(const CtrInputMap* map, u32 held, u32 down,
                           bool enabled, bool suppressHeld, CtrInputStats* stats) {
     PadRing ring;
@@ -315,21 +430,15 @@ INPUT_LATE CtrInputEdges CtrInput_take(const CtrInputMap* map, u32 held, u32 dow
     bool sleeping = __atomic_load_n(&inputSuspended, __ATOMIC_ACQUIRE) != 0;
     bool valid = !sleeping && readRing(&ring);
     u64 nowMs = (svcGetSystemTick() - startedTicks) * 1000 / SYSCLOCK_ARM11;
-    bool takeover = false;
+    u32 pauseMs;
+    u32 events;
     CtrInputSchedule snapshot;
     u32 overruns;
     LightLock_Lock(&handoff);
     {
         bool reset = suppressHeld || currentEpoch != publishedEpoch;
-        if (valid) { drain(&ring, currentEpoch); ++published.mainDrains; }
-        else if (!sleeping) {
-            cursor.ready = false; // fallback supersedes the unconsumed history
-            CtrInputLatch_sample(&latch, held);
-        }
-        // Frame reads never wait for worker health, retry deadlines or an ack.
-        // Both readers share one cursor, so a hand-back cannot replay a press.
-        if (!sleeping && !reset) takeover = CtrInputSchedule_check(&schedule, nowMs, published.overruns);
-        if (takeover) { publishSchedule(); snapshot = schedule; }
+        events = takeHistory(valid ? &ring : NULL, currentEpoch, sleeping, reset, held, nowMs, &pauseMs);
+        if (events & FRAME_INPUT_TAKEOVER) { publishSchedule(); snapshot = schedule; }
         overruns = published.overruns;
         // The worker can rebase first after wake, before this frame sees the new
         // epoch. Supplemental controls still need the same release-to-arm rule.
@@ -342,21 +451,30 @@ INPUT_LATE CtrInputEdges CtrInput_take(const CtrInputMap* map, u32 held, u32 dow
         if (stats != NULL) lastStats = published;
         LightLock_Unlock(&handoff);
     }
-    if (takeover) reportHandover(false, nowMs, &snapshot, overruns);
+    bool takeover = (events & FRAME_INPUT_TAKEOVER) != 0;
+    bool lost = (events & FRAME_INPUT_LOSS) != 0;
+    if (events || pauseMs) reportInputEvent(takeover ? 0 : -1, lost, nowMs, &snapshot, overruns, pauseMs);
     lastStats.handoffMisses = handoffMisses;
     if (stats != NULL) *stats = lastStats;
     return result;
 }
 
-// handover: retain noon's 5268 B release input section, including its former
-// 48 B tail. Subsection 1 follows the functions after their returns. The
-// assembler rejects growth beyond this slot; full layout proves all neighbors.
-#if defined(__3DS__) && defined(NDEBUG) && CTRPORT_INPUTLATE_PERIOD_MS == 16 && CTRPORT_INPUTLATE_STALL_MS == 0
-__asm__(
-    ".pushsection .text.late.inputlate,\"ax\",%progbits\n"
-    ".subsection 1\n.org CtrInput_guardSleep + 5268, 0\n"
-    ".popsection\n");
-#endif
+static INPUT_AUDIT_CODE u32 noteReader(u64 nowMs, u32 currentEpoch, bool sleeping) {
+    if (readerSeen && nowMs < lastReaderMs) return 0;
+    u64 gap = readerSeen ? nowMs - lastReaderMs : 0;
+    readerSeen = !sleeping;
+    lastReaderMs = nowMs;
+    // A Rosalina pause has no APT hook. Count the absence of both readers,
+    // including failed read attempts, so a live reader cannot mask a loss.
+    if (sleeping || published.core < 0 || currentEpoch != publishedEpochRef || gap <= 250) return 0;
+    pauseReset = true;
+    schedule.workerMs = nowMs;
+    return gap > UINT32_MAX ? UINT32_MAX : (u32) gap;
+}
+
+bool CtrInput_lastTakePromotedTap(void) {
+    return (lastTaken.pending & ~CTR_INPUT_STALLTAP_ARMED) != 0;
+}
 
 // handover: reached after argcrash's real-lab-mode veto, or directly from
 // labguard's lab-mode forward. The first lab poll arms --after died without

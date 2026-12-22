@@ -2,8 +2,8 @@
 
     py -3 -I tools/aot/test_offkill.py
 
-The synthetic data.win names no game identifiers. The last test checks the real entries against the player's
-UNDERTALE data when it is installed (CTRPORT_UNDERTALE_DATA or Steam), and is skipped otherwise.
+The synthetic data.win names no game identifiers. The last test checks the real entries only with
+explicit UNDERTALE data (CTRPORT_UNDERTALE_DATA).
 """
 import contextlib
 import importlib.util
@@ -25,7 +25,8 @@ def aot_prepare(directory):
     name). In one pytest process over every tool, tools/audio/prepare.py can already be sys.modules['prepare'] or come
     first on sys.path, so a bare import may not be this file. sys.modules and sys.path are put back afterwards."""
     missing = object()
-    old, path = sys.modules.get('prepare', missing), sys.path[:]
+    old = sys.modules.get('prepare', missing)
+    saved_path = tuple(sys.path)  # stored once, as a tuple: import_closure accepts its write-back below
     spec = importlib.util.spec_from_file_location('prepare', os.path.join(directory, 'prepare.py'))
     module = importlib.util.module_from_spec(spec)
     sys.modules['prepare'] = module
@@ -33,7 +34,7 @@ def aot_prepare(directory):
         spec.loader.exec_module(module)
         yield module
     finally:
-        sys.path[:] = path
+        sys.path[:] = saved_path
         if old is missing:
             sys.modules.pop('prepare', None)
         else:
@@ -219,18 +220,19 @@ class OffKillTest(unittest.TestCase):
             self.assertGreaterEqual(e.reach, 1 + 2 * e.shake)
 
     def test_real_undertale_entries(self):
+        if not os.environ.get('CTRPORT_UNDERTALE_DATA'):
+            self.skipTest('Set CTRPORT_UNDERTALE_DATA to run the real offkill data test')
         with aot_prepare(HERE) as prepare:
             self.real_undertale_entries(prepare)
 
     def real_undertale_entries(self, prepare):
         found = prepare.find_data('undertale', None)
-        if not found:
-            self.skipTest('no UNDERTALE data installed')
+        self.assertTrue(found, 'CTRPORT_UNDERTALE_DATA does not contain UNDERTALE data')
         blob, lines = offkill.build('undertale', found)
-        self.assertEqual(lines[-1], 'offkill: 5 of 5 entries, 40 B', lines)
+        self.assertEqual(lines[-1], 'offkill: 4 of 4 entries, 32 B', lines)
         got = [struct.unpack_from('<hbbB3x', blob, 8 * i) for i in range(len(blob) // 8)]
-        # UNDERTALE 1.08 (Steam and GOG): object indices 1204, 475, 480 and 1634.
-        self.assertEqual(got, [(1204, 0, 1, 6), (475, 1, 1, 25), (480, 1, 1, 72), (1634, 0, 1, 91), (1634, 0, -1, 91)])
+        # Object 475 follows its own Step and turn-end destruction in both helix and side-fire attacks.
+        self.assertEqual(got, [(1204, 0, 1, 6), (480, 1, 1, 72), (1634, 0, 1, 91), (1634, 0, -1, 91)])
         blob, lines = offkill.build('undertale', found, doomed=True)
         self.assertEqual(lines[-1], 'offkill: 2 of 2 inactive-for-good entries, 16 B', lines)
         # UNDERTALE 1.08 (Steam and GOG): objects 1643 and 1642, variables 493, 441, then 3692 and 3685.

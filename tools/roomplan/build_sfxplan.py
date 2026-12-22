@@ -13,42 +13,57 @@ identical are kept as mono, as ctr_audio_system.c's buildSfx does), and each sce
 order; each scene also says how many of them lead its first FIRST_FRAMES frames (the 3DS copies those in the room
 change's frame, the rest on a worker thread). The same inputs always give the same bytes.
 
-Kill sounds (change utfirstuse): every battle scene also plans KILL_SOUNDS after its recorded sounds, so the sound
+Kill sounds: every battle scene also plans KILL_SOUNDS after its recorded sounds, so the sound
 UNDERTALE plays at every monster kill is copied on the worker during the battle rather than read and copied on the
 game thread in the kill's frame (7-8 ms on the Old 2DS with its data read ahead). A battle room is one the record
 lists battle groups in; a group the record has no scene for takes the room's scene, which gets those sounds alone when
 the record has none for the room itself. They come last, within SCENE_BYTES like the rest.
 
-Hurt sounds (change utfirstuse): a monster sets its hurt sound in its Create event and plays it from that variable when
+Hurt sounds: a monster sets its hurt sound in its Create event and plays it from that variable when
 hit, so a recording sees it only in the groups it fought (group 51's: a 5 ms read and copy at the first hit in
 the others). hurt_sounds reads it from the bytecode: for each battle group in the room plan's record (--plan-records,
 build_plan.py's, which lists the code each group ran), the constant each of its objects' Create events stores to the
 HURT_VARS variable. Those come after the group's recorded sounds and before KILL_SOUNDS, on the worker; a group the
 sound record has no scene for gets a scene of them.
 
-Code sounds (change tilemiss): the sound record lists what our recordings heard, and a recording can stop before a fight
-does: Mettaton EX's stopped 697 frames in, so the bombs, the heart's hits and the heart's explosion were read or decoded
-at their first play (Old 3DS, 11-08: a big frame drop as the heart first exploded). code_sounds reads each battle
-group's sounds from the bytecode instead (codeclose.py's battle_sounds: the group's code in the room plan's record, what
-it creates, each constant passed to a sound-playing call), leaving out the common machinery that most groups reach (an
-object more than 1/MACHINERY_SHARE of the groups reach: the dialogue writer's voices, the weapons' hits, the generic
-bullets). They come after the group's kill sounds, on the worker, within SCENE_BYTES like the rest; one already
-listed isn't listed twice, and one the 3DS doesn't copy (a file of its own, or a big one) is left out here.
+Code sounds: the sound record lists what the recordings heard, and a
+recording can stop before a fight does: Mettaton EX's stopped 697 frames in, so the bombs, the heart's hits and the
+heart's explosion were read or decoded at their first play (Old 3DS: a big frame drop as the heart first
+exploded). code_sounds reads each battle group's sounds from the bytecode instead (codeclose.py's battle_sounds: the
+group's code in the room plan's record, what it creates, each constant passed to a sound-playing call, and each sound
+those objects load by file name, as Shyren's randomly picked notes and the dial-up fight's six loops are), leaving out
+the common machinery that most groups reach (an object more than 1/MACHINERY_SHARE of the groups reach: the dialogue
+writer's voices, the weapons' hits, the generic bullets). Those nothing else adds (not recorded, hurt or kill sounds)
+take the room the scene's voices leave under SCENE_BYTES, on the worker after its kill sounds; each is listed once.
+The ones past it are planned within CODE_BYTES on top of the cap instead, appended after the scene's other entries so
+its first-frame copies, worker order and kept sounds stay as they were (the runtime's 6 MiB cache cap, fightload's
+eviction for the scene and the worker's free-memory floor still apply). The dial-up fight's scene held 1996 of its
+2048 KiB without the 363 KiB loop the recording never heard, so that loop was read at its first play (Old 3DS:
+62 ms late, then 5.6 ms copying on the game thread).
 
-Stream scenes (change omegaflowey, --streams: UNDERTALE Old builds): the sound record's "streams" list (stream_records.py,
-from our playthrough logs) names, per room, the big compressed sounds that room decoded into the sound cache. Each
+Stream scenes (--streams: UNDERTALE Old builds): the sound record's "streams" list (stream_records.py,
+from playthrough logs) names, per room, the big compressed sounds that room decoded into the sound cache. Each
 room gets a scene of them with sub STREAM_SUB (entries u16 sound, u16 0), which the Old runtime reads at the room
 change to have them stream for the room (z_utsfx.c's usPreloadOld) instead of taking a linear cache copy. Scene
 lookups for a battle group never match that sub, so other runtimes skip the scene.
 
-Warm sounds (change omegaflowey W1, --streams: UNDERTALE Old builds): the sound record's "warm" list
-(stream_records.py --warm, from our playthrough logs) names, per room, the short embedded Ogg sound effects whose plays
+Warm sounds (--streams: UNDERTALE Old builds): the sound record's "warm" list
+(stream_records.py --warm, from playthrough logs) names, per room, the short embedded Ogg sound effects whose plays
 opened a stream over and over before their background decode came in (Omega Flowey's flame loop: one restart per
 flame, about every 67 ms, for the 1.7 s the Old models took to decode it). Each comes first in the room's scene (its
 decoded size from the Ogg headers, inside `first`), so the room change's preload asks for its decode then
 (ctr_audio_system.c's flamePreload) and flowend keeps the copy for the room.
 
-Boot sounds (change firstuse2): the record lists a sound only in the rooms and battle groups our tours played it in, so
+File sounds: a sound in a file of its own (an Ogg beside data.win) opened a stream at its first play and
+asked for its decode into the cache then, so that play started late (Old 3DS, Asriel's group 255: the
+grab 290 ms after its play, 277 ms of it the open). A DECODE_SCENES battle scene plans the Ogg files of its sounds
+(recorded, hurt, kill and code ones) whose decoded copy is DECODE_MAX or less ('decode' from file_decodes:
+16-bit samples of its channels, as ctr_audio_system.c's decode stores them), after the scene's other entries and within
+DECODE_BYTES on top of its cap. The runtime asks for each one's decode at the room change (plannedDecode), within the
+cache cap and the worker's linear floor, and fightload's entry waits for it. A longer one keeps streaming at its play.
+Other scenes are unchanged.
+
+Boot sounds: the record lists a sound only in the rooms and battle groups the recordings played it in, so
 the common ones of every session (the encounter's alert and the soul's fall, the save point's two, the attack's slash,
 the player's and the enemy's hurt, the menu's choice and move, the game over's two breaks) were read at their first
 play in any other room: a read on the audio loader thread, whose first read of the session also opens data.win (54-262
@@ -61,9 +76,9 @@ is an early pick for LRU eviction, and texture shedding takes it once it is 10 s
 minimum. While cached it counts against the cap, so a later room's plan copy can be declined where it would have
 fitted. A sound not in the cache at its play loads then, as before.
 
-Voices (change papvoice): UNDERTALE's dialogue writer stops and plays its voice at every letter, so a voice not in the
+Voices: UNDERTALE's dialogue writer stops and plays its voice at every letter, so a voice not in the
 cache lost a line's first blips while its read was on its way (each letter's stop dropped the waiting voice; Papyrus's
-"HUMAN." in the fog room lost up to all six). The record lists a voice only where our tours first read it, so the
+"HUMAN." in the fog room lost up to all six). The record lists a voice only where a recorded tour first read it, so the
 census (voice_census.py) finds each room's and battle group's text voices in the bytecode: the typers its code sets and
 the `\\T` codes of the text it names. They go first on the worker in their scene (after the room change's own copies),
 smallest first, each once, so a line at a scene's start waits for one small read: a copy the cache can't take now is
@@ -74,6 +89,22 @@ more scene (room
 VOICE_ROOM, sub VOICE_SUB, which no scene lookup asks for: z_utsfx.c reads it by that sub) lists every text voice whose
 read is VOICE_DIRECT_MAX bytes or less: the 3DS reads one of those at its play on the game thread, so it starts at
 the letter that asked for it (a voice the census missed, or a planned one the worker had not finished).
+
+Section sounds: a PCM WAV of SECTION_MIN or more streams from its section of data.win, and its first
+play queued a background copy into the cache: on an Old 3DS (Asriel's group 255) the explosion's 690 KB
+copy took 5.7 s of card reads beside the fight's music, its plays meanwhile opened streams that started 69-397 ms late,
+and the music underran twice. A battle scene plans the section WAVs its own recording played (not the hurt, kill and
+code sounds added to it), each with its buildSfx copy size ('section' in read_sounds), within CODE_BYTES on top of its
+cap (code sounds, above). The Old fight's entry waits for the worker's copies, and fightload keeps them for the fight.
+A section WAV only the code finds stays a stream (Old 3DS: Mettaton EX's explosion added 304 ms
+to the fight's entry wait, and without it the stream started 8.7 ms after its play and decoded in the background
+with no held frame).
+
+Song scenes: the sound record's "songs" list (stream_records.py --songs, from playthrough logs)
+names, per room, the songs in files of their own that the room first plays well after its change, in that order. Each
+room gets a scene of them with sub SONG_SUB (entries u16 sound, u16 0; a room listed empty on purpose gets an empty
+scene), which the runtime reads at the room change to open each song ahead of its play (z_utsfx.c's usSongAhead).
+Every UNDERTALE plan has them; a record without the list is reported here and by the runtime's boot line.
 
 Exit status: 0 written, 3 no game data or no record for it (the build goes on without a plan), 2 an error.
 """
@@ -92,7 +123,8 @@ MAGIC = 0x50535444            # "DTSP" (UTSFX_MAGIC)
 VERSION = 2
 NO_SUB = 0xFFFF
 STREAM_SUB = 0xFFFE              # UTSFX_STREAM_SUB (z_utsfx.c): the room's sounds that stream
-VOICE_SUB = 0xFFFD               # UTSFX_VOICE_SUB (z_utsfx.c): the text voices read at their play (change papvoice)
+VOICE_SUB = 0xFFFD               # UTSFX_VOICE_SUB (z_utsfx.c): the text voices read at their play
+SONG_SUB = 0xFFFC                # UTSFX_SONG_SUB (z_utsfx.c): the room's later songs, opened ahead
 VOICE_ROOM = 0                   # the room the voice scene is filed under (any room: no lookup asks for its sub)
 VOICE_DIRECT_MAX = 32 * 1024     # a voice read at its play has a WAV of this many bytes at most
 VOICE_KIB = 0x8000               # set in an added voice's size: queued unflagged, not one of flowend's kept
@@ -100,6 +132,7 @@ FLOWEND_KEEP = 8                 # ctr_audio_system.c: a scene's first this many
 SECTION_MIN = 512 * 1024      # AUDO_SECTION_MIN_BYTES: from this size a sound streams from its section of data.win
 ENTRY_MAX = 2 * 1024 * 1024   # SFX_CACHE_MAX_ENTRY_BYTES
 SCENE_BYTES = 2 * 1024 * 1024  # copies planned per scene at most (the cache holds 6 MiB; Old linear memory is tight)
+CODE_BYTES = ENTRY_MAX        # code sounds past its cap a battle scene plans on top of it (code sounds, above)
 MAX_SIZE = 256 * 1024         # UTSFX_MAX_SIZE
 FIRST_FRAMES = 10             # a sound first played before this frame of the visit is copied in the room change's frame
 FLAG_EMBEDDED = 0x01
@@ -203,10 +236,69 @@ def ogg_copy_bytes(b):
     return frames * ch * 2 if frames > 0 else None
 
 
+DECODE_MAX = 1024 * 1024      # PREP_MAX_PCM_BYTES: a longer sound streams at every play, so it is not planned
+DECODE_BYTES = 1024 * 1024    # decoded file sounds a battle scene plans on top of its cap (file sounds, above)
+# The battle scenes that plan their file sounds: Asriel's group 255. The other battles with file sounds
+# (group 80's two) are not listed, so their plans have none.
+DECODE_SCENES = {(306, 255)}
+
+
+def file_decodes(path, sounds):
+    """Sets each sound's 'decode': the bytes of the cache copy the 3DS decodes a sound in an Ogg file of its own beside
+    data.win (path) into, when that is DECODE_MAX or less; else None. A file is the SOND entry's file name, with .ogg
+    when it has no extension, as ctr_audio_system.c's resolveExternalPath finds it; a missing one gets None."""
+    with open(path, 'rb') as f:
+        d = f.read()
+    so, _ = chunks(d)['SOND']
+    n = struct.unpack_from('<I', d, so)[0]
+    folder = os.path.dirname(os.path.abspath(path))
+    for k, p in enumerate(struct.unpack_from('<%dI' % n, d, so + 4)):
+        flags = struct.unpack_from('<I', d, p + 4)[0]
+        q = struct.unpack_from('<I', d, p + 12)[0]
+        name = d[q:q + struct.unpack_from('<I', d, q - 4)[0]].decode('utf-8', 'replace') if q else ''
+        decode = None
+        external = (flags & FLAG_REGULAR) == FLAG_REGULAR and not flags & (FLAG_EMBEDDED | FLAG_COMPRESSED)
+        name = name if '.' in name else name + '.ogg'
+        if external and name.lower().endswith('.ogg') and os.path.isfile(os.path.join(folder, name)):
+            with open(os.path.join(folder, name), 'rb') as f:
+                decode = ogg_copy_bytes(f.read())
+            decode = decode if decode is not None and decode <= DECODE_MAX else None
+        sounds[k]['decode'] = decode
+    return sounds
+
+
+def with_decode_sounds(scenes, rooms, sounds, room_count):
+    """scenes (build's (room, sub, entries, first) list) with each battle scene's file sounds (file sounds, above) of
+    rooms (build's scene list: the recorded sounds in first-play order, then its hurt, kill and code sounds) after its
+    entries, each once, within DECODE_BYTES; a battle scene the plan has no entries for gets a scene of them."""
+    at = {(room, sub): i for i, (room, sub, _entries, _first) in enumerate(scenes)}
+    for s in rooms:
+        if s['sub'] < 0 or not 0 <= s['room'] < room_count or (s['room'], s['sub']) not in DECODE_SCENES:
+            continue
+        planned = {k for k, _kb in scenes[at[(s['room'], s['sub'])]][2]} if (s['room'], s['sub']) in at else set()
+        extra, total = [], 0
+        for _df, k in s['sounds']:
+            decode = sounds[k].get('decode') if 0 <= k < len(sounds) else None
+            if decode is None or k in planned or total + decode > DECODE_BYTES:
+                continue
+            planned.add(k)
+            total += decode
+            extra.append((k, (decode + 1023) // 1024))
+        if not extra:
+            continue
+        if (s['room'], s['sub']) in at:
+            scenes[at[(s['room'], s['sub'])]][2].extend(extra)
+        else:
+            at[(s['room'], s['sub'])] = len(scenes)
+            scenes.append((s['room'], s['sub'], extra, 0))
+    return scenes
+
+
 def read_sounds(path):
-    """Per SOND index: {'name', 'copy', 'warm'} where copy is the bytes the 3DS copies into its sound cache at the
-    first play (None: not a sound the plan can take), and warm the bytes of the decoded copy of a compressed sound
-    in AUDO (an Ogg under SECTION_MIN, decoded to at most WARM_MAX; else None)."""
+    """Per SOND index: {'name', 'copy', 'warm', 'blob', 'section'} where copy is the bytes the 3DS copies into its sound
+    cache at the first play (None: not a sound the plan can take), warm the bytes of the decoded copy of a compressed
+    sound in AUDO (an Ogg under SECTION_MIN, decoded to at most WARM_MAX; else None), and section the copy's bytes of
+    a PCM WAV that streams from its section of data.win (SECTION_MIN or more; else None)."""
     with open(path, 'rb') as f:
         d = f.read()
     ch = chunks(d)
@@ -230,7 +322,7 @@ def read_sounds(path):
         af = struct.unpack_from('<i', d, p + 32)[0]
         regular = (flags & FLAG_REGULAR) == FLAG_REGULAR
         in_audo = not regular or (flags & (FLAG_EMBEDDED | FLAG_COMPRESSED)) != 0
-        copy = warm = blob = None
+        copy = warm = blob = section = None
         if in_audo and group == 0 and 0 <= af < na:
             q = aptrs[af]
             size = struct.unpack_from('<I', d, q)[0]
@@ -242,7 +334,9 @@ def read_sounds(path):
                 if flags & FLAG_COMPRESSED:
                     warm = ogg_copy_bytes(d[q + 4:q + 4 + size])
                     warm = warm if warm is not None and warm <= WARM_MAX else None
-        out.append({'name': name, 'copy': copy, 'warm': warm, 'blob': blob})
+            elif 0 < size:
+                section = wav_copy_bytes(d[q + 4:q + 4 + size])
+        out.append({'name': name, 'copy': copy, 'warm': warm, 'blob': blob, 'section': section})
     return out
 
 
@@ -302,12 +396,13 @@ def hurt_sounds(path, info, plan_record):
     return out
 
 
-def code_sounds(path, plan_record):
+def code_sounds(path, plan_record, cc=None):
     """{(room, sub): [sound]} for the battle groups of the room plan's record (made on this data.win): the sounds their
     code can play (codeclose.CodeClosure.battle_sounds, seeded with the code each group ran in the record), the common
-    machinery left out (an object more than 1/MACHINERY_SHARE of the groups reach). Empty if the bytecode can't be read."""
+    machinery left out (an object more than 1/MACHINERY_SHARE of the groups reach). Empty if the bytecode can't be read.
+    cc: a CodeClosure of path already made (else one is made here)."""
     import codeclose
-    cc = codeclose.CodeClosure(path)
+    cc = cc or codeclose.CodeClosure(path)
     if not cc.ok:
         return {}
     groups = []
@@ -325,6 +420,31 @@ def code_sounds(path, plan_record):
         if found:
             out[key] = found
     return out
+
+
+def unplanned(data, sounds, plan_record, cc):
+    """The rooms whose own code (codeclose's change_codes: what the room change stages) plays a sound the 3DS copies,
+    and the battle groups of the room plan's record, that the plan (data: build's bytes) has no scene for, each room
+    with those sounds, leaving out the ones more than 1/MACHINERY_SHARE of all rooms stage (the player's, the save
+    point's); ([], []) if the bytecode can't be read. For the build log: it answers "is this scene planned?"."""
+    if not cc.ok:
+        return [], []
+    count = struct.unpack_from('<I', data, 48)[0]
+    have, at = set(), 64
+    for _ in range(count):
+        room, sub, n, _first = struct.unpack_from('<HHHH', data, at)
+        have.add((room, sub))
+        at += 8 + 4 * n
+    staged = [{k for c in cc.change_codes(room) if 0 <= c < len(cc.sounds) for k in cc.sounds[c] | cc.loads[c]
+               if 0 <= k < len(sounds) and sounds[k]['copy'] is not None} for room in range(len(cc.insts_by_room))]
+    seen = {}
+    for ks in staged:
+        for k in ks:
+            seen[k] = seen.get(k, 0) + 1
+    rooms = [(room, sorted(k for k in ks if seen[k] * MACHINERY_SHARE <= len(staged))) for room, ks in enumerate(staged)
+             if (room, NO_SUB) not in have]
+    groups = sorted({(s['room'], s['sub']) for s in (plan_record or {}).get('scenes', []) if s.get('sub', -1) >= 0} - have)
+    return [(room, ks) for room, ks in rooms if ks], groups
 
 
 def with_battle_sounds(record_scenes, sounds, hurt=None, code=None):
@@ -427,6 +547,20 @@ def build(info, sounds, record, hurt=None, streams=False, voices=None, direct=No
         if ks and 0 <= w['room'] < info.room_count:
             warm[w['room']] = ks
     scenes = []
+    # A copied voice found by both censuses is still a voice, unless the recording
+    # or hurt/kill list already gives it a place. Let with_voice_sounds mark and
+    # prioritize it instead of adding it early to the ordinary code sounds.
+    if voices:
+        code = {key: [k for k in ks if not (k in voices.get(key, ()) and
+                                          0 <= k < len(sounds) and sounds[k]['copy'] is not None)]
+                for key, ks in (code or {}).items()}
+    # The sounds each battle scene's own recording played (its section WAVs are planned: section sounds, below), and
+    # the ones its own code can play (code_sounds) that nothing else adds (not recorded, hurt or kill sounds: code
+    # sounds, above).
+    own = {(s['room'], s['sub']): {k for _df, k in s['sounds']} for s in record['scenes'] if s['sub'] >= 0}
+    kills = {k for k, snd in enumerate(sounds) if hashlib.sha1(snd['name'].encode('utf-8')).hexdigest() in KILL_SOUNDS}
+    code_only_by = {key: set(ks) - kills - set((hurt or {}).get(key, ())) - own.get(key, set())
+                    for key, ks in (code or {}).items()}
     rooms = with_boot_sounds(with_battle_sounds(record['scenes'], sounds, hurt, code), sounds)
     if voices:
         rooms = with_voice_sounds(rooms, sounds, voices)
@@ -435,15 +569,24 @@ def build(info, sounds, record, hurt=None, streams=False, voices=None, direct=No
         room, sub = s['room'], s['sub']
         if not 0 <= room < info.room_count:
             continue
+        code_only = code_only_by.get((room, sub), set())
         # The room's warm sounds first, all in its first frames (preloadSfx asks for their decode at the room change).
         ks = warm.get(room, []) if sub < 0 else []
         entries = [(k, (sounds[k]['warm'] + 1023) // 1024) for k in ks]
         total = sum(sounds[k]['warm'] for k in ks)
+        big, extra_entries, late = 0, [], []   # late: the code sounds and recorded section WAVs, after the voices
         first = len(entries)
         voice_at, voice_entries = len(s['sounds']) - s.get('voices', 0), []
         for i, (df, k) in enumerate(s['sounds']):
             copy = sounds[k]['copy'] if 0 <= k < len(sounds) else None
-            if copy is None or total + copy > SCENE_BYTES:
+            if copy is None:
+                if k in own.get((room, sub), ()) and 0 <= k < len(sounds) and sounds[k].get('section') is not None:
+                    late.append(k)
+                continue
+            if k in code_only:
+                late.append(k)
+                continue
+            if total + copy > SCENE_BYTES:
                 continue
             total += copy
             if i >= voice_at:
@@ -452,17 +595,40 @@ def build(info, sounds, record, hurt=None, streams=False, voices=None, direct=No
             entries.append((k, (copy + 1023) // 1024))
             if df < FIRST_FRAMES and first == len(entries) - 1:
                 first += 1
-        # The voices with_voice_sounds added: chosen last (the scene's other sounds keep their place under the
+        # The code sounds: those nothing else adds take the cap's room the voices left, in order; the ones past it, and
+        # the recorded section WAVs, go within CODE_BYTES on top of the cap, after the scene's other entries.
+        for k in late:
+            copy = sounds[k]['copy']
+            if k in code_only and copy is not None and total + copy <= SCENE_BYTES:
+                total += copy
+                entries.append((k, (copy + 1023) // 1024))
+                continue
+            size = copy if copy is not None else sounds[k]['section']
+            if big + size <= CODE_BYTES:
+                big += size
+                extra_entries.append((k, (size + 1023) // 1024))
+        # The voices with_voice_sounds added: chosen last among the scene's own sounds (those keep their place under the
         # budget), copied first on the worker, so a line at the scene's start waits for one small read, not for the
-        # copies ahead of it (change papvoice: maintainer's card took 105.7 ms for one voice read while a save was written).
-        # VOICE_KIB keeps them out of flowend's kept sounds (R435 F2): the scene keeps the same ones as without them.
+        # copies ahead of it (one voice read took 105.7 ms while a save was written).
+        # VOICE_KIB keeps them out of flowend's kept sounds: the scene keeps the same ones as without them.
         entries[first:first] = [(k, kb | VOICE_KIB) for k, kb in sorted(voice_entries, key=lambda e: e[1])]   # the smallest first
+        entries.extend(extra_entries)
         if entries:
             scenes.append((room, NO_SUB if sub < 0 else sub, entries, first))
+    scenes = with_decode_sounds(scenes, rooms, sounds, info.room_count)
     for st in (record.get('streams', []) if streams else []):
         ks = [k for k in st['sounds'] if 0 <= k < len(sounds)]
         if ks and 0 <= st['room'] < info.room_count:
             scenes.append((st['room'], STREAM_SUB, [(k, 0) for k in ks], 0))
+    song_rooms = set()
+    for so in record.get('songs', []):
+        room = so['room']
+        if not 0 <= room < info.room_count or room in song_rooms:
+            raise ValueError('invalid or duplicate song room %d' % room)
+        song_rooms.add(room)
+        if any(not 0 <= k < len(sounds) for k in so['sounds']):
+            raise ValueError('invalid song index for room %d' % room)
+        scenes.append((room, SONG_SUB, [(k, 0) for k in so['sounds']], 0))
     reads = [k for k in (direct or []) if 0 <= k < len(sounds) and sounds[k]['copy'] is not None
              and sounds[k].get('blob') is not None and sounds[k]['blob'] <= VOICE_DIRECT_MAX]
     if reads:
@@ -516,7 +682,7 @@ def write_plan(path, records, out, plan_records=None, streams=False):
     if record is None:
         print('Sound plan: no record for %s (SHA-256 %s)' % (path, info.sha256))
         return 3
-    sounds = read_sounds(path)
+    sounds = file_decodes(path, read_sounds(path))
     if record.get('format') != 1 or record.get('room_count') != info.room_count or record.get('sound_count') != len(sounds):
         print('Sound plan: the record for SHA-256 %s does not fit this data.win' % info.sha256, file=sys.stderr)
         return 2
@@ -526,9 +692,20 @@ def write_plan(path, records, out, plan_records=None, streams=False):
     voices, direct = voice_scenes(path, plan_record)
     print('Sound plan: voices for %d scenes (%d entries), %d voices' % (len(voices), sum(len(v) for v in voices.values()),
                                                                      len(direct)))
-    code = code_sounds(path, plan_record) if plan_record is not None else {}
+    import codeclose
+    cc = codeclose.CodeClosure(path) if plan_record is not None else None
+    code = code_sounds(path, plan_record, cc) if plan_record is not None else {}
     print('Sound plan: code sounds for %d battle groups (%d sounds)' % (len(code), sum(len(v) for v in code.values())))
     data = build(info, sounds, record, hurt, streams, voices, direct, code)
+    songs = record.get('songs')
+    print('Sound plan: songs opened ahead in %d rooms (%d songs)' % (len(songs), sum(len(s['sounds']) for s in songs))
+          if songs and any(s['sounds'] for s in songs) else 'Sound plan: UNEXPECTED no songs to open ahead')
+    if cc is not None:
+        rooms, groups = unplanned(data, sounds, plan_record, cc)
+        print('Sound plan: no scene for %d rooms whose code plays copied sounds (room: sounds): %s' % (
+            len(rooms), ', '.join('%d: %s' % (room, '/'.join(map(str, ks))) for room, ks in rooms) or '-'))
+        print('Sound plan: no scene for %d recorded battle groups (room/group): %s' % (
+            len(groups), ', '.join('%d/%d' % g for g in groups) or '-'))
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     tmp = out + '.tmp'
     with open(tmp, 'wb') as f:

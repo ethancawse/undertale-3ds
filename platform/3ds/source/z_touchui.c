@@ -1,6 +1,6 @@
-// touchui step 1: bottom-screen overworld dialogue and its in-text choices.
+// touchui: bottom-screen overworld dialogue and its in-text choices.
 // No HID, game-variable writes or RNG calls. battletouch owns the sample and merge.
-// CtrTouchExt_sample is battletouch's shared sample/apply extension (84a818c6c).
+// CtrTouchExt_sample is battletouch's shared sample/apply extension.
 #if defined(ENABLE_WAD16)
 #include <stdlib.h>
 #include <string.h>
@@ -48,7 +48,7 @@ typedef struct {
     int32_t variable[U_N], object[U_OBJECTS];
     TuState gesture;
     uint32_t box, writer, choice;
-    bool named, shown;
+    bool named, owned;
     CtrBottomView view;
 } TuLive;
 
@@ -136,38 +136,40 @@ static TU_CODE bool tuView(Runner* r, int side, CtrBottomView* view) {
 static TU_CODE bool tuRead(Runner* r, TuLive* live, TuMenu* m, CtrBottomView* view,
                            uint32_t* boxId, uint32_t* writerId, uint32_t* choiceId) {
     if (tuFirst(r, live->object[U_BATTLE]) != nullptr) return false;
+    // A shop owns the panel even in phases with no stylus target.
     for (int k = U_SHOP1; k < U_OBJECTS; ++k)
-        if (tuFirst(r, live->object[k]) != nullptr) return false;
+        if (tuFirst(r, live->object[k]) != nullptr) return true;
+    Instance* choice = tuFirst(r, live->object[U_CHOICE]);
+    *choiceId = choice != nullptr ? choice->instanceId : 0;
     Instance* box = tuFirst(r, live->object[U_BOX]);
-    if (box == nullptr) return false;
-    int side = tuValue(box, live->variable[U_SIDE], -1);
-    if (side != 0 && side != 1) return false;
-    GMLCamera* camera = r->viewsEnabled && r->views[0].enabled ? Runner_getCameraForView(r, 0) : nullptr;
-    if (camera == nullptr || camera->viewWidth != 320 || camera->viewHeight != 240) return false;
-    *view = (CtrBottomView) {camera->viewX, camera->viewY, 1};
-    int x = (int) camera->viewX, y = (int) camera->viewY + (side == 0 ? 5 : 160);
-    m->box = (TouchRect) {(int16_t) (x + 16), (int16_t) y, (int16_t) (x + 305), (int16_t) (y + 76)};
+    if (box == nullptr) return choice != nullptr;
     *boxId = box->instanceId;
     *writerId = (uint32_t) tuValue(box, live->variable[U_WRITER], 0);
     int32_t writerKey = (int32_t) *writerId;
     Instance* writer = RUNNER_INSTANCE_BY_ID(r, writerKey);
-    if (writer == nullptr || writer->destroyed || !writer->active) return false;
-    // The native dialoguer gates X on halt == 0; unskippable text ignores that key itself.
+    if (writer == nullptr || writer->destroyed || !writer->active) return true;
     int halt = tuValue(writer, live->variable[U_HALT], -1);
-    if (halt < 0) return false;
-    m->textKey = halt == 0 ? TOUCH_KEY_X : TOUCH_KEY_Z;
-    Instance* choice = tuFirst(r, live->object[U_CHOICE]);
-    *choiceId = choice != nullptr ? choice->instanceId : 0;
+    if (halt < 0) return true;
     m->id = *choiceId != 0 ? *choiceId : *boxId;
-    if (choice == nullptr) { m->ctx = TU_TEXT; return true; }
-    // A live choice keeps ownership even when it is on the top screen:
-    // no bottom target and no fallback text key may commit it.
+    if (choice == nullptr) {
+        // Speech is not a spatial target. Native X skips only skippable text;
+        // native Z advances only a ready page (not a retiring or pending choice page).
+        m->ctx = TU_TEXT;
+        m->textKey = halt == 0 ? TOUCH_KEY_X
+            : halt == 1 || halt == 2 || halt == 4 ? TOUCH_KEY_Z : 0;
+        return true;
+    }
+    // A live choice keeps ownership even when there is no valid bottom target.
     m->ctx = TU_CHOICE;
-    if (!tuView(r, side, view)) return true;
+    int side = tuValue(box, live->variable[U_SIDE], -1);
+    GMLCamera* camera = r->viewsEnabled && r->views[0].enabled ? Runner_getCameraForView(r, 0) : nullptr;
+    if ((side != 0 && side != 1) || camera == nullptr || camera->viewWidth != 320 || camera->viewHeight != 240
+        || !tuView(r, side, view)) return true;
     int cursor = tuValue(choice, live->variable[U_CURSOR], -1);
     int left = tuValue(choice, live->variable[U_X0], -1), right = tuValue(choice, live->variable[U_X1], -1);
-    if (cursor < 0 || cursor > 1 || right <= left || tuValue(choice, live->variable[U_CHOSEN], 1) != 0) return false;
-    m->ctx = TU_CHOICE;
+    if (cursor < 0 || cursor > 1 || right <= left || tuValue(choice, live->variable[U_CHOSEN], 1) != 0) return true;
+    int x = (int) camera->viewX, y = (int) camera->viewY + (side == 0 ? 5 : 160);
+    m->box = (TouchRect) {(int16_t) (x + 16), (int16_t) y, (int16_t) (x + 305), (int16_t) (y + 76)};
     m->count = 2;
     m->cursor = (int8_t) cursor;
     int middle = (left + right) / 2 + 8, row = (int) choice->y - 8;
@@ -194,7 +196,7 @@ TU_CODE bool CtrTouchExt_sample(const CtrTouchExtIn* sample, uint32_t* pulse, ui
     }
     if (live == nullptr) {
         live = calloc(1, sizeof(*live));
-        if (live == nullptr) return false;
+        if (live == nullptr) return !sample->reset; // Cannot establish that the panel is unclaimed.
         *state = live;
         // A pen held before the extension was ready must be lifted first.
         Tu_reset(&live->gesture, sample->pen);
@@ -206,10 +208,10 @@ TU_CODE bool CtrTouchExt_sample(const CtrTouchExtIn* sample, uint32_t* pulse, ui
     TuMenu m = {0};
     CtrBottomView view = {0};
     uint32_t box = 0, writer = 0, choice = 0;
-    bool shown = live->named && tuRead(r, live, &m, &view, &box, &writer, &choice);
-    if (shown != live->shown || box != live->box || writer != live->writer || choice != live->choice
-        || view.roomX0 != live->view.roomX0 || view.roomY0 != live->view.roomY0 || view.roomPerPx != live->view.roomPerPx) cut = true;
-    live->shown = shown;
+    bool owned = !live->named || tuRead(r, live, &m, &view, &box, &writer, &choice);
+    if (m.ctx == TU_CHOICE && (owned != live->owned || box != live->box || writer != live->writer || choice != live->choice
+        || view.roomX0 != live->view.roomX0 || view.roomY0 != live->view.roomY0 || view.roomPerPx != live->view.roomPerPx)) cut = true;
+    live->owned = owned;
     live->box = box;
     live->writer = writer;
     live->choice = choice;
@@ -221,17 +223,19 @@ TU_CODE bool CtrTouchExt_sample(const CtrTouchExtIn* sample, uint32_t* pulse, ui
     int before = live->gesture.mode;
 #endif
     if (sample->px < 0 || sample->px >= 320 || sample->py < 0 || sample->py >= 240) m.textKey = 0;
-    *pulse = Tu_step(&live->gesture, &m, sample->pen, x, y, sample->pressed, sample->held, cut);
-    if (!cut && shown && m.ctx == TU_CHOICE && sample->pressed == 0 && sample->held == 0
+    // Movement may continue through a speech tap. Choice navigation still yields to physical arrows.
+    uint32_t keys = m.ctx == TU_TEXT ? ~TOUCH_KEY_ARROWS : ~0u;
+    *pulse = Tu_step(&live->gesture, &m, sample->pen, x, y, sample->pressed & keys, sample->held & keys, cut);
+    if (!cut && m.ctx == TU_CHOICE && sample->pressed == 0 && sample->held == 0
         && (*pulse == TOUCH_KEY_LEFT || *pulse == TOUCH_KEY_RIGHT))
         CtrTouchMute_mark(r, choice, live->object[U_CHOICE], *pulse == TOUCH_KEY_LEFT ? 37 : 39, tuMoveScript);
 #ifdef CTRPORT_TOUCH_TEST
-    if (trace) logInfo(tuTrace, (unsigned long) r->frameCount, (int) live->named, (int) shown, (int) cut,
+    if (trace) logInfo(tuTrace, (unsigned long) r->frameCount, (int) live->named, (int) owned, (int) cut,
                        (int) sample->reset, (int) sample->pen, (int) sample->px, (int) sample->py, x, y,
                        (int) m.box.x0, (int) m.box.y0, (int) m.box.x1, (int) m.box.y1,
                        before, (int) live->gesture.mode, (unsigned long) *pulse);
 #endif
-    return shown && !sample->reset;
+    return owned && !sample->reset;
 }
 #endif
 

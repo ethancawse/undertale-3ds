@@ -238,9 +238,9 @@ ARRAY_REFS = True   # Push.v [arraypushaf] and Break pushaf fast paths inline (-
 # aotSiteBreakPopAF; --no-array-writes turns them off)
 ARRAY_WRITES = True
 SHARED_HELPERS = False   # one copy of the AOT_HELPER functions, weak (--shared-helpers)
-# The codeshrink-aot unit's forms (2026-11-16) are qualified for UNDERTALE only (astrarev2 ASHR-3): FORMS is on for a
+# The code-shrinking forms are qualified for UNDERTALE only: FORMS is on for a
 # run whose games are all WAD 16, and off for any other (DELTARUNE, WAD 17), whose generated files are then what they
-# were before the unit, byte for byte. On, it brings: the int constant fused with its Conv (and x / k's Div), the
+# are without the forms, byte for byte. On, it brings: the int constant fused with its Conv (and x / k's Div), the
 # SHRINK_DEFAULT passes, the slow halves' one copy in aot_table.c (AOT_SLOW_HALVES_DEFINE), and FORMS_LINE in every
 # generated file, in the place of the empty line above its #include, so no line moves: vm_aot.h keeps the old inline
 # slow halves for a file without it (at the header's end). FORMS_OVERRIDE (True or False; None: decided from the games)
@@ -248,11 +248,11 @@ SHARED_HELPERS = False   # one copy of the AOT_HELPER functions, weak (--shared-
 FORMS = False
 FORMS_OVERRIDE = None
 FORMS_LINE = "#define AOT_SHRINK_FORMS 1"
-# change aotshrink2's passes over the generated code (FORMS runs only). $GMLAOT_SHRINK (a comma list, or "none") names
-# the ones that run; unset, SHRINK_DEFAULT runs (the codeshrink-aot unit, 2026-11-16: the two passes that shorten the
-# hot path too). Naming a pass for a run that is not FORMS stops the run. With none on, the passes' functions are
-# generated as without them, byte for byte (the unit's other forms stay). A pass leaves alone the functions that have a twin in late
-# text (LATE_TWINS and --late-numeric: their text is copied or matched there, and late text must not move).
+# The shrink passes over the generated code (FORMS runs only). $GMLAOT_SHRINK (a comma list, or "none") names
+# the ones that run; unset, SHRINK_DEFAULT runs (the two passes that shorten the hot path too). Naming a pass for a
+# run that is not FORMS stops the run. With none on, the passes' functions are generated as without them, byte for
+# byte (the other forms stay). A pass leaves alone the functions that have a twin in late text (LATE_TWINS and
+# --late-numeric: their text is copied or matched there, and late text must not move).
 #   cstorek   a number constant's push and the Pop.v that stores it in a cached slot or a local, as one store of the
 #             constant (AOT_CSTORE_K, AOT_STORE_K in vm_aot.h)
 #   callz     a Call.i and the Popz that discards its result, as one call of a function that does both
@@ -306,6 +306,10 @@ LATE_COPIES = {
     0x18F12B40727B60B2: "Photoshop Flowey's spinning eyes, ~250 at once: image_angle, image_xscale, image_yscale",
     0x56261395C32C3F19: "Photoshop Flowey's huge spinning bullets, ~80 at once: image_angle",
 }
+# Old Opera keeps the ordinary entry's shrink passes. Only its late copy inlines the angle store.
+OPERA_PETAL_STEP = 0xB13EC453553859B6
+# The raw entry also includes the unreachable final word. Recognize it even if decoding rejects the body.
+OPERA_PETAL_RAW_STEP = 0x0CAA62A7B7536020
 LATE_COPY_SETTERS = {"x": ("AOT_LATE_SET_FLOAT_DIRTY", "x"), "y": ("AOT_LATE_SET_FLOAT_DIRTY", "y"),
                      "image_xscale": ("AOT_LATE_SET_FLOAT_DIRTY", "imageXscale"),
                      "image_yscale": ("AOT_LATE_SET_FLOAT_DIRTY", "imageYscale"),
@@ -340,6 +344,7 @@ GETTEXT_FAST = {
 LATE_TWINS = frozenset(LATE_COPIES) | frozenset(GETTEXT_FAST)
 GETTEXT_OPERANDS = ("arg", "map", "lang", "ja", "find")  # the front's operands, in its array's order
 GETTEXT_TEXTS = []  # the wrappers' C text, for aot_gettext.c
+ARRAY_SHIFT_TEXTS = []  # specialized bodies appended inside the static AOT block
 # The front, once in aot_gettext.c. a: argument's variable index (argument[0], a builtin: the call's first argument),
 # the English map's and global.language's variable indices, the string index of "ja", and ds_map_find_value's function
 # index. Each step is what the generated code's own fast path does: vmScopeVarSlot for a global (aotPushVarFast), the
@@ -399,7 +404,9 @@ BOARD_NATIVE = {0x956F0A35BE731E13: (0x1058, 0x1198)}
 # reproduces the preceding instance-place and sure-hit hashes exactly.
 BOARD_PLACE_BODY = "afdd7065c4af"
 BOARD_SIDES_BODY = "a63eac71035d"
-BOARD_HIT_BODY = "f25bc687cd84"
+# gridresume1510: the sync also lists inactive instances, and only the current room's; every listed instance is still in
+# exactly the cells it lists after a sync, which is all z_boardgrid.c reads (it asks only active candidates).
+BOARD_HIT_BODY = "9e5ca569de80"
 BOARDGRID = True
 BOARD_TARGET = None   # --target
 LAYOUT_TAIL = 25   # --layout leaves the selection's last 25% of the files of generated code where they are
@@ -1379,7 +1386,7 @@ class Emitter:
             e("AOT_CMP_K(%d, %s, %d, %s, %s);" % (d, W, (nxt.word >> 8) & 0xFF, kv, kslot))
             return [ins.addr, n]
         if FORMS and nxt.op == OP_CONV and kint is not None and nxt.t1 == T_INT32 and not self.region_at(n):
-            # An int constant and the Conv that retypes it (change codeshrink-aot). Conv.i.v only sets the stack type
+            # An int constant and the Conv that retypes it. Conv.i.v only sets the stack type
             # (x = 5): the push stores it. Conv.i.d makes it a real, which is always x / 5's divisor in UNDERTALE:
             # the divide takes the constant as AOT_ADD_R takes its, and what the push and the Conv would have left
             # above the stack's top only gets there in the slow half.
@@ -2061,6 +2068,10 @@ def parse_args(args):
             TYPED = typed_mod.load_selection(args[i + 1])
             i += 2
             continue
+        if a == "--room-draw":
+            opts["draw_loop"] = True
+            i += 1
+            continue
         if a == "--late-numeric":
             if i + 1 >= len(args) or not args[i + 1].startswith("gml_"):
                 raise SystemExit("--late-numeric takes one code entry name (experimental, WAD16 only)")
@@ -2181,7 +2192,7 @@ def escape_plan(dw, fn, k, name, em, report):
     return escape_mod.plan(dw, fn, k, name, em, report)
 
 
-def late_copy(dw, k, func_text):
+def late_copy(dw, k, func_text, opera=False):
     """aot_late.c's copy of aotf_<k> (LATE_COPIES) and its count of inline writes, or None when no write in it is one
     of LATE_COPY_SETTERS. Where self isn't an instance, the copy runs aotf_<k>, which also keeps aotf_<k> linked."""
     lines, n = [], 0
@@ -2191,15 +2202,25 @@ def late_copy(dw, k, func_text):
             v = dw.vars[int(m.group(4), 16) & 0xFFFFFF]
             setter = LATE_COPY_SETTERS.get(v["name"])
             if v["varID"] == VARIABLE_BUILTIN and v["name"] == m.group(5) and setter is not None:
-                line = "%s%s(%s, %s, %s);  /* %s */" % (m.group(1), setter[0], m.group(3), setter[1], m.group(2), v["name"])
+                slow = m.group(2)
+                if opera:
+                    slow = "{ operaPetalFallback(ctx, OPERA_PETAL_STORE); %s; }" % slow
+                line = "%s%s(%s, %s, %s);  /* %s */" % (m.group(1), setter[0], m.group(3), setter[1], slow, v["name"])
                 n += 1
         lines.append(line)
     head = "RValue aotf_%d(VMContext* ctx) {" % k
     if n == 0 or lines.count(head) != 1:
         return None
     i = lines.index(head)
-    lines[i:i + 1] = ["RValue aotl_%d(VMContext* ctx) {" % k,
-                      "    if (__builtin_expect(!aotLateSelfIsInstance(ctx), 0)) return aotf_%d(ctx);" % k]
+    attribute = '__attribute__((section(".text_opera_petal"))) ' if opera else ''
+    fallback = "aotf_%d(ctx)" % k
+    guard = "    if (__builtin_expect(!aotLateSelfIsInstance(ctx), 0)) "
+    if opera:
+        guard += "{ operaPetalFallback(ctx, OPERA_PETAL_NO_SELF); return %s; }" % fallback
+    else:
+        guard += "return %s;" % fallback
+    lines[i:i + 1] = [attribute + "RValue aotl_%d(VMContext* ctx) {" % k,
+                      guard]
     return ["RValue aotf_%d(VMContext* ctx) AOT_FN_DECL;" % k, "RValue aotl_%d(VMContext* ctx);" % k] + lines, n
 
 
@@ -2232,7 +2253,7 @@ def gettext_lines(lines, where):
     return out, values
 
 
-def gettext_copy(k, func_text, digest):
+def gettext_copy(k, func_text, digest, *, record=None):
     """aot_gettext.c's wrapper for aotf_<k> (GETTEXT_FAST): aotg_<k> calls the front (GETTEXT_HELPER) with the operands
     the generated code before the loop names, or None when that code, the loop's labels or the returning tail aren't
     the text the front was written for, line for line (by their digests)."""
@@ -2255,6 +2276,8 @@ def gettext_copy(k, func_text, digest):
     values = norm[1]
     if values.get("k", str(k)) != str(k):
         return None
+    if record is not None:
+        record(tuple(int(values[name]) for name in GETTEXT_OPERANDS))
     operands = ", ".join(values[name] for name in GETTEXT_OPERANDS)
     return "\n".join(["RValue aotf_%d(VMContext* ctx) AOT_FN_DECL;" % k, "RValue aotg_%d(VMContext* ctx);" % k,
                       "static const int32_t aotga_%d[] = { %s };" % (k, operands),
@@ -2277,7 +2300,7 @@ UTF_NATIVE = [
     # Step of a fire bullet that sways sideways on a sine of its own phase counter (v0; period v1, size v2), is
     # destroyed below the room and tests its own box against one object (user event 0 on a hit). Operands: the
     # variables' IDs (v0, v1, v2), collision_rectangle's function index and the object it tests (the PushI at 0x90).
-    # UtFlames_helixStep since round 17 (UtFlames_sineStep, round 16's, stays in place unused: late code doesn't move).
+    # Runs UtFlames_helixStep (the older UtFlames_sineStep stays in place unused: late code doesn't move).
     ("UtFlames_helixStep", "sha256:f16c0584362003bd675da6c271c54bc44848da8e36193446fbf94c2ef287f9fd/38",
      ("var:v0", "var:v1", "var:v2", "func:collision-rectangle", "obj:0x90")),
     # Step of a fire bullet that tests its own box (as above) and then slows down by a fixed step (v0). Operands:
@@ -2334,7 +2357,7 @@ UTF_NATIVE = [
      ("var:v0", "var:v1", "var:v2", "var:v3", "var:v4", "var:v5", "var:v6", "var:v7", "var:v8", "var:v9", "var:v10",
       "func:round", "func:draw-sprite-part", "i16:0x58", "i16:0xD4", "ref:0x58", "ref:0xD4", "ref:0x18", "ref:0x28"),
      ".text.asgborder_late"),
-    # Omega Flowey's vine burst (engine/src/z_utburst.c, change flowend r37). The vine's Create (28 instructions): six
+    # Omega Flowey's vine burst (engine/src/z_utburst.c). The vine's Create (28 instructions): six
     # stores, then stop(A), play(A), stop(B), play(B). Operands: con, saved, memorymode and active's
     # IDs, the stop and play scripts' function indices, the sounds (the PushI.i16 at 0050 and 0078), the operand
     # words of the Pops at 0004 (visible) and 0018 (image_xscale); then the two scripts, checked here (bound: the
@@ -2346,9 +2369,24 @@ UTF_NATIVE = [
       "callee:snd-stop", "callee:snd-play"),
      ".text.utburst_late"),
     # The master's user event 9 (184 instructions), whose kill branch ends with the 30-vine creation loop: run with
-    # the vines' sound calls held until it returns. Operand: instance_create's function index (unused).
-    ("UtBurst_masterBatch", "fnv:F5CED9E03C77BD63", ("func:instance-create",), ".text.utburst_late"),
-    # Omega Flowey's ring attack (engine/src/z_utring.c, change flowend r39): the ring boss's Create (102 instructions),
+    # the vines' sound calls held until it returns, and the loop run by UtBurst_vineLoop (utburst_loop_hook). Operands,
+    # the loop's: instance_create's, random's and point_direction's function indices, the vine (the PushI.i16 at 024C)
+    # and the heart (the instance type of the Push.v at 02D0), m, xx and yy's IDs, then the operand words of the Pops
+    # at 0298, 02A4, 02B0, 02BC, 02C8, 0328 and 0338 and of the Pushes at 02D0 and 02E8.
+    ("UtBurst_masterBatch", "fnv:F5CED9E03C77BD63",
+     ("func:instance-create", "func:random", "func:point-direction", "i16:0x24C", "i16:0x2D0", "var:v18", "var:v19",
+      "var:v20", "ref:0x298", "ref:0x2A4", "ref:0x2B0", "ref:0x2BC", "ref:0x2C8", "ref:0x328", "ref:0x338", "ref:0x2D0",
+      "ref:0x2E8"),
+     ".text.utburst_late"),
+    # The vine's collision with the heart (12 instructions), `if (active == 1 && image_alpha > 0.3) event_inherited()`,
+    # returned from at once when neither it nor its parent's event can have an effect. Operands: active's ID; then the
+    # same event of the vine's parent object ("inh": gml_Object_<parent>_Collision_<n>, when its fnv full-token digest
+    # is the one given: `if (global.my_inv < 0) { ... }` and nothing after the block, 153 instructions): its code
+    # entry's index and its first variable's ID (my_inv), both -1 when the digest differs. The same on Steam and GOG,
+    # where an eye shot of the same fight has the same collision code and parent: it binds too.
+    ("UtBurst_vineHit", "fnv:DE460182CBE9B0D4", ("var:v0", "inhcode:6228C403DCA12183", "inhvar:0"),
+     ".text.utburst_late"),
+    # Omega Flowey's ring attack (engine/src/z_utring.c): the ring boss's Create (102 instructions),
     # nine constant stores and then a loop that makes its seven parts and places each on the ring. Operands: its twelve
     # variables' IDs in first-use order, the operand words of the Pops at 0188, 01EC, 0234 (three builtins of the part
     # through its id) and 0264 (a builtin of self), the part's object (the PushI.i16 at 0084) and instance_create's
@@ -2393,6 +2431,35 @@ def utf_object_create(dw, obj, want):
     if obj < 0 or obj >= dw.u32(start):
         return None
     name = "gml_Object_%s_Create_0" % dw.string(dw.u32(dw.u32(start + 4 + 4 * obj)))
+    e = dw.code_by_name.get(name)
+    if e is None:
+        return None
+    got = utflames_shape(dw, bytes(dw.data[e["abs"]:e["abs"] + e["length"]]), e)
+    if got is None or int(want, 16) != fnv1a64(" ".join(t for a, t in got[4]).encode()):
+        return None
+    return name, got
+
+
+UTF_EVENT_NAME = re.compile(r"gml_Object_(.+)_(Create|Destroy|Alarm|Step|Collision|Keyboard|Mouse|Other|Draw|KeyPress"
+                            r"|KeyRelease|Trigger|CleanUp|Gesture|PreCreate)_(\d+)")
+
+
+def utf_inherited_event(dw, entry, want):
+    """(code entry name, utflames_shape's result) for the same event's entry of the parent of the object whose event
+    entry is, when its fnv full-token digest is want (UTF_NATIVE's "inh" operands), else None."""
+    m = UTF_EVENT_NAME.fullmatch(entry["name"])
+    if m is None:
+        return None
+    start = dw.chunks["OBJT"][0]
+    count = dw.u32(start)
+    objs = [dw.u32(start + 4 + 4 * i) for i in range(count)]
+    names = [dw.string(dw.u32(p)) if p else None for p in objs]
+    if names.count(m.group(1)) != 1:
+        return None
+    parent = dw.i32(objs[names.index(m.group(1))] + 24)
+    if parent < 0 or parent >= count or names[parent] is None:
+        return None
+    name = "gml_Object_%s_%s_%s" % (names[parent], m.group(2), m.group(3))
     e = dw.code_by_name.get(name)
     if e is None:
         return None
@@ -2504,6 +2571,18 @@ def utf_script_call(dw, func_index, want):
     return (code_name, calls[0]) if len(calls) == 1 else None
 
 
+def native_bound(rows):
+    """The table functions that are a native body's wrapper, in the rows' order: the aotu_<k> a row names as its
+    function (the item after the digest). An entry bound that way runs native code in place of its generated
+    function, whatever the list it came from (UTF_NATIVE, UTW_NATIVE, BOARD_NATIVE, an event scope)."""
+    found = []
+    for row in rows:
+        match = re.search(r"ULL, (aotu_\d+), ", row)
+        if match is not None and match.group(1) not in found:
+            found.append(match.group(1))
+    return found
+
+
 def utf_resolve_bound(text, func_keys, entry_parts, entries, report):
     """UTF_NATIVE's "bound:" placeholders in aot_table.c's text: @@AOTFN:<part>:<code entry>@@ becomes the function
     that entry's table line binds (its AotEntry.fn), or nullptr when the entry wasn't generated; @@AOTDECL:...@@ its
@@ -2523,6 +2602,19 @@ def utf_resolve_bound(text, func_keys, entry_parts, entries, report):
         return "RValue %s(VMContext* ctx)%s;" % (s, " AOT_FN_DECL" if s.startswith("aotf_") else "")
     text = re.sub(r"@@AOTDECL:(\d+):([^@]+)@@", decl, text)
     return re.sub(r"@@AOTFN:(\d+):([^@]+)@@", lambda m: sym(m) or "nullptr", text)
+
+
+def utburst_loop_hook(out):
+    """The master's creation loop (UTF_NATIVE's UtBurst_masterBatch) to engine/src/z_utburst.c's UtBurst_vineLoop: its
+    call on the line of the loop head's AOT_BLOCK (one line, so nothing later moves). 0 from it: the loop is done (on
+    to its exit, 035C); 1: the generated loop runs; else the address the interpreter carries on from. The digest pins
+    the bytecode, so the head and the exit are where it puts them; a generator that writes them otherwise stops here."""
+    head = [i for i, line in enumerate(out) if line == "    AOT_BLOCK(1, 0x24C);"]
+    if len(head) != 1 or out.count("L_035C:") != 1 or out[head[0] - 1] != "L_024C:":
+        raise ValueError("utburst loop: the master's loop head is not where the digest puts it")
+    out[head[0]] += (" { uint32_t UtBurst_vineLoop(VMContext*, int32_t, RValue*);"
+                     " const uint32_t ip_ = UtBurst_vineLoop(ctx, B + 1, &S[0]);"
+                     " if (ip_ == 0) goto L_035C; if (__builtin_expect(ip_ != 1, 0)) AOT_DEOPT_AT(ip_); }")
 
 
 def utflames_native(dw, blob, entry, k):
@@ -2557,11 +2649,14 @@ def utflames_native(dw, blob, entry, k):
         if None in scripts.values():
             continue   # a script isn't exactly its call: no native body (the generated function runs)
         sub = None     # "obj*" operands: the Create of the object pushed at an address, checked by its digest
+        inh = None     # "inh*" operands: the parent object's same event, checked by its digest
         for op in operands:
             kind, what = op.split(":", 1)
             if kind == "objfn":
                 at, want_s = what.split(":")
                 sub = utf_object_create(dw, to_i16(by_addr[int(at, 16)].word), want_s)
+            elif kind == "inhcode":
+                inh = utf_inherited_event(dw, entry, what)
         args = []
         decls = []
         nxt = UTF_NATIVE_NEXT.get(fn_name) if len(item) > 4 else None
@@ -2587,6 +2682,10 @@ def utflames_native(dw, blob, entry, k):
                 args.append("0" if sub is None else "(int32_t) 0x%08Xu" % sub[1][3][int(what.split(":")[1], 16)].extra)
             elif kind == "objvar":
                 args.append("0" if sub is None else "%d" % dw.vars[sub[1][5][int(what.split(":")[1])]]["varID"])
+            elif kind == "inhcode":
+                args.append("-1" if inh is None else "%d" % dw.code_by_name[inh[0]]["index"])
+            elif kind == "inhvar":
+                args.append("-1" if inh is None else "%d" % dw.vars[inh[1][5][int(what)]]["varID"])
             elif kind == "var":
                 args.append("%d" % dw.vars[order[int(what[1:])]]["varID"])
             elif kind == "func":
@@ -2923,6 +3022,9 @@ def generate_function(dw, name, k, report):
         report.append("skip %s: no such code entry" % name)
         return None
     blob = bytes(dw.data[entry["abs"]:entry["abs"] + entry["length"]])
+    opera_enabled = TARGET == 'o3ds' and dw.wad == 16 and bool(LATE_COPIES)
+    opera_input = (opera_enabled and len(blob) - entry["offset"] == 28
+                   and fnv1a64(blob[entry["offset"]:]) == OPERA_PETAL_RAW_STEP)
     try:
         fn = Function(dw, entry, blob)
         em = Emitter(dw, fn, k)
@@ -2940,9 +3042,13 @@ def generate_function(dw, name, k, report):
         em.board = board_site(dw, fn, blob, entry, name, report)
         body = em.gen()
     except Reject as ex:
+        if opera_input:
+            raise ValueError("Old Opera petal Step could not be generated: %s: %s" % (name, ex)) from ex
         report.append("skip %s: %s" % (name, ex))
         return None
     if not fn.instrs:   # WAD16: UNDERTALE has 120 empty code entries
+        if opera_input:
+            raise ValueError("Old Opera petal Step has no decoded instructions: %s" % name)
         report.append("skip %s: no instructions" % name)
         return None
     end = max(ins.next for addr, ins in fn.instrs.items() if addr in fn.depth)
@@ -3018,15 +3124,6 @@ def generate_function(dw, name, k, report):
         out[-1] += "".join(' GMLReal aotm_%d_%s(%s); __attribute__((section(".text.aotf_%d"), noinline)) GMLReal aotm_%d_%s(%s)'
                            ' { return aotMath%s(%s); }' % (k, n, wrappers[n][0], k, k, n, wrappers[n][0], n, wrappers[n][1])
                            for n in sorted(math_used))
-    opt = typed_mod.options(getattr(dw, "folder", ""), name) if TYPED is not None and TYPED != typed_mod.ALL else None
-    if opt is not None and opt["pad"]:
-        # Typed list option pad=N: N bytes after the function in its own section (a naked function GCC puts there,
-        # after it: a top-level asm would come first and make the section the file's first), so that the section keeps
-        # the size it had without the option and nothing linked after it moves. ropad=N: N bytes of .rodata from the
-        # same asm, which GCC puts after the function's own constants (its switch tables) and before the next one's.
-        ro = '\\n\\t.pushsection .rodata\\n\\t.space %d\\n\\t.popsection' % opt["ropad"] if opt["ropad"] else ""
-        out[-1] += (' __attribute__((section(".text.aotf_%d"), naked, used)) static void aotq_%d(void) { __asm__(".space %d%s"); }'
-                    % (k, k, opt["pad"], ro))
     if em.compact_keep:
         # compact (compact_skip): the calls left out, in a function nothing calls (--gc-sections drops it), on one line
         # so that later functions' __LINE__ moves no further.
@@ -3035,6 +3132,9 @@ def generate_function(dw, name, k, report):
     variant = utflames_native(dw, blob, entry, k) if UTFLAMES and dw.wad == 16 else None
     if variant is not None:
         report.append("utflames %s: aotu_%d calls %s" % (name, k, variant[1]))
+        if variant[1] == "UtBurst_masterBatch":
+            utburst_loop_hook(out)
+            report.append("utburst loop %s: UtBurst_vineLoop at 0x24C" % name)
     elif UTFLAMES and dw.wad == 16 and digest in UTW_NATIVE:
         variant = utflowey_native(dw, blob, entry, k, digest)
         report.append("utflowey %s: %s" % (name, "aotu_%d calls UtFlowey_pipeDraw" % k if variant is not None
@@ -3050,18 +3150,32 @@ def generate_function(dw, name, k, report):
     vars_sorted = sorted(em.vars)
     func_text = "\n".join(out)
     copy = None
-    if (variant is None and dw.wad == 16 and digest in LATE_COPIES and not nloc and esc is None and not typed_regions
+    petal_copy = opera_input or (opera_enabled and digest == OPERA_PETAL_STEP)
+    if (variant is None and dw.wad == 16 and (digest in LATE_COPIES or petal_copy) and not nloc and esc is None and not typed_regions
             and not inline_text):
-        copy = late_copy(dw, k, func_text)
+        copy = late_copy(dw, k, func_text, opera=petal_copy)
         if copy is not None:
             report.append("late copy %s: aotl_%d, %d builtin writes inline" % (name, k, copy[1]))
+    if petal_copy and (copy is None or copy[1] != 1):
+        raise ValueError("Old Opera petal Step must emit exactly one inline builtin write: %s" % name)
     fast = None
     if (variant is None and copy is None and dw.wad == 16 and digest in GETTEXT_FAST and esc is None
             and not typed_regions and not inline_text):
-        fast = gettext_copy(k, func_text, digest)
+        if not hasattr(dw, "verified_lookups"):
+            dw.verified_lookups = {}
+        fast = gettext_copy(k, func_text, digest, record=lambda args: dw.verified_lookups.update({entry['index']: args}))
         report.append("gettext front %s: %s" % (name, "aotg_%d returns text without an escape before the letter loop" % k
                                                 if fast is not None else "digest matches but the text doesn't: none"))
     out = ["RValue aotf_%d(VMContext* ctx) AOT_FN_DECL;" % k]
+    shifted = None
+    if (TARGET == 'o3ds' and dw.wad == 16 and name not in SHRINK_SKIP
+            and variant is None and copy is None and fast is None and not typed_regions):
+        import array_shift
+        shifted = array_shift.generate(sys.modules[__name__], fn, k)
+        if shifted is not None:
+            ARRAY_SHIFT_TEXTS.append(shifted)
+            out[0] += " RValue aotsh_%d(VMContext* ctx);" % k
+            report.append("array shift %s: aotsh_%d" % (name, k))
     if fast is not None:
         # On the same line: a line more in aot_table.c would move the __LINE__ of what follows it.
         GETTEXT_TEXTS.append(fast)
@@ -3071,7 +3185,10 @@ def generate_function(dw, name, k, report):
         out += variant[0]
     if copy is not None:
         LATE_TEXTS.append("\n".join(copy[0]))
-        out.append("RValue aotl_%d(VMContext* ctx);" % k)
+        if petal_copy:
+            out[0] += " RValue aotl_%d(VMContext* ctx);" % k
+        else:
+            out.append("RValue aotl_%d(VMContext* ctx);" % k)
     out.append("static const AotVarRef aotv_%d[] = {" % k)
     for idx in vars_sorted:
         v = dw.vars[idx]
@@ -3089,7 +3206,7 @@ def generate_function(dw, name, k, report):
     line = ("    { %s, %d, %d, %d, 0x%016XULL, %s_%d, aotv_%d, %d, aotfn_%d, %d },"
             % (c_string(name), entry["offset"], entry["length"], end, digest,
                "aotu" if variant is not None else "aotl" if copy is not None else "aotg" if fast is not None
-               else "aotf", k, k,
+               else "aotsh" if shifted is not None else "aotf", k, k,
                len(vars_sorted), k, len(funcs_sorted)))
     report.append("ok   %s: %d instructions, %d labels, %d locals, %d left to the interpreter%s"
                   % (name, len(fn.depth), len(fn.labels), len(em.locals), len(fn.stubs),
@@ -3100,11 +3217,11 @@ def generate_function(dw, name, k, report):
 def undertale_roots(known):
     """What undertale_label recognizes: (size, sha256) of each UNDERTALE root row of data_versions.inc's table
     (data_versions.load_table()'s rows), sorted. prepare.py's fingerprint hashes it, so a table change that adds or
-    removes a recognized data.win generates the code again (astrarev2 ASHR-4)."""
+    removes a recognized data.win generates the code again."""
     return sorted((size, digest) for game, part, size, digest in known if game == 'undertale' and part == 'root')
 
 
-# Hot entries (--hot-from, change aotmore 2026-11-16): new entries of a padded static selection (UNDERTALE Old) that link
+# Hot entries (--hot-from): new entries of a padded static selection (UNDERTALE Old) that link
 # after every existing unit and take bytes of the block's text padding, which is large, while its constant, string and
 # zero-data padding is a few hundred bytes. So an entry's reference arrays and their strings go into its own file, in
 # a text section of their own (as padrefs.py does for the table), and aot_table.c keeps only its declarations; the
@@ -3116,11 +3233,11 @@ HOT_STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
 
 def hot_refs(table_text, entry_line, k):
     """(aot_table.c text, aot_hot_<n>.c definitions, table row) for hot entry k. Only a plain entry qualifies: its table
-    text is its declaration and its two reference arrays (no native variant, late copy or text front)."""
-    m = re.fullmatch(r"(RValue aotf_%d\(VMContext\* ctx\) AOT_FN_DECL;)\n"
+    text is its declarations and its two reference arrays (apart from a recognized array shift, no variant)."""
+    m = re.fullmatch(r"(RValue aotf_%d\(VMContext\* ctx\) AOT_FN_DECL;(?: RValue aotsh_%d\(VMContext\* ctx\);)?)\n"
                      r"static const AotVarRef aotv_%d\[\] = \{\n((?:    \{[^\n]*\},\n)+)\};\n"
-                     r"static const AotFuncRef aotfn_%d\[\] = \{\n((?:    \{[^\n]*\},\n)+)\};" % (k, k, k), table_text)
-    row = re.fullmatch(r'(    \{ )("(?:[^"\\]|\\.)*")(, \d+, \d+, \d+, 0x[0-9A-F]{16}ULL, aotf_%d, aotv_%d, \d+, aotfn_%d, \d+ \},)'
+                     r"static const AotFuncRef aotfn_%d\[\] = \{\n((?:    \{[^\n]*\},\n)+)\};" % (k, k, k, k), table_text)
+    row = re.fullmatch(r'(    \{ )("(?:[^"\\]|\\.)*")(, \d+, \d+, \d+, 0x[0-9A-F]{16}ULL, aot(?:f|sh)_%d, aotv_%d, \d+, aotfn_%d, \d+ \},)'
                        % (k, k, k), entry_line)
     if m is None or row is None:
         raise ValueError("--hot-from: entry %d is not a plain generated entry (native variant, late copy or front)" % k)
@@ -3174,6 +3291,7 @@ def main(argv):
     BOARDGRID, BOARD_TARGET = True, None   # and --no-boardgrid / --target too
     del TYPED_TEXTS[:]
     del TYPED_BIND[:]
+    ARRAY_SHIFT_TEXTS.clear()
     out_dir, groups, opts = parse_args(args)
     chunk = opts["chunk"]
     report = []
@@ -3341,10 +3459,27 @@ def main(argv):
         tables_out[k], hot_defs[k], entries[k] = hot_refs(tables_out[k], entries[k], k)
     os.makedirs(out_dir, exist_ok=True)
     for f in os.listdir(out_dir):
-        if re.fullmatch(r"aot_(gen|append|hot)_\d+\.c|aot_table\.c|aot_generated\.inc|aot_typed(_bind|_\d+)?\.c|aot_late\.c|aot_gettext\.c|aot_utold_(loop|regions)\.c", f):
+        if re.fullmatch(r"aot_(gen|append|hot)_\d+\.c|aot_hot_zz_array_shift\.c|aot_table\.c|aot_(generated|draw_loop|array_map)\.inc|aot_typed(_bind|_\d+)?\.c|aot_late\.c|aot_gettext\.c|aot_utold_(loop|regions)\.c", f):
             os.remove(os.path.join(out_dir, f))
+    if opts.get("draw_loop"):
+        import draw_loop_emit
+        rendered = "/* No eligible room-bound Draw loop. */\n"
+        if len(games) == 1 and games[0][1].wad == 16:
+            try:
+                rendered = draw_loop_emit.discover(games[0][1])
+            except draw_loop_emit.Unsupported:
+                report.append("skip room-bound Draw loop: no unique verified traversal")
+        with open(os.path.join(out_dir, "aot_draw_loop.inc"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(rendered)
+        import array_map
+        maps = []
+        if len(games) == 1 and games[0][1].wad == 16:
+            maps = array_map.discover(games[0][1])
+        with open(os.path.join(out_dir, "aot_array_map.inc"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(array_map.emit(games[0][1], maps) if maps else "/* No eligible array traversals. */\n")
+        report.append("room-bound array traversals: %d" % len(maps))
     header = ("// Generated by tools/aot/gmlaot.py from %s.\n"
-              "// Derived from the game's code: keep it in the build directory, never commit or share it.\n%s\n"
+              "// Derived from the game's code; part of the release's source archive (see SOURCE.md).\n%s\n"
               "%s#include \"aot/vm_aot.h\"\n\n"
               "#if VM_HAS_AOT\n\n" % (", ".join(sources), FORMS_LINE if FORMS else "",
                                        "#define AOT_SHARED_HELPERS 1\n" if SHARED_HELPERS else ""))
@@ -3391,6 +3526,10 @@ def main(argv):
         # Hot entries (--hot-from): each file holds its entries' reference arrays and strings too, in its own text.
         with open(os.path.join(out_dir, "aot_hot_%d.c" % i), "w", encoding="utf-8", newline="\n") as f:
             f.write(header + "\n\n".join(hot_defs[j] + "\n\n" + funcs_out[j][0] for j in order) + footer)
+    if ARRAY_SHIFT_TEXTS:
+        import array_shift
+        with open(os.path.join(out_dir, "aot_hot_zz_array_shift.c"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(header + array_shift.HELPERS + "\n\n".join(ARRAY_SHIFT_TEXTS) + footer)
     with open(os.path.join(out_dir, "aot_table.c"), "w", encoding="utf-8", newline="\n") as f:
         # The one copy of the slow halves the generated code calls (vm_aot.h, AOT_SLOW_HALVES_DEFINE). The define takes
         # the header's empty line: a line more in aot_table.c would move the __LINE__ of what follows it.
@@ -3417,6 +3556,12 @@ def main(argv):
         if btnprompt_table is not None:
             import btnprompt
             f.write("\n\n" + btnprompt.c_source(btnprompt_table, c_string))
+        # The table's functions that are a native body's wrapper (every aotu_<k> a row names), for the readers of a
+        # draw's site (vm.c, VM_aotIsFront): such an entry keeps no instruction position for the draws its native
+        # body makes. After everything else in the file and under the readers' flags: nothing in a build without one.
+        f.write("\n\n#if defined(CTRPORT_M0B) || defined(ENABLE_M0REC)\nextern const AotFn aotNativeBound[];\n"
+                "const AotFn aotNativeBound[] = { %snullptr };\n#endif"
+                % "".join(name + ", " for name in native_bound(entries)))
         f.write(footer)
     if LATE_TEXTS:
         # The late copies (LATE_COPIES), in a file of their own that platform/3ds/late_reserve.ld links into late text.

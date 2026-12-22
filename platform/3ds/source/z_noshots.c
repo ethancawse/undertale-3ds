@@ -1,9 +1,9 @@
-// noshots (change credfix, review decision 2026-10-28): a timing row takes no scene "shot" pictures.
+// noshots: a timing row takes no scene "shot" pictures.
 //
 // Why: --bench noshots (and bench_io=0, which ctr_bench_io.c turns into noshots on every --bench row unless
 // bench_io=1) only stopped the halfway and sweep shots; a scene's own "shot" steps still saved top, bottom and shot
 // pictures to the card. Each one costs a ~1.5 s capture and leaves held frames after it, so timing rows counted the
-// capture aftermath as held frames (credfix-fons-o3-2, 2026-10-28: 138 "Screenshot: saved" with both flags;
+// capture aftermath as held frames (one row had 138 "Screenshot: saved" with both flags;
 // docs/3ds-hardware.md, "Bench screenshots leave held frames").
 //
 // What it does: ctr_benchmark_rooms.inc's benchRoomsTakeShot is the only caller of BenchScript_takeShot, wrapped here

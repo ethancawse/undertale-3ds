@@ -38,7 +38,7 @@ static inline INPUT_INLINE void CtrInputLatch_rebase(CtrInputLatch* latch, const
                                                     uint32_t held) {
     latch->map = *map;
     latch->edges = (CtrInputEdges) {0};
-    latch->guard = (CtrChordGuard) {0};
+    latch->guard.waiting = false; // a consumed physical L press stays consumed across rebases
     latch->lAllowed = latch->lPulse = latch->lCandidate = latch->lTap = false;
     latch->ignoredKeys |= CtrInputLate_keys(map, latch->raw | held);
 }
@@ -48,6 +48,12 @@ static inline INPUT_INLINE void CtrInputLatch_collect(CtrInputLatch* latch) {
     // Suppression belongs to a KEY: another source holding that key keeps it
     // suppressed until every source releases it, including unlatched sources.
     latch->ignoredKeys &= CtrInputLate_keys(&latch->map, raw);
+    // L may take over a key held by another source, but not its own preceding tap's synthetic hold.
+    if (latch->lCandidate && !latch->lAllowed && !latch->lPulse &&
+        (latch->edges.held & (1u << latch->map.keys[MAP_ROW_L]))) {
+        latch->lAllowed = true;
+        latch->guard.waiting = false;
+    }
     if (!latch->lAllowed) raw &= ~CTR_MAP_L;
     if (latch->lPulse) raw |= CTR_MAP_L;
     uint32_t keys = CtrInputLate_keys(&latch->map, raw) & ~latch->ignoredKeys;
@@ -69,6 +75,7 @@ static inline INPUT_INLINE void CtrInputLatch_sample(CtrInputLatch* latch, uint3
     }
     if (!isL && wasL) {
         if (latch->lCandidate && !latch->lAllowed && !latch->guard.chord) latch->lTap = true;
+        latch->guard.chord = false;
         latch->lAllowed = latch->lCandidate = false;
     }
     latch->raw = raw;
@@ -85,8 +92,7 @@ static inline INPUT_INLINE CtrInputEdges CtrInputLatch_frame(CtrInputLatch* latc
     if (suppressKeys) CtrInputLatch_rebase(latch, map, held);
     if (!CtrInputMap_equal(&latch->map, map)) {
         latch->map = *map;
-        latch->guard = (CtrChordGuard) {0};
-        latch->lAllowed = latch->lPulse = latch->lTap = false;
+        latch->lPulse = latch->lTap = false;
     }
     latch->extras = held & CTR_INPUT_EXTRA_MASK;
     latch->ignoredKeys |= suppressKeys;
@@ -98,7 +104,8 @@ static inline INPUT_INLINE CtrInputEdges CtrInputLatch_frame(CtrInputLatch* latc
     uint32_t chordHeld = (held & ~chordMask) | (latch->raw & chordMask);
     uint32_t chordDown = down & ~CTR_MAP_L;
     if (latch->lCandidate && !waiting && !latch->lAllowed) chordDown |= latch->raw & CTR_MAP_L;
-    uint32_t filtered = CtrChordGuard_filter(&latch->guard, chordHeld, chordDown, CtrInputMap_sendsFromL(map));
+    // L can become mapped mid-press (yellow SOUL); the guard owns the physical button even while unmapped.
+    uint32_t filtered = CtrChordGuard_filter(&latch->guard, chordHeld, chordDown, true);
     latch->lAllowed = (filtered & latch->raw & CTR_MAP_L) != 0;
     // Preserve the trunk guard's one-frame held pulse for an L press observed
     // in one frame and released in the next before its hold-back expired.
@@ -124,22 +131,27 @@ static inline INPUT_INLINE CtrInputEdges CtrInputLatch_frame(CtrInputLatch* latc
 // HID timestamps belong to index-zero writes (current and previous ring turns),
 // NOT to individual slots. An index alone cannot distinguish zero from 8 samples.
 typedef struct { uint64_t tick; uint32_t index; bool ready; } CtrPadCursor;
-typedef struct { unsigned count; bool overrun; } CtrPadAdvance;
+typedef struct {
+    unsigned count, publications; // publications is a lower bound after multiple turns
+    bool overrun;
+} CtrPadAdvance;
 static inline INPUT_INLINE CtrPadAdvance CtrPadCursor_advance(CtrPadCursor* cursor, uint64_t tick,
                                                 uint64_t previousTick, uint32_t index) {
     CtrPadAdvance result = {0};
     if (cursor->ready) {
-        if (tick == cursor->tick && index >= cursor->index) result.count = index - cursor->index;
+        if (tick == cursor->tick && index >= cursor->index) result.publications = index - cursor->index;
         else if (tick > cursor->tick && previousTick == cursor->tick) {
-            result.count = 8 + index - cursor->index;
-            result.overrun = result.count > 8;
+            result.publications = 8 + index - cursor->index;
+        } else if (tick > previousTick && previousTick > cursor->tick) {
+            result.publications = 16 + index - cursor->index;
         } else {
-            // Multiple turns, timestamp reset, or an inconsistent producer index.
-            result.overrun = true;
-            result.count = 8;
+            // A discontinuity prevents an exact count. Preserve the overrun
+            // verdict and replay only the eight retained entries.
+            result.publications = 9;
         }
     }
-    if (result.count > 8) result.count = 8;
+    result.overrun = result.publications > 8;
+    result.count = result.overrun ? 8 : result.publications;
     cursor->tick = tick;
     cursor->index = index;
     cursor->ready = true;

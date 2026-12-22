@@ -1,4 +1,4 @@
-// credfail (change auditfixe, DEEP-11, UNDERTALE): the Credits page says so when it has no credits to show.
+// credfail (UNDERTALE): the Credits page says so when it has no credits to show.
 //
 // The options menu's Credits row opens ctr_legal.c's legalui page, which reads romfs:/credits.txt (luiLoadCredits)
 // and rolls it up. build.sh only warns when tools/aot/credits.py fails ("the Credits page is empty in this build"),
@@ -32,9 +32,9 @@ extern char* CtrLegalui_credits; // lui.credits (ctr_legal.c's alias): NULL when
 
 // NUL-separated, one per line (each at most the reader's 40 columns).
 static const char credfailLines[] CREDFAIL_RO =
-    "The bundled credits are unavailable.\0"
-    "Rebuild or reinstall this package.\0"
-    "B returns to the options.";
+    "The bundled credits are missing.\0"
+    "Copy the app from the download again.\0"
+    "B returns to the options.\0";
 
 CREDFAIL_CODE void __wrap_CtrLegalui_open(CtrMenu* menu, bool credits) {
     __real_CtrLegalui_open(menu, credits);

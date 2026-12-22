@@ -1,0 +1,192 @@
+{
+ "format": 2,
+ "game": "undertale",
+ "scenes": [
+  {
+   "room": "room_battle",
+   "group": 20,
+   "compose": {
+    "replaces_mode": 2,
+    "play": "UT.G20.flight",
+    "probes": [
+     {
+      "name": "hud_y",
+      "object": "obj_hpname",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "hud_rows",
+      "rows": {
+       "row": "hud_y",
+       "against": "view",
+       "less": 200.5,
+       "least": -240,
+       "under": 0,
+       "most": 240,
+       "missing": 0
+      }
+     }
+    ],
+    "top_row": 25,
+    "line": 125,
+    "arena": {
+     "space": "layer",
+     "lift": 40
+    },
+    "planes": {
+     "ghost": {
+      "panel": "top",
+      "dx": -2,
+      "dy": "top_row"
+     },
+     "grid": {
+      "panel": "top",
+      "dy": "top_row"
+     },
+     "hud_view": {
+      "panel": "bottom",
+      "dy": {
+       "rows": "hud_rows",
+       "plus": 0
+      }
+     }
+    },
+    "classes": [
+     {
+      "objects": [
+       "blt_crybullet",
+       "blt_streambullet"
+      ],
+      "class": "hazard",
+      "top_copy": "stream",
+      "case": "UT.G20.flight.corridor",
+      "ruling": "Declared change 61188a6aad6f3b28"
+     }
+    ],
+    "resolvers": [
+     {
+      "id": "UT.G20.departure",
+      "objects": [
+       "obj_napstablook"
+      ],
+      "event": "any",
+      "kind": "fixed",
+      "place": "ghost",
+      "class": "actor",
+      "case": "UT.G20.flight.departure",
+      "linger": "to_panel_edge",
+      "linger_most": 1,
+      "ruling": "Declared change 8d5a9933594f37ef"
+     },
+     {
+      "id": "UT.G20.hat",
+      "objects": [
+       "blt_crybullet2",
+       "blt_blookhat"
+      ],
+      "event": "any",
+      "kind": "fixed",
+      "place": "ghost",
+      "class": "actor",
+      "case": "UT.G20.hat Declared placement a16218e0737232da"
+     },
+     {
+      "id": "UT.G20.falling-flash",
+      "objects": [
+       "blt_gen"
+      ],
+      "created_by": "blt_crybullet",
+      "event": "any",
+      "kind": "fixed",
+      "place": "arena",
+      "class": "hazard",
+      "top_copy": "stream",
+      "case": "UT.G20.flight.corridor",
+      "ruling": "Declared change 3eff298b030d39de"
+     },
+     {
+      "id": "UT.G20.stream-flash",
+      "objects": [
+       "blt_gen"
+      ],
+      "created_by": "blt_streambullet",
+      "event": "any",
+      "kind": "fixed",
+      "place": "arena",
+      "class": "hazard",
+      "top_copy": "stream",
+      "case": "UT.G20.flight.corridor",
+      "ruling": "Declared change 3eff298b030d39de"
+     },
+     {
+      "id": "UT.G20.hat-flash",
+      "objects": [
+       "blt_gen"
+      ],
+      "created_by": "blt_crybullet2",
+      "event": "any",
+      "kind": "fixed",
+      "place": "ghost",
+      "class": "actor",
+      "case": "UT.G20.hat Declared placement a94f3a463229110a"
+     },
+     {
+      "id": "UT.G20.body",
+      "objects": [
+       "obj_blconsm",
+       "obj_blconwdflowey",
+       "obj_dmgwriter"
+      ],
+      "event": "any",
+      "kind": "fixed",
+      "place": "ghost"
+     },
+     {
+      "id": "UT.G20.hud",
+      "event": "any",
+      "objects": [
+       "obj_battlecontroller",
+       "obj_hpname",
+       "obj_heart",
+       "obj_purpleheart",
+       "obj_heart_pl",
+       "obj_btparent"
+      ],
+      "kind": "call_bounds",
+      "at": "seam",
+      "then": "hud_view",
+      "else": "next",
+      "unknown": "hud_view"
+     },
+     {
+      "id": "UT.G20.grid",
+      "objects": [
+       "obj_battlebg"
+      ],
+      "kind": "fixed",
+      "place": {
+       "place": "grid",
+       "rows": [
+        0,
+        null
+       ]
+      }
+     },
+     {
+      "id": "UT.G20.writer",
+      "objects": [
+       "obj_base_writer"
+      ],
+      "call": "text",
+      "kind": "call_bounds",
+      "at": "line",
+      "then": "arena",
+      "else": "ghost",
+      "unknown": "arena"
+     }
+    ]
+   }
+  }
+ ]
+}

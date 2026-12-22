@@ -70,8 +70,14 @@ INLINE_BIND_COLD void aotResolveInlineBindings(VMContext* ctx, AotInlineCache* c
 // literal-pool word even when new host-only code preprocesses away, shifting subsequent warm functions.
 #if defined(__3DS__)
 void __real_VM_reset(VMContext* ctx);
+#if defined(CTRPORT_FIGHTLOAD)
+void CtrFightload_reset(void); // platform/3ds/source/z_fightload.c: a restart ends a fight's count before the first room runs
+#endif
 
 INLINE_BIND_COLD void __wrap_VM_reset(VMContext* ctx) {
+#if defined(CTRPORT_FIGHTLOAD)
+    CtrFightload_reset();
+#endif
 #if VM_HAS_AOT
     aotEpoch++;
 #endif

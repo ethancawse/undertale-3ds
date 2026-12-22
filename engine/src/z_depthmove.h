@@ -38,12 +38,6 @@ __attribute__((noinline, section(".text.late.depthmove"))) void Depthmove_free(v
     stbds_array_header* h = header;
     free(h->hash_table != NULL ? h->hash_table : h);
 }
-#if defined(__3DS__) && defined(__GNUC__)
-// runner.o's .text.late.layerfix keeps the stage's 0x12a0 B (it is 0x11bc B with depthmove: the front insert, the
-// own-layer removal and the depth move call z_depthmove.c), so every later late function keeps its address and
-// 4 KiB set phase (dec-1031-setphase). The padding is subsection 1, after the section's code and literal pools.
-__asm__(".pushsection .text.late.layerfix,\"ax\",%progbits\n.subsection 1\n.space 228\n.popsection\n");
-#endif
 #endif
 #else
 #define DEPTHMOVE_ARRFREE(a) arrfree(a)

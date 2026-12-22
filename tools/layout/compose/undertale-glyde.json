@@ -1,0 +1,526 @@
+{
+ "format": 2,
+ "game": "undertale",
+ "scenes": [
+  {
+   "room": "room_battle",
+   "group": 135,
+   "split": true,
+   "band": 125,
+   "lift": 0,
+   "compose": {
+    "probes": [
+     {
+      "name": "mn",
+      "global": "mnfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "my",
+      "global": "myfight",
+      "sample": "after_step"
+     },
+     {
+      "name": "box_top",
+      "object": "obj_uborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "box_bot",
+      "object": "obj_dborder",
+      "anchor": "y",
+      "sample": "after_step"
+     },
+     {
+      "name": "box_left",
+      "object": "obj_lborder",
+      "anchor": "x",
+      "sample": "after_step"
+     },
+     {
+      "name": "box_shrinking",
+      "test": [
+       "box_left",
+       ">",
+       32
+      ]
+     },
+     {
+      "name": "cmd_committed",
+      "global_latch": {
+       "set_any": {
+        "myfight": "positive"
+       },
+       "set_rise": {
+        "mnfight": [
+         0,
+         1
+        ]
+       },
+       "clear_all": {
+        "myfight": 0,
+        "mnfight": 0
+       }
+      },
+      "sample": "after_step"
+     },
+     {
+      "name": "fight_committed",
+      "latch": {
+       "set": [
+        {
+         "becomes": "cmd_committed",
+         "if": [
+          "my",
+          "==",
+          1
+         ]
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "trk_lift",
+      "rows": {
+       "centre": [
+        "box_top",
+        "box_bot"
+       ],
+       "against": "room_view",
+       "less": 118.75,
+       "least": 0,
+       "under": 0,
+       "most": 40,
+       "missing": {
+        "last": 40
+       },
+       "zero_while": {
+        "live": [
+         "obj_bombgen",
+         "obj_carrotstargen",
+         "obj_blastbul",
+         "obj_bombbul"
+        ]
+       },
+       "follow": {
+        "rise": 8,
+        "fall": 14,
+        "snap": {
+         "rows": 0,
+         "while": {
+          "live": [
+           "obj_blastbul",
+           "obj_bombbul"
+          ]
+         }
+        },
+        "no_rise_while": {
+         "any": [
+          [
+           "mn",
+           "==",
+           2
+          ],
+          {
+           "live": [
+            "blt_parent"
+           ]
+          }
+         ]
+        },
+        "cap": {
+         "rows": 0,
+         "while": [
+          "mn",
+          "==",
+          2
+         ]
+        },
+        "falls_whole_while": [
+         "mn",
+         "==",
+         2
+        ]
+       }
+      }
+     },
+     {
+      "name": "cmd_hit_landed",
+      "latch": {
+       "set": [
+        {
+         "becomes": "cmd_committed",
+         "if": [
+          "my",
+          "in",
+          [
+           2,
+           4
+          ]
+         ]
+        },
+        {
+         "when": {
+          "all": [
+           "fight_committed",
+           {
+            "count": [
+             "obj_dmgwriter"
+            ]
+           }
+          ]
+         }
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "glyde_slot",
+      "var": "myself",
+      "object": "obj_glydeb"
+     },
+     {
+      "name": "hit_damage",
+      "global": "damage",
+      "sample": "after_step"
+     },
+     {
+      "name": "glyde_blow_survives",
+      "latch": {
+       "set": [
+        {
+         "becomes": "cmd_committed",
+         "if": [
+          "my",
+          "in",
+          [
+           2,
+           4
+          ]
+         ]
+        },
+        {
+         "becomes": {
+          "count": [
+           "obj_dmgwriter"
+          ]
+         },
+         "if": {
+          "all": [
+           "fight_committed",
+           [
+            "hit_damage",
+            "<",
+            {
+             "global": "monsterhp",
+             "index": {
+              "probe": "glyde_slot"
+             }
+            }
+           ]
+          ]
+         }
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "glyde_alive",
+      "count": [
+       "obj_glydeb"
+      ]
+     },
+     {
+      "name": "glyde_roll",
+      "object": "obj_glydeb",
+      "var": "mycommand",
+      "sample": "after_step"
+     },
+     {
+      "name": "glyde_mouth_attack",
+      "test": {
+       "any": [
+        [
+         "glyde_roll",
+         "<",
+         70
+        ],
+        [
+         "glyde_roll",
+         ">",
+         70
+        ]
+       ]
+      }
+     },
+     {
+      "name": "glyde_no_shot",
+      "test": [
+       "glyde_roll",
+       "==",
+       70
+      ]
+     },
+     {
+      "name": "glyde_attack_shrink",
+      "test": {
+       "all": [
+        "cmd_committed",
+        "cmd_hit_landed",
+        "glyde_blow_survives",
+        "glyde_alive",
+        [
+         "mn",
+         "==",
+         1
+        ],
+        "box_shrinking"
+       ]
+      }
+     },
+     {
+      "name": "glyde_turn_done",
+      "latch": {
+       "set": [
+        {
+         "when": [
+          "mn",
+          "==",
+          3
+         ],
+         "if": "cmd_committed"
+        },
+        {
+         "when": "!glyde_alive",
+         "if": "cmd_committed"
+        }
+       ],
+       "clear": [
+        {
+         "when": "!cmd_committed"
+        }
+       ]
+      }
+     },
+     {
+      "name": "cmd_options_open",
+      "test": {
+       "all": [
+        [
+         "my",
+         "==",
+         0
+        ],
+        [
+         "mn",
+         "==",
+         0
+        ]
+       ]
+      }
+     }
+    ],
+    "arena": {
+     "space": "layer",
+     "lift": {
+      "probe": "trk_lift"
+     }
+    },
+    "planes": {
+     "enemy": {
+      "panel": "top",
+      "dy": "top_row",
+      "rows": [
+       null,
+       "band"
+      ],
+      "alpha_mode": "group"
+     },
+     "shots": {
+      "panel": "bottom",
+      "dy": 0
+     }
+    },
+    "follow": {
+     "id": "UT.G135.glide",
+     "catch_up": true,
+     "planes": [
+      "arena"
+     ],
+     "landed": "native_bottom",
+     "hinge": "console",
+     "enemy": {
+      "plane": "enemy",
+      "landed": {
+       "panel": "bottom",
+       "dy": 0,
+       "rows": [
+        0,
+        "band"
+       ]
+      }
+     }
+    },
+    "values": {
+     "enemy_fade_frames": 10
+    },
+    "resolvers": [
+     {
+      "id": "UT.G135.damage-writer",
+      "objects": [
+       "obj_dmgwriter"
+      ],
+      "kind": "fixed",
+      "place": "band"
+     },
+     {
+      "id": "UT.G135.enemy",
+      "event": "any",
+      "objects": [
+       "obj_glydeb",
+       "obj_glyde_body",
+       "obj_blconsm"
+      ],
+      "kind": "fixed",
+      "place": "enemy"
+     },
+     {
+      "id": "UT.G135.speech-text",
+      "event": "any",
+      "objects": [
+       "OBJ_NOMSCWRITER"
+      ],
+      "created_by": "obj_glydeb",
+      "kind": "fixed",
+      "place": "enemy"
+     },
+     {
+      "id": "UT.G135.projectiles",
+      "event": "any",
+      "objects": [
+       "obj_glydeshot",
+       "obj_bigglydeshot"
+      ],
+      "kind": "fixed",
+      "place": "shots"
+     }
+    ],
+    "phases": {
+     "choose": {
+      "id": "UT.G135.phase.choose",
+      "until": "cmd_committed",
+      "place": "rest"
+     },
+     "move": {
+      "id": "UT.G135.phase.move",
+      "start": [
+       "glyde_attack_shrink",
+       "glyde_mouth_attack"
+      ],
+      "else": "rest",
+      "to": "landed",
+      "frames": 9,
+      "ends": "longest",
+      "sync": [
+       "arena"
+      ],
+      "alpha": [
+       {
+        "plane": "enemy",
+        "copy": "rest",
+        "from": 1,
+        "to": 0,
+        "frames": "enemy_fade_frames"
+       },
+       {
+        "plane": "enemy",
+        "copy": "landed",
+        "from": 0,
+        "to": 1,
+        "frames": "enemy_fade_frames"
+       }
+      ]
+     },
+     "box_descent": {
+      "id": "UT.G135.phase.box-descent",
+      "start": [
+       "glyde_attack_shrink",
+       "glyde_no_shot"
+      ],
+      "else": "rest",
+      "to": "landed",
+      "frames": 9,
+      "sync": [
+       "arena"
+      ]
+     },
+     "landed": {
+      "after": "move",
+      "until": "glyde_turn_done"
+     },
+     "move_back": {
+      "id": "UT.G135.phase.move-back",
+      "after": "landed",
+      "to": "rest",
+      "frames": 9,
+      "ends": "longest",
+      "done_before": "cmd_options_open",
+      "sync": [
+       "arena"
+      ],
+      "curve": "edge_monotonic",
+      "edge": "box_top",
+      "alpha": [
+       {
+        "plane": "enemy",
+        "copy": "landed",
+        "from": 1,
+        "to": 0,
+        "frames": "enemy_fade_frames"
+       },
+       {
+        "plane": "enemy",
+        "copy": "rest",
+        "from": 0,
+        "to": 1,
+        "frames": "enemy_fade_frames"
+       }
+      ]
+     },
+     "box_landed": {
+      "after": "box_descent",
+      "until": "glyde_turn_done"
+     },
+     "box_return": {
+      "id": "UT.G135.phase.box-return",
+      "after": "box_landed",
+      "to": "rest",
+      "frames": 9,
+      "done_before": "cmd_options_open",
+      "sync": [
+       "arena"
+      ],
+      "curve": "edge_monotonic",
+      "edge": "box_top"
+     }
+    }
+   }
+  }
+ ]
+}

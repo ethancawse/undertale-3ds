@@ -34,8 +34,14 @@ void IntRValueHashMap_freeAllValues(IntRValueHashMap* map);
 
 // Returns a pointer to the existing value slot for key. If the key is absent, inserts an RVALUE_UNDEFINED entry first and returns that slot.
 // Replaces the hmgeti + hmput(UNDEFINED) + hmgeti pattern with a single lookup.
-// Only an insert moves entries, so the pointer (and any other slot pointer) is valid until a key is added.
+// A new key can grow the map and invalidate all slot pointers.
 RValue* IntRValueHashMap_getOrInsertUndefined(IntRValueHashMap* map, int32_t key);
+
+typedef enum { INT_RVALUE_NO_GROWTH, INT_RVALUE_GREW, INT_RVALUE_GROWTH_REFUSED } IntRValueHashMapGrowth;
+
+// Grow ahead of one absent key's insert, only if that insert would grow the map. Does not insert the key.
+// If growth is refused, the old map and its slot pointers remain valid. Only GREW invalidates slot pointers.
+IntRValueHashMapGrowth IntRValueHashMap_tryGrowForKey(IntRValueHashMap* map, int32_t key);
 
 // Returns the number of occupied slots.
 static inline uint32_t IntRValueHashMap_count(const IntRValueHashMap* map) {

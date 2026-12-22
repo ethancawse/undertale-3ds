@@ -15,18 +15,15 @@ DIR* CtrSaveaudit_scanOpen(const char* path);
 struct dirent* CtrSaveaudit_scanNext(DIR* dir);
 bool CtrSaveaudit_scanRecover(const char* path);
 
-static const char ssReadError[] SS_RO =
-    "The SD card or saves folder\ncould not be read or restored.\n"
-    "Your saves were left alone.\nPress START to exit.\n"
-    "Check the SD card, then try again.\n";
+static const char ssReadError[] SS_RO = CTR_SAVE_READ_ERROR;
 #ifdef CTRPORT_SAVEAUDIT_FATAL_TEST
 static const char ssTestDirectory[] SS_RO = "sdmc:/3ds/undertale-3ds/saveaudit-fatal-test";
 #endif
 
 SS_CODE DIR* CtrSaveaudit_scanOpen(const char* path) {
 #ifdef CTRPORT_SAVEAUDIT_FATAL_TEST
-    // Test builds never enumerate the player's saves. The test bench seeds
-    // this dedicated fixture directory; no fixture is created or changed here.
+    // Test builds never enumerate the player's saves. They read only this
+    // dedicated fixture directory; no fixture is created or changed here.
     (void)path;
     DIR* dir = opendir(ssTestDirectory);
     if (dir == NULL) CtrMain_fatalScreen(ssReadError);
@@ -55,7 +52,7 @@ SS_CODE struct dirent* CtrSaveaudit_scanNext(DIR* dir) {
 }
 
 SS_CODE bool CtrSaveaudit_scanRecover(const char* path) {
-    if (!CtrSafeSave_recover(path)) CtrMain_fatalScreen(ssReadError);
+    if (CtrSafeSave_startup(path) == CTR_SAVE_FAILED) CtrMain_fatalScreen(ssReadError);
     return true;
 }
 #endif

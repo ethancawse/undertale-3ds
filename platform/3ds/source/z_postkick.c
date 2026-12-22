@@ -1,4 +1,4 @@
-// postkick (change pacer, 2026-10-31; UNDERTALE only): the end-of-frame instance pass runs after the GPU has the frame.
+// postkick (UNDERTALE only): the end-of-frame instance pass runs after the GPU has the frame.
 //
 // main.c ends each frame with UTSW_ROOMCHANGE (Utsw_handleRoomChange: the room-change hook, offkill's early destroy of
 // bullets past the view (z_offkill.c), the swarm's window mark), then CtrRenderer_endFrame, whose C3D_FrameEnd hands
@@ -15,7 +15,7 @@
 // Hooks: Utsw_handleRoomChange is wrapped (CMakeLists.txt, UNDERTALE only), and CtrRenderer_endFrame's wrap chain
 // (ctr_wrap_chain.h) gets a last link after nopromo's: the real endFrame, then the held hook. Input is read at the
 // frame's start as before (no added input latency). All late (late_reserve.ld: .text.postkick_late and
-// .bss.postkick_late, after evguard's, merge order), so nothing that existed moves; in main.c and z_freebies.c only
+// .bss.postkick_late, after evguard's), so nothing that existed moves; in main.c and z_freebies.c only
 // one call target each changes.
 #include "wad_versions.h"
 

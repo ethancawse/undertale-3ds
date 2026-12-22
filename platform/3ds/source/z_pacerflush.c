@@ -1,6 +1,6 @@
-// pacerflush (change pacer gbot, 2026-11-02): the consoles' write-back with the game on either screen.
+// pacerflush: the consoles' write-back with the game on either screen.
 //
-// creddodge P41 (11-02, stage75zm, XL + o2DS): with the game on the bottom screen and Other screen Off, main paid
+// On an Old 3DS XL and an Old 2DS, with the game on the bottom screen and Other screen Off, main paid
 // 0.33-0.40 ms a frame more than with it on top, outside Step and Draw. main.c's CtrScreens_flushConsoles wrote the
 // top screen's consoles back (192,000 B through GSP) at every frame's start, printed on or not; with the game on top,
 // main writes its consoles' screen back only while they show (flushBottomScreen at the frame's end). With them
@@ -21,6 +21,9 @@
 
 #include <3ds.h>
 #include <stdbool.h>
+#ifdef ENABLE_WAD16
+#include "ctr_bottomrgb8.h"
+#endif
 
 #define PACERFLUSH_TEXT __attribute__((noinline, section(".text.pacerflush_late")))
 
@@ -40,5 +43,9 @@ PACERFLUSH_TEXT Result CtrScreens_noteConsoles(const void* fb, u32 bytes) {
 
 PACERFLUSH_TEXT Result CtrScreens_flushConsoleScreen(const void* bottom, u32 bytes) {
     if (CtrScreens_consolesOnTop && pacerflushTop != NULL) return GSPGPU_FlushDataCache(pacerflushTop, pacerflushTopBytes);
+#ifdef ENABLE_WAD16
+    return CtrRgb8_flushMenu(bottom, bytes);
+#else
     return GSPGPU_FlushDataCache(bottom, bytes);
+#endif
 }

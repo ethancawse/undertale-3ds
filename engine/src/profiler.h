@@ -88,4 +88,26 @@ static inline void Profiler_tickInstruction(Profiler* p) {
     if (p != nullptr) p->instructionCount++;
 }
 
+// The frames a periodic report covers: every frame counted since the profiler's last reset, so the
+// per-frame averages divide by the frames the times were taken in, not by an estimate from another window.
+typedef struct {
+    int32_t frames; // frames counted since the last ProfilerFrames_reset
+    int32_t first;  // the first and last of them (runner frame numbers), for the report's header
+    int32_t last;
+} ProfilerFrames;
+
+static inline void ProfilerFrames_count(ProfilerFrames* w, int32_t frame) {
+    if (w->frames++ == 0) w->first = frame;
+    w->last = frame;
+}
+
+// Call with every Profiler_reset.
+static inline void ProfilerFrames_reset(ProfilerFrames* w) {
+    w->frames = 0;
+}
+
+// Profiler_createReport averaged over w's frames, with their numbers in the header: "GML Profiler (avg 135 frames,
+// frames 2220-2354): ...". Only in builds with ENABLE_VM_GML_PROFILER (release builds keep their old code).
+char* Profiler_createReportFrames(const Profiler* p, int topN, const ProfilerFrames* w);
+
 #endif /* _BS_PROFILER_H_ */

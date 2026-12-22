@@ -2,7 +2,7 @@
 // statics in sections of their own, linked last (platform/3ds/late_reserve.ld): nothing that existed before moves.
 // UNDERTALE and the Old models compile this file empty.
 //
-// The room plan and rooms.dtm cover a room's first frames, and the New DR whole-room sets (change hitches) the rooms
+// The room plan and rooms.dtm cover a room's first frames, and the New DR whole-room sets the rooms
 // whose every scene fits the texture budget together. The oversized rooms (Knight's snow zone with Tenna's episode
 // and the sax fight, Titan, Flowery and Flowery's end room) don't fit whole, so their fights drew their attacks' art
 // for the first time in play: each a tile load from the SD card (7-30 ms; Flowery 43 loads, 556 ms in the bench
@@ -260,7 +260,6 @@ static DR_TEXT void drScan(CtrTextureCache* cache) {
         }
         if (m != 0) dr.markFrame[i] = drStamp(tile, cache->frame) | (m & DRRESID_INSTALLED);
     }
-    __asm__ volatile("nop"); // layout pad (sun5): drScan keeps its 236 B, so the late code after it doesn't move
 }
 
 // 4: room for bytes more in the budget, by evicting tiles not drawn for DRRESID_RETIRE frames. Short of linear memory,
@@ -342,11 +341,11 @@ DR_TEXT void __wrap_CtrTextures_beginFrame(CtrTextureCache* cache, uint32_t fram
 // first-second tiles in every big DELTARUNE room (Titan climb, Knight's snow zone, flowerydash, Titan's battle room):
 // "tiles N first, 0 more; ... (budget reached)", then 5-17 tiles, 0.2-0.6 s of SD loads in the first 45 frames of play
 // (n3ds console logs; Azahar's instant SD never reaches the budget). On the first room after a front-end or game-over
-// room (a save load, a chapter load, a retry after a game over: what maintainer's playpack tests start with) the player is
+// room (a save load, a chapter load, a retry after a game over) the player is
 // already waiting through a load, so there the room load runs once more, with COLD_NANOS as its deadline: the same
 // CtrTextures_roomLoadFinish (no ctr_textures.c change), whose passes 1-2 never evict and stop at the cache's linear
 // floor (LINEAR_FLOOR_BYTES) and at the budget less its 4 MiB sprite headroom. The deadline is a budget, not a cap
-// (c26rev R140 F1): it is checked between page operations, so the page started before it runs to its end (an SD page
+// on its length: it is checked between page operations, so the page started before it runs to its end (an SD page
 // load or a wait on its read, 50-300 ms in n3ds logs); first-frame pages may still start up to ROOMLOAD_NOW_EXTRA_NANOS
 // (200 ms) past it and those already in RAM up to ROOMLOAD_RAM_EXTRA_NANOS (150 ms) more; pass 2 starts a cache-file
 // page only if its estimated cost ends before it. So at most about 1.35 s and one page operation more. All of it is
@@ -355,7 +354,7 @@ DR_TEXT void __wrap_CtrTextures_beginFrame(CtrTextureCache* cache, uint32_t fram
 // free (z_phaseplan.c's PHASEPLAN_FLOOR and 1 MiB). The front-end rooms are each chapter's list in tracks.dtp (a track
 // for room 0xFFFF with COLD_FRONT_END in its pad, room indices as its activation entries; tools/roomplan/build_tracks.py
 // writes it for the exact data.win only; drresid's own reading never matches room 0xFFFF). Warm room changes are as
-// before. review decision 2026-11-03 (L1-alt (b)). Only what loads when changes, never what is drawn.
+// before. Only what loads when changes, never what is drawn.
 // It wraps CtrRoomload_prefetchRoom (ctr_argui.c's call), which nothing else wraps on DELTARUNE New (flowcode, a probe
 // build, does; CMakeLists.txt keeps the two apart). Its own sections, appended last (late_reserve.ld).
 #define COLD_TEXT __attribute__((noinline, section(".text_flowerhw_cold")))

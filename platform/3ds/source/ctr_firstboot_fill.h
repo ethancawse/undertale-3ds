@@ -1,4 +1,4 @@
-// firstboot (review decision 11-08, F2): the first time setup bar's fill between texture pages, for z_loadscreen.c's
+// firstboot: the first time setup bar's fill between texture pages, for z_loadscreen.c's
 // CtrFirstboot_packRun (UNDERTALE). The setup bar used to move only when a page finished; the biggest pages go first
 // (ctr_texture_pack.c's foreground order), so on the Old 3DS it stood still for up to 5 s at a time.
 //
@@ -22,6 +22,7 @@
 #define FB_PAGE_SLACK (384u * 1024u)
 #define FB_CRAWL_MS 450u     // at least a pixel this often while under the cap
 #define FB_FIRST_MS 40000u   // the whole setup's time before the first page says otherwise (Old 3DS, UNDERTALE: 37 s)
+#define FB_STILL_MS 10000u   // reassure the player at a work cap or while a page is stalled
 // The first boot's files phase (the bytecode copy to the SD card): Old 3DS milliseconds per 10 MB of data.win, added
 // to the loading bar's expectation when a first time setup ran. UNDERTALE on the Old 3DS: 6.9 s cold against 0.65 s
 // warm for its 62.9 MB (kit-1107g, 1107e/f, 1108a/b/c).
@@ -71,4 +72,25 @@ __attribute__((always_inline)) static inline uint32_t FbFill_step(FbFill* s, uin
         s->movedMs = nowMs;
     }
     return s->px;
+}
+
+typedef struct {
+    uint32_t movedMs;
+    uint32_t pixels;
+    bool active;
+    bool visible;
+} FbStill;
+
+// The displayed width, not the estimated work, determines whether the bar has stood still.
+static inline bool FbStill_step(FbStill* s, bool active, uint32_t nowMs, uint32_t pixels) {
+    bool wasVisible = s->visible;
+    if (!active || !s->active || s->pixels != pixels) {
+        s->active = active;
+        s->pixels = pixels;
+        s->movedMs = nowMs;
+        s->visible = false;
+    } else {
+        s->visible = nowMs - s->movedMs >= FB_STILL_MS;
+    }
+    return wasVisible != s->visible;
 }

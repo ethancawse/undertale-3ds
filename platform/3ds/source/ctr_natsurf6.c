@@ -456,7 +456,7 @@ static NS6_TEXT void ns6Frame(Renderer* r) {
             if (ns6.allowed & NS6_NO_MARK) continue;
 #else
             // Step 2 leaves it recorded: marked, Titan's four 640x640 climb_explosion surfaces got native textures in
-            // linear memory where main replays them, GPU +1.0 ms and 2.6 MB less linear memory (Azahar New, 10-22).
+            // linear memory where main replays them, GPU +1.0 ms and 2.6 MB less linear memory (New 3DS in Azahar).
             continue;
 #endif
             // Recorded for want of VRAM: a clear or a bind may give it a texture (promoteRecorded), native-scale with
@@ -527,24 +527,26 @@ static NS6_TEXT int32_t ns6CreateSurface(Renderer* renderer, int32_t width, int3
     return id;
 }
 
-static NS6_TEXT void ns6SurfaceResize(Renderer* renderer, int32_t surfaceId, int32_t width, int32_t height) {
+static NS6_TEXT bool ns6SurfaceResize(Renderer* renderer, int32_t surfaceId, int32_t width, int32_t height) {
     const char* s = ns6Surface(renderer, surfaceId);
-    if (s == nullptr || (NS6_W(s) == width && NS6_H(s) == height) || surfaceId == renderer->runner->applicationSurfaceId ||
-        !ns6Eligible(renderer, width, height)) {
-        if (s != nullptr && (NS6_W(s) != width || NS6_H(s) != height)) ns6Forget(surfaceId);
-        ns6.prev.surfaceResize(renderer, surfaceId, width, height);
-        return;
+    bool changed = s != nullptr && (NS6_W(s) != width || NS6_H(s) != height);
+    int32_t creator = -1;
+    uint8_t verdict = NS6_NO;
+    if (changed && surfaceId != renderer->runner->applicationSurfaceId && ns6Eligible(renderer, width, height)) {
+        creator = ns6Creator(renderer, width, height);
+        if (0 <= creator) verdict = ns6.c[creator].verdict;
+        if (verdict == NS6_YES) {
+            Natsurf6_want[0] = width;
+            Natsurf6_want[1] = height;
+        }
     }
-    int32_t creator = ns6Creator(renderer, width, height);
-    uint8_t verdict = 0 <= creator ? ns6.c[creator].verdict : NS6_NO;
-    if (verdict == NS6_YES) {
-        Natsurf6_want[0] = width;
-        Natsurf6_want[1] = height;
-    }
-    ns6.prev.surfaceResize(renderer, surfaceId, width, height);
+    bool ok = ns6.prev.surfaceResize(renderer, surfaceId, width, height);
     Natsurf6_want[0] = Natsurf6_want[1] = 0;
-    ns6Forget(surfaceId);
-    if (verdict != NS6_NO && ns6Surface(renderer, surfaceId) != nullptr) ns6Begin(renderer, surfaceId, creator, verdict, width, height);
+    if (ok && changed) {
+        ns6Forget(surfaceId);
+        if (verdict != NS6_NO) ns6Begin(renderer, surfaceId, creator, verdict, width, height);
+    }
+    return ok;
 }
 
 static NS6_TEXT void ns6SurfaceFree(Renderer* renderer, int32_t surfaceId) {
@@ -717,7 +719,7 @@ static NS6_TEXT void ns6Install(Renderer* renderer) {
 // call main.c makes once per load, CtrBtnprompt_setDisplay, before it runs (where it went in before). Only init is
 // patched in between (pixfix_hpname, at the display-caps query, in place); our table copies it, so the chain is the same.
 // boxedge hooks the same call (ctr_boxedge.c's Boxedge_setDisplay, which calls the real one): ours calls it, so its
-// drawSprite hook goes in on our table, after every other one, as before (integrate12).
+// drawSprite hook goes in on our table, after every other one, as before.
 void Boxedge_setDisplay(Renderer* renderer, const CtrDisplaySettings* settings);
 void __wrap_CtrBtnprompt_setDisplay(Renderer* renderer, const CtrDisplaySettings* settings);
 

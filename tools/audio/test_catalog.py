@@ -1,6 +1,7 @@
 """Synthetic staging, runtime lookup and stale-asset rejection gates."""
 import contextlib
 import ctypes as c
+import errno
 import hashlib
 import io
 import json
@@ -11,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import wave
 
@@ -34,7 +36,7 @@ class Asset(c.Structure):
     _fields_ += [('sourceFileBytes', c.c_uint64), ('sourceBits', c.c_uint32), ('seamMaxStep', c.c_uint32)]
 
 
-def runtime():
+def runtime(build=None):
     compiler = shutil.which('gcc') or shutil.which('clang')
     if not compiler:
         compiler = next((str(p) for p in (Path('C:/msys64/ucrt64/bin/gcc.exe'),
@@ -44,13 +46,15 @@ def runtime():
     files = [dsp.ROOT / name for name in ('platform/3ds/source/z_adpcm_catalog.c',
         'platform/3ds/source/ctr_adpcm_catalog.h', 'engine/vendor/sha1/sha1.c', 'engine/vendor/sha1/sha1.h')]
     key = hashlib.sha256(b''.join(p.read_bytes() for p in files)).hexdigest()[:16]
-    out = dsp.ROOT / 'scratch/adpcm/host' / ('catalog-' + key + ('.dll' if os.name == 'nt' else '.so'))
-    out.parent.mkdir(parents=True, exist_ok=True)
-    if not out.exists():
-        subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-DCTR_ADPCM_HOST',
-            '-Iengine/vendor/sha1', '-shared', 'platform/3ds/source/z_adpcm_catalog.c',
-            'engine/vendor/sha1/sha1.c', '-o', str(out)], cwd=dsp.ROOT,
-            stdin=subprocess.DEVNULL, check=True, timeout=25)
+    build = Path(build) if build is not None else dsp.ROOT / 'scratch/adpcm/host'
+    out = build / ('catalog-' + key + ('.dll' if os.name == 'nt' else '.so'))
+    if not out.is_file():
+        out.parent.mkdir(parents=True, exist_ok=True)
+        # Keep the lock file in place so waiters always lock the same inode.
+        with out.with_suffix('.lock').open('a+b') as lock:
+            _lock_catalog(lock)
+            if not out.is_file():
+                _compile_catalog(compiler, out)
     directories = []
     if os.name == 'nt' and hasattr(os, 'add_dll_directory'):
         directories.append(os.add_dll_directory(str(Path(compiler).parent)))
@@ -65,6 +69,83 @@ def runtime():
     for name in ('parse', 'sound', 'file'):
         getattr(lib, 'CtrAdpcmCatalog_' + name).restype = c.c_bool
     return lib
+
+
+def _lock_catalog(lock):
+    """Take the cache-entry lock; closing the file releases it on both hosts."""
+    if os.name != 'nt':
+        import fcntl
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        return
+    import msvcrt
+    lock.seek(0)
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            return
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
+def _compile_catalog(compiler, out):
+    fd, name = tempfile.mkstemp(dir=out.parent, prefix=out.stem + '-', suffix=out.suffix)
+    os.close(fd)
+    temp = Path(name)
+    try:
+        subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-DCTR_ADPCM_HOST',
+            '-Iengine/vendor/sha1', '-shared', 'platform/3ds/source/z_adpcm_catalog.c',
+            'engine/vendor/sha1/sha1.c', '-o', str(temp)], cwd=dsp.ROOT,
+            stdin=subprocess.DEVNULL, check=True, timeout=25)
+        os.replace(temp, out)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+class ParallelRuntimeTests(unittest.TestCase):
+    def test_two_processes_load_one_catalog_build(self):
+        worker = """
+import ctypes
+import sys
+import test_catalog
+
+def audit(event, args):
+    if event == 'subprocess.Popen':
+        print('link')
+
+print('ready', flush=True)
+sys.addaudithook(audit)
+sys.stdin.readline()
+lib = test_catalog.runtime(sys.argv[1])
+catalog = test_catalog.Catalog()
+assert not lib.CtrAdpcmCatalog_parse(None, 0, None, 0, ctypes.byref(catalog))
+print('loaded')
+"""
+        scratch = dsp.ROOT / 'scratch/adpcm'
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as build, contextlib.ExitStack() as workers:
+            command = [sys.executable, '-c', worker, build]
+            children = []
+            for _ in range(2):
+                child = subprocess.Popen(command, cwd=Path(__file__).resolve().parent,
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                workers.callback(child.communicate)
+                workers.callback(child.kill)
+                children.append(child)
+            for child in children:
+                self.assertEqual(child.stdout.readline().strip(), 'ready')
+            for child in children:
+                child.stdin.write('\n')
+                child.stdin.flush()
+            lines = []
+            for child in children:
+                output, _ = child.communicate(timeout=45)
+                self.assertEqual(child.returncode, 0, output)
+                self.assertIn('loaded', output.splitlines())
+                lines.extend(output.splitlines())
+            self.assertEqual(lines.count('link'), 1, lines)
 
 
 class CatalogTests(unittest.TestCase):

@@ -1,11 +1,11 @@
 // UNDERTALE's snow floor (its Draw, in the snow puzzle room, 16 instances of 25 balls each), Old 3DS: a native body
-// for a tile whose balls have been kicked (snowkick, 11-08).
+// for a tile whose balls have been kicked (snowkick).
 //
 // z_snowfloor.c's SnowFloor_draw takes a tile whose balls are all at rest and nowhere near the player. Any other tile
 // it hands to its generated function, which gmlaot.py's UTF_NATIVE_NEXT makes this body (with the generated function
 // behind it). Once the balls are kicked about, that is most tiles while the player walks among them: the generated
 // Draw then reads four array cells a ball through the general array path and calls collision_circle for every ball,
-// 400 a frame, and the room drops frames on an Old 3DS (maintainer, 11-08: "it goes down to 27 but there are held frames").
+// 400 a frame, and the room drops frames on an Old 3DS (it goes down to 27, with held frames).
 //
 // Before anything happens this body checks, so that nothing has been drawn or written when the tile goes to the
 // generated function instead: every variable there, the cells where they should be, numbers; the three arrays the

@@ -1,5 +1,5 @@
 // cmdlabel: DELTARUNE's battle panel slots on the pixel grid at native drawing ("panelgrid", 0 by default: a
-// visual approximation, on only once it is approved by eye). Late code only (platform/3ds/late_reserve.ld):
+// visual approximation, so it is opt-in). Late code only (platform/3ds/late_reserve.ld):
 // nothing here moves existing code or data.
 //
 // scr_charbox draws each hero's slot of the battle panel from its origin xx + xchunk, 1:1 in the 640x480 view. xchunk

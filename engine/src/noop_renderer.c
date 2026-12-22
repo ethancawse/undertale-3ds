@@ -31,7 +31,17 @@ typedef struct {
     bool colorWriteR, colorWriteG, colorWriteB, colorWriteA;
     bool fogEnable;
     uint32_t fogColor;
+
+    // The data file's own sprites and texture page items: the stand-in sprites (sprite_create_from_surface) take
+    // the slots after them, as the real renderers' do.
+    uint32_t originalSpriteCount;
+    uint32_t originalTpagCount;
 } NoopRenderer;
+
+// A stand-in sprite's texture page item: no pixels, its page a marker no data file uses (-1 is a free dynamic
+// slot, as in the GL renderer). Its source rectangle is the read's size, so a draw of it is placed as the console's
+// copy is; the recorder's createSpriteFromSurface record says which surface and rectangle it holds.
+#define NOOP_STANDIN_PAGE (-3)
 
 // Helpers
 static void noopEnsureSurfaceCapacity(NoopRenderer *noop, uint32_t needed) {
@@ -54,6 +64,8 @@ static void noopEnsureSurfaceCapacity(NoopRenderer *noop, uint32_t needed) {
 
 static void noopInit(Renderer *renderer, DataWin *dataWin) {
     renderer->dataWin = dataWin;
+    ((NoopRenderer *)renderer)->originalSpriteCount = dataWin->sprt.count;
+    ((NoopRenderer *)renderer)->originalTpagCount = dataWin->tpag.count;
     Matrix4f world;
     Matrix4f_identity(&world);
     renderer->gmlMatrices[MATRIX_WORLD] = world;
@@ -106,10 +118,83 @@ static void noopDrawTextColor(MAYBE_UNUSED Renderer *renderer, MAYBE_UNUSED cons
 static void noopFlush(MAYBE_UNUSED Renderer *renderer) {}
 static void noopClearScreen(MAYBE_UNUSED Renderer *renderer, MAYBE_UNUSED uint32_t color, MAYBE_UNUSED float alpha) {}
 
-static int32_t noopCreateSpriteFromSurface(MAYBE_UNUSED Renderer *renderer, MAYBE_UNUSED int32_t surfaceID, MAYBE_UNUSED int32_t x, MAYBE_UNUSED int32_t y, MAYBE_UNUSED int32_t w, MAYBE_UNUSED int32_t h, MAYBE_UNUSED bool removeback, MAYBE_UNUSED bool smooth, MAYBE_UNUSED int32_t xorig, MAYBE_UNUSED int32_t yorig) {
-    return -1;
+static bool noopSurfaceExists(Renderer *renderer, int32_t surfaceID);
+
+static uint32_t noopAllocTpagSlot(DataWin *dw, uint32_t firstDynamic) {
+    for (uint32_t i = firstDynamic; dw->tpag.count > i; i++) {
+        if (dw->tpag.items[i].texturePageId == -1) return i;
+    }
+    uint32_t newIndex = dw->tpag.count;
+    dw->tpag.count++;
+    dw->tpag.items = (TexturePageItem *)safeRealloc(dw->tpag.items, dw->tpag.count * sizeof(TexturePageItem));
+    memset(&dw->tpag.items[newIndex], 0, sizeof(TexturePageItem));
+    dw->tpag.items[newIndex].texturePageId = -1;
+    return newIndex;
 }
-static void noopDeleteSprite(MAYBE_UNUSED Renderer *renderer, MAYBE_UNUSED int32_t spriteIndex) {}
+
+// sprite_create_from_surface: a stand-in sprite, the console's (ctr_renderer.c ctrCreateSpriteFromSurface) and PC's
+// in everything the game can read: a valid index from the same allocator, its size, origin and bounding box, one
+// frame, no mask. It holds no pixels (the recorder's record of the call names the surface and rectangle read).
+// Returning -1 here, as this renderer did, gave the game no sprite where PC and the console give one, so a game that
+// reads it (a game object sets sprite_index to it and reads sprite_height) ran differently on the host.
+static int32_t noopCreateSpriteFromSurface(Renderer *renderer, int32_t surfaceID, int32_t x, int32_t y, int32_t w, int32_t h, MAYBE_UNUSED bool removeback, MAYBE_UNUSED bool smooth, int32_t xorig, int32_t yorig) {
+    NoopRenderer *noop = (NoopRenderer *)renderer;
+    DataWin *dw = renderer->dataWin;
+    (void)x;
+    (void)y;
+    bool app = surfaceID == APPLICATION_SURFACE_ID || (renderer->runner != nullptr && surfaceID == renderer->runner->applicationSurfaceId);
+    if (0 >= w || 0 >= h || dw == nullptr || !(app || noopSurfaceExists(renderer, surfaceID))) return -1;
+
+    uint32_t tpagIndex = noopAllocTpagSlot(dw, noop->originalTpagCount);
+    TexturePageItem *tpag = &dw->tpag.items[tpagIndex];
+    tpag->sourceX = 0;
+    tpag->sourceY = 0;
+    tpag->sourceWidth = (uint16_t)w;
+    tpag->sourceHeight = (uint16_t)h;
+    tpag->targetX = 0;
+    tpag->targetY = 0;
+    tpag->targetWidth = (uint16_t)w;
+    tpag->targetHeight = (uint16_t)h;
+    tpag->boundingWidth = (uint16_t)w;
+    tpag->boundingHeight = (uint16_t)h;
+    tpag->texturePageId = NOOP_STANDIN_PAGE;
+
+    // DataWin_allocSpriteSlot names the slot; a reused slot keeps its name.
+    uint32_t spriteIndex = DataWin_allocSpriteSlot(dw, noop->originalSpriteCount);
+    Sprite *sprite = &dw->sprt.sprites[spriteIndex];
+    sprite->present = true;
+    sprite->width = (uint32_t)w;
+    sprite->height = (uint32_t)h;
+    sprite->marginLeft = 0;
+    sprite->marginTop = 0;
+    sprite->marginRight = w - 1;
+    sprite->marginBottom = h - 1;
+    sprite->originX = xorig;
+    sprite->originY = yorig;
+    sprite->textureCount = 1;
+    sprite->tpagIndices = (int32_t *)safeMalloc(sizeof(int32_t));
+    sprite->tpagIndices[0] = (int32_t)tpagIndex;
+    sprite->maskCount = 0;
+    sprite->masks = nullptr;
+    return (int32_t)spriteIndex;
+}
+
+// sprite_delete: as the console's ctrDeleteSprite (a data file sprite is never deleted; the slot keeps its name).
+static void noopDeleteSprite(Renderer *renderer, int32_t spriteIndex) {
+    NoopRenderer *noop = (NoopRenderer *)renderer;
+    DataWin *dw = renderer->dataWin;
+    if (dw == nullptr || 0 > spriteIndex || dw->sprt.count <= (uint32_t)spriteIndex || noop->originalSpriteCount > (uint32_t)spriteIndex) return;
+    Sprite *sprite = &dw->sprt.sprites[spriteIndex];
+    if (sprite->textureCount == 0) return;
+    for (uint32_t i = 0; sprite->textureCount > i; i++) {
+        int32_t t = sprite->tpagIndices[i];
+        if (t >= 0 && (uint32_t)t >= noop->originalTpagCount && dw->tpag.count > (uint32_t)t) dw->tpag.items[t].texturePageId = -1;
+    }
+    free(sprite->tpagIndices);
+    const char *name = sprite->name;
+    memset(sprite, 0, sizeof(Sprite));
+    sprite->name = name;
+}
 
 static BlendFactors noopGpuGetBlendFactors(Renderer *renderer) {
     NoopRenderer *noop = (NoopRenderer *)renderer;
@@ -203,12 +288,15 @@ static float noopGetSurfaceHeight(Renderer *renderer, int32_t surfaceID) {
 static void noopDrawSurface(MAYBE_UNUSED Renderer *renderer, MAYBE_UNUSED int32_t surfaceID, MAYBE_UNUSED int32_t srcLeft, MAYBE_UNUSED int32_t srcTop, MAYBE_UNUSED int32_t srcWidth, MAYBE_UNUSED int32_t srcHeight, MAYBE_UNUSED float x, MAYBE_UNUSED float y, MAYBE_UNUSED float xscale, MAYBE_UNUSED float yscale, MAYBE_UNUSED float angleDeg, MAYBE_UNUSED uint32_t color, MAYBE_UNUSED float alpha) {}
 static void noopDrawSurfaceColor(MAYBE_UNUSED Renderer *renderer, MAYBE_UNUSED int32_t surfaceID, MAYBE_UNUSED int32_t srcLeft, MAYBE_UNUSED int32_t srcTop, MAYBE_UNUSED int32_t srcWidth, MAYBE_UNUSED int32_t srcHeight, MAYBE_UNUSED float x, MAYBE_UNUSED float y, MAYBE_UNUSED float xscale, MAYBE_UNUSED float yscale, MAYBE_UNUSED float angleDeg, MAYBE_UNUSED uint32_t color1, MAYBE_UNUSED uint32_t color2, MAYBE_UNUSED uint32_t color3, MAYBE_UNUSED uint32_t color4, MAYBE_UNUSED float alpha) {}
 static void noopDrawSurfaceTiled(MAYBE_UNUSED Renderer *renderer, MAYBE_UNUSED int32_t surfaceID, MAYBE_UNUSED float x, MAYBE_UNUSED float y, MAYBE_UNUSED float xscale, MAYBE_UNUSED float yscale, MAYBE_UNUSED float roomW, MAYBE_UNUSED float roomH, MAYBE_UNUSED uint32_t color, MAYBE_UNUSED float alpha) {}
-static void noopSurfaceResize(Renderer *renderer, int32_t surfaceID, int32_t width, int32_t height) {
+static bool noopSurfaceResize(Renderer *renderer, int32_t surfaceID, int32_t width, int32_t height) {
     NoopRenderer *noop = (NoopRenderer *)renderer;
-    if (surfaceID < 0 || (uint32_t)surfaceID >= noop->surfaceCount) return;
-    if (!noop->surfaceExistsFlag[surfaceID]) return;
+    if (0 >= width || 0 >= height) return false;
+    if (surfaceID == APPLICATION_SURFACE_ID) return true; // no entry: its size is the runner's (applicationWidth/Height)
+    if (surfaceID < 0 || (uint32_t)surfaceID >= noop->surfaceCount) return false;
+    if (!noop->surfaceExistsFlag[surfaceID]) return false;
     noop->surfaceWidths[surfaceID] = width;
     noop->surfaceHeights[surfaceID] = height;
+    return true;
 }
 static void noopSurfaceFree(Renderer *renderer, int32_t surfaceID) {
     NoopRenderer *noop = (NoopRenderer *)renderer;

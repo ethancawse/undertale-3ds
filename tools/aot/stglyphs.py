@@ -3,12 +3,12 @@
 This is the release builder's copy of tools/analysis/smalltext_derive.py (numpy; the analysis and sheet tool)
 and of the parts of tools/analysis/smalltext_carry.py the pack needs. It gives the same glyphs bit for bit, so the pack
 it writes (tools/aot/stpack.py) is byte-identical to tools/analysis/smalltext_pack.py's; the per-font parameters and
-the approved corrections live here, and smalltext_derive.py imports them, so both read one table.
+the corrections live here, and smalltext_derive.py imports them, so both read one table.
 
 The algorithm (smalltext_derive.py's docstring has the long form): each glyph's ink from the player's own data.win
 (alpha > 127, in its font cell), unbolded for GDI-bold fonts, split into one shared row map per font and a column map
 per glyph, a target pixel inked by block coverage with stroke rescue, counters kept closed, two PC-distinct glyphs never
-sharing one bitmap, then the corrections the font has approved. No glyph is drawn by hand or by a model.
+sharing one bitmap, then the font's own corrections. No glyph is drawn by hand or by a model.
 
 Bitmaps are lists of rows of bools. Where numpy's float sums decide a choice (best_cuts' lost gap weight), the sum is
 numpy's pairwise summation (pairwise_sum), so ties and near-ties break the same way.
@@ -28,7 +28,7 @@ import fontverdict  # noqa: E402
 # ---- per-font parameters and corrections (smalltext_derive.py documents each) ----
 
 # Per-font parameters. `unbold`: undo GDI emboldening. `merge`: how a target pixel is decided from its source block,
-# 'cover' (coverage threshold plus stroke rescue, the default) or 'or' (any ink, the first round's rule). `cover`: the
+# 'cover' (coverage threshold plus stroke rescue, the default) or 'or' (any ink). `cover`: the
 # area threshold, strict. `colmap`: 'glyph' (each glyph picks its own column groups) or 'font' (one column map for the
 # whole font from the pen position, for pixel fonts drawn at a fixed scale, so a stroke has the same width in every
 # glyph). `pixel`: the integer scale of a pixel font (0: not one); its font-pixel boundaries are forced cuts.
@@ -37,7 +37,7 @@ import fontverdict  # noqa: E402
 # 'uniform' keeps the drawn size by an even split: every target row is the same number of source rows (1 / scale,
 # so 2 at half size), at the phase that loses the least structure over the whole font (uniform_cuts); a decorative
 # font's letters then keep their proportions, where the optimizer of 'scale' squeezes some rows and not others.
-# 'pc' (round 5, a prototype for a glyph-height question): the even split of 'uniform' at the phase that puts a cut on
+# 'pc' (keeps PC's glyph height): the even split of 'uniform' at the phase that puts a cut on
 # the cap top (H's first ink row), so every letter is as tall as PC draws it at half size (fnt_plain caps 6 native
 # rows for PC's 12 px, where 'fill' gives 7); the columns are unchanged, so widths, spacing and carry stay as they are.
 # colfit: 'fit' (each glyph's columns split by the optimizer into its rounded width, the default) or 'uniform' (the
@@ -48,46 +48,54 @@ import fontverdict  # noqa: E402
 # thinned toward the other (guided_thin): a bold pixel the unbolded glyph lacks goes unless it holds the glyph
 # together, closes a counter or ends a stroke. At 2:1 an unbolded curve's diagonal steps cover a quarter of their
 # blocks and vanish (Papyrus' O came out open at the bottom); the bold curve covers half and stays.
-# Round 4 (from a review of the touch sheet: the capital B was missing a pixel): `holes` is on for
-# every font, so a counter the PC glyph encloses stays enclosed (B, D, P, R, Q, p, q lost a pixel of their bowl's
-# rounded corner, which opened the counter).
-# distinct (round 4): two glyphs that differ on PC never share one Crisp bitmap (distinct_pass).
-# patches: apply PATCHES (below). Off by default: each correction waits for approval by eye.
+# `holes` is on for every font, so a counter the PC glyph encloses
+# stays enclosed (without it B, D, P, R, Q, p, q lose a pixel of their bowl's
+# rounded corner, which opens the counter).
+# distinct: two glyphs that differ on PC never share one Crisp bitmap (distinct_pass).
+# patches: apply PATCHES (below). Off by default.
 # overshoot: a glyph whose ink passes the cap top or the baseline (from 'H') by less than one target row, as a round
 # letter's or Papyrus' E's bottom bar does by one source pixel, has that overshoot folded onto the cap top or baseline
 # row (fold_overshoot), so it lines up with its neighbours instead of gaining a target row of its own.
 DEFAULT_PARAMS = dict(unbold=False, merge='cover', cover=0.5, colmap='glyph', pixel=0, rowfit='fill', colfit='fit',
                       holes=True, boldthin=False, overshoot=False, gap=False, distinct=True, patches=False,
                       caprows=False)
-# caprows (crispread, maintainer 11-08: Mettaton's "NO" read "ND" and "BL" looked bad): capitals and digits take their own
+# caprows (without it Mettaton's "NO" read "ND" and "BL" looked bad): capitals and digits take their own
 # row map (cap_row_map), the one that keeps the most of their own gaps, where the font's shared map is chosen mostly for
 # lowercase (letter frequencies) and put fnt_plain's middle bars (B, E, H, R, 8 ...) on the third of seven cap rows,
 # which left B's and 8's upper bowls one row tall. The two maps share the cap top's and the descender's rows, so cap
 # height, baseline and every other glyph are unchanged.
+# fnt_curs's grid (FONT_PARAMS 'grid'): font pixels of 3x3 640-space pixels, sampled at their centres; the first font row
+# (empty above the letters) dropped, then each of the five letter rows given (1, 2, 1, 2, 1) native rows from native
+# row 2 of the cell (row 202 for the HUD's y 400), and each column (2, 1, 1, 2) native columns, (2, 1, 1, 1, 2) for a
+# five-column glyph (M, W), so a four-column letter is six native pixels wide as PC's 12 px at half size.
+FNT_CURS_GRID = dict(pixel=3, skip=1, top=2, rows=(1, 2, 1, 2, 1), cols=(2, 1, 1, 2), cols5=(2, 1, 1, 1, 2))
 FONT_PARAMS = {
     'fnt_plain': dict(unbold=True, caprows=True),
-    # Round 3 (the O and W of the fill derivation looked odd): the drawn size by even 2:1 rows and
+    # The O and W of the fill derivation looked odd, so this is the drawn size by even 2:1 rows and
     # columns, counters kept closed.
-    # patches (10-31): its '!' correction (PATCHES) is on by default.
+    # patches: its '!' correction (PATCHES) is on by default.
     'fnt_papyrus': dict(unbold=True, rowfit='uniform', colfit='uniform', holes=True, boldthin=True, overshoot=True,
                         patches=True),
     'fnt_small': dict(unbold=True),
     # UNDERTALE's battle HUD (name, LV, HP numbers): a 4x5 pixel font stored at 3x, so one font pixel is 1.5 native px.
-    'fnt_curs': dict(unbold=False, colmap='font', pixel=3),
-    # fnt_main (sansfont, maintainer 10-26: the game-over refusal line sits at an odd 640 x, where Smooth blurs it): a font
+    # grid (every mode): one fixed shape per glyph, each font pixel sampled at its centre
+    # and given whole native pixels by a fixed pattern (FNT_CURS_GRID), so every glyph keeps its strokes at one width
+    # wherever it is drawn (z_smalltext.c draws the HUD's line at floor(pen / 2), no carry); its '/' and '.' are
+    # corrected (PATCHES).
+    'fnt_curs': dict(unbold=False, colmap='font', pixel=3, grid=FNT_CURS_GRID, patches=True),
+    # fnt_main (sansfont: the game-over refusal line sits at an odd 640 x, where Smooth blurs it): a font
     # stored at 2x, so its even texels are the font itself, one native pixel each; PC's exact glyphs, no corrections.
     'fnt_main': dict(unbold=False, colmap='font', pixel=2),
-    # Sans (smoothux, maintainer 10-24: the 'fill' remake "looks really tall ... compared to the pc text"): PC's height
+    # Sans (the 'fill' remake looks too tall compared to PC's text): PC's height
     # (rowfit 'pc': caps and ascenders 5 native rows, x-height 4, as PC's 10 and 7 px at half size), with the
     # corrections in PATCHES_PC applied by default, since the plain 2:1 split can't keep e's eye or a, s, n apart.
     'fnt_comicsans': dict(unbold=True, rowfit='pc', patches=True),
-    # The ending credits' text (sansfont, maintainer 10-26): PC's height like Sans, with PATCHES_MAINTEXT by default.
+    # The ending credits' text (sansfont): PC's height like Sans, with PATCHES_MAINTEXT by default.
     'fnt_maintext': dict(rowfit='pc', patches=True),
-    # DELTARUNE's enemy bubbles (sansfont round 3, maintainer 10-26: "all new fonts approved for crisp mode"): DotumChe,
+    # DELTARUNE's enemy bubbles: DotumChe,
     # whose ink is UNDERTALE's fnt_plain's, with fnt_plain's parameters and corrections.
     'fnt_dotumche': dict(unbold=True),
 }
-
 # Proposed minimal corrections to derived Sharp glyphs, for glyphs that still fail after the algorithm. Instructions
 # only, never glyph data: font -> glyph -> [(x, y, before, after)] in the derived glyph's own pixels (x from its left
 # ink column, y from the cell top), 1 = ink. A glyph is patched only when every `before` matches what the derivation
@@ -101,18 +109,24 @@ _STAR_FEET = [(1, 3, 1, 0), (0, 4, 1, 0), (2, 4, 1, 0), (0, 3, 0, 1), (2, 3, 0, 
 # feet onto the stem row gives a three-row star. The check passes '*' already; this is a look-only proposal.
 _BANG_DOT = [(0, 5, 1, 0), (0, 6, 0, 1)]
 # Papyrus '!' is a 5-row stem, a 1-row gap and a 1-row dot; the even 2:1 row split merges the gap into the stem
-# and the '!' derives as a solid 4-row bar (rows 2-5) that reads as 'I' (10-31: "HELLO THERE, HUMAN!" in the
-# Text preview read "HUMANI"). Opening row 5 and moving the dot onto row 6, the baseline of N and the other caps,
+# and the '!' derives as a solid 4-row bar (rows 2-5) that reads as 'I', as seen in the
+# Text preview. Opening row 5 and moving the dot onto row 6, the baseline of N and the other caps,
 # gives stem 2-4, gap 5, dot 6.
+_CURS_SLASH = [(4, 3, 1, 0), (5, 3, 1, 0), (4, 5, 0, 1), (3, 6, 0, 1), (1, 7, 0, 1)]
+# fnt_curs's '/' by the grid is a broken stroke (2, 1, 1, 2 columns over 1, 2, 1, 2, 1 rows);
+# the correction makes it one steady 2-px diagonal from row 4 to row 8, the HP line's slash.
+_CURS_DOT = [(0, 7, 0, 1), (1, 7, 0, 1)]
+# fnt_curs's '.' (the HP decimals' point) by the grid is one row of two pixels; a 2x2 dot is PC's square at half size.
 PATCHES = {
     'fnt_papyrus': {'!': _BANG_DOT},
     'fnt_plain': {'W': _W_BAND, '*': _STAR_FEET},
     'fnt_dotumche': {'W': _W_BAND, '*': _STAR_FEET},
+    'fnt_curs': {'/': _CURS_SLASH, '.': _CURS_DOT},
 }
-# The same W correction for rowfit 'pc' (round 5), where the band sits a row lower (rows 3-4); its '*' already comes
+# The same W correction for rowfit 'pc', where the band sits a row lower (rows 3-4); its '*' already comes
 # out as the three-row star the `*` correction draws, so it has none.
 _W_BAND_PC = [(1, 3, 1, 0), (3, 3, 1, 0), (1, 4, 1, 0), (3, 4, 1, 0)]
-# fnt_comicsans at PC height (smoothux, 10-24): at 3 columns by 4 rows the even 2:1 split turns e into a, n into H, s
+# fnt_comicsans at PC height: at 3 columns by 4 rows the even 2:1 split turns e into a, n into H, s
 # into a blot and 1/3/4/5/9 into other digits. These corrections redraw them as our own small letters in the derived
 # glyph's own box (rows 3-7 caps and ascenders, 4-7 x-height, 8-9 descenders), widths and positions unchanged:
 # a/o/e/c/n/u apart by their corners and bars, one-column l, s as a 2x4 zigzag, digits with their own strokes.
@@ -166,8 +180,8 @@ PATCHES_SANS = {
     '4': [(3, 3, 1, 0), (2, 4, 0, 1), (3, 4, 1, 0), (1, 5, 1, 0), (3, 5, 1, 0), (2, 7, 0, 1), (3, 7, 1, 0)],
     '5': [(1, 4, 1, 0), (2, 5, 1, 0), (0, 6, 1, 0)],
     '9': [(1, 6, 1, 0), (2, 6, 0, 1)],
-    # Punctuation (sansfont, 10-26: the even split fills PC's gaps): '!' and ':' with their gaps, ';' one dot over its
-    # comma, '-' and '+' one row on row 5 (x-height's middle), '=' two bars about it, '*' as fnt_plain's approved star,
+    # Punctuation (the even split fills PC's gaps): '!' and ':' with their gaps, ';' one dot over its
+    # comma, '-' and '+' one row on row 5 (x-height's middle), '=' two bars about it, '*' as fnt_plain's star,
     # and the braces as a stroke with a point (they had become a bar and a hook).
     '!': [(0, 6, 1, 0)],
     ':': [(0, 4, 1, 0), (0, 6, 1, 0)],
@@ -182,7 +196,7 @@ PATCHES_SANS = {
           (0, 8, 0, 1), (1, 8, 1, 0)],
 }
 
-# fnt_maintext at PC height (sansfont, maintainer 10-26: the ending credits' small text is hard to read Smooth): caps
+# fnt_maintext at PC height (the ending credits' small text is hard to read Smooth): caps
 # and digits 3x5 native px (rows 2-6), x-height 4 rows (3-6), one descender row (7), as PC's 9, 7 and 3 px at half
 # size. The even 2:1 split fills counters and drops the gaps a 2-px pixel font draws (c reads as o, e and s as
 # blots, m as "rr", 0 as 8), so these corrections redraw our own small letters in the derived glyph's box, positions
@@ -256,7 +270,7 @@ PATCHES_PC = {
 }
 
 # Fonts outside the releases: DELTARUNE's other fonts (analysis only; Sans's PC-height remake moved here into the
-# release tables with its key's default flip, and DotumChe with DELTARUNE New's Crisp text, sansfont 10-26). Their
+# release tables with its key's default flip, and DotumChe with DELTARUNE New's Crisp text). Their
 # parameters and corrections
 # are in tools/analysis/stglyphs_extra.py, which the release export leaves out; a repository build packs them too (the
 # test keys can draw them), the builder only the fonts above.
@@ -1177,6 +1191,24 @@ def _ceil(v):
     return i + 1 if v > i else i
 
 
+def grid_glyph(a, target_rows, grid):
+    """A glyph's cell (cell_bitmap) by a font-pixel grid (FONT_PARAMS 'grid', FNT_CURS_GRID): target_rows rows."""
+    k, reps = grid['pixel'], grid['rows']
+    f = [row[k // 2::k] for row in a[k // 2::k]][grid['skip']:grid['skip'] + len(reps)]
+    n = len(f[0]) if f else 0
+    if n > len(grid['cols5']) or len(f) < len(reps) or grid['top'] + sum(reps) > target_rows:
+        raise SystemExit(f'smalltext: a {n}-column glyph does not fit the font-pixel grid')
+    cols = grid['cols5'] if n == len(grid['cols5']) else grid['cols'][:n]
+    out = zeros(target_rows, sum(cols))
+    y = grid['top']
+    for row, rep in zip(f, reps):
+        line = [v for v, c in zip(row, cols) for _ in range(c)]
+        for _ in range(rep):
+            out[y] = list(line)
+            y += 1
+    return out
+
+
 def derive(dw, name, target_adv, target_rows, ink_limit_px, like=None, **override):
     """like: the font whose parameters and corrections apply (default name): DELTARUNE's fnt_main is UNDERTALE's
     fnt_maintext by its bytes, so it takes that remake (stpack.DR_LIKE)."""
@@ -1196,6 +1228,17 @@ def derive(dw, name, target_adv, target_rows, ink_limit_px, like=None, **overrid
     glyphs = {ch: g for ch, g in font['glyphs'].items() if 32 <= ch < 127}
     cell_h = max(g['h'] for g in glyphs.values())
     adv = max(g['shift'] for g in glyphs.values())
+    grid = params.get('grid')
+    if grid is not None:
+        out = {}
+        for ch in glyphs:
+            a, off = cell_bitmap(dw, font, ch, cell_h)
+            if off != 0:
+                raise SystemExit(f'smalltext: {name}: glyph {ch} has offset {off}; its font-pixel grid needs 0')
+            out[ch] = (grid_glyph(a, target_rows, grid), 0)
+        patched = apply_patches(pname, out) if params['patches'] else []
+        return dict(font=font, rows=None, caprows=None, cell_h=cell_h, glyphs=out, adv=adv, src={}, params=params,
+                    patched=patched, redone={}, error=None)
     sx = target_adv / adv
     font_cols = params['colmap'] == 'font'
     cell_w = max(g['offset'] + g['w'] for g in glyphs.values()) if font_cols else 0
@@ -1245,7 +1288,7 @@ def derive(dw, name, target_adv, target_rows, ink_limit_px, like=None, **overrid
     k = max(1, int(round(1.0 / sx)))
     phases = None if params.get('rowphase') is None else [int(params['rowphase'])]
     if params['rowfit'] == 'pc' and phases is None and ord('H') in glyphs:
-        # PC's height (round 5): the even split whose cut falls on the cap top, so H's 12 PC rows are 6 native rows
+        # PC's height: the even split whose cut falls on the cap top, so H's 12 PC rows are 6 native rows
         hrows = rows_with_ink(cell_bitmap(dw, font, ord('H'), cell_h)[0])
         phases = [hrows[0] % k] if hrows else None
     rows = row_map({ch: a for ch, (a, _) in src.items()}, target_rows, cell_h, pixel=params['pixel'],

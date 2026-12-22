@@ -1,7 +1,7 @@
-// UT-001 on Old models (change rosaport; UNDERTALE Old only). Closing Rosalina's menu with B can stall or freeze the
-// console. The cause on maintainer's o3DS, on Luma 13.5: on that close, Rosalina spins with no sleep at menu.c:600 until HID
+// Rosalina's menu on Old models (UNDERTALE Old only). Closing Rosalina's menu with B can stall or freeze the
+// console. The cause on an Old 3DS, on Luma 13.5: on that close, Rosalina spins with no sleep at menu.c:600 until HID
 // reports B up, and with the app's core 1 time limit at 50% or more, the limiter leaves HID's own threads almost no time
-// while it spins (rosamech.md: limit 25 and a one-line fix to that loop, PR 2305, both end it). This is the bridge for
+// while it spins (limit 25 and a one-line fix to that loop, Luma PR 2305, both end it). This is the bridge for
 // players on a Luma without that fix.
 //
 // So the limit goes down to 25 while the player's buttons are forming Rosalina's combo, and if that lands before Rosalina's
@@ -19,8 +19,8 @@
 // The watcher wakes when HID publishes (the PAD0 event, about 234 times a second) instead of every 5 ms. Rosalina reads
 // the same shared memory every 50 ms, so it can't see buttons before they are published; this is ahead of it unless its
 // sleep ends between HID's publish and the limit call below, or the watcher isn't scheduled in time. That is a race,
-// smaller than a poll's, not a guarantee, and its size is only partly measured. A lost
-// race leaves that one menu as it is today.
+// smaller than a poll's, not a guarantee.
+// A lost race leaves that one menu as it is today.
 //
 // When the watcher stops, at an exit or for a crash screen (CtrRosalina_quiet), its thread puts the limit back before it
 // ends. Every limit call is on that thread, so none can be in flight behind it, and the crashing thread makes no call. The
@@ -369,8 +369,15 @@ LOW_CODE Thread __wrap_CtrRosalina_threadCreate(void (*entry)(void*), void* arg,
 // it borrowed, and a limit read here on is the game's own. A watcher already running for a dark bottom goes on as it is.
 bool __real_CtrInput_start(bool isNew3ds, const CtrInputMap* map);
 bool __wrap_CtrInput_start(bool isNew3ds, const CtrInputMap* map);
+#ifdef CTRPORT_ROSALINA_SIM
+void CtrRosawatch_simInputReady(void);
+#endif
 LOW_CODE bool __wrap_CtrInput_start(bool isNew3ds, const CtrInputMap* map) {
     bool started = __real_CtrInput_start(isNew3ds, map);
+#ifdef CTRPORT_ROSALINA_SIM
+    // Azahar lacks the Luma query and would skip the real session-start path.
+    if (started && !isNew3ds) CtrRosawatch_simInputReady();
+#endif
     s64 info; // read only after a call that succeeded
     if (!started || lowLimit != 0 || isNew3ds || R_FAILED(svcGetSystemInfo(&info, 0x10000, 0))) return started;
 #ifdef CTRPORT_ROSALOW_ARM
@@ -423,3 +430,22 @@ LOW_CODE bool __wrap_CtrInput_start(bool isNew3ds, const CtrInputMap* map) {
     CtrRosalina_startAll();
     return started;
 }
+
+#ifdef CTRPORT_ROSAWATCH
+void CtrRosawatch_sessionReady(bool started, bool limitReady);
+bool CtrRosawatch_sessionInput(bool isNew3ds, const CtrInputMap* map);
+__attribute__((noinline, noipa, section(".text_rosawatch")))
+bool CtrRosawatch_sessionInput(bool isNew3ds, const CtrInputMap* map) {
+    bool started = __wrap_CtrInput_start(isNew3ds, map);
+#ifdef CTRPORT_ROSALINA_SIM
+    if (started && !isNew3ds) return started; // the simulated entry already made the session attempt
+#endif
+#ifdef CTRPORT_ROSALOW_ARM
+    if (LOW_WAKE == WAKE_OFF) return started;
+#endif
+    // Old-mode on New hardware skips the Luma limit wrapper. It can still
+    // try core 1 after a refused core 2 create.
+    CtrRosawatch_sessionReady(started, isNew3ds || __atomic_load_n(&lowLimit, __ATOMIC_ACQUIRE) != 0);
+    return started;
+}
+#endif

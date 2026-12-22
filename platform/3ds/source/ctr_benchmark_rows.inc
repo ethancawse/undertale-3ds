@@ -240,6 +240,9 @@ void __wrap_CtrExit_begin(int seconds);
 ROWS_TEXT void __wrap_CtrExit_begin(int seconds) {
     __real_CtrExit_begin(seconds); // Arm the existing exit deadline first.
     benchRowsFlush(rowExit);
+#ifdef CTRPORT_BENCH_ADOPT
+    CtrBenchAdopt_dump();
+#endif
 }
 
 // Keep the existing writer body and slot. Cross-TU helpers receive these same

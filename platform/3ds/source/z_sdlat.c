@@ -23,8 +23,8 @@ typedef struct {
     uint32_t openUs, readUs, kibUs;
 } SdlatModel;
 
-// Observed elapsed-time fits, not isolated service times. See results/sdlat.md.
-// Old: maintainer Neutral; Old 2DS: utstall10; New: median of four flowergpu5 fits.
+// Observed elapsed-time fits, not isolated service times.
+// Old 3DS and Old 2DS: fitted separately, each on its own console; New 3DS: median of four fits.
 static const SdlatModel sdlatModels[] RO = {
     { "o3ds", 62010, 8361, 138 },
     { "o2ds", 71550, 21579, 19 },

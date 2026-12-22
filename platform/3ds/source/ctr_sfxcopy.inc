@@ -1,11 +1,11 @@
-// ===[ sfxcopy (aotprof): buildSfx's dual-mono check and PCM copy, a word at a time (late code, both games) ]===
+// ===[ sfxcopy: buildSfx's dual-mono check and PCM copy, a word at a time (late code, both games) ]===
 // The first play of a sound not in the SFX cache copies its WAV into linear memory on the game thread
 // (prepareAudoSource -> buildSfx), after the loader thread has read it. 223 of UNDERTALE's 227 WAVs have their samples
 // at 2 mod 4 (an 18-byte fmt chunk) and linearAlloc's buffer is aligned, so newlib's memcpy took its byte loop
 // (4 instructions a byte); a stereo file's dual-mono check compared two bytes per sample and the dual-mono copy moved
-// one byte at a time (17 instructions a frame). On Azahar Old a 213 KB sound's copy took 3.3 ms (aotprof run
-// flaz4); on the Old consoles a copy takes 5-9 ms, 10-13 copies in Flowey's fight as its attacks bring shed sounds
-// back (flowend), 12.7 ms for a text sound in cont_snow (freebies). Here a 16-bit frame is one word: a stereo frame's
+// one byte at a time (17 instructions a frame). On Azahar Old a 213 KB sound's copy took 3.3 ms; on the Old
+// consoles a copy takes 5-9 ms, with 10 to 13 copies in Flowey's fight as its attacks bring shed sounds back, and
+// 12.7 ms for a text sound in cont_snow. Here a 16-bit frame is one word: a stereo frame's
 // channels match when its two halves do, the dual-mono copy packs two frames' left halves into one word, and a copy
 // from 2 mod 4 joins the halves of neighbouring words. Same decision, same bytes in the same buffer, same allocation
 // (buildSfx still checks first, then allocates, then copies). Sources 0 or 2 mod 4 into an aligned buffer take the

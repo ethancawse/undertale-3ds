@@ -1,4 +1,4 @@
-// Quiz confirmation through native SOUL movement (review decision, 11-09).
+// Quiz confirmation through native SOUL movement.
 // The original sampler owns HID, APT/reset epochs, scripts, gesture cancellation
 // and the final key merge. Only its two external call destinations are routed.
 #ifdef ENABLE_WAD16
@@ -170,6 +170,12 @@ TQ_CODE bool CtrTouchQuiz_claim(CtrTouchExtIn* in, uint32_t* pulse, uint32_t* ho
         if (live != NULL) { Tq_reset(&live->gesture, in->pen); live->shown = false; }
         *pulse = *hold = 0;
         return false;
+    }
+    // Menus-only still selects an answer by a native collision after a tap. Trackpad owns the moving red
+    // SOUL here, as in other defences; never steal its stroke (or resume an old quiz tap after a mode change).
+    if (CtrBattletouch_modeNow() != CTR_BATTLETOUCH_MENUS) {
+        if (live != NULL) { Tq_reset(&live->gesture, in->pen); live->shown = false; }
+        return ordinary;
     }
     Runner* r = in->runner;
     if (in->battle && r != NULL && r->dataWin != NULL && live == NULL) {
