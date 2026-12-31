@@ -1143,7 +1143,7 @@ BT_CODE2 CtrInputEdges Battletouch_take2(const CtrInputMap* map, uint32_t held, 
         // No memory: the stylus stays off and the buttons work alone; the next frame tries again.
         L = calloc(1, sizeof(BtLive));
         if (L == nullptr) return e;
-        bt.live = L;
+        __atomic_store_n(&bt.live, L, __ATOMIC_RELEASE);
         aptHook(&L->cookie, btApt, L);
     }
     bool pen = (held & KEY_TOUCH) != 0;
